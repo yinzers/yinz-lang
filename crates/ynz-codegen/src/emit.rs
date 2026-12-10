@@ -12591,6 +12591,112 @@ fn flush_for_loop_var<'ctx>(
     flush_var_slot_to_frame(cg, var, var_slot, frame_ptr, slot_idx)
 }
 
+/// The frame slot index of the synthetic crossing local `name` of a suspending loop.
+/// `suspending_for_slot_names` pre-allocates a slot for every one the loop uses; a missing slot
+/// is a compiler bug.
+fn sm_synthetic_slot(cg: &Cg<'_, '_>, name: &str) -> Result<usize, String> {
+    let slot_pos = cg
+        .sm_crossing_names
+        .as_deref()
+        .and_then(|names| names.iter().position(|n| n == name))
+        .ok_or_else(|| {
+            format!(
+                "SM for-loop: synthetic crossing local `{name}` not found in frame. \
+                 This is a compiler bug — suspending_for_slot_names must pre-allocate this slot."
+            )
+        })?;
+    Ok(cg.sm_crossing_slot_indices[slot_pos])
+}
+
+/// The frame slots a suspending array or map loop keeps its state in besides the index: the
+/// collection it walks and its count, read once before the first pass (a plain loop's SSA values
+/// do not reach the state blocks after a `wait`), and what holds the collection when the body
+/// reassigns the iterated place (`Cg::begin_suspending_loop_held`).
+struct SuspendingLoopSlots {
+    collection: usize,
+    count: usize,
+    taken: Option<usize>,
+    cell: Option<usize>,
+}
+
+fn suspending_loop_slots(
+    cg: &Cg<'_, '_>,
+    loop_idx: usize,
+    iter: &Expr,
+    body: &ynz_ast::nodes::Block,
+) -> Result<SuspendingLoopSlots, String> {
+    use ynz_typeck::frame_home::{
+        assigned_walked_place, WalkedPlace, FOR_CELL_SLOT_PREFIX, FOR_COLLECTION_SLOT_PREFIX,
+        FOR_COUNT_SLOT_PREFIX, FOR_TAKEN_SLOT_PREFIX,
+    };
+    let walked = assigned_walked_place(iter, body);
+    let taken = walked
+        .as_ref()
+        .map(|_| sm_synthetic_slot(cg, &format!("{FOR_TAKEN_SLOT_PREFIX}{loop_idx}")))
+        .transpose()?;
+    let cell = match walked {
+        Some(WalkedPlace::Field(_)) => Some(sm_synthetic_slot(
+            cg,
+            &format!("{FOR_CELL_SLOT_PREFIX}{loop_idx}"),
+        )?),
+        _ => None,
+    };
+    Ok(SuspendingLoopSlots {
+        collection: sm_synthetic_slot(cg, &format!("{FOR_COLLECTION_SLOT_PREFIX}{loop_idx}"))?,
+        count: sm_synthetic_slot(cg, &format!("{FOR_COUNT_SLOT_PREFIX}{loop_idx}"))?,
+        taken,
+        cell,
+    })
+}
+
+/// Read a suspending loop's collection once, store it and its count in the loop's frame slots
+/// and start holding it when the body reassigns the iterated place. Returns the index of
+/// `loop_held` to pass to `end_loop_held` at the loop's exit.
+fn begin_suspending_collection_loop<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    slots: &SuspendingLoopSlots,
+    iter: &Expr,
+    body: &ynz_ast::nodes::Block,
+    collection: PointerValue<'ctx>,
+    count: inkwell::values::IntValue<'ctx>,
+    iter_ty: &Type,
+    frame_ptr: PointerValue<'ctx>,
+) -> Result<usize, String> {
+    let collection_bits = cg
+        .builder
+        .build_ptr_to_int(collection, cg.i64(), "sm_for_coll_bits")
+        .map_err(|e| format!("sm for collection bits: {e}"))?;
+    state_machine::store_local_slot(
+        cg.ctx,
+        &cg.builder,
+        frame_ptr,
+        slots.collection,
+        collection_bits,
+    )?;
+    state_machine::store_local_slot(cg.ctx, &cg.builder, frame_ptr, slots.count, count)?;
+    let held_before = cg.loop_held.len();
+    cg.begin_suspending_loop_held(iter, body, slots, iter_ty)?;
+    Ok(held_before)
+}
+
+/// The collection a suspending loop walks, read back from its frame slot.
+fn suspending_loop_collection<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    slots: &SuspendingLoopSlots,
+    frame_ptr: PointerValue<'ctx>,
+) -> Result<PointerValue<'ctx>, String> {
+    let bits = state_machine::load_local_slot(
+        cg.ctx,
+        &cg.builder,
+        frame_ptr,
+        slots.collection,
+        "sm_for_coll",
+    )?;
+    cg.builder
+        .build_int_to_ptr(bits, cg.ptr(), "sm_for_coll_ptr")
+        .map_err(|e| format!("sm for collection pointer: {e}"))
+}
+
 /// Emit state-machine codegen for `for (var in iter) { ...body with waits... }`.
 ///
 /// The iteration index is a synthetic crossing local (`__ynz_for_idx_N`) whose frame slot
@@ -12628,17 +12734,7 @@ fn lower_sm_for<'ctx, 'g>(
     // Find the frame slot index for the synthetic crossing local.
     // `crossing_local_names` pre-allocated a slot for every suspending for-loop under
     // the same counter — the slot must exist or the frame-layout invariant is violated.
-    let slot_pos = cg
-        .sm_crossing_names
-        .as_deref()
-        .and_then(|names| names.iter().position(|n| n == &syn_name))
-        .ok_or_else(|| {
-            format!(
-                "SM for-loop: synthetic crossing local `{syn_name}` not found in frame. \
-                 This is a compiler bug — crossing_local_names must pre-allocate this slot."
-            )
-        })?;
-    let slot_idx = cg.sm_crossing_slot_indices[slot_pos];
+    let slot_idx = sm_synthetic_slot(cg, &syn_name)?;
 
     let iter_ty = cg.expr_type(iter);
 
@@ -12775,6 +12871,26 @@ fn lower_sm_for<'ctx, 'g>(
         // registered at Let time is visible here across state blocks).
         let soa_info = cg.soa_expr_info(iter);
         let held_iter = hold_loop_iterable(cg, iter)?;
+        let loop_slots = suspending_loop_slots(cg, loop_idx, iter, body)?;
+        let walked_array = loop_iterable_pointer(cg, iter, held_iter)?;
+        let walked_count = cg
+            .builder
+            .build_call(cg.rt.ynz_array_count, &[walked_array.into()], "sm_a_cnt")
+            .map_err(|e| format!("{e}"))?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("array_count void")?
+            .into_int_value();
+        let held_before = begin_suspending_collection_loop(
+            cg,
+            &loop_slots,
+            iter,
+            body,
+            walked_array,
+            walked_count,
+            &iter_ty,
+            frame_ptr,
+        )?;
 
         // Init index to 0 and flush to frame slot.
         let zero = cg.i64().const_zero();
@@ -12797,16 +12913,13 @@ fn lower_sm_for<'ctx, 'g>(
         cg.builder
             .build_store(idx_alloca, idx_cur)
             .map_err(|e| format!("{e}"))?;
-        // Re-evaluate array pointer and count at header — reloads from frame-backed local.
-        let arr_ptr_h = loop_iterable_pointer(cg, iter, held_iter)?;
-        let cnt_cur = cg
-            .builder
-            .build_call(cg.rt.ynz_array_count, &[arr_ptr_h.into()], "sm_a_cnt")
-            .map_err(|e| format!("{e}"))?
-            .try_as_basic_value()
-            .basic()
-            .ok_or("array_count void")?
-            .into_int_value();
+        let cnt_cur = state_machine::load_local_slot(
+            cg.ctx,
+            &cg.builder,
+            frame_ptr,
+            loop_slots.count,
+            "sm_a_cnt",
+        )?;
         let in_range = cg
             .builder
             .build_int_compare(IntPredicate::SLT, idx_cur, cnt_cur, "sm_a_cond")
@@ -12817,7 +12930,7 @@ fn lower_sm_for<'ctx, 'g>(
 
         cg.builder.position_at_end(body_bb);
         cg.open_iteration_frame();
-        let arr_cur = loop_iterable_pointer(cg, iter, held_iter)?;
+        let arr_cur = suspending_loop_collection(cg, &loop_slots, frame_ptr)?;
         // Use the existing crossing-local alloca if `var` is already frame-backed; otherwise
         // create a new sm_entry alloca. Creating a duplicate alloca would make cg.locals[var]
         // point to a different alloca than the one the frame reload writes into, causing the
@@ -12937,6 +13050,7 @@ fn lower_sm_for<'ctx, 'g>(
         }
 
         cg.builder.position_at_end(exit_bb);
+        cg.end_loop_held(held_before)?;
         cg.locals.remove(var);
         return Ok(());
     }
@@ -13059,6 +13173,19 @@ fn lower_sm_for<'ctx, 'g>(
         let key_ty = key.as_ref().clone();
         let val_ty = val.as_ref().clone();
         let held_iter = hold_loop_iterable(cg, iter)?;
+        let loop_slots = suspending_loop_slots(cg, loop_idx, iter, body)?;
+        let walked_map = loop_iterable_pointer(cg, iter, held_iter)?;
+        let walked_count = cg.map_count_val(walked_map, "sm_mf_cnt")?;
+        let held_before = begin_suspending_collection_loop(
+            cg,
+            &loop_slots,
+            iter,
+            body,
+            walked_map,
+            walked_count,
+            &iter_ty,
+            frame_ptr,
+        )?;
 
         let zero = cg.i64().const_zero();
         cg.builder
@@ -13080,9 +13207,13 @@ fn lower_sm_for<'ctx, 'g>(
         cg.builder
             .build_store(idx_alloca, idx_cur)
             .map_err(|e| format!("{e}"))?;
-        // Re-evaluate map pointer and count at header — reloads from frame-backed local.
-        let map_ptr_h = loop_iterable_pointer(cg, iter, held_iter)?;
-        let cnt_cur = cg.map_count_val(map_ptr_h, "sm_mf_cnt")?;
+        let cnt_cur = state_machine::load_local_slot(
+            cg.ctx,
+            &cg.builder,
+            frame_ptr,
+            loop_slots.count,
+            "sm_mf_cnt",
+        )?;
         let lt = cg
             .builder
             .build_int_compare(IntPredicate::SLT, idx_cur, cnt_cur, "sm_mf_cond")
@@ -13093,7 +13224,7 @@ fn lower_sm_for<'ctx, 'g>(
 
         cg.builder.position_at_end(body_bb);
         cg.open_iteration_frame();
-        let map_cur = loop_iterable_pointer(cg, iter, held_iter)?;
+        let map_cur = suspending_loop_collection(cg, &loop_slots, frame_ptr)?;
         let entry_ty = cg
             .ctx
             .struct_type(&[cg.i64().into(), cg.i64().into()], false);
@@ -13213,6 +13344,7 @@ fn lower_sm_for<'ctx, 'g>(
         }
 
         cg.builder.position_at_end(exit_bb);
+        cg.end_loop_held(held_before)?;
         cg.locals.remove(var);
         return Ok(());
     }
@@ -30236,17 +30368,42 @@ struct TemporaryRegion {
 /// replaces it must not release it: the loop takes it over (`Cg::hold_for_walking_loops`,
 /// `Cg::hold_for_walking_field_loops`) and releases it when it exits (`Cg::release_loop_held`).
 struct LoopHeld<'ctx> {
-    /// What holds `collection`: the iterated binding's slot, or the address of the iterated field
-    /// (`field_path` is set). An assignment to that place replaces `collection`.
-    slot: PointerValue<'ctx>,
-    /// The iterated field as `["holder", "rows"]` for `for (row in holder.rows)`; `None` for a
-    /// loop over a binding.
-    field_path: Option<Vec<String>>,
+    /// What holds `collection`: the iterated binding's slot, or the iterated field's cell. An
+    /// assignment to that place replaces `collection`.
+    place: HeldPlace<'ctx>,
     /// The collection the loop walks (a list, map or string pointer).
-    collection: PointerValue<'ctx>,
-    /// An `i1` entry-block slot, set once an assignment left `collection` for the loop to release.
-    taken_over: PointerValue<'ctx>,
+    collection: HeldWord<'ctx>,
+    /// Set once an assignment left `collection` for the loop to release.
+    taken_over: HeldFlag<'ctx>,
     ty: Type,
+}
+
+/// The place a held loop walks.
+enum HeldPlace<'ctx> {
+    /// `for (row in rows)`: the binding's slot.
+    Binding(PointerValue<'ctx>),
+    /// `for (row in holder.rows)`: the field as `["holder", "rows"]` and the address of its cell.
+    Field {
+        path: Vec<String>,
+        cell: HeldWord<'ctx>,
+    },
+}
+
+/// A pointer a held loop reads back: an SSA value of the function that holds a plain loop, or a
+/// frame slot (the index of a synthetic crossing local) for a suspending loop, whose SSA values
+/// do not reach the state blocks after a `wait`.
+#[derive(Clone, Copy)]
+enum HeldWord<'ctx> {
+    Value(PointerValue<'ctx>),
+    Frame(usize),
+}
+
+/// The `taken_over` flag of a held loop: an `i1` entry-block slot of a plain loop, or a frame
+/// slot of a suspending one.
+#[derive(Clone, Copy)]
+enum HeldFlag<'ctx> {
+    Entry(PointerValue<'ctx>),
+    Frame(usize),
 }
 
 /// The value an assignment replaces (`Cg::begin_assign_release`).
@@ -32699,12 +32856,12 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     }
 
     /// Start holding the collection a plain `for` loop over the binding or field `iter` walks, when
-    /// the loop body reassigns it (`stmt_assigns_name`, `stmt_assigns_field_path`): the loop reads
-    /// `collection` on every pass, and the release an assignment makes of the value it replaces
-    /// (plan #17) would free it under the loop. Any other loop is left as it was. Call after
-    /// `collection` is evaluated and before the loop's first branch; `held_before` is
-    /// `self.loop_held.len()` then, for `end_loop_held`. A resume function is not covered: its loop
-    /// state lives in the frame.
+    /// the loop body reassigns it (`assigned_walked_place`): the loop reads `collection` on every
+    /// pass, and the release an assignment makes of the value it replaces (plan #17) would free it
+    /// under the loop. Any other loop is left as it was. Call after `collection` is evaluated and
+    /// before the loop's first branch; `held_before` is `self.loop_held.len()` then, for
+    /// `end_loop_held`. A loop that suspends keeps its state in the frame
+    /// (`begin_suspending_loop_held`).
     ///
     /// O(body) time to scan, O(1) to emit.
     fn begin_loop_held(
@@ -32714,54 +32871,181 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         collection: PointerValue<'ctx>,
         ty: &Type,
     ) -> Result<(), String> {
-        if self.sm_frame_ptr.is_some() {
+        let Some(walked) = ynz_typeck::frame_home::assigned_walked_place(iter, body) else {
             return Ok(());
-        }
-        let (slot, field_path) = match iter {
-            Expr::Ident(name, _) => {
-                if !body
-                    .stmts
-                    .iter()
-                    .any(|stmt| ynz_typeck::cpu_admission::stmt_assigns_name(stmt, name))
-                {
-                    return Ok(());
-                }
-                let slot = self.reload_slot(name).ok_or_else(|| {
+        };
+        let place = match walked {
+            ynz_typeck::frame_home::WalkedPlace::Binding(name) => {
+                let slot = self.reload_slot(&name).ok_or_else(|| {
                     format!("internal: the iterated binding `{name}` has no slot")
                 })?;
-                (slot, None)
+                HeldPlace::Binding(slot)
             }
-            Expr::FieldAccess {
-                receiver, field, ..
-            } => {
-                let Some(path) = ynz_typeck::cpu_admission::place_path(iter) else {
-                    return Ok(());
-                };
-                if !body
-                    .stmts
-                    .iter()
-                    .any(|stmt| ynz_typeck::cpu_admission::stmt_assigns_field_path(stmt, &path))
-                {
-                    return Ok(());
+            ynz_typeck::frame_home::WalkedPlace::Field(path) => {
+                let cell = self.walked_field_cell(iter)?;
+                HeldPlace::Field {
+                    path,
+                    cell: HeldWord::Value(cell),
                 }
-                let path = path.into_iter().map(str::to_string).collect();
-                let (address, _) = field_gep(self, receiver, field)?;
-                (address, Some(path))
             }
-            _ => return Ok(()),
         };
         let taken_over = self.alloca_in_entry_llvm(self.ctx.bool_type(), "loop_held")?;
         self.builder
             .build_store(taken_over, self.ctx.bool_type().const_zero())
             .map_err(|err| format!("loop held flag init: {err}"))?;
         self.loop_held.push(LoopHeld {
-            slot,
-            field_path,
-            collection,
-            taken_over,
+            place,
+            collection: HeldWord::Value(collection),
+            taken_over: HeldFlag::Entry(taken_over),
             ty: ty.clone(),
         });
         Ok(())
+    }
+
+    /// `begin_loop_held` for a suspending loop, whose state is in the frame: the collection it
+    /// walks (`slots.collection`), the flag (`slots.taken`) and, for a field, its cell
+    /// (`slots.cell`) are the loop's synthetic crossing locals, so the assignment that takes the
+    /// collection over reads them in any state block. The collection is already stored in
+    /// `slots.collection`.
+    ///
+    /// O(body) time to scan, O(1) to emit.
+    fn begin_suspending_loop_held(
+        &mut self,
+        iter: &Expr,
+        body: &ynz_ast::nodes::Block,
+        slots: &SuspendingLoopSlots,
+        ty: &Type,
+    ) -> Result<(), String> {
+        let Some(walked) = ynz_typeck::frame_home::assigned_walked_place(iter, body) else {
+            return Ok(());
+        };
+        let frame_ptr = self
+            .sm_frame_ptr
+            .ok_or("internal: a suspending loop is held outside a resume function")?;
+        let taken = slots
+            .taken
+            .ok_or("internal: a suspending loop that is walked has no taken-over slot")?;
+        let place = match walked {
+            ynz_typeck::frame_home::WalkedPlace::Binding(name) => {
+                let slot = self.reload_slot(&name).ok_or_else(|| {
+                    format!("internal: the iterated binding `{name}` has no slot")
+                })?;
+                HeldPlace::Binding(slot)
+            }
+            ynz_typeck::frame_home::WalkedPlace::Field(path) => {
+                let cell_slot = slots
+                    .cell
+                    .ok_or("internal: a suspending field loop has no cell slot")?;
+                let cell = self.walked_field_cell(iter)?;
+                let cell_bits = self
+                    .builder
+                    .build_ptr_to_int(cell, self.i64(), "loop_held_cell_bits")
+                    .map_err(|err| format!("loop held cell bits: {err}"))?;
+                state_machine::store_local_slot(
+                    self.ctx,
+                    &self.builder,
+                    frame_ptr,
+                    cell_slot,
+                    cell_bits,
+                )?;
+                HeldPlace::Field {
+                    path,
+                    cell: HeldWord::Frame(cell_slot),
+                }
+            }
+        };
+        state_machine::store_local_slot(
+            self.ctx,
+            &self.builder,
+            frame_ptr,
+            taken,
+            self.i64().const_zero(),
+        )?;
+        self.loop_held.push(LoopHeld {
+            place,
+            collection: HeldWord::Frame(slots.collection),
+            taken_over: HeldFlag::Frame(taken),
+            ty: ty.clone(),
+        });
+        Ok(())
+    }
+
+    /// The address of the cell of the field `iter` (`holder.rows`) names.
+    fn walked_field_cell(&mut self, iter: &Expr) -> Result<PointerValue<'ctx>, String> {
+        let Expr::FieldAccess {
+            receiver, field, ..
+        } = iter
+        else {
+            return Err("internal: a walked field place is not a field access".to_string());
+        };
+        Ok(field_gep(self, receiver, field)?.0)
+    }
+
+    /// A pointer a held loop reads back, at the builder's position.
+    fn held_word(&self, word: HeldWord<'ctx>, name: &str) -> Result<PointerValue<'ctx>, String> {
+        match word {
+            HeldWord::Value(value) => Ok(value),
+            HeldWord::Frame(slot) => {
+                let frame_ptr = self
+                    .sm_frame_ptr
+                    .ok_or("internal: a frame-held loop is read outside a resume function")?;
+                let bits =
+                    state_machine::load_local_slot(self.ctx, &self.builder, frame_ptr, slot, name)?;
+                self.builder
+                    .build_int_to_ptr(bits, self.ptr(), &format!("{name}_ptr"))
+                    .map_err(|err| format!("loop held pointer {name}: {err}"))
+            }
+        }
+    }
+
+    fn held_flag_load(
+        &self,
+        flag: HeldFlag<'ctx>,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        let bool_type = self.ctx.bool_type();
+        match flag {
+            HeldFlag::Entry(slot) => Ok(self
+                .builder
+                .build_load(bool_type, slot, "loop_held_flag")
+                .map_err(|err| format!("loop held flag load: {err}"))?
+                .into_int_value()),
+            HeldFlag::Frame(slot) => {
+                let frame_ptr = self
+                    .sm_frame_ptr
+                    .ok_or("internal: a frame-held loop is read outside a resume function")?;
+                let bits = state_machine::load_local_slot(
+                    self.ctx,
+                    &self.builder,
+                    frame_ptr,
+                    slot,
+                    "loop_held_flag",
+                )?;
+                self.builder
+                    .build_int_truncate(bits, bool_type, "loop_held_flag_bit")
+                    .map_err(|err| format!("loop held flag truncate: {err}"))
+            }
+        }
+    }
+
+    fn held_flag_store(
+        &self,
+        flag: HeldFlag<'ctx>,
+        value: inkwell::values::IntValue<'ctx>,
+    ) -> Result<(), String> {
+        match flag {
+            HeldFlag::Entry(slot) => {
+                self.builder
+                    .build_store(slot, value)
+                    .map_err(|err| format!("loop held flag store: {err}"))?;
+                Ok(())
+            }
+            HeldFlag::Frame(slot) => {
+                let frame_ptr = self
+                    .sm_frame_ptr
+                    .ok_or("internal: a frame-held loop is written outside a resume function")?;
+                state_machine::store_local_slot(self.ctx, &self.builder, frame_ptr, slot, value)
+            }
+        }
     }
 
     /// The loop that `begin_loop_held` registered (when `self.loop_held` grew past `held_before`)
@@ -32780,19 +33064,16 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         let Some(glue) = self.local_release_fn(&held.ty)? else {
             return Ok(());
         };
-        let taken_over = self
-            .builder
-            .build_load(self.ctx.bool_type(), held.taken_over, "loop_held_taken")
-            .map_err(|err| format!("loop held flag load: {err}"))?
-            .into_int_value();
+        let taken_over = self.held_flag_load(held.taken_over)?;
         let release_bb = self.append_block("loop_held_release");
         let done_bb = self.append_block("loop_held_released");
         self.builder
             .build_conditional_branch(taken_over, release_bb, done_bb)
             .map_err(|err| format!("loop held release branch: {err}"))?;
         self.builder.position_at_end(release_bb);
+        let collection = self.held_word(held.collection, "loop_held_collection")?;
         self.builder
-            .build_call(glue, &[held.collection.into()], "")
+            .build_call(glue, &[collection.into()], "")
             .map_err(|err| format!("loop held release call: {err}"))?;
         self.builder
             .build_unconditional_branch(done_bb)
@@ -32817,7 +33098,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         for held in self
             .loop_held
             .iter()
-            .filter(|held| held.field_path.is_none() && held.slot == slot)
+            .filter(|held| matches!(held.place, HeldPlace::Binding(walked) if walked == slot))
         {
             claimed = self.claim_for_loop(held, replaced.held, replaced.live, claimed)?;
         }
@@ -32846,16 +33127,20 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     ) -> Result<Option<inkwell::values::IntValue<'ctx>>, String> {
         let mut claimed = self.ctx.bool_type().const_zero();
         let mut any_loop = false;
-        for held in self.loop_held.iter().filter(|held| {
-            held.field_path
-                .as_ref()
-                .is_some_and(|walked| walked.iter().map(String::as_str).eq(path.iter().copied()))
+        for (held, cell) in self.loop_held.iter().filter_map(|held| match &held.place {
+            HeldPlace::Field { path: walked, cell }
+                if walked.iter().map(String::as_str).eq(path.iter().copied()) =>
+            {
+                Some((held, *cell))
+            }
+            _ => None,
         }) {
+            let walked_cell = self.held_word(cell, "loop_held_cell")?;
             let same_cell = self
                 .builder
                 .build_int_compare(
                     IntPredicate::EQ,
-                    held.slot,
+                    walked_cell,
                     field_address,
                     "loop_held_same_cell",
                 )
@@ -32876,12 +33161,12 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         applies: inkwell::values::IntValue<'ctx>,
         claimed: inkwell::values::IntValue<'ctx>,
     ) -> Result<inkwell::values::IntValue<'ctx>, String> {
-        let bool_type = self.ctx.bool_type();
+        let walked_collection = self.held_word(held.collection, "loop_held_collection")?;
         let same_collection = self
             .builder
             .build_int_compare(
                 IntPredicate::EQ,
-                held.collection,
+                walked_collection,
                 replaced_pointer,
                 "loop_held_same",
             )
@@ -32898,18 +33183,12 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .builder
             .build_and(walked, applies, "loop_held_takes")
             .map_err(|err| format!("loop held and: {err}"))?;
-        let was_taken = self
-            .builder
-            .build_load(bool_type, held.taken_over, "loop_held_was_taken")
-            .map_err(|err| format!("loop held flag load: {err}"))?
-            .into_int_value();
+        let was_taken = self.held_flag_load(held.taken_over)?;
         let now_taken = self
             .builder
             .build_or(was_taken, takes, "loop_held_now_taken")
             .map_err(|err| format!("loop held or: {err}"))?;
-        self.builder
-            .build_store(held.taken_over, now_taken)
-            .map_err(|err| format!("loop held flag store: {err}"))?;
+        self.held_flag_store(held.taken_over, now_taken)?;
         self.builder
             .build_or(claimed, takes, "loop_held_claimed")
             .map_err(|err| format!("loop held or: {err}"))

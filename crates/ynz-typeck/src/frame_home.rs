@@ -1,5 +1,7 @@
 use crate::check::is_envelope_union;
+use crate::cpu_admission;
 use crate::types::{is_bignum, FixedLength, Type, DECIMAL128_MAX_PRECISION};
+use ynz_ast::nodes::{Block, Expr};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FrameHome {
@@ -103,6 +105,64 @@ impl FrameHome {
                 | FrameHome::Fixed { .. }
         )
     }
+}
+
+pub const FOR_INDEX_SLOT_PREFIX: &str = "__ynz_for_idx_";
+pub const FOR_COLLECTION_SLOT_PREFIX: &str = "__ynz_for_coll_";
+pub const FOR_COUNT_SLOT_PREFIX: &str = "__ynz_for_cnt_";
+pub const FOR_TAKEN_SLOT_PREFIX: &str = "__ynz_for_taken_";
+pub const FOR_CELL_SLOT_PREFIX: &str = "__ynz_for_cell_";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WalkedPlace {
+    Binding(String),
+    Field(Vec<String>),
+}
+
+pub fn assigned_walked_place(iter: &Expr, body: &Block) -> Option<WalkedPlace> {
+    match iter {
+        Expr::Ident(name, _) => body
+            .stmts
+            .iter()
+            .any(|stmt| cpu_admission::stmt_assigns_name(stmt, name))
+            .then(|| WalkedPlace::Binding(name.clone())),
+        Expr::FieldAccess { .. } => {
+            let path = cpu_admission::place_path(iter)?;
+            body.stmts
+                .iter()
+                .any(|stmt| cpu_admission::stmt_assigns_field_path(stmt, &path))
+                .then(|| WalkedPlace::Field(path.into_iter().map(str::to_string).collect()))
+        }
+        _ => None,
+    }
+}
+
+pub fn suspending_for_slot_names(
+    loop_number: usize,
+    iter: &Expr,
+    body: &Block,
+    iter_ty: Option<&Type>,
+) -> Vec<String> {
+    let mut names = vec![format!("{FOR_INDEX_SLOT_PREFIX}{loop_number}")];
+    if !matches!(
+        iter_ty,
+        Some(Type::BuiltinArray { .. } | Type::BuiltinMap { .. })
+    ) {
+        return names;
+    }
+    names.push(format!("{FOR_COLLECTION_SLOT_PREFIX}{loop_number}"));
+    names.push(format!("{FOR_COUNT_SLOT_PREFIX}{loop_number}"));
+    match assigned_walked_place(iter, body) {
+        None => {}
+        Some(WalkedPlace::Binding(_)) => {
+            names.push(format!("{FOR_TAKEN_SLOT_PREFIX}{loop_number}"));
+        }
+        Some(WalkedPlace::Field(_)) => {
+            names.push(format!("{FOR_TAKEN_SLOT_PREFIX}{loop_number}"));
+            names.push(format!("{FOR_CELL_SLOT_PREFIX}{loop_number}"));
+        }
+    }
+    names
 }
 
 #[cfg(test)]

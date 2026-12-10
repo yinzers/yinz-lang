@@ -15054,11 +15054,15 @@ fn collect_for_loop_synthetic_crossings_inner(
                 // widening (THE one containment predicate; never a re-derived twin).
                 || (back_edge_yield && stmt_contains_back_edge_yield(stmt, expr_types)) =>
             {
-                let syn_name = format!("__ynz_for_idx_{counter}");
-                *counter += 1;
-                if seen.insert(syn_name.clone()) {
-                    names.push(syn_name);
+                let iter_ty = expr_types.get(&(iter.span().start, iter.span().end));
+                for syn_name in
+                    crate::frame_home::suspending_for_slot_names(*counter, iter, body, iter_ty)
+                {
+                    if seen.insert(syn_name.clone()) {
+                        names.push(syn_name);
+                    }
                 }
+                *counter += 1;
                 // Add the loop variable as a crossing local so it survives suspension,
                 // UNLESS the iterator is a map type. Map loops create a fresh {key,value}
                 // entry struct on each body-bb entry from ynz_map_iter_get — the entry
