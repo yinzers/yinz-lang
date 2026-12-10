@@ -24,7 +24,9 @@ Declarations, emitted per program from the seed:
 | Construct | Shape emitted |
 |---|---|
 | Shapes | 0–2 × `shape CrateN { weight: Int, label: String }` |
-| Pure helpers | 1–2 × `function tallyN(a: Int, b: Int) -> Int` |
+| Pure helpers | 1–2 × `function tallyN(a: Int, b: Int) -> Int` (no loop: never a CPU group member) |
+| Loop helpers | 2–3 × one-argument functions that contain a `while` loop and return a CPU-ABI value: `spinN(n: Int) -> Int`, `buildN(n: Int) -> Array<Int>`, `labelN(n: Int) -> String`. These are the only callees a CPU group admits |
+| Group host | `host0()`, only when the plan puts the group in a host function; `entrypoint` calls it |
 | Suspending helpers | 1–2 × `function fetchN(n: Int) -> Int { wait sleep(1) … }` |
 | Channel feeders | 1–2 × `function feedN(lend wire: Channel<T>)` — sends 1–3 values of `T`, then `close()`; `T` is drawn from `{Int, Array<Int>, Map<String,Int>, Number}` |
 | Shape readers | one per declared shape — `function weighN(item: CrateN, out: Channel<Int>)` |
@@ -33,8 +35,10 @@ Declarations, emitted per program from the seed:
 
 - independent `let` bindings and small int expressions (`+`, `-`, and `*` between literals only);
 - `print(v.toString())` and interpolated `print(\`v is ${v.toString()}\`)`;
-- calls to the pure helpers;
-- `wait fetchN(k)` — always `wait`-prefixed (see "Why the grammar is shaped this way" below);
+- calls to the pure helpers (off in a program whose group sits in `entrypoint`: a two-argument call before the group would end the group's run of adjacent eligible calls);
+- `wait fetchN(k)` — `wait`-prefixed everywhere except inside a planted fused group, where
+  the suspending members are bare on purpose; off in a program whose group sits in
+  `entrypoint`, because a `wait` before or after the group stops it forming;
 - `Array<Int>` literals, `.add()`, `.count()`, in-range `arr[i].or(-1)`;
 - `Map<String, Int>` literals, index read `.or(0)`, index assign, `.count()`;
 - shape literals and field reads;
@@ -51,6 +55,28 @@ Declarations, emitted per program from the seed:
   the caller reading its own view of the shape afterwards.
 
 Roughly 90% of generated programs spawn `background` work — the surface this milestone is about.
+
+## The group plan (`groups.rs`)
+
+Each program draws one **group plan** (`draw_group_plan`): 30% plant nothing, 35% plant a group
+in `entrypoint`, 35% plant one in the host function `host0`. The kind is drawn from three:
+
+| Kind | Shape planted |
+|---|---|
+| `PureCpu` | 2–4 adjacent one-argument calls to loop helpers, each result bound to a `grpN` name, then printed |
+| `Fused` | the same, with 1+ bare calls to distinct `fetchN` helpers among the members (the compiler fuses only at the top level of a function with no parameters) |
+| `NestedPureCpu` | a pure CPU group inside an `if` arm of a zero-parameter function |
+
+The compiler admits **one group per function**, adjacent members only, with no `wait` or
+user-suspending call before or after it (`crates/ynz-typeck/src/cpu_admission.rs`). The generator
+plants to those rules; the compiler can still decline, and the harness measures what it
+actually did: the IR of the default build is searched for `ynz_rt_spawn_blocking_joinable`
+(one call per spawned member), and the run prints `fuzz groups: ... N of M programs formed a CPU
+or fused group (x%); K planted a group the compiler declined: [seeds]`. A planted-but-declined
+seed is a finding about the compiler's admission, listed, not failed.
+
+The sweep **fails** when fewer than 25% of the programs form a group (vacuity guard), and the
+`fuzz` CI job fails when the `fuzz groups:` line reports zero.
 
 ## The owned-heap widening (v0.3-M8 Phase 8 fix round 3)
 
@@ -107,11 +133,13 @@ guard against this construct silently going dead again.
 
 ## What it deliberately does NOT cover, and why
 
-- **Un-`wait`ed adjacent suspending calls.** Two of those form an auto-parallel I/O group whose
-  members may legitimately finish in either order — the documented Model-A intended reorder
-  (`IMP-concurrency.md`; the hand-written corpus carries `v0_3_m3b_p4_model_a_intended_reorder.ynz`
-  as an oracle exclusion for exactly this). The oracle would flag it as a divergence; it is not
-  one. Locked by a generator test.
+- **Un-`wait`ed adjacent suspending calls outside a fused group.** Two of those form an
+  auto-parallel I/O group whose members may legitimately finish in either order — the documented
+  Model-A intended reorder (`IMP-concurrency.md`; the hand-written corpus carries
+  `v0_3_m3b_p4_model_a_intended_reorder.ynz` as an oracle exclusion for exactly this). The oracle
+  would flag it as a divergence; it is not one. A planted fused group is the exception: its helpers
+  never print and the results are printed after the join, so its order is not observable. Locked by
+  a generator test.
 - **`.close()` on a channel a `background` feeder was spawned on.** Send-after-close from an
   in-flight task is a refusal path with its own dedicated fixtures; the generator does not
   stumble into it blindly.
@@ -159,7 +187,8 @@ multiset of stdout lines.
 
 ## The mode matrix
 
-Each generated program is compiled and run across the full 2×2:
+Each generated program is compiled and run across the full 2×2, plus a fifth run that counts
+allocations (below):
 
 | | optimized (default) | `YNZ_NO_OPTIMIZE=1` |
 |---|---|---|
@@ -170,6 +199,35 @@ The three non-baseline corners are compared pairwise against the baseline, which
 all-pairs equality. Both axes must be observably invisible: auto-parallel changes *when* work
 runs, the optimizer changes *how fast* — neither may change what the program observes. A
 divergence is a silent miscompile.
+
+### The alloc-counter run
+
+The fifth run builds the default mode with `ynz build --emit-ir`, runs the binary with
+`YNZ_ALLOC_COUNTER=1` and `YNZ_ALLOC_COUNTER_OUTPUT=<file>`, and reads the counter file the runtime
+writes after shutdown. Its stdout and exit code must match the baseline, and three pairs must
+balance: heap `alloc`/`free`, CPU join `handle_alloc`/`handle_free`, `string_alloc`/`string_free`.
+This is the alloc-counter form of the card's "ASan / alloc-counter mode": the CI fuzz job has no
+`libclang-rt`, so ASan is not used (`support::build_asan_from_ir` exists for a local run).
+
+## Findings
+
+Each finding is reported by program and seed, never as one "sweep failed" (`fuzz_grammar/findings.rs`):
+
+| Kind | Meaning |
+|---|---|
+| `GENERATOR BUG` | the program did not compile or exited non-zero without crashing |
+| `COMPILER ICE` | the compiler printed "This is a compiler bug" or `internal:` |
+| `CRASH` | the default build died on a signal (exit 128+) or a runtime error |
+| `TIMED OUT` | a mode outlived `FUZZ_RUN_BUDGET` |
+| `MODE-DIVERGENT` | stdout multiset, stderr or exit code differs from the baseline |
+| `ALLOC != FREE` | the alloc-counter run saw an unbalanced heap, handle or string pair |
+| `ALLOC != FREE (string pair only, program calls Number)` | only the string pair differs and the program calls `Number`: card #702 (number-to-string result never released; the same class as `KNOWN_PLAIN_LEAKS` in `v03_m9_c7_leak_sweep.rs`) |
+
+`KNOWN_FINDINGS` in `findings.rs` lists `(seed, kind, card)`. A listed finding is printed as
+`KNOWN ...` and does not fail the test; every other finding fails it. A listed finding that no
+longer reproduces prints `KNOWN FINDING NOT REPRODUCED`: delete the entry when its card is fixed.
+Entries are keyed by the seed the default 24-program run covers, because that run is in every
+per-PR test partition. There is no skip and no retry.
 
 ## The budget
 

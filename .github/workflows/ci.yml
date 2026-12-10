@@ -327,9 +327,9 @@ jobs:
       # `pipefail` is load-bearing for the same reason it is in the Loom step: without it the
       # `tee` pipe would swallow cargo's exit status and the greps would become the sole gate.
       #
-      # The three greps are the VACUITY GUARD. A lane that generated zero programs, compiled
-      # zero of them, or matched zero tests must FAIL, not pass quietly — that is the exact
-      # green-rot shape the Loom step's own grep exists to catch. (`continue-on-error` above
+      # The four greps are the VACUITY GUARD. A lane that generated zero programs, compiled
+      # zero of them, matched zero tests, or formed no CPU or fused group must FAIL, not pass
+      # quietly — that is the exact green-rot shape the Loom step's own grep exists to catch. (`continue-on-error` above
       # means a failure is reported, not fatal — that is the non-blocking policy, not an excuse
       # to skip the guard.)
       - name: Structured fuzzing (96 generated programs × 4 compilation modes)
@@ -344,6 +344,7 @@ jobs:
           grep -Eq 'test result: ok\. [1-9][0-9]* passed' fuzz.log
           grep -Eq 'fuzz corpus: .* [1-9][0-9]* generated \([1-9][0-9]* distinct' fuzz.log
           grep -Eq '[1-9][0-9]* compiled and ran to exit 0' fuzz.log
+          grep -Eq 'fuzz groups: .* [1-9][0-9]* of [0-9]+ programs formed a CPU or fused group' fuzz.log
 
       - name: Upload fuzz.log on failure (the summary + embedded finding sources)
         if: failure()

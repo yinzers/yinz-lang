@@ -911,14 +911,18 @@ fn fuzz_env<T: std::str::FromStr>(key: &str, default: T) -> T {
 // run of the default build under the runtime's alloc counters (the alloc-counter mode) must also
 // end with every allocation freed: heap frames, CPU join handles and strings.
 //
-// Five failure kinds are reported, each by program and seed (never as one "sweep failed"):
+// Seven failure kinds are reported, each by program and seed (never as one "sweep failed"):
 //   - GENERATOR BUG   — the program did not compile or exited non-zero without crashing. The
 //                       generator claims type-validity by construction, so this is its defect,
 //                       not the compiler's; the source is saved for the report.
+//   - COMPILER ICE    — the compiler reported an internal error ("This is a compiler bug").
 //   - CRASH           — the default build died on a signal or a runtime error.
 //   - TIMED OUT       — the program outlived FUZZ_RUN_BUDGET in some mode.
 //   - MODE-DIVERGENT  — the finding this harness exists for.
-//   - ALLOC != FREE   — the alloc-counter mode saw a leak or an unbalanced release.
+//   - ALLOC != FREE   — the alloc-counter mode saw a leak or an unbalanced release. When only
+//                       the string pair differs and the program calls `Number`, the kind is
+//                       NUMBER-STRING LEAK (card #702: a number-to-string result is never
+//                       released; see KNOWN_PLAIN_LEAKS in v03_m9_c7_leak_sweep.rs).
 //
 // A finding listed in `KNOWN_FINDINGS` (seed, kind, owning card) is printed but does not fail the
 // test; every other finding does.
@@ -1006,7 +1010,14 @@ fn generated_corpus_byte_identical_across_mode_matrix() {
 
         if base_code != 0 {
             let crashed = base_code >= 128 || base_err.contains("RUNTIME ERROR");
-            let (kind, what) = if crashed {
+            let compiler_ice =
+                base_err.contains("This is a compiler bug") || base_err.contains("internal:");
+            let (kind, what) = if compiler_ice {
+                (
+                    FindingKind::CompilerIce,
+                    "the compiler hit an internal error on a program the generator claims is valid",
+                )
+            } else if crashed {
                 (FindingKind::Crash, "the default build died")
             } else {
                 (
@@ -1128,11 +1139,20 @@ fn generated_corpus_byte_identical_across_mode_matrix() {
                         ),
                     ));
                 } else {
+                    let counters_only_strings = counters
+                        .as_ref()
+                        .is_ok_and(AllocCounters::only_string_pair_unbalanced);
+                    let program_calls_number =
+                        std::fs::read_to_string(path).is_ok_and(|source| source.contains("Number"));
                     match counters.map(|counters| counters.imbalances()) {
                         Ok(imbalances) if imbalances.is_empty() => {}
                         Ok(imbalances) => findings.push(Finding::new(
                             seed,
-                            FindingKind::AllocImbalance,
+                            if counters_only_strings && program_calls_number {
+                                FindingKind::NumberStringLeak
+                            } else {
+                                FindingKind::AllocImbalance
+                            },
                             format!(
                                 "{name} [alloc-counter]: {}\n{}",
                                 imbalances.join("; "),

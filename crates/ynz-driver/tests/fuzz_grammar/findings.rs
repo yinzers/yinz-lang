@@ -4,20 +4,26 @@ use std::ops::Range;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum FindingKind {
     GeneratorBug,
+    CompilerIce,
     Crash,
     TimedOut,
     ModeDivergent,
     AllocImbalance,
+    NumberStringLeak,
 }
 
 impl FindingKind {
     pub fn label(self) -> &'static str {
         match self {
             FindingKind::GeneratorBug => "GENERATOR BUG",
+            FindingKind::CompilerIce => "COMPILER ICE",
             FindingKind::Crash => "CRASH",
             FindingKind::TimedOut => "TIMED OUT",
             FindingKind::ModeDivergent => "MODE-DIVERGENT",
             FindingKind::AllocImbalance => "ALLOC != FREE",
+            FindingKind::NumberStringLeak => {
+                "ALLOC != FREE (string pair only, program calls Number)"
+            }
         }
     }
 }
@@ -53,7 +59,68 @@ pub struct KnownFinding {
     pub card: &'static str,
 }
 
-pub const KNOWN_FINDINGS: &[KnownFinding] = &[];
+pub const KNOWN_FINDINGS: &[KnownFinding] = &[
+    KnownFinding {
+        seed: 0,
+        kind: FindingKind::NumberStringLeak,
+        card: "#702 (number-to-string result never released)",
+    },
+    KnownFinding {
+        seed: 1,
+        kind: FindingKind::NumberStringLeak,
+        card: "#702 (number-to-string result never released)",
+    },
+    KnownFinding {
+        seed: 2,
+        kind: FindingKind::NumberStringLeak,
+        card: "#702 (number-to-string result never released)",
+    },
+    KnownFinding {
+        seed: 7,
+        kind: FindingKind::NumberStringLeak,
+        card: "#702 (number-to-string result never released)",
+    },
+    KnownFinding {
+        seed: 8,
+        kind: FindingKind::NumberStringLeak,
+        card: "#702 (number-to-string result never released)",
+    },
+    KnownFinding {
+        seed: 9,
+        kind: FindingKind::NumberStringLeak,
+        card: "#702 (number-to-string result never released)",
+    },
+    KnownFinding {
+        seed: 11,
+        kind: FindingKind::NumberStringLeak,
+        card: "#702 (number-to-string result never released)",
+    },
+    KnownFinding {
+        seed: 13,
+        kind: FindingKind::NumberStringLeak,
+        card: "#702 (number-to-string result never released)",
+    },
+    KnownFinding {
+        seed: 14,
+        kind: FindingKind::NumberStringLeak,
+        card: "#702 (number-to-string result never released)",
+    },
+    KnownFinding {
+        seed: 15,
+        kind: FindingKind::NumberStringLeak,
+        card: "#702 (number-to-string result never released)",
+    },
+    KnownFinding {
+        seed: 21,
+        kind: FindingKind::NumberStringLeak,
+        card: "#702 (number-to-string result never released)",
+    },
+    KnownFinding {
+        seed: 22,
+        kind: FindingKind::NumberStringLeak,
+        card: "#702 (number-to-string result never released)",
+    },
+];
 
 pub struct GatedFindings<'findings> {
     pub unknown: Vec<&'findings Finding>,
@@ -129,6 +196,12 @@ impl AllocCounters {
         })
     }
 
+    pub fn only_string_pair_unbalanced(&self) -> bool {
+        self.string_alloc != self.string_free
+            && self.alloc == self.free
+            && self.handle_alloc == self.handle_free
+    }
+
     pub fn imbalances(&self) -> Vec<String> {
         [
             ("heap alloc/free", self.alloc, self.free),
@@ -163,6 +236,24 @@ mod contract {
         assert_eq!(counters.imbalances().len(), 3);
         let balanced = AllocCounters::parse(BALANCED).expect("parse");
         assert!(balanced.imbalances().is_empty());
+    }
+
+    // bug: a heap or join-handle leak is classed with the known string-only leak and so reported under the wrong card | tier: High
+    #[test]
+    fn only_the_string_pair_counts_as_string_only() {
+        let string_only =
+            AllocCounters::parse(&BALANCED.replace("string_free=13", "string_free=12"))
+                .expect("parse");
+        assert!(string_only.only_string_pair_unbalanced());
+        let with_heap = AllocCounters::parse(
+            &BALANCED
+                .replace("string_free=13", "string_free=12")
+                .replace("free=9", "free=8"),
+        )
+        .expect("parse");
+        assert!(!with_heap.only_string_pair_unbalanced());
+        let balanced = AllocCounters::parse(BALANCED).expect("parse");
+        assert!(!balanced.only_string_pair_unbalanced());
     }
 
     // bug: a program that wrote no counters is read as balanced, so a crash before exit hides a leak | tier: High

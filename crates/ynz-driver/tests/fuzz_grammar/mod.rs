@@ -1315,4 +1315,36 @@ mod generator_contract {
              reads it, making its condition permanently false)"
         );
     }
+
+    // bug: the generator stops planting CPU or fused groups (or one kind or scope dies) and the fuzz lane tests no group machinery while every other floor stays green | tier: Medium
+    #[test]
+    fn planted_groups_cover_every_kind_and_scope() {
+        let programs = 256u64;
+        let planted: Vec<PlantedGroup> = (0..programs)
+            .filter_map(|seed| generate(seed).planted_group)
+            .collect();
+        assert!(
+            planted.len() * 2 >= programs as usize,
+            "only {} of {programs} programs plant a group; the floor is half",
+            planted.len()
+        );
+        for kind in [
+            GroupKind::PureCpu,
+            GroupKind::Fused,
+            GroupKind::NestedPureCpu,
+        ] {
+            let count = planted.iter().filter(|group| group.kind == kind).count();
+            assert!(
+                count >= 10,
+                "group kind {kind:?} planted only {count} of {programs} times; floor is 10"
+            );
+        }
+        for scope in [GroupScope::Entrypoint, GroupScope::Host] {
+            let count = planted.iter().filter(|group| group.scope == scope).count();
+            assert!(
+                count >= 40,
+                "group scope {scope:?} planted only {count} of {programs} times; floor is 40"
+            );
+        }
+    }
 }
