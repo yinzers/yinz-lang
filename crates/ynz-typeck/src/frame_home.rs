@@ -22,6 +22,7 @@ pub enum FrameHome {
     Union(Vec<Type>),
     Pointer,
     Unsized,
+    Other,
 }
 
 pub fn frame_home(ty: &Type) -> FrameHome {
@@ -50,7 +51,8 @@ pub fn frame_home(ty: &Type) -> FrameHome {
             payload => FrameHome::Maybe(payload.clone()),
         },
         Type::Union { variants } if is_envelope_union(ty) => FrameHome::Union(variants.clone()),
-        _ => FrameHome::Pointer,
+        Type::String | Type::BuiltinArray { .. } | Type::BuiltinMap { .. } => FrameHome::Pointer,
+        _ => FrameHome::Other,
     }
 }
 
@@ -175,6 +177,12 @@ mod tests {
         }
     }
 
+    fn errors_of(inner: Type) -> Type {
+        Type::ErrorsCapable {
+            inner: Box::new(inner),
+        }
+    }
+
     #[test]
     fn high_frame_home_classifies_every_kind_f1_f2_556() {
         let figure = Type::Union {
@@ -187,6 +195,14 @@ mod tests {
                 },
             ],
         };
+        let figure_variants = vec![
+            Type::Shape {
+                name: "Circle".into(),
+            },
+            Type::Shape {
+                name: "Square".into(),
+            },
+        ];
         let table = [
             (Type::Int, FrameHome::Int, false),
             (Type::Float, FrameHome::Float, false),
@@ -200,7 +216,7 @@ mod tests {
             ),
             (Type::String, FrameHome::Pointer, false),
             (Type::Number { precision: 34 }, FrameHome::Decimal128, true),
-            (Type::Number { precision: 35 }, FrameHome::Pointer, false),
+            (Type::Number { precision: 35 }, FrameHome::Other, false),
             (
                 Type::Shape { name: "P".into() },
                 FrameHome::Shape("P".into()),
@@ -223,6 +239,42 @@ mod tests {
                     size: FixedLength::Unknown,
                 },
                 FrameHome::Unsized,
+                false,
+            ),
+            (
+                Type::BuiltinArray {
+                    elem: Box::new(Type::Int),
+                },
+                FrameHome::Pointer,
+                false,
+            ),
+            (
+                errors_of(Type::Number { precision: 34 }),
+                FrameHome::ErrorsDecimal128,
+                false,
+            ),
+            (errors_of(Type::String), FrameHome::ErrorsPlainWord, false),
+            (
+                errors_of(Type::Number { precision: 35 }),
+                FrameHome::ErrorsPlainWord,
+                false,
+            ),
+            (
+                errors_of(figure.clone()),
+                FrameHome::ErrorsUnion(figure_variants.clone()),
+                false,
+            ),
+            (
+                errors_of(maybe_of(figure.clone())),
+                FrameHome::ErrorsMaybeUnion(figure_variants.clone()),
+                false,
+            ),
+            (
+                errors_of(Type::BuiltinFixed {
+                    elem: Box::new(Type::Int),
+                    size: FixedLength::Known(3),
+                }),
+                FrameHome::ErrorsOther,
                 false,
             ),
             (maybe_of(Type::String), FrameHome::Maybe(Type::String), true),

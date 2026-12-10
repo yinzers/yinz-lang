@@ -33,7 +33,7 @@ use ynz_numerics; // parse(s: &str) -> Option<u128>
 use ynz_typeck::{
     build_effective_suspend_set, crossing_local_names_with_cpu_spike,
     find_let_annotation_type_in_stmts,
-    frame_home::FrameHome,
+    frame_home::{frame_home, FrameHome},
     independence::{partition_independent_groups, IndependentGroup},
     is_base_suspension_intrinsic, type_attached_const_type,
     types::{channel_elem_drop, ChannelElemDrop},
@@ -9165,7 +9165,7 @@ fn lower_function_with_waits<'ctx, 'g>(
             // Bool is separate from Int: both get 1 frame slot, but Bool's alloca is i1
             // (matching the rest of codegen) while Int's is i64. Flush zexts i1→i64;
             // reload truncates the i64 frame slot back to i1.
-            let home = ynz_typeck::frame_home::frame_home(&crossing_ty);
+            let home = frame_home(&crossing_ty);
             let is_int = home == FrameHome::Int;
             let is_bool = home == FrameHome::Bool;
             let is_options = home == FrameHome::Options;
@@ -14528,11 +14528,22 @@ fn temporary_home(
     minted_maybe_copy: bool,
     sizes: &HashMap<String, u64>,
 ) -> TemporaryHome {
-    match ty {
-        Type::String | Type::BuiltinArray { .. } | Type::BuiltinMap { .. } => {
-            TemporaryHome::Pointer
+    if minted_maybe_copy && matches!(ty, Type::Maybe { .. }) {
+        return TemporaryHome::Pointer;
+    }
+    let union_region = |variants: &[Type], extra_bytes: u64, kind: TemporaryRegionKind| {
+        let union = Type::Union {
+            variants: variants.to_vec(),
+        };
+        match maybe_region_payload_bytes(&union, sizes) {
+            Some(payload_bytes) => {
+                TemporaryHome::Region(kind, maybe_frame_slots(extra_bytes + payload_bytes))
+            }
+            None => TemporaryHome::Skip,
         }
-        Type::Maybe { .. } if minted_maybe_copy => TemporaryHome::Pointer,
+    };
+    match frame_home(ty) {
+        FrameHome::Pointer => TemporaryHome::Pointer,
         // An errors-capable call result is a `{err, ok}` pair (two words) that dies with the resume
         // invocation: its 16 bytes move into a region, whose address the slot holds. An ok word that is a
         // plain word the pair owns (a string, array, map or shape cell, a `maybe` cell, a scalar, a bignum)
@@ -14540,103 +14551,62 @@ fn temporary_home(
         // a stack `maybe` pair over that view: the region holds those behind the pair, so a release after a
         // `wait` reads bytes that are still there. A decimal128 `number` owns nothing to release (its ok
         // word points into staging) and keeps no home.
-        Type::ErrorsCapable { inner } => match inner.as_ref() {
-            Type::Union { variants } if ynz_typeck::check::is_envelope_union(inner.as_ref()) => {
-                match maybe_region_payload_bytes(inner, sizes) {
-                    Some(payload_bytes) => TemporaryHome::Region(
-                        TemporaryRegionKind::ErrorsUnion(variants.clone()),
-                        maybe_frame_slots(payload_bytes),
-                    ),
-                    None => TemporaryHome::Skip,
-                }
-            }
-            Type::Maybe { inner: payload } if matches!(payload.as_ref(), Type::Union { variants: _ } if ynz_typeck::check::is_envelope_union(payload.as_ref())) =>
-            {
-                let Type::Union { variants } = payload.as_ref() else {
-                    return TemporaryHome::Skip;
-                };
-                match maybe_region_payload_bytes(payload, sizes) {
-                    // The pair, the `maybe` pair over the view (16 bytes), then the view and the slot.
-                    Some(payload_bytes) => TemporaryHome::Region(
-                        TemporaryRegionKind::ErrorsMaybeUnion(variants.clone()),
-                        maybe_frame_slots(16 + payload_bytes),
-                    ),
-                    None => TemporaryHome::Skip,
-                }
-            }
-            plain if errors_result_has_plain_ok_word(plain) => {
-                TemporaryHome::Region(TemporaryRegionKind::Bytes(16), maybe_frame_slots(0))
-            }
-            _ => TemporaryHome::Skip,
-        },
-        Type::Maybe { inner } => match inner.as_ref() {
-            // A counted channel reference: no frame bytes.
-            Type::BuiltinChannel { .. } => TemporaryHome::Skip,
-            // The union a call returned sits in a slot that dies with the resume invocation: it is
-            // moved into a slot of the region behind the envelope.
-            Type::Union { variants } if ynz_typeck::check::is_envelope_union(inner.as_ref()) => {
-                match maybe_region_payload_bytes(inner, sizes) {
-                    Some(payload_bytes) => TemporaryHome::Region(
-                        TemporaryRegionKind::MaybeUnion(variants.clone()),
-                        maybe_frame_slots(payload_bytes),
-                    ),
-                    None => TemporaryHome::Skip,
-                }
-            }
-            _ => TemporaryHome::Region(TemporaryRegionKind::Bytes(16), maybe_frame_slots(0)),
-        },
-        Type::Shape { name } => match sizes.get(name) {
+        FrameHome::ErrorsUnion(variants) => union_region(
+            &variants,
+            0,
+            TemporaryRegionKind::ErrorsUnion(variants.clone()),
+        ),
+        // The pair, the `maybe` pair over the view (16 bytes), then the view and the slot.
+        FrameHome::ErrorsMaybeUnion(variants) => union_region(
+            &variants,
+            16,
+            TemporaryRegionKind::ErrorsMaybeUnion(variants.clone()),
+        ),
+        FrameHome::ErrorsPlainWord => {
+            TemporaryHome::Region(TemporaryRegionKind::Bytes(16), maybe_frame_slots(0))
+        }
+        // The union a call returned sits in a slot that dies with the resume invocation: it is
+        // moved into a slot of the region behind the envelope.
+        FrameHome::MaybeUnion(variants) => union_region(
+            &variants,
+            0,
+            TemporaryRegionKind::MaybeUnion(variants.clone()),
+        ),
+        // A counted channel reference: no frame bytes.
+        FrameHome::Maybe(Type::BuiltinChannel { .. }) => TemporaryHome::Skip,
+        FrameHome::Maybe(_) => {
+            TemporaryHome::Region(TemporaryRegionKind::Bytes(16), maybe_frame_slots(0))
+        }
+        FrameHome::Shape(name) => match sizes.get(&name) {
             Some(&bytes) => TemporaryHome::Region(
                 TemporaryRegionKind::Bytes(bytes),
-                shape_frame_slots(name, sizes),
+                shape_frame_slots(&name, sizes),
             ),
             None => TemporaryHome::Skip,
         },
-        Type::BuiltinFixed {
-            elem,
-            size: FixedLength::Known(count),
-        } => {
-            let bytes = fixed_region_bytes(elem, *count);
+        FrameHome::Fixed { elem, count } => {
+            let bytes = fixed_region_bytes(&elem, count);
             TemporaryHome::Region(TemporaryRegionKind::Bytes(bytes), fixed_frame_slots(bytes))
         }
-        Type::Union { variants } if ynz_typeck::check::is_envelope_union(ty) => {
-            if sizes.contains_key(&crate::shape_types::union_key(variants)) {
+        FrameHome::Union(variants) => {
+            if sizes.contains_key(&crate::shape_types::union_key(&variants)) {
                 TemporaryHome::Region(
                     TemporaryRegionKind::Union(variants.clone()),
-                    union_frame_slots(variants, sizes),
+                    union_frame_slots(&variants, sizes),
                 )
             } else {
                 TemporaryHome::Skip
             }
         }
-        _ => TemporaryHome::Skip,
-    }
-}
-
-/// Is the ok word of an errors-capable result of inner type `inner` a plain word its pair owns, so the
-/// 16-byte pair moves into a frame region as it is (`temporary_home`)?
-///
-/// Time: O(1)  Space: O(1)
-fn errors_result_has_plain_ok_word(inner: &Type) -> bool {
-    match inner {
-        Type::String
-        | Type::BuiltinArray { .. }
-        | Type::BuiltinMap { .. }
-        | Type::Shape { .. }
-        | Type::Nothing
-        | Type::Int
-        | Type::Float
-        | Type::Bool
-        | Type::Options { .. } => true,
-        // A bignum is a heap pointer released like a string; a decimal128 `number` owns nothing.
-        Type::Number { .. } => ynz_typeck::types::is_bignum(inner),
-        Type::Maybe { inner: payload } => {
-            matches!(
-                payload.as_ref(),
-                Type::String | Type::Int | Type::Float | Type::Bool | Type::Shape { .. }
-            )
-        }
-        _ => false,
+        FrameHome::Int
+        | FrameHome::Float
+        | FrameHome::Bool
+        | FrameHome::Options
+        | FrameHome::Decimal128
+        | FrameHome::ErrorsDecimal128
+        | FrameHome::ErrorsOther
+        | FrameHome::Unsized
+        | FrameHome::Other => TemporaryHome::Skip,
     }
 }
 
@@ -14725,7 +14695,7 @@ fn wait_temporary_slot_count(
 ///
 /// O(1) time.
 fn staged_region_slots(ty: &Type, sizes: &HashMap<String, u64>) -> usize {
-    match ynz_typeck::frame_home::frame_home(ty) {
+    match frame_home(ty) {
         FrameHome::Shape(name) => shape_frame_slots(&name, sizes),
         FrameHome::Decimal128 => fixed_frame_slots(DECIMAL_CELL_SIZE),
         FrameHome::Fixed { elem, count } => fixed_frame_slots(fixed_region_bytes(&elem, count)),
@@ -14992,38 +14962,43 @@ fn crossing_local_slot_count(
     shape_table: &ShapeTable,
     shape_abi_sizes: &HashMap<String, u64>,
 ) -> usize {
-    match crossing_frame_type(stmts, cname, typed, shape_table) {
+    let Some(ty) = crossing_frame_type(stmts, cname, typed, shape_table) else {
+        return 1;
+    };
+    match frame_home(&ty) {
         // decimal128: 16-byte value stored in 2 consecutive i64 frame slots.
-        Some(Type::Number { precision }) if precision <= 34 => 2,
+        FrameHome::Decimal128 => 2,
         // EC<Number> (-> number errors): 3 frame slots {f0, i128_lo, i128_hi}.
         // The i128 decimal bits are stored directly so same-callee calls that reuse
         // the callee's staging slot cannot clobber a live crossing binding.
-        Some(Type::ErrorsCapable { ref inner }) if matches!(inner.as_ref(), Type::Number { precision } if *precision <= 34) => {
-            3
-        }
+        FrameHome::ErrorsDecimal128 => 3,
         // An `errors` union result: {err, ok}, then the region its success slot lives in.
-        Some(ref errors @ Type::ErrorsCapable { .. }) => match crossing_union_variants(errors) {
-            Some(variants) => 2 + union_frame_slots(&variants, shape_abi_sizes),
-            None => 2,
-        },
+        FrameHome::ErrorsUnion(variants) => 2 + union_frame_slots(&variants, shape_abi_sizes),
+        FrameHome::ErrorsMaybeUnion(_) | FrameHome::ErrorsPlainWord | FrameHome::ErrorsOther => 2,
         // Shape: frame-embed the struct bytes in ceil(N/8) consecutive slots.
-        Some(Type::Shape { name: ref sname }) => 1 + shape_frame_slots(sname, shape_abi_sizes),
+        FrameHome::Shape(name) => 1 + shape_frame_slots(&name, shape_abi_sizes),
         // A `fixed` list: its moved flag, then its cells.
-        Some(Type::BuiltinFixed {
-            ref elem,
-            size: FixedLength::Known(count),
-        }) => 1 + fixed_frame_slots(fixed_region_bytes(elem, count)),
+        FrameHome::Fixed { elem, count } => 1 + fixed_frame_slots(fixed_region_bytes(&elem, count)),
         // A `maybe`: its moved flag, then the envelope and payload region.
-        Some(Type::Maybe { ref inner }) => match maybe_region_payload_bytes(inner, shape_abi_sizes)
-        {
-            Some(payload_bytes) => 1 + maybe_frame_slots(payload_bytes),
-            None => 1,
-        },
-        Some(ref union @ Type::Union { .. }) => match crossing_union_variants(union) {
-            Some(variants) => 1 + union_frame_slots(&variants, shape_abi_sizes),
-            None => 1,
-        },
-        _ => 1,
+        FrameHome::Maybe(inner) => crossing_maybe_slots(&inner, shape_abi_sizes),
+        FrameHome::MaybeUnion(variants) => {
+            crossing_maybe_slots(&Type::Union { variants }, shape_abi_sizes)
+        }
+        FrameHome::Union(variants) => 1 + union_frame_slots(&variants, shape_abi_sizes),
+        FrameHome::Int
+        | FrameHome::Float
+        | FrameHome::Bool
+        | FrameHome::Options
+        | FrameHome::Pointer
+        | FrameHome::Unsized
+        | FrameHome::Other => 1,
+    }
+}
+
+fn crossing_maybe_slots(payload: &Type, shape_abi_sizes: &HashMap<String, u64>) -> usize {
+    match maybe_region_payload_bytes(payload, shape_abi_sizes) {
+        Some(payload_bytes) => 1 + maybe_frame_slots(payload_bytes),
+        None => 1,
     }
 }
 
@@ -32282,7 +32257,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         let frame_ptr = self
             .sm_frame_ptr
             .ok_or("internal: a value was staged into a frame outside a resume function")?;
-        let home = ynz_typeck::frame_home::frame_home(ty);
+        let home = frame_home(ty);
         let size = match &home {
             FrameHome::Shape(name) => self.shape_abi_size_const(name, "stage_value_in_frame")?,
             FrameHome::Maybe(_) | FrameHome::MaybeUnion(_) => {
