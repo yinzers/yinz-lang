@@ -2804,6 +2804,9 @@ impl<'a> Parser<'a> {
             // Empty `{}` — parse as a struct literal with no fields; typeck resolves
             // based on the annotation (empty shape literal vs empty map literal).
             Token::LBrace if matches!(self.peek_ahead(1), Token::RBrace) => self.parse_struct_lit(),
+            Token::LBrace if matches!(self.peek_ahead(1), Token::LBrace) => {
+                self.parse_doubled_open_brace()
+            }
             Token::LParen => {
                 self.advance(); // consume `(`
                 let inner = self.parse_expr(0);
@@ -3507,6 +3510,29 @@ impl<'a> Parser<'a> {
             self.tokens.get(colon_pos).map(|s| &s.value),
             Some(Token::Colon)
         )
+    }
+
+    /// Report `{{` (a doubled brace) and keep going with the shape value inside it.
+    /// Consumes the first `{` and a closing `}` when one follows the inner value, so the
+    /// pass always advances and the pair is reported once, not once per brace.
+    fn parse_doubled_open_brace(&mut self) -> Expr {
+        let first_brace = self.current_span();
+        let second_brace = self
+            .tokens
+            .get(self.pos + 1)
+            .map_or(first_brace.clone(), |spanned| spanned.span.clone());
+        self.diags.push(Diagnostic::error(
+            SourceSpan::new(self.file, first_brace.start, second_brace.end),
+            "A doubled `{{` is not valid Yinz.",
+            "Write one pair of braces around the fields: `{ id: 1 }` instead of `{{ id: 1 }}`.",
+            "A shape value is a single pair of braces around `name: value` fields. A second `{` right after the first has no field name in front of it, so it cannot be read as a value.",
+        ));
+        self.advance(); // consume the first `{`
+        let inner = self.parse_expr(0);
+        if matches!(self.peek(), Token::RBrace) {
+            self.advance();
+        }
+        inner
     }
 
     /// Parse an anonymous struct literal `{ field: value, ... }`.
