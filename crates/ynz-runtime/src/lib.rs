@@ -563,6 +563,20 @@ pub extern "C" fn ynz_alloc_count_reset() {
     YNZ_STRING_FREE_BYTES.store(0, Ordering::Relaxed);
 }
 
+#[inline]
+pub(crate) fn channel_reference_counter_record_alloc() {
+    if alloc_counter_enabled() {
+        YNZ_ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[inline]
+pub(crate) fn channel_reference_counter_record_free() {
+    if alloc_counter_enabled() {
+        YNZ_FREE_COUNT.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// Record one `CpuJoinHandle` creation. No-op unless the alloc counter is enabled
 /// (same `YNZ_ALLOC_COUNTER` gate as the frame counters — no separate env var).
 #[inline]

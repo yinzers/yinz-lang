@@ -380,6 +380,7 @@ pub unsafe extern "C" fn ynz_channel_create(capacity: i64, drop_glue: *mut u8) -
         #[cfg(loom)]
         mpsc_witness: loom::sync::atomic::AtomicUsize::new(0),
     });
+    crate::channel_reference_counter_record_alloc();
     Arc::into_raw(chan) as *mut u8
 }
 
@@ -396,6 +397,7 @@ pub unsafe extern "C" fn ynz_channel_share(chan_ptr: *mut u8) -> *mut u8 {
     }
     // SAFETY: caller guarantees a live Arc-backed pointer.
     Arc::increment_strong_count(chan_ptr as *const YnzChannel);
+    crate::channel_reference_counter_record_alloc();
     chan_ptr
 }
 
@@ -803,6 +805,7 @@ pub unsafe extern "C" fn ynz_channel_free(chan_ptr: *mut u8) {
         return;
     }
     // SAFETY: reconstructing the Arc is the inverse of Arc::into_raw / increment_strong_count.
+    crate::channel_reference_counter_record_free();
     drop(Arc::from_raw(chan_ptr as *const YnzChannel));
 }
 
@@ -1859,7 +1862,15 @@ mod tests {
                 let free_at_plant = crate::ynz_free_count();
                 let (_descs, fut) = plant_ladder_of_kind(kind, bits, size);
                 drop(fut); // the ladder: frame + descriptor (2 counted frees) + its arm
-                let ladder_freed = crate::ynz_free_count() - free_at_plant - 2;
+                let channel_references_released = u64::from(kind == BG_ARG_KIND_SHARED_CHANNEL);
+                let freed_at_retire = crate::ynz_free_count() - free_at_plant;
+                assert!(
+                    freed_at_retire >= 2 + channel_references_released,
+                    "kind {kind}: the ladder retire freed {freed_at_retire} counted release(s), \
+                     fewer than its frame, descriptor and {channel_references_released} channel \
+                     reference(s)"
+                );
+                let ladder_freed = freed_at_retire - 2 - channel_references_released;
                 let releasable = bg_arg_kind_is_releasable_payload(kind);
                 assert_eq!(
                     releasable,
