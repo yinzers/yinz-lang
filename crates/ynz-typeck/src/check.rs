@@ -883,9 +883,10 @@ pub enum BgOwnership {
     /// the spawn, so the task needs its own independent copy.
     Copy,
     /// v0.3-M4: share the underlying channel with the background task (refcounted alias —
-    /// `ynz_channel_share`). Channels are the sanctioned cross-task conduit: BOTH sides must
-    /// operate on the SAME bounded buffer (that is the whole point of a channel), so neither
-    /// `give` (caller loses its end) nor `copy` (two disconnected buffers) is correct.
+    /// `ynz_channel_share`), because the spawner reads the binding again. Channels are the
+    /// sanctioned cross-task conduit: BOTH sides must operate on the SAME bounded buffer, so a
+    /// `copy` (two disconnected buffers) is never correct. A channel the spawner does not read
+    /// again is `Give`: the task takes the spawner's own reference.
     Channel,
     /// v0.3-M8 Phase 5 Auto-Arc (`IMP-ownership.md` "Auto-Arc — Sharing Topology Across
     /// `background` Boundaries", topology (B)): this argument is a member of an admitted
@@ -955,12 +956,11 @@ pub struct TypedModule {
     /// - `effective_ownership::provenance(arg) == Fresh` — a temporary nobody names (an
     ///   explicit `.copy()`, a call whose every return is fresh, a literal built from fresh
     ///   parts). The SAME classification every transfer sink consumes.
-    /// - or the argument is a plain binding this spawn CONSUMES: a `Give` recorded by the
-    ///   statement-form route, which pushes the name onto `gives` and consumes its alias class
-    ///   immediately after. The handle form (`let h = background f(x)`) has no
-    ///   remaining-statement view and consumes nothing, so it is deliberately NOT a member —
-    ///   and neither is the default-deny `Give` a non-ident argument gets, which consumes
-    ///   nothing either (`background eat(b.items)` leaves `b` holding the map).
+    /// - or the argument is a plain binding this spawn CONSUMES: a `Give` recorded for an
+    ///   ident, on either statement form (`background f(x)` and `let h = background f(x)`),
+    ///   which pushes the name onto `gives` and consumes its alias class immediately after.
+    ///   The default-deny `Give` a non-ident argument gets is NOT a member: it consumes
+    ///   nothing (`background eat(b.items)` leaves `b` holding the map).
     pub background_arg_sole_holder: std::collections::HashMap<(usize, usize), SoleHolder>,
     /// v0.3-M9 C5a: every named heap value a store handed over, keyed by the stored expression's
     /// `(span.start, span.end)`, with the place as the diagnostic names it (`` `list` ``,
@@ -3153,18 +3153,19 @@ impl<'b> Checker<'b> {
     /// proved safe).
     ///
     /// Precedence: an `Arc` entry the group admission placed wins outright (and a fill-only
-    /// caller never overwrites any existing entry); then a `channel` binding is `Channel`;
-    /// then a position the callee's signature declares `give` is `Give` (the binding IS
-    /// given — recording `Copy` there was parked item 16); then, when the remaining
-    /// statements are in hand, the class-aware liveness rule (v0.3-M8 Phase 4, `IMP-
-    /// ownership.md` sink 3: `Give` iff origin `Owned`/`Param(give)` and no alias-class
-    /// member is read afterwards, else `Copy`; a read by a LATER argument of the same call counts, so
-    /// of one binding passed twice only the last read gives it, the earlier ones copy it);
-    /// with no liveness view, `Copy` (the safe
-    /// direction — the caller keeps its original). A non-ident argument that is not provably
-    /// safe (`bg_arg_is_provably_safe`, default-deny FRAGO 022) records `Give` so codegen's
-    /// presence-gated heap-upgrade fires. A `Copy` is always RECORDED, never omitted —
-    /// codegen's `is_heap_arg` gate reads PRESENCE (parked item 19, the fr23 class).
+    /// caller never overwrites any existing entry). For a plain binding the label is `Give`
+    /// when the callee's signature declares the position `give`, or when the remaining
+    /// statements are in hand and the class-aware liveness rule (v0.3-M8 Phase 4, `IMP-
+    /// ownership.md` sink 3) holds: origin `Owned`/`Param(give)` and no alias-class member
+    /// is read afterwards (a read by a LATER argument of the same call counts, so of one
+    /// binding passed twice only the last read gives it, the earlier ones copy it). Otherwise
+    /// a `channel` binding is `Channel` (the spawner reads it again, so both sides share it)
+    /// and anything else is `Copy` (the safe direction — the caller keeps its original). Both
+    /// spawn statement forms pass the remaining statements, so they label identically; only
+    /// the `Expr::Background` backstop has no view and records `Copy`. A non-ident argument
+    /// that is not provably safe (`bg_arg_is_provably_safe`, default-deny FRAGO 022) records
+    /// `Give` so codegen's presence-gated heap-upgrade fires. A `Copy` is always RECORDED,
+    /// never omitted — codegen's `is_heap_arg` gate reads PRESENCE (parked item 19, the fr23 class).
     fn record_spawn_arg_ownership(
         &mut self,
         site: SpawnArgSite<'_>,
@@ -3325,17 +3326,12 @@ impl<'b> Checker<'b> {
             }
         }
         // Half two of the sole-holder record: a plain binding this spawn CONSUMES. `Give`
-        // alone is NOT that fact — `record_spawn_arg_ownership` reaches `Give` by three routes
-        // and only the ident routes consume anything. The `ident.is_none()`
-        // default-deny route (FRAGO 022) records `Give` for any non-ident argument it cannot
-        // prove safe while consuming NOTHING, so `background eat(b.items)` would otherwise
-        // claim the task is the sole holder of a map `b` still owns. An ident `Give` consumes its binding
-        // on both statement forms: the `check_stmts` statement form (`remaining` in hand) pushes it
-        // onto `gives` and consumes its alias class right after this returns; the handle form and the
-        // backstop (`remaining` is `None`, so the liveness route cannot run) reach an ident `Give` only
-        // through the callee's declared `give` parameter, which the call check consumes (a later read is
-        // "already given away"). Leaving the handle form out left the consumed original with no
-        // releaser once the task took its copy (`a_handle_form_spawn_releases_the_consumed_original_once`).
+        // alone is NOT that fact: the `ident.is_none()` default-deny route (FRAGO 022)
+        // records `Give` for any non-ident argument it cannot prove safe while consuming
+        // NOTHING, so `background eat(b.items)` would otherwise claim the task is the sole
+        // holder of a map `b` still owns. An ident `Give` consumes its binding on both
+        // statement forms (`consume_spawn_gives`), and a callee's declared `give` parameter
+        // is consumed by the call check on the backstop.
         if ident.is_some() && matches!(label, BgOwnership::Give) {
             self.bg_sole_holder
                 .entry(key)
@@ -4460,23 +4456,18 @@ impl<'b> Checker<'b> {
         }
 
         // Pre-record inferred ownership for plain-ident args BEFORE the Background arm's
-        // large-copy warning reads it: channels are SHARED (refcounted alias — both sides
-        // must operate on the same bounded buffer); everything else defaults to Copy (safe
-        // direction — the caller keeps its original). The spawn target is normalized to
-        // its Call-form first (`background_spawn_call_form` — the one normalization both
-        // spawn forms consume), so a UFCS shape receiver registers exactly like a
-        // Call-form arg: its span entering `background_arg_inferred_ownership` is what
-        // gates codegen's Shape heap-upgrade. Without it the receiver rides into the
-        // task as a raw pointer to the spawner's dead resume-fn frame — the FRAGO 025
-        // handle-form twin of the FRAGO 024 statement-form use-after-free.
+        // large-copy warning reads it. The spawn target is normalized to its Call-form first
+        // (`background_spawn_call_form` — the one normalization both spawn forms consume), so
+        // a UFCS shape receiver registers exactly like a Call-form arg: its span entering
+        // `background_arg_inferred_ownership` is what gates codegen's Shape heap-upgrade.
+        // Without it the receiver rides into the task as a raw pointer to the spawner's dead
+        // resume-fn frame — the FRAGO 025 handle-form twin of the FRAGO 024 statement-form
+        // use-after-free.
         //
-        // v0.3-M8 Phase 5: labels come from the ONE shared recording function. With no
-        // remaining-statement view here the liveness-Give rule cannot run (Copy is the safe
-        // default), but a binding the callee's signature declares `give` is recorded `Give`
-        // — parked item 16: the handle form used to record `Copy` unconditionally, so a hint
-        // over this map would have said "copied" for a value that was given. An Arc entry
-        // the group admission already placed (the `check_stmts` loop runs it before this
-        // `let` is checked) is never overwritten.
+        // The labels come from the ONE shared recording function, with the statements after
+        // this `let` in hand, so a last-use binding is `Give` (and consumed below) exactly as
+        // on the statement form. An Arc entry the group admission already placed (the
+        // `check_stmts` loop runs it before this `let` is checked) is never overwritten.
         let spawn = self.record_spawn_arguments(inner, Some(remaining));
 
         // Standard Background checks (kernel gate, call enforcement, borrow rejects,

@@ -24651,10 +24651,10 @@ fn prepare_bg_arg_for_ctx<'ctx>(
     // `MapEntry` spawn argument cannot be refused by a rule that only knows about copying.
     match ynz_typeck::owned_copy::spawn_rehoming(&cg.resolve_type(ty)) {
         // v0.3-M4: a channel argument is SHARED with the task — a refcounted alias via
-        // `ynz_channel_share`. Both sides must operate on the SAME bounded buffer (that is the
-        // whole point of a channel), so neither give nor copy is correct for a conduit. The
-        // task's drop ladder releases the reference (`BgArgDropEntry` kind 2 / the closure-body
-        // free arm).
+        // `ynz_channel_share`, unless the spawn consumes the binding: then the task takes the
+        // spawner's own reference. Both sides must operate on the SAME bounded buffer, so a
+        // copy is never correct for a conduit. The task's drop ladder releases the reference
+        // (`BgArgDropEntry` kind 2 / the closure-body free arm).
         Some(ynz_typeck::owned_copy::SpawnRehoming::ShareChannel) => {
             if spawn_consumes_binding(cg, arg) {
                 return Ok((val, BgArgFreeKind::SharedChannel));
