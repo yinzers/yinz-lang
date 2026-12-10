@@ -24555,6 +24555,28 @@ enum BgArgFreeKind {
     OwnedMaybeCells { payload_size: u64 },
 }
 
+/// Who typeck says solely holds the `background` argument `arg` once the spawn has it
+/// (`TypedModule::background_arg_sole_holder`): the one record codegen reads for hand over.
+fn spawn_sole_holder(
+    cg: &Cg<'_, '_>,
+    arg: &ynz_ast::nodes::Expr,
+) -> Option<ynz_typeck::check::SoleHolder> {
+    let span = arg.span();
+    cg.typed
+        .background_arg_sole_holder
+        .get(&(span.start, span.end))
+        .copied()
+}
+
+/// The spawn consumes the binding `arg` names: typeck recorded the argument as given, and nothing
+/// reaches the value afterwards.
+fn spawn_consumes_binding(cg: &Cg<'_, '_>, arg: &ynz_ast::nodes::Expr) -> bool {
+    matches!(
+        spawn_sole_holder(cg, arg),
+        Some(ynz_typeck::check::SoleHolder::ConsumedBinding)
+    )
+}
+
 /// Prepare one `background` argument for storage in the task ctx.
 ///
 /// Heap types whose pointer would alias the spawner's stack frame are upgraded to
@@ -24624,6 +24646,9 @@ fn prepare_bg_arg_for_ctx<'ctx>(
         // task's drop ladder releases the reference (`BgArgDropEntry` kind 2 / the closure-body
         // free arm).
         Some(ynz_typeck::owned_copy::SpawnRehoming::ShareChannel) => {
+            if spawn_consumes_binding(cg, arg) {
+                return Ok((val, BgArgFreeKind::SharedChannel));
+            }
             let shared = cg
                 .builder
                 .build_call(cg.rt.ynz_channel_share, &[val.into()], "bg_chan_share")
@@ -24759,26 +24784,15 @@ fn prepare_bg_arg_for_ctx<'ctx>(
         }
     }
 
-    // A `string` argument: the task owns its bytes. A string nobody else holds goes over as it
-    // is: one typeck recorded as movable (`string_moves`: fresh, or the last use of its
-    // binding) or a binding this spawn consumes. Every other (a field, element, parameter or
-    // `.or()` result the spawner or a container still holds) is copied by `emit_owned_copy`.
-    // Decided here, before the generic `is_heap_arg` gate, because a borrowed string reaches
-    // that gate as "provably safe" and would otherwise be passed through uncopied.
+    // A `string` argument: the task owns its bytes. A string typeck recorded as one the task
+    // solely holds (`background_arg_sole_holder`: a binding this spawn consumes, or a temporary
+    // nobody names) goes over as it is; every other (a field, element, parameter or `.or()`
+    // result the spawner or a container still holds, or a binding read again afterwards) is
+    // copied by `emit_owned_copy`. Decided here, before the generic `is_heap_arg` gate, because a
+    // borrowed string reaches that gate as "provably safe" and would otherwise be passed through
+    // uncopied.
     if is_string_like(&cg.resolve_type(ty)) {
-        let arg_span = arg.span();
-        let consumed_by_spawn = matches!(
-            cg.typed
-                .background_arg_sole_holder
-                .get(&(arg_span.start, arg_span.end)),
-            Some(ynz_typeck::check::SoleHolder::ConsumedBinding)
-        );
-        if consumed_by_spawn
-            || val.is_pointer_value()
-                && cg
-                    .owned_string_values
-                    .contains(&(val.as_value_ref() as usize))
-        {
+        if spawn_sole_holder(cg, arg).is_some() {
             return Ok((val, BgArgFreeKind::None));
         }
         let resolved = cg.resolve_type(ty);
@@ -24870,13 +24884,7 @@ fn prepare_bg_arg_for_ctx<'ctx>(
     //
     // Both true: hand the value over as it is, with the free kind that plan's own SpawnArg
     // copy would have carried, so the task's drop ladder releases it exactly once.
-    let sole_holder = {
-        let s = arg.span();
-        cg.typed
-            .background_arg_sole_holder
-            .get(&(s.start, s.end))
-            .copied()
-    };
+    let sole_holder = spawn_sole_holder(cg, arg);
 
     // ── A. A temporary nobody names: hand it over, do not copy it again ──────────────────
     //

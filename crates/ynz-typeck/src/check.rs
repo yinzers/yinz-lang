@@ -1744,6 +1744,13 @@ struct SpawnArgSite<'call> {
     later_args: &'call [&'call Expr],
 }
 
+/// A spawn whose argument labels `record_spawn_arguments` recorded: the callee it names (none for
+/// a target with no user function) and the argument bindings the spawn consumes.
+struct RecordedSpawn {
+    callee: Option<String>,
+    gives: Vec<(String, SourceSpan)>,
+}
+
 struct Checker<'b> {
     // ── Borrowed look-up tables (module-wide, read-only during check) ─────────
     //
@@ -3207,11 +3214,7 @@ impl<'b> Checker<'b> {
                     .and_then(|c| self.sig_table.fns.get(c))
                     .and_then(|sig| sig.param_ownerships.get(position))
                     .is_some_and(|o| matches!(o, Some(OwnershipModifier::Give)));
-                if is_channel {
-                    BgOwnership::Channel
-                } else if declared_give {
-                    BgOwnership::Give
-                } else if let Some(remaining) = remaining {
+                let last_read_by_owner = remaining.is_some_and(|remaining| {
                     let (origin_ok, members) = match self.scope.lookup(name) {
                         Some(e) => (
                             origin_owns_value(&e.origin),
@@ -3219,16 +3222,12 @@ impl<'b> Checker<'b> {
                         ),
                         None => (false, vec![name.to_string()]),
                     };
-                    // A later argument of this same call reads the binding after this one does:
-                    // the spawn consumes it at its last read, never at an earlier one (the
-                    // slot is nulled where the consuming read happens, so a second read would
-                    // clone a null).
-                    let used_after = self.class_used_after(name, &members, later_args, remaining);
-                    if origin_ok && !used_after {
-                        BgOwnership::Give
-                    } else {
-                        BgOwnership::Copy
-                    }
+                    origin_ok && !self.class_used_after(name, &members, later_args, remaining)
+                });
+                if declared_give || last_read_by_owner {
+                    BgOwnership::Give
+                } else if is_channel {
+                    BgOwnership::Channel
                 } else {
                     BgOwnership::Copy
                 }
@@ -3344,6 +3343,63 @@ impl<'b> Checker<'b> {
         }
         self.bg_inferred.insert(key, label.clone());
         Some(label)
+    }
+
+    /// Record the label of every argument of the spawn `inner` through
+    /// `record_spawn_arg_ownership`, for both spawn statement forms. `remaining` is the rest of the
+    /// statement's block. Returns the bindings the labels give away, to be consumed by
+    /// `consume_spawn_gives` once the spawn has been checked.
+    fn record_spawn_arguments(
+        &mut self,
+        inner: &Expr,
+        remaining: Option<&[Stmt]>,
+    ) -> Option<RecordedSpawn> {
+        let (callee, args) = self.background_spawn_call_form(inner)?;
+        let callee = callee.map(str::to_string);
+        let mut gives: Vec<(String, SourceSpan)> = Vec::new();
+        for (position, arg) in args.iter().enumerate() {
+            let ident = match arg {
+                Expr::Ident(name, _) => Some(name.as_str()),
+                _ => None,
+            };
+            let recorded = self.record_spawn_arg_ownership(
+                SpawnArgSite {
+                    arg,
+                    ident,
+                    callee: callee.as_deref(),
+                    position,
+                    later_args: &args[position + 1..],
+                },
+                remaining,
+                false,
+            );
+            if let (Some(name), Some(BgOwnership::Give)) = (ident, recorded.as_ref()) {
+                gives.push((name.to_string(), arg.span().clone()));
+            }
+        }
+        Some(RecordedSpawn { callee, gives })
+    }
+
+    /// Consume the bindings a checked spawn gives away, at the argument's span, so a later read
+    /// is the use-after-give error and codegen nulls the binding's slot where the spawn reads it.
+    /// A `const` is never consumed: its value is always live.
+    fn consume_spawn_gives(&mut self, spawn: &RecordedSpawn) {
+        let callee = spawn.callee.as_deref().unwrap_or("the task");
+        for (name, arg_span) in &spawn.gives {
+            if let Some(entry) = self.scope.lookup(name.as_str()) {
+                if !entry.is_const && entry.consumed.is_none() {
+                    self.consume_binding(
+                        name.as_str(),
+                        ConsumedBy::Given {
+                            callee: callee.to_string(),
+                            given: name.clone(),
+                            missed_revive: None,
+                        },
+                        arg_span,
+                    );
+                }
+            }
+        }
     }
 
     /// The spawn statement forms the Auto-Arc group admission scans: a bare
@@ -3545,88 +3601,11 @@ impl<'b> Checker<'b> {
                     // infer `.copy` (caller keeps original, task gets its own copy). Only infer
                     // `.give` when we can prove the binding is NOT read in any remaining statement.
                     if let Expr::Background(inner, _) = expr {
-                        // Normalize the spawn target to its Call-form argument list via
-                        // the ONE spawn-site normalization both `background` forms
-                        // consume (`background_spawn_call_form` — the typeck twin of
-                        // codegen's `synthesize_ufcs_call_expr`; the full UAF rationale
-                        // lives on the helper).
-                        let bg_args: Option<Vec<&Expr>> = self
-                            .background_spawn_call_form(inner.as_ref())
-                            .map(|(_, args)| args);
-                        if let Some(bg_args) = bg_args {
-                            let remaining = &stmts[i + 1..];
-                            let spawn_callee: String = self
-                                .background_spawn_call_form(inner.as_ref())
-                                .and_then(|(c, _)| c.map(str::to_string))
-                                .unwrap_or_else(|| "the task".to_string());
-                            // Only infer for plain Expr::Ident args — explicit .give/.copy()
-                            // postfix args are handled by the postfix-op path; explicit wins.
-                            //
-                            // v0.3-M8 Phase 5: every label comes from the ONE recording
-                            // function all three spawn-arg sites share
-                            // (`record_spawn_arg_ownership`): Channel / Arc (group
-                            // admission ran first, above the match) / declared-`give` /
-                            // liveness-inferred Give-or-Copy / default-deny Give for a
-                            // non-ident arg. This site is the only one with the remaining
-                            // statements in hand, so it is the only one that can prove
-                            // liveness-Give; it consumes the bindings it proved.
-                            let callee_for_sig: Option<String> = self
-                                .background_spawn_call_form(inner.as_ref())
-                                .and_then(|(c, _)| c.map(str::to_string));
-                            let mut gives: Vec<(String, SourceSpan)> = Vec::new();
-                            for (position, arg) in bg_args.iter().enumerate() {
-                                let ident = match arg {
-                                    Expr::Ident(name, _) => Some(name.as_str()),
-                                    _ => None,
-                                };
-                                let recorded = self.record_spawn_arg_ownership(
-                                    SpawnArgSite {
-                                        arg,
-                                        ident,
-                                        callee: callee_for_sig.as_deref(),
-                                        position,
-                                        later_args: &bg_args[position + 1..],
-                                    },
-                                    Some(remaining),
-                                    false,
-                                );
-                                if let (Some(name), Some(BgOwnership::Give)) =
-                                    (ident, recorded.as_ref())
-                                {
-                                    gives.push((name.to_string(), arg.span().clone()));
-                                }
-                            }
-                            // Infer_expr runs first (for diagnostics / type registration),
-                            // then we consume the .give bindings so any subsequent stmt
-                            // that reads the binding triggers the use-after-give error. The give is
-                            // recorded at the ARGUMENT's span: codegen nulls the binding's slot where it reads
-                            // that identifier (`null_handed_founders`), so a give inside a branch releases
-                            // once at the spawn, not again at the scope exit.
+                        if let Some(spawn) =
+                            self.record_spawn_arguments(inner.as_ref(), Some(&stmts[i + 1..]))
+                        {
                             self.infer_expr(expr, None);
-                            for (name, arg_span) in &gives {
-                                // `ident_read_in_stmt` does not distinguish `const` from `let`,
-                                // so a `const` binding not read after spawn would reach this
-                                // path. Consuming a `const` would incorrectly block re-reads in
-                                // later statements (const values are always live). The
-                                // `!entry.is_const` guard is intentionally unreachable via the
-                                // give-inference liveness walk for any well-typed program —
-                                // it exists as a conservative backstop for future liveness
-                                // changes that might re-derive give candidates without the
-                                // const distinction.
-                                if let Some(entry) = self.scope.lookup(name.as_str()) {
-                                    if !entry.is_const && entry.consumed.is_none() {
-                                        self.consume_binding(
-                                            name.as_str(),
-                                            ConsumedBy::Given {
-                                                callee: spawn_callee.clone(),
-                                                given: name.clone(),
-                                                missed_revive: None,
-                                            },
-                                            arg_span,
-                                        );
-                                    }
-                                }
-                            }
+                            self.consume_spawn_gives(&spawn);
                             continue;
                         }
                     }
@@ -3640,7 +3619,14 @@ impl<'b> Checker<'b> {
                     value,
                     span: _,
                 } => {
-                    self.check_let(*is_const, name, name_span, ty.as_ref(), value);
+                    self.check_let(
+                        *is_const,
+                        name,
+                        name_span,
+                        ty.as_ref(),
+                        value,
+                        &stmts[i + 1..],
+                    );
                 }
                 Stmt::Assign {
                     target,
@@ -3727,13 +3713,15 @@ impl<'b> Checker<'b> {
         name_span: &SourceSpan,
         annotation: Option<&AstType>,
         value: &Expr,
+        remaining: &[Stmt],
     ) {
         // v0.3-M4 Phase 2: `let h = background fn(...)` — the background handle-form
         // (lifting the M8 P5 rejection). The binding gets an inferred-only task-handle type
         // supporting `.send()` (into the task's first `channel<T>` parameter) and repeated
         // `.receive()` (message replies + the task's own completion value, typed `T errors`).
         if let Expr::Background(inner, bg_span) = value {
-            let handle_ty = self.check_background_handle_spawn(inner, bg_span, annotation, value);
+            let handle_ty =
+                self.check_background_handle_spawn(inner, bg_span, annotation, value, remaining);
             // v0.3-M4 conduit-origin discipline: a spawn binding is a derivable conduit —
             // mirrors the resolver's `Expr::Background` arm in `let_binds_derivable_conduit`.
             self.derivable_conduits.insert(name.to_string());
@@ -4456,6 +4444,7 @@ impl<'b> Checker<'b> {
         bg_span: &SourceSpan,
         annotation: Option<&AstType>,
         full_value: &Expr,
+        remaining: &[Stmt],
     ) -> Type {
         if let Some(ann) = annotation {
             // A task handle has no typeable source annotation in v0.3 — the binding's type
@@ -4488,35 +4477,19 @@ impl<'b> Checker<'b> {
         // over this map would have said "copied" for a value that was given. An Arc entry
         // the group admission already placed (the `check_stmts` loop runs it before this
         // `let` is checked) is never overwritten.
-        let call_form = self.background_spawn_call_form(inner);
-        if let Some((callee, args)) = &call_form {
-            let callee_for_sig: Option<String> = callee.map(str::to_string);
-            for (position, &arg) in args.iter().enumerate() {
-                let ident = match arg {
-                    Expr::Ident(n, _) => Some(n.as_str()),
-                    _ => None,
-                };
-                let _ = self.record_spawn_arg_ownership(
-                    SpawnArgSite {
-                        arg,
-                        ident,
-                        callee: callee_for_sig.as_deref(),
-                        position,
-                        later_args: &args[position + 1..],
-                    },
-                    None,
-                    false,
-                );
-            }
-        }
+        let spawn = self.record_spawn_arguments(inner, Some(remaining));
 
         // Standard Background checks (kernel gate, call enforcement, borrow rejects,
         // large-copy warnings). Its Type::Nothing result is replaced below.
         let _ = self.infer_expr(full_value, None);
+        if let Some(spawn) = &spawn {
+            self.consume_spawn_gives(spawn);
+        }
 
         // Resolve the spawned callee's signature for the handle type — from the SAME
         // Call-form normalization (a UFCS spawn's callee is the method name: `haul` in
         // `let h = background barge.haul()`).
+        let call_form = self.background_spawn_call_form(inner);
         let callee_name = call_form
             .as_ref()
             .and_then(|(callee, _)| callee.map(str::to_string));
