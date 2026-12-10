@@ -10868,6 +10868,9 @@ fn register_drop_state<'ctx, 'g>(
     cg.release_open_temporaries("drop_temporary")?;
     let entries = frame_backed_drop_entries(cg, entries, &f.name)?;
     cg.emit_release_edge_with(&entries, "drop", true)?;
+    for held in cg.loop_held.iter().rev() {
+        cg.release_loop_held(held)?;
+    }
     for member in children {
         let which = &member.child;
         let child_resume = &member.resume;
