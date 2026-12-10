@@ -6001,8 +6001,8 @@ panic_reraise_table_high_case! {
     // another call must NEVER swallow or alter an error the work raises (a joined result is
     // load-bearing; a discarded raise would be a silent wrong answer). The runtime side of the
     // re-raise contract is the `C-unwind` resume-fn ABI + the `catch_unwind`/`resume_unwind`
-    // pair; Yinz runtime errors additionally abort the process directly, so the parity holds
-    // regardless of which thread the child runs on. If you relax the spawn-count assertion the
+    // pair; outside any task a runtime error flushes stdout and aborts the process, so the parity
+    // holds regardless of which thread the child runs on. If you relax the spawn-count assertion the
     // panicking pair regressed to sequential; if you relax the diagnostic-equality assertion an
     // error became mode-dependent — fix the codegen/runtime, not this test.
     m3d_assert_panic_fires_byte_identical(
