@@ -545,3 +545,18 @@ spawn_count_follows_admission_case!(
     source: TWO_CPU_GROUPS_SOURCE,
     admitted_members: None
 );
+
+// Case bug: a group whose members take a Float is admitted, so the binary tries to spawn what the ctx cannot carry.
+spawn_count_follows_admission_case!(
+    a_float_argument_group_spawns_nothing,
+    file: "x4_float_arg.ynz",
+    source: include_str!("../../ynz-driver/tests/fixtures/v0_3_x4_cpu_member_float_arg.ynz"),
+    admitted_members: None
+);
+// Case bug: the carried-type gate also declines a bare Number argument, which the ctx does carry as a heap cell pointer.
+spawn_count_follows_admission_case!(
+    a_number_argument_group_spawns_one_per_admitted_member,
+    file: "x4_number_arg.ynz",
+    source: include_str!("../../ynz-driver/tests/fixtures/v0_3_x4_cpu_member_number_arg_still_spawns.ynz"),
+    admitted_members: Some(2)
+);
