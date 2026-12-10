@@ -33,6 +33,7 @@ use ynz_numerics; // parse(s: &str) -> Option<u128>
 use ynz_typeck::{
     build_effective_suspend_set, crossing_local_names_with_cpu_spike,
     find_let_annotation_type_in_stmts,
+    frame_home::FrameHome,
     independence::{partition_independent_groups, IndependentGroup},
     is_base_suspension_intrinsic, type_attached_const_type,
     types::{channel_elem_drop, ChannelElemDrop},
@@ -14554,30 +14555,22 @@ fn wait_temporary_slot_count(
 }
 
 /// The frame slots the region of a staged argument of type `ty` takes (`Cg::stage_value_in_frame`):
-/// a shape's bytes, a decimal128 `number`'s 16, a `maybe`'s 16-byte envelope and the bytes of the payload cell behind it (a flat
-/// shape's or a decimal's). Any other type stages nothing.
+/// a shape's bytes, a decimal128 `number`'s 16, a `fixed` list's cells, a `maybe`'s 16-byte
+/// envelope and the payload region behind it (`maybe_region_payload_bytes`). Any other type stages
+/// nothing (`FrameHome::stages_an_argument`).
 ///
 /// O(1) time.
 fn staged_region_slots(ty: &Type, sizes: &HashMap<String, u64>) -> usize {
-    match ty {
-        Type::Shape { name } => shape_frame_slots(name, sizes),
-        Type::Number { precision } if *precision <= 34 => fixed_frame_slots(DECIMAL_CELL_SIZE),
-        Type::Maybe { inner } => {
-            fixed_frame_slots(MAYBE_ENVELOPE_BYTES + staged_maybe_payload_bytes(inner, sizes))
+    match ynz_typeck::frame_home::frame_home(ty) {
+        FrameHome::Shape(name) => shape_frame_slots(&name, sizes),
+        FrameHome::Decimal128 => fixed_frame_slots(DECIMAL_CELL_SIZE),
+        FrameHome::Fixed { elem, count } => fixed_frame_slots(fixed_region_bytes(&elem, count)),
+        FrameHome::Maybe(inner) => maybe_region_payload_bytes(&inner, sizes)
+            .map_or(0, |payload_bytes| maybe_frame_slots(payload_bytes)),
+        FrameHome::MaybeUnion(variants) => {
+            maybe_region_payload_bytes(&Type::Union { variants }, sizes)
+                .map_or(0, |payload_bytes| maybe_frame_slots(payload_bytes))
         }
-        _ => 0,
-    }
-}
-
-/// The bytes of the payload a staged `maybe` carries into its region beside the envelope: a flat
-/// shape's bytes or a decimal's 16, 0 for any other payload (a string, array or map is one pointer
-/// in the envelope already).
-///
-/// O(1) time.
-fn staged_maybe_payload_bytes(inner: &Type, sizes: &HashMap<String, u64>) -> u64 {
-    match inner {
-        Type::Shape { name } => sizes.get(name).copied().unwrap_or(0),
-        Type::Number { precision } if *precision <= 34 => DECIMAL_CELL_SIZE,
         _ => 0,
     }
 }
@@ -32089,21 +32082,31 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         let frame_ptr = self
             .sm_frame_ptr
             .ok_or("internal: a value was staged into a frame outside a resume function")?;
-        let size = match ty {
-            Type::Shape { name } => self.shape_abi_size_const(name, "stage_value_in_frame")?,
-            Type::Maybe { .. } => self.i64().const_int(MAYBE_ENVELOPE_BYTES, false),
-            Type::Number { precision } if *precision <= 34 => {
-                self.i64().const_int(DECIMAL_CELL_SIZE, false)
+        let home = ynz_typeck::frame_home::frame_home(ty);
+        let size = match &home {
+            FrameHome::Shape(name) => self.shape_abi_size_const(name, "stage_value_in_frame")?,
+            FrameHome::Maybe(_) | FrameHome::MaybeUnion(_) => {
+                self.i64().const_int(MAYBE_ENVELOPE_BYTES, false)
             }
-            other => {
+            FrameHome::Decimal128 => self.i64().const_int(DECIMAL_CELL_SIZE, false),
+            FrameHome::Fixed { elem, count } => self
+                .i64()
+                .const_int(fixed_region_bytes(elem, *count), false),
+            _ => {
                 return Err(format!(
                     "internal: a `{}` argument has no staging region",
-                    ynz_typeck::types::type_name(other)
+                    ynz_typeck::types::type_name(ty)
                 ))
             }
         };
-        let first =
-            self.take_wait_temporary_slots(staged_region_slots(ty, self.shape_abi_sizes))?;
+        let slots = staged_region_slots(ty, self.shape_abi_sizes);
+        if slots == 0 {
+            return Err(format!(
+                "internal: the frame layout did not size the `{}` argument it stages",
+                ynz_typeck::types::type_name(ty)
+            ));
+        }
+        let first = self.take_wait_temporary_slots(slots)?;
         let region = state_machine::shape_frame_region_ptr(
             self.ctx,
             &self.builder,
@@ -32112,13 +32115,24 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 + (first as u64) * state_machine::FRAME_LOCAL_SLOT_SIZE,
             "staged_shape",
         )?;
+        if let FrameHome::MaybeUnion(variants) = &home {
+            self.move_maybe_union_into_region(value, region, variants, "staged_maybe_union")?;
+            if self
+                .minted_maybe_copies
+                .contains(&(value.as_value_ref() as usize))
+            {
+                self.free_minted_maybe_cell(value, "staged_maybe_union")?;
+            }
+            return self
+                .builder
+                .build_ptr_to_int(region, self.i64(), "staged_shape_bits")
+                .map_err(|err| format!("staged maybe union bits: {err}"));
+        }
         self.builder
             .build_memcpy(region, 1, value, 1, size)
             .map_err(|err| format!("stage a shape into the frame: {err}"))?;
-        if let Type::Maybe { inner } = ty {
+        if let FrameHome::Maybe(inner) = &home {
             self.stage_maybe_payload(value, region, inner)?;
-            // The envelope cell an explicit `.copy()` minted is empty now (its flag and payload bits
-            // are in the region): give it back.
             if self
                 .minted_maybe_copies
                 .contains(&(value.as_value_ref() as usize))
@@ -32138,7 +32152,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// they own are the callee's now) and the emptied cell is freed here (a call result's, or the one an explicit `.copy()`
     /// minted). A payload that sits in this resume invocation's stack is copied the same way and left
     /// alone. A payload with no bytes of
-    /// its own (`staged_maybe_payload_bytes`) stays as the envelope has it.
+    /// its own (`maybe_region_payload_bytes` is 0) stays as the envelope has it.
     ///
     /// Time: O(1) + one memcpy of the payload's bytes  Space: O(1)
     fn stage_maybe_payload(
@@ -32148,7 +32162,13 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         inner: &Type,
     ) -> Result<(), String> {
         let inner = self.resolve_type(inner);
-        let payload_bytes = staged_maybe_payload_bytes(&inner, self.shape_abi_sizes);
+        let payload_bytes =
+            maybe_region_payload_bytes(&inner, self.shape_abi_sizes).ok_or_else(|| {
+                format!(
+                    "internal: the frame layout did not size the payload of a staged `maybe<{}>`",
+                    ynz_typeck::types::type_name(&inner)
+                )
+            })?;
         if payload_bytes == 0 {
             return Ok(());
         }
@@ -32409,6 +32429,58 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(())
     }
 
+    /// Move the `maybe` of an envelope union that `source` is into the region at `region_ptr`: the
+    /// union its view names moves into the slot behind the region's envelope (`take`: a view into a
+    /// collection is copied as it is and its owner keeps the value), and the envelope names the
+    /// region's view of it. The ONE move behind a temporary's home (`bind_temporary`) and a staged
+    /// argument's (`stage_value_in_frame`).
+    ///
+    /// Time: O(1) to emit  Space: O(1)
+    fn move_maybe_union_into_region(
+        &self,
+        source: PointerValue<'ctx>,
+        region_ptr: PointerValue<'ctx>,
+        variants: &[Type],
+        site: &str,
+    ) -> Result<(), String> {
+        let flag_gep = self
+            .builder
+            .build_struct_gep(self.maybe_type(), source, 0, &format!("{site}_src_flag"))
+            .map_err(|err| format!("{site}: maybe flag gep: {err}"))?;
+        let flag = self
+            .builder
+            .build_load(self.i64(), flag_gep, &format!("{site}_flag"))
+            .map_err(|err| format!("{site}: maybe flag load: {err}"))?
+            .into_int_value();
+        let bits_gep = self
+            .builder
+            .build_struct_gep(self.maybe_type(), source, 1, &format!("{site}_src_bits"))
+            .map_err(|err| format!("{site}: maybe bits gep: {err}"))?;
+        let bits = self
+            .builder
+            .build_load(self.i64(), bits_gep, &format!("{site}_bits"))
+            .map_err(|err| format!("{site}: maybe bits load: {err}"))?
+            .into_int_value();
+        let payload = self.maybe_region_payload_ptr(region_ptr, site)?;
+        let region_bits =
+            self.maybe_union_payload_into(flag, bits, variants, payload, false, site)?;
+        for (index, word) in [(0u32, flag), (1u32, region_bits)] {
+            let gep = self
+                .builder
+                .build_struct_gep(
+                    self.maybe_type(),
+                    region_ptr,
+                    index,
+                    &format!("{site}_word"),
+                )
+                .map_err(|err| format!("{site}: region word gep: {err}"))?;
+            self.builder
+                .build_store(gep, word)
+                .map_err(|err| format!("{site}: region word store: {err}"))?;
+        }
+        Ok(())
+    }
+
     /// `expr` has just been lowered to `value`: when typeck recorded it as a temporary of an open
     /// statement, keep the value in the temporary's slot, so the statement's end releases it. A
     /// value no open statement names (a state-machine function, a form typeck did not record) is
@@ -32473,44 +32545,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 region_ptr.into()
             }
             TemporaryRegionKind::MaybeUnion(variants) => {
-                // The envelope is the call's result (`take`: it owns its payload): the union its view
-                // names moves into the slot behind the region's envelope, and the envelope names the
-                // region's view of it.
-                let flag_gep = self
-                    .builder
-                    .build_struct_gep(self.maybe_type(), source, 0, &format!("{site}_src_flag"))
-                    .map_err(|err| format!("{site}: maybe flag gep: {err}"))?;
-                let flag = self
-                    .builder
-                    .build_load(self.i64(), flag_gep, &format!("{site}_flag"))
-                    .map_err(|err| format!("{site}: maybe flag load: {err}"))?
-                    .into_int_value();
-                let bits_gep = self
-                    .builder
-                    .build_struct_gep(self.maybe_type(), source, 1, &format!("{site}_src_bits"))
-                    .map_err(|err| format!("{site}: maybe bits gep: {err}"))?;
-                let bits = self
-                    .builder
-                    .build_load(self.i64(), bits_gep, &format!("{site}_bits"))
-                    .map_err(|err| format!("{site}: maybe bits load: {err}"))?
-                    .into_int_value();
-                let payload = self.maybe_region_payload_ptr(region_ptr, &site)?;
-                let region_bits =
-                    self.maybe_union_payload_into(flag, bits, variants, payload, false, &site)?;
-                for (index, word) in [(0u32, flag), (1u32, region_bits)] {
-                    let gep = self
-                        .builder
-                        .build_struct_gep(
-                            self.maybe_type(),
-                            region_ptr,
-                            index,
-                            &format!("{site}_word"),
-                        )
-                        .map_err(|err| format!("{site}: region word gep: {err}"))?;
-                    self.builder
-                        .build_store(gep, word)
-                        .map_err(|err| format!("{site}: region word store: {err}"))?;
-                }
+                self.move_maybe_union_into_region(source, region_ptr, variants, &site)?;
                 region_ptr.into()
             }
             TemporaryRegionKind::ErrorsUnion(variants) => {
