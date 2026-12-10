@@ -1086,8 +1086,8 @@ fn indent_source(path: &Path) -> String {
     format!("  --- generated source ---\n{body}  --- end ---")
 }
 
-fn cpu_calls_by_end_offset<'a>(
-    stmts: &'a [ynz_ast::nodes::Stmt],
+fn cpu_calls_by_end_offset(
+    stmts: &[ynz_ast::nodes::Stmt],
     host: &str,
     out: &mut std::collections::HashMap<usize, String>,
 ) {
