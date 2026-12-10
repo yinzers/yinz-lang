@@ -24577,6 +24577,16 @@ fn spawn_consumes_binding(cg: &Cg<'_, '_>, arg: &ynz_ast::nodes::Expr) -> bool {
     )
 }
 
+/// Evaluate every argument of a `background` call, left to right, before any of them is copied or
+/// shared with the task (`prepare_bg_arg_for_ctx`): a later argument may change what an earlier one
+/// names (`background render(scene, bump(scene))`), and a plain call reads the changed value.
+fn lower_bg_arg_values<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    call: &ynz_ast::nodes::CallExpr,
+) -> Result<Vec<inkwell::values::BasicValueEnum<'ctx>>, String> {
+    call.args.iter().map(|arg| lower_expr(cg, arg)).collect()
+}
+
 /// Prepare one `background` argument for storage in the task ctx.
 ///
 /// Heap types whose pointer would alias the spawner's stack frame are upgraded to
@@ -25476,8 +25486,12 @@ fn lower_expr_background<'ctx>(
     let mut arg_vals_i64: Vec<inkwell::values::IntValue<'ctx>> = Vec::new();
     let mut arg_types: Vec<Type> = Vec::new();
     let mut free_kinds: Vec<BgArgFreeKind> = Vec::new();
-    for (arg_index, arg) in call.args.iter().enumerate() {
-        let val = lower_expr(cg, arg)?;
+    for (arg_index, (arg, val)) in call
+        .args
+        .iter()
+        .zip(lower_bg_arg_values(cg, call)?)
+        .enumerate()
+    {
         let ty = cg.expr_type(arg);
         // An envelope-union argument is the spawner's per-site view, which dies with the
         // spawner's frame: the task gets a slot of its own (`bg_union_arg_cell`), which the
@@ -25750,8 +25764,12 @@ fn lower_sm_background_spawn<'ctx>(
     // An envelope-union argument cannot be staged before the callee frame exists: it is
     // persisted into the frame's `Param` region (`stage_union_arg`) once the frame is allocated.
     let mut pending_union_args: Vec<(usize, PointerValue<'ctx>, Vec<Type>)> = Vec::new();
-    for (arg_index, arg) in call.args.iter().enumerate() {
-        let val = lower_expr(cg, arg)?;
+    for (arg_index, (arg, val)) in call
+        .args
+        .iter()
+        .zip(lower_bg_arg_values(cg, call)?)
+        .enumerate()
+    {
         let ty = cg.expr_type(arg);
         if let Some(variants) = cg
             .callee_param_type(callee_name, arg_index)
