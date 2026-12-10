@@ -27,6 +27,9 @@ use std::{
 /// `run_ynz_mode`, `parallel_sweep`) instead of growing a second copy of it — the
 /// `authoritative-derivation.md` constraint applied to the test tree.
 mod fuzz_grammar;
+use fuzz_grammar::findings::{
+    gate_known_findings, AllocCounters, Finding, FindingKind, KNOWN_FINDINGS,
+};
 
 /// Run `f` over every corpus entry across all available cores, concatenating the
 /// per-entry findings.
@@ -45,9 +48,11 @@ mod fuzz_grammar;
 /// than an order of magnitude (a two-line program vs. a suspension-heavy state machine),
 /// so fixed chunks would strand cores waiting on whichever chunk drew the slow tail.
 /// Workers claim the next index as they free up.
-fn parallel_sweep<F>(corpus: &[PathBuf], f: F) -> Vec<String>
+fn parallel_sweep<Item, Finding, F>(corpus: &[Item], f: F) -> Vec<Finding>
 where
-    F: Fn(&Path) -> Vec<String> + Sync,
+    Item: Sync,
+    Finding: Ord + Send,
+    F: Fn(&Item) -> Vec<Finding> + Sync,
 {
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -197,26 +202,39 @@ fn run_ynz_mode_bounded_impl(
 ) -> Option<(String, String, i32)> {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("prog");
     let tag = format!("{stem}-{}{}", no_auto_parallel as u8, no_optimize as u8);
+    let cmd = ynz_cmd(path, no_auto_parallel, no_optimize);
+    run_command_bounded(cmd, &tag, budget, scratch, killed_pgid_out)
+}
+
+/// The bounded-run mechanism both `ynz run` modes and the alloc-counter mode share: `cmd` runs in
+/// its own process group, its stdout and stderr go to files named by `tag` under `scratch`, and
+/// a child still running after `budget` is killed with its whole group (`None`).
+fn run_command_bounded(
+    mut cmd: Command,
+    tag: &str,
+    budget: Duration,
+    scratch: &Path,
+    killed_pgid_out: &mut Option<i32>,
+) -> Option<(String, String, i32)> {
     let out_path = scratch.join(format!("{tag}.out"));
     let err_path = scratch.join(format!("{tag}.err"));
     let out_file = std::fs::File::create(&out_path).expect("create stdout capture file");
     let err_file = std::fs::File::create(&err_path).expect("create stderr capture file");
 
-    let mut cmd = ynz_cmd(path, no_auto_parallel, no_optimize);
     cmd.stdout(out_file).stderr(err_file);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        // pgid == this child's own pid — see the WHY above.
+        // pgid == this child's own pid — see the WHY on `run_ynz_mode_bounded`.
         cmd.process_group(0);
     }
     let mut child = cmd
         .spawn()
-        .unwrap_or_else(|e| panic!("failed to spawn ynz: {e}"));
+        .unwrap_or_else(|e| panic!("failed to spawn {:?}: {e}", cmd.get_program()));
 
     let started = Instant::now();
     let status = loop {
-        match child.try_wait().expect("try_wait on ynz child") {
+        match child.try_wait().expect("try_wait on bounded child") {
             Some(status) => break status,
             None if started.elapsed() >= budget => {
                 *killed_pgid_out = Some(kill_process_tree(&mut child));
@@ -889,18 +907,27 @@ fn fuzz_env<T: std::str::FromStr>(key: &str, default: T) -> T {
 
 // WHY: the whole point of Track 4b. Every program the grammar can emit must observe the SAME
 // stdout multiset, the same stderr and the same exit code across the full 2×2 compilation-mode
-// matrix — a divergence is a silent miscompile in a shape nobody wrote a fixture for.
+// matrix — a divergence is a silent miscompile in a shape nobody wrote a fixture for. A fifth
+// run of the default build under the runtime's alloc counters (the alloc-counter mode) must also
+// end with every allocation freed: heap frames, CPU join handles and strings.
 //
-// Three failure kinds are reported, each by program (never as one "sweep failed"):
-//   - GENERATOR BUG   — the program did not compile or exited non-zero. The generator claims
-//                       type-validity by construction, so this is its defect, not the
-//                       compiler's; the source is saved for the report.
+// Five failure kinds are reported, each by program and seed (never as one "sweep failed"):
+//   - GENERATOR BUG   — the program did not compile or exited non-zero without crashing. The
+//                       generator claims type-validity by construction, so this is its defect,
+//                       not the compiler's; the source is saved for the report.
+//   - CRASH           — the default build died on a signal or a runtime error.
 //   - TIMED OUT       — the program outlived FUZZ_RUN_BUDGET in some mode.
 //   - MODE-DIVERGENT  — the finding this harness exists for.
+//   - ALLOC != FREE   — the alloc-counter mode saw a leak or an unbalanced release.
 //
-// Vacuity guard: a corpus of zero programs FAILS. A "passing" fuzz lane that generated nothing
-// is the exact shape of green rot this milestone's loom lane also guards against.
-// bug: a generated program observes a different stdout multiset, stderr or exit code in some mode of the 2x2 matrix (a silent miscompile in a shape nobody wrote a fixture for), or the fuzz lane generates nothing and passes | tier: High
+// A finding listed in `KNOWN_FINDINGS` (seed, kind, owning card) is printed but does not fail the
+// test; every other finding does.
+//
+// Vacuity guards: a corpus of zero programs FAILS, and so does a corpus in which fewer than a
+// quarter of the programs form a CPU or fused group. A "passing" fuzz lane that generated nothing,
+// or that never reaches the group machinery, is the exact shape of green rot this milestone's
+// loom lane also guards against.
+// bug: a generated program observes a different stdout multiset, stderr or exit code in some mode of the 2x2 matrix (a silent miscompile in a shape nobody wrote a fixture for), leaks under the alloc counters, or the fuzz lane generates nothing or no CPU or fused group and passes | tier: High
 #[test]
 fn generated_corpus_byte_identical_across_mode_matrix() {
     let programs: usize = fuzz_env("YNZ_FUZZ_PROGRAMS", FUZZ_DEFAULT_PROGRAMS);
@@ -935,7 +962,11 @@ fn generated_corpus_byte_identical_across_mode_matrix() {
         // comment even if the generator's seeding ever changes.
         let path = dir.path().join(format!("gen_{:020}.ynz", program.seed));
         std::fs::write(&path, &program.source).expect("write generated program");
-        corpus.push(path);
+        corpus.push(GeneratedProgram {
+            seed: program.seed,
+            path,
+            planted_group: program.planted_group,
+        });
     }
 
     // Anti-triviality: a hit rate propped up by re-emitting one program measures nothing.
@@ -946,9 +977,12 @@ fn generated_corpus_byte_identical_across_mode_matrix() {
     );
 
     let ran_ok = AtomicUsize::new(0);
+    let group_outcomes = Mutex::new(Vec::new());
 
-    let findings = parallel_sweep(&corpus, |path| {
-        let mut findings: Vec<String> = Vec::new();
+    let findings = parallel_sweep(&corpus, |program| {
+        let GeneratedProgram { seed, path, .. } = program;
+        let seed = *seed;
+        let mut findings: Vec<Finding> = Vec::new();
         let name = path
             .file_name()
             .unwrap_or_default()
@@ -958,23 +992,36 @@ fn generated_corpus_byte_identical_across_mode_matrix() {
         let Some((base_out, base_err, base_code)) =
             run_ynz_mode_bounded(path, false, false, FUZZ_RUN_BUDGET, &scratch)
         else {
-            findings.push(format!(
-                "TIMED OUT: {name} [default (parallel+optimized)] after {}s\n{}",
-                FUZZ_RUN_BUDGET.as_secs(),
-                indent_source(path)
+            findings.push(Finding::new(
+                seed,
+                FindingKind::TimedOut,
+                format!(
+                    "{name} [default (parallel+optimized)] after {}s\n{}",
+                    FUZZ_RUN_BUDGET.as_secs(),
+                    indent_source(path)
+                ),
             ));
             return findings;
         };
 
         if base_code != 0 {
-            // The generator's own contract is "type-valid by construction". A rejection here
-            // is a GENERATOR bug (the grammar drifted past what the compiler accepts), and it
-            // is also exactly what the Phase 8 spike measures as its hit rate.
-            findings.push(format!(
-                "GENERATOR BUG (program did not compile or exited {base_code}): {name}\n  \
-                 stderr: {}\n{}",
-                truncate(&base_err, 1600),
-                indent_source(path)
+            let crashed = base_code >= 128 || base_err.contains("RUNTIME ERROR");
+            let (kind, what) = if crashed {
+                (FindingKind::Crash, "the default build died")
+            } else {
+                (
+                    FindingKind::GeneratorBug,
+                    "the program did not compile or exited non-zero",
+                )
+            };
+            findings.push(Finding::new(
+                seed,
+                kind,
+                format!(
+                    "{what} (exit {base_code}): {name}\n  stderr: {}\n{}",
+                    truncate(&base_err, 1600),
+                    indent_source(path)
+                ),
             ));
             return findings;
         }
@@ -983,6 +1030,11 @@ fn generated_corpus_byte_identical_across_mode_matrix() {
         // Same authoritative classifier the hand-written sweeps use — derived from the source
         // text, never from the file name.
         let order_sensitive = !output_order_is_scheduler_dependent(path);
+        let order_note = if order_sensitive {
+            ""
+        } else {
+            " (order-insensitive: program uses `background`; line multiset differs, not just their order)"
+        };
 
         let variants: [(&str, bool, bool); 3] = [
             ("sequential+optimized", true, false),
@@ -997,10 +1049,14 @@ fn generated_corpus_byte_identical_across_mode_matrix() {
                 FUZZ_RUN_BUDGET,
                 &scratch,
             ) else {
-                findings.push(format!(
-                    "TIMED OUT: {name} [{label}] after {}s\n{}",
-                    FUZZ_RUN_BUDGET.as_secs(),
-                    indent_source(path)
+                findings.push(Finding::new(
+                    seed,
+                    FindingKind::TimedOut,
+                    format!(
+                        "{name} [{label}] after {}s\n{}",
+                        FUZZ_RUN_BUDGET.as_secs(),
+                        indent_source(path)
+                    ),
                 ));
                 continue;
             };
@@ -1009,22 +1065,91 @@ fn generated_corpus_byte_identical_across_mode_matrix() {
                 || !outputs_match(&base_err, &var_err, order_sensitive)
                 || base_code != var_code
             {
-                findings.push(format!(
-                    "MODE-DIVERGENT{}: {name} [{label}]\n  default stdout: {:?} exit {base_code}\n  \
-                     {label} stdout: {:?} exit {var_code}\n  default stderr: {:?}\n  {label} \
-                     stderr: {:?}\n{}",
-                    if order_sensitive {
-                        ""
-                    } else {
-                        " (order-insensitive: program uses `background`; line multiset differs, \
-                          not just their order)"
-                    },
-                    truncate(&base_out, 600),
-                    truncate(&var_out, 600),
-                    truncate(&base_err, 600),
-                    truncate(&var_err, 600),
-                    indent_source(path),
+                findings.push(Finding::new(
+                    seed,
+                    FindingKind::ModeDivergent,
+                    format!(
+                        "{name} [{label}]{order_note}\n  default stdout: {:?} exit {base_code}\n  \
+                         {label} stdout: {:?} exit {var_code}\n  default stderr: {:?}\n  {label} \
+                         stderr: {:?}\n{}",
+                        truncate(&base_out, 600),
+                        truncate(&var_out, 600),
+                        truncate(&base_err, 600),
+                        truncate(&var_err, 600),
+                        indent_source(path),
+                    ),
                 ));
+            }
+        }
+
+        let counted = run_alloc_counted_mode(path, FUZZ_RUN_BUDGET, &scratch);
+        group_outcomes
+            .lock()
+            .expect("group outcomes mutex poisoned")
+            .push((seed, program.planted_group, counted.formed_group));
+        match counted.result {
+            CountedResult::BuildFailed(stderr) => findings.push(Finding::new(
+                seed,
+                FindingKind::ModeDivergent,
+                format!(
+                    "{name} [alloc-counter build]: `ynz build` failed although `ynz run` \
+                     succeeded\n  stderr: {}\n{}",
+                    truncate(&stderr, 600),
+                    indent_source(path)
+                ),
+            )),
+            CountedResult::TimedOut => findings.push(Finding::new(
+                seed,
+                FindingKind::TimedOut,
+                format!(
+                    "{name} [alloc-counter] after {}s\n{}",
+                    FUZZ_RUN_BUDGET.as_secs(),
+                    indent_source(path)
+                ),
+            )),
+            CountedResult::Ran {
+                stdout,
+                stderr,
+                exit_code,
+                counters,
+            } => {
+                if !outputs_match(&base_out, &stdout, order_sensitive) || base_code != exit_code {
+                    findings.push(Finding::new(
+                        seed,
+                        FindingKind::ModeDivergent,
+                        format!(
+                            "{name} [alloc-counter]{order_note}\n  default stdout: {:?} exit \
+                             {base_code}\n  alloc-counter stdout: {:?} exit {exit_code}\n  \
+                             alloc-counter stderr: {:?}\n{}",
+                            truncate(&base_out, 600),
+                            truncate(&stdout, 600),
+                            truncate(&stderr, 600),
+                            indent_source(path),
+                        ),
+                    ));
+                } else {
+                    match counters.map(|counters| counters.imbalances()) {
+                        Ok(imbalances) if imbalances.is_empty() => {}
+                        Ok(imbalances) => findings.push(Finding::new(
+                            seed,
+                            FindingKind::AllocImbalance,
+                            format!(
+                                "{name} [alloc-counter]: {}\n{}",
+                                imbalances.join("; "),
+                                indent_source(path)
+                            ),
+                        )),
+                        Err(error) => findings.push(Finding::new(
+                            seed,
+                            FindingKind::AllocImbalance,
+                            format!(
+                                "{name} [alloc-counter]: the program exited {exit_code} without \
+                                 a readable counter file: {error}\n{}",
+                                indent_source(path)
+                            ),
+                        )),
+                    }
+                }
             }
         }
 
@@ -1033,29 +1158,166 @@ fn generated_corpus_byte_identical_across_mode_matrix() {
 
     let ran_ok = ran_ok.into_inner();
     let elapsed = started.elapsed();
+    let group_outcomes = group_outcomes
+        .into_inner()
+        .expect("group outcomes mutex poisoned");
+    let formed = group_outcomes
+        .iter()
+        .filter(|(_, _, formed)| *formed)
+        .count();
+    let planted_not_formed: Vec<u64> = {
+        let mut seeds: Vec<u64> = group_outcomes
+            .iter()
+            .filter(|(_, planted, formed)| planted.is_some() && !*formed)
+            .map(|(seed, _, _)| *seed)
+            .collect();
+        seeds.sort_unstable();
+        seeds
+    };
+    let seed_range = base_seed..base_seed.wrapping_add(programs as u64);
+    let gated = gate_known_findings(&findings, seed_range, KNOWN_FINDINGS);
     // Printed on every run (visible with --nocapture, and always on failure): the spike's three
     // numbers, so a CI log answers "did this lane actually do anything?" without a rerun.
     println!(
         "fuzz corpus: seed base {base_seed}, {programs} generated ({distinct} distinct, \
          {concurrent} spawning `background`), {ran_ok} compiled and ran to exit 0, \
-         {} findings, {:.1}s wall clock",
+         {} findings ({} known), {:.1}s wall clock",
         findings.len(),
+        gated.known.len(),
         elapsed.as_secs_f64()
     );
+    println!(
+        "fuzz groups: seed base {base_seed}, {formed} of {programs} programs formed a CPU or \
+         fused group ({:.1}%); {} planted a group the compiler declined: {:?}",
+        formed as f64 * 100.0 / programs as f64,
+        planted_not_formed.len(),
+        planted_not_formed
+    );
+    for (finding, entry) in &gated.known {
+        println!(
+            "KNOWN {} seed {} ({}): {}",
+            finding.kind.label(),
+            finding.seed,
+            entry.card,
+            finding.report.lines().next().unwrap_or_default()
+        );
+    }
+    for entry in &gated.not_reproduced {
+        println!(
+            "KNOWN FINDING NOT REPRODUCED: {} seed {} ({}) passed this run; if its card is fixed, \
+             delete the entry from KNOWN_FINDINGS",
+            entry.kind.label(),
+            entry.seed,
+            entry.card
+        );
+    }
 
-    if !findings.is_empty() {
+    assert!(
+        formed * 4 >= programs,
+        "vacuity guard: only {formed} of {programs} generated programs formed a CPU or fused \
+         group (floor 25%). The generator plants a group in most programs, so either the \
+         compiler now declines the shapes the generator plants (a regression to report), or the \
+         generator stopped planting them. Planted but declined: {planted_not_formed:?}"
+    );
+
+    if !gated.unknown.is_empty() {
         // Keep the corpus on disk so a failing program can be replayed by hand. (The seed
         // alone reproduces it, but a saved file survives a generator revision.)
         let kept = dir.keep();
         panic!(
-            "structured-fuzzing findings ({} across {programs} generated programs; corpus kept at \
-             {}). A genuine finding here routes through the plan-amendment/FRAGO seam (risk R5) \
-             — see fuzz_grammar/README.md — not an inline fix in this round:\n\n{}",
-            findings.len(),
+            "structured-fuzzing findings ({} unknown, {} known, across {programs} generated \
+             programs; corpus kept at {}). A genuine finding here routes through the \
+             plan-amendment/FRAGO seam (risk R5) — see fuzz_grammar/README.md — not an inline \
+             fix in this round:\n\n{}",
+            gated.unknown.len(),
+            gated.known.len(),
             kept.display(),
-            findings.join("\n\n")
+            gated
+                .unknown
+                .iter()
+                .map(|finding| finding.to_string())
+                .collect::<Vec<_>>()
+                .join("\n\n")
         );
     }
+}
+
+struct GeneratedProgram {
+    seed: u64,
+    path: PathBuf,
+    planted_group: Option<fuzz_grammar::PlantedGroup>,
+}
+
+enum CountedResult {
+    BuildFailed(String),
+    TimedOut,
+    Ran {
+        stdout: String,
+        stderr: String,
+        exit_code: i32,
+        counters: Result<AllocCounters, String>,
+    },
+}
+
+struct CountedRun {
+    formed_group: bool,
+    result: CountedResult,
+}
+
+/// The alloc-counter mode: build `path` once in the default mode with its IR kept, read the IR for
+/// a CPU join (`ynz_rt_spawn_blocking_joinable`, one call per spawned group member, emitted for
+/// pure-CPU and fused groups alike — the compiler's own admission decision, not the generator's
+/// intent), then run the binary with the runtime's alloc counters on.
+fn run_alloc_counted_mode(path: &Path, budget: Duration, scratch: &Path) -> CountedRun {
+    let binary = path.with_extension("");
+    let ir_path = binary.with_extension("ll");
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("prog");
+
+    let mut build = Command::new(ynz_binary());
+    build
+        .args(["build", path.to_str().unwrap(), "--emit-ir"])
+        .env("CLICOLOR", "0");
+    let built = run_command_bounded(build, &format!("{stem}-build"), budget, scratch, &mut None);
+    let outcome = match built {
+        None => CountedRun {
+            formed_group: false,
+            result: CountedResult::TimedOut,
+        },
+        Some((_, build_stderr, build_code)) if build_code != 0 => CountedRun {
+            formed_group: false,
+            result: CountedResult::BuildFailed(build_stderr),
+        },
+        Some(_) => {
+            let ir = std::fs::read_to_string(&ir_path).unwrap_or_default();
+            let formed_group = ir.lines().any(|line| {
+                line.contains("call") && line.contains("ynz_rt_spawn_blocking_joinable")
+            });
+            let counter_file = scratch.join(format!("{stem}.counters"));
+            let mut run = Command::new(&binary);
+            run.env("YNZ_ALLOC_COUNTER", "1")
+                .env("YNZ_ALLOC_COUNTER_OUTPUT", &counter_file);
+            let ran =
+                run_command_bounded(run, &format!("{stem}-counted"), budget, scratch, &mut None);
+            let result = match ran {
+                None => CountedResult::TimedOut,
+                Some((stdout, stderr, exit_code)) => CountedResult::Ran {
+                    stdout,
+                    stderr,
+                    exit_code,
+                    counters: std::fs::read_to_string(&counter_file)
+                        .map_err(|error| format!("{}: {error}", counter_file.display()))
+                        .and_then(|text| AllocCounters::parse(&text)),
+                },
+            };
+            CountedRun {
+                formed_group,
+                result,
+            }
+        }
+    };
+    let _ = std::fs::remove_file(&binary);
+    let _ = std::fs::remove_file(&ir_path);
+    outcome
 }
 
 /// Truncate `s` to at most `max` bytes, cutting on a char boundary rather than a raw byte
