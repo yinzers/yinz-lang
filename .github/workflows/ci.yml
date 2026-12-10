@@ -11,6 +11,8 @@ env:
   RUST_BACKTRACE: 1
   # The two corpus sweeps of ynz-driver (nextest filterset). `test` leaves them out, `sweep` runs them.
   SWEEP_TESTS: binary(cross_impl_consistency) & (test(=corpus_byte_identical_across_mode_matrix) | test(=corpus_produces_deterministic_output_across_runs))
+  # The generated-corpus fuzz test (nextest filterset). `test` leaves it out, the `fuzz` job runs it once.
+  FUZZ_TEST: binary(cross_impl_consistency) & test(=generated_corpus_byte_identical_across_mode_matrix)
 
 # Least-privilege GITHUB_TOKEN for every job in this workflow: no job needs anything beyond
 # read-only repo access (checkout, plus actions/cache and the artifact actions, which
@@ -185,7 +187,8 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # Everything except the two corpus sweeps, split over N runners. The sweeps are single tests of
+  # Everything except the two corpus sweeps and the generated-corpus fuzz test (the `fuzz` job runs
+  # that one), split over N runners. The sweeps are single tests of
   # 5-7 min alone on a runner but 9-25 min when they share one with a partition (spike #676,
   # run 45300415355: 1494 s under load, 284-300 s alone), and nextest cannot split one test, so
   # they run in `sweep` below. If a sweep is renamed, `sweep` fails with "no tests to run"
@@ -221,7 +224,7 @@ jobs:
           start_seconds="${SECONDS}"
           cargo nextest run --archive-file nextest-archive.tar.zst --extract-to . --extract-overwrite \
             --workspace-remap . --partition count:${{ matrix.partition }}/4 --profile ci \
-            --failure-output immediate-final -E 'not (${{ env.SWEEP_TESTS }})'
+            --failure-output immediate-final -E 'not (${{ env.SWEEP_TESTS }} | ${{ env.FUZZ_TEST }})'
           echo "::notice title=partition wall clock::partition ${{ matrix.partition }}/4: $(( SECONDS - start_seconds )) s (extract + run)"
 
       - name: Resource summary
@@ -289,8 +292,8 @@ jobs:
     continue-on-error: true
     # Hard wall-clock ceiling on the whole job — the "never open-ended, never AFL-style
     # continuous fuzzing" requirement, enforced by the runner rather than trusted to the corpus
-    # size. Measured: 64 programs × 4 modes = 14.5s on a 16-core dev container; the corpus size
-    # below is fixed at 96 and the rest of this budget is build time.
+    # size. Measured: 96 programs (each built and run 5 times) = 460 s with the process limited to
+    # 4 CPUs; the corpus size below is fixed at 96 and the rest of this budget is build time.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -314,7 +317,7 @@ jobs:
         run: cargo build -p ynz-runtime
 
       # BOUNDED BY CONSTRUCTION: a fixed corpus of 96 generated programs, each run across the
-      # 2×2 compilation-mode matrix, with a per-invocation liveness kill in the harness
+      # 2×2 compilation-mode matrix and once more under the alloc counters, with a per-invocation liveness kill in the harness
       # (FUZZ_RUN_BUDGET, 90s) and the job-level timeout-minutes above. Nothing here is
       # open-ended.
       #
@@ -332,7 +335,7 @@ jobs:
       # quietly — that is the exact green-rot shape the Loom step's own grep exists to catch. (`continue-on-error` above
       # means a failure is reported, not fatal — that is the non-blocking policy, not an excuse
       # to skip the guard.)
-      - name: Structured fuzzing (96 generated programs × 4 compilation modes)
+      - name: Structured fuzzing (96 generated programs × 4 compilation modes + alloc counters)
         shell: bash
         env:
           YNZ_FUZZ_PROGRAMS: "96"
