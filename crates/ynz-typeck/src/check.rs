@@ -3187,9 +3187,10 @@ impl<'b> Checker<'b> {
         // "provably safe" and returns early, and it is exactly the argument codegen was
         // double-copying).
         //
-        // Half one: a temporary nobody names. `provenance` is the whole-program
-        // classification every transfer sink already consumes; asking it here is what stops
-        // the spawn path from having a syntactic opinion of its own about who holds a value.
+        // Half one: a temporary nobody names (`spawn_arg_is_fresh_temporary`: `provenance`, the
+        // whole-program classification every transfer sink consumes, and for text the string
+        // authority), so the spawn path has no syntactic opinion of its own about who holds a
+        // value.
         // Called on EVERY visit rather than once: the three recording sites run at different
         // points in the check, and only the `Expr::Background` backstop runs after
         // `infer_expr` has typed the argument's own sub-expressions. A visit with less type
@@ -3197,7 +3198,7 @@ impl<'b> Checker<'b> {
         // SKIP value-typed parts and to type a `.copy()` receiver; an absent answer degrades
         // to `Reaches`/`Unknown`), so a union across visits cannot manufacture a false
         // `Fresh`.
-        if matches!(self.provenance_of(arg), Provenance::Fresh) {
+        if self.spawn_arg_is_fresh_temporary(arg) {
             self.bg_sole_holder.insert(key, SoleHolder::FreshTemporary);
         }
         if let Some(existing) = self.bg_inferred.get(&key) {
@@ -3339,6 +3340,27 @@ impl<'b> Checker<'b> {
         }
         self.bg_inferred.insert(key, label.clone());
         Some(label)
+    }
+
+    /// True when the spawn argument `arg` is a temporary nobody names. Text (`string`, `sensitive
+    /// string`, a bignum) is judged by the string authority (`string_ownership::
+    /// is_fresh_string_expr`), because `provenance` counts every text value as value-like bits:
+    /// a store copies it, so `maybe.or(text)` and a literal read `Fresh` there while the task
+    /// would be handed a string the spawner (or the program's static data) still holds. An
+    /// argument whose type is not known yet is judged as text too, so an earlier visit can never
+    /// record a hand-over a later, better-typed visit would refuse.
+    fn spawn_arg_is_fresh_temporary(&self, arg: &Expr) -> bool {
+        let span = arg.span();
+        let is_text = match self.expr_types.get(&(span.start, span.end)) {
+            None => true,
+            Some(Type::Sensitive { inner }) => crate::types::is_owned_text(inner),
+            Some(ty) => crate::types::is_owned_text(ty),
+        };
+        if is_text {
+            let callable = callable_fns_of(&self.local_fn_names, self.imported_fn_names);
+            return crate::string_ownership::is_fresh_string_expr(arg, &self.expr_types, &callable);
+        }
+        matches!(self.provenance_of(arg), Provenance::Fresh)
     }
 
     /// Record the label of every argument of the spawn `inner` through
