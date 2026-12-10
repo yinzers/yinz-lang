@@ -356,6 +356,25 @@ counter.send(7)
 
 **Receiving FROM the task:** `scout.receive()` gives you the next thing the task delivers. For a function like `gradeProspect` that returns a value, that's its final result. It comes with `errors`, because the task might have failed. Handle it like any other `errors` value (here, `graded.or(0)` falls back to 0).
 
+**When the task fails.** A runtime error inside a task (dividing by zero, an overflow) ends only that task. Every other task keeps running, and the waiter gets the failure through `.receive()`, as an error:
+
+```ynz
+function divide(top: Int, bottom: Int) -> Int errors {
+  wait sleep(10)
+  return top / bottom
+}
+
+function entrypoint() -> Nothing {
+  let division = background divide(10, 0)
+  let outcome = division.receive()
+  if (outcome.failed()) {
+    print(`the task failed: ${outcome.message}`)
+  }
+}
+```
+
+The program prints the `RUNTIME ERROR` text for the division on stderr, then `the task failed: This task stopped with a runtime error and produced no value: division by zero (Int) at ...` on stdout, and exits normally. If you skip the `.failed()` check, the error goes up like any other `errors` value; `.or(fallback)` is you choosing to ignore it. The same runtime error outside any task, in `entrypoint` or in a function it calls, still stops the whole program with the `RUNTIME ERROR` text, after writing out what it printed so far.
+
 One more rule: the handle form needs a function that can pause (one that uses `wait` or a channel, or calls something that does). For a plain calculation that never pauses, use fire-and-forget `background crunch()`. Handles for those are not supported yet, and the compile error says so.
 
 **When the handle goes out of scope, the task stops.** A handle belongs to the block it was declared in. When that block ends (or the function returns), the task stops at its next pause, and anything it would have done after that never runs:
