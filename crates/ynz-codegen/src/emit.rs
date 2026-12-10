@@ -12658,8 +12658,10 @@ fn begin_suspending_collection_loop<'ctx>(
     collection: PointerValue<'ctx>,
     count: inkwell::values::IntValue<'ctx>,
     iter_ty: &Type,
-    frame_ptr: PointerValue<'ctx>,
 ) -> Result<usize, String> {
+    let frame_ptr = cg
+        .sm_frame_ptr
+        .ok_or("internal: a suspending loop is read outside a resume function")?;
     let collection_bits = cg
         .builder
         .build_ptr_to_int(collection, cg.i64(), "sm_for_coll_bits")
@@ -12887,7 +12889,6 @@ fn lower_sm_for<'ctx, 'g>(
             walked_array,
             walked_count,
             &iter_ty,
-            frame_ptr,
         )?;
 
         // Init index to 0 and flush to frame slot.
@@ -13182,7 +13183,6 @@ fn lower_sm_for<'ctx, 'g>(
             walked_map,
             walked_count,
             &iter_ty,
-            frame_ptr,
         )?;
 
         let zero = cg.i64().const_zero();
@@ -14702,11 +14702,12 @@ fn staged_region_slots(ty: &Type, sizes: &HashMap<String, u64>) -> usize {
         FrameHome::Shape(name) => shape_frame_slots(&name, sizes),
         FrameHome::Decimal128 => fixed_frame_slots(DECIMAL_CELL_SIZE),
         FrameHome::Fixed { elem, count } => fixed_frame_slots(fixed_region_bytes(&elem, count)),
-        FrameHome::Maybe(inner) => maybe_region_payload_bytes(&inner, sizes)
-            .map_or(0, |payload_bytes| maybe_frame_slots(payload_bytes)),
+        FrameHome::Maybe(inner) => {
+            maybe_region_payload_bytes(&inner, sizes).map_or(0, maybe_frame_slots)
+        }
         FrameHome::MaybeUnion(variants) => {
             maybe_region_payload_bytes(&Type::Union { variants }, sizes)
-                .map_or(0, |payload_bytes| maybe_frame_slots(payload_bytes))
+                .map_or(0, maybe_frame_slots)
         }
         _ => 0,
     }
