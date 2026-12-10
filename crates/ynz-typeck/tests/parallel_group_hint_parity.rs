@@ -219,22 +219,22 @@ function run() -> Nothing {
     );
 }
 
-// bug: the hint claims a separate core for a CPU pair in a function with a trailing wait, which admission declines | tier: Medium
+// bug: the hint stays silent for a CPU pair the binary spawns in a function that also ends in a wait | tier: Medium
 #[test]
-fn cpu_group_with_trailing_wait_is_suspending_no_separate_core() {
-    // WHY: the mixed case (CPU pair then `wait sleep`) makes the function SUSPENDING, so it routes
-    // through the I/O path, not the CPU spawn path. The admission gate declines the CPU group
-    // (the function has another suspension point), so NO "separate core" hint must appear — it
-    // would lie about a spawn the binary's nested-group gate refuses.
+fn cpu_group_with_trailing_wait_is_hinted_as_the_spawned_group() {
     let src = format!(
-        "{FIB}\nfunction run() -> Nothing {{\n  let a = fib(10)\n  let b = fib(11)\n  wait sleep(0)\n  print(a)\n  print(b)\n}}\n"
+        "{FIB}\nfunction run() -> Nothing {{\n  let a = fib(10)\n  let b = fib(11)\n  wait sleep(0)\n  print(a)\n  print(b)\n}}\n\nfunction entrypoint() -> Nothing {{\n  wait run()\n}}\n"
     );
     let (db, sf) = single_file(&src);
 
     let cpu = cpu_hint_lines(&db, sf);
-    assert!(
-        cpu.is_empty(),
-        "CPU pair + trailing wait must emit NO separate-core hint; got {cpu:?}"
+    assert_eq!(
+        cpu,
+        HashSet::from([
+            line_of(&src, "let a = fib(10)"),
+            line_of(&src, "let b = fib(11)")
+        ]),
+        "CPU pair + trailing wait is spawned by the binary, so the hint must tag both members"
     );
 }
 
@@ -589,7 +589,7 @@ fn entrypoint_cpu_group_size(src: &str) -> (Option<usize>, HashSet<usize>) {
 
 fn two_member_group_source(param_type: &str, local_binding: &str, argument: &str) -> String {
     format!(
-        "function first(x: {param_type}) -> Int {{\n  return 1\n}}\n\nfunction second(x: {param_type}) -> Int {{\n  return 2\n}}\n\nfunction entrypoint() -> Nothing {{\n  {local_binding}\n  let a = first({argument})\n  let b = second({argument})\n  print(a)\n  print(b)\n}}\n"
+        "function first(x: {param_type}) -> Int {{\n  let total = 0\n  let i = 0\n  while (i < 30) {{\n    total = total + i\n    i = i + 1\n  }}\n  return total\n}}\n\nfunction second(x: {param_type}) -> Int {{\n  let total = 0\n  let i = 0\n  while (i < 30) {{\n    total = total + i\n    i = i + 1\n  }}\n  return total\n}}\n\nfunction entrypoint() -> Nothing {{\n  {local_binding}\n  let a = first({argument})\n  let b = second({argument})\n  print(a)\n  print(b)\n}}\n"
     )
 }
 
@@ -635,7 +635,7 @@ member_argument_type_case!(map_local_argument_is_declined, param: "Map<String, I
 
 fn admitted_placement(entry_body: &str) -> Option<(usize, usize)> {
     let src = format!(
-        "function first(x: Int) -> Int {{\n  return 1\n}}\n\nfunction second(x: Int) -> Int {{\n  return 2\n}}\n\nfunction entrypoint() -> Nothing {{\n{entry_body}}}\n"
+        "function first(x: Int) -> Int {{\n  let total = 0\n  let i = 0\n  while (i < 30) {{\n    total = total + i\n    i = i + 1\n  }}\n  return total\n}}\n\nfunction second(x: Int) -> Int {{\n  let total = 0\n  let i = 0\n  while (i < 30) {{\n    total = total + i\n    i = i + 1\n  }}\n  return total\n}}\n\nfunction entrypoint() -> Nothing {{\n{entry_body}}}\n"
     );
     let (db, sf) = single_file(&src);
     assert_type_checks(&db, sf, &src);

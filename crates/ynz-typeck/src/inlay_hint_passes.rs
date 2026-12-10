@@ -2412,10 +2412,28 @@ pub fn parallel_group_hints(
     // and the binary can never disagree on a promoted-CPU-host member (the E5 divergence this fix
     // closes; see this function's doc comment).
     let mut suspends_with_promotions = effective_suspends.clone();
+    let module_has_spike_host = !spike_hosts.is_empty();
     suspends_with_promotions.extend(spike_hosts);
 
     for item in &parse.module.items {
         let Item::Function(f) = item else { continue };
+
+        let cpu_group = if module_has_spike_host && suspends_with_promotions.contains(&f.name) {
+            crate::cpu_admission::admitted_cpu_group(
+                f,
+                &suspends_with_promotions,
+                &supported_callees,
+                &check_out.typed_module.expr_types,
+            )
+        } else {
+            None
+        };
+        if let Some(group) = &cpu_group {
+            if let Some(block) = resolve_block_path(&f.body.stmts, &group.block_path) {
+                let members: Vec<&Stmt> = group.member_indices.iter().map(|&i| &block[i]).collect();
+                emit_group_member_hints(&members, GroupClass::Cpu, &source_text, &mut hints);
+            }
+        }
 
         if effective_suspends.contains(&f.name) {
             // v0.3-M3g Phase 5: a suspending function may ALSO host a top-level FUSED (mixed
@@ -2432,12 +2450,17 @@ pub fn parallel_group_hints(
             //
             // `suspend_set` here is `suspends_with_promotions` — codegen's real unioned set (see
             // this function's doc comment for the should-fix this closes).
-            if let Some(fused) = crate::cpu_admission::admitted_fused_group(
-                f,
-                &suspends_with_promotions,
-                &supported_callees,
-                &check_out.typed_module.expr_types,
-            ) {
+            let fused_group = if cpu_group.is_none() {
+                crate::cpu_admission::admitted_fused_group(
+                    f,
+                    &suspends_with_promotions,
+                    &supported_callees,
+                    &check_out.typed_module.expr_types,
+                )
+            } else {
+                None
+            };
+            if let Some(fused) = fused_group {
                 emit_fused_group_member_hints(&f.body.stmts, &fused, &source_text, &mut hints);
                 // Nested `if`/`while`/`for`/`match` bodies still get their own overlap detection
                 // alongside a top-level fused group — `emit_fused_group_member_hints` covers ONLY
@@ -2483,26 +2506,7 @@ pub fn parallel_group_hints(
                     &mut hints,
                 );
             }
-            continue;
         }
-
-        // Non-suspending function: emit a hint ONLY for the single CPU group codegen admits.
-        //
-        // `suspend_set` = `suspends_with_promotions` — codegen's real unioned set, see this
-        // function's doc comment.
-        let Some(group) = crate::cpu_admission::admitted_cpu_group(
-            f,
-            &suspends_with_promotions,
-            &supported_callees,
-            &check_out.typed_module.expr_types,
-        ) else {
-            continue;
-        };
-        let Some(block) = resolve_block_path(&f.body.stmts, &group.block_path) else {
-            continue;
-        };
-        let members: Vec<&Stmt> = group.member_indices.iter().map(|&i| &block[i]).collect();
-        emit_group_member_hints(&members, GroupClass::Cpu, &source_text, &mut hints);
     }
 
     hints
