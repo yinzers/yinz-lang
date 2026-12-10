@@ -15710,7 +15710,17 @@ fn collect_crossings_in_stmts(
         // `declared_since_suspension` (safe across their own join, crossing candidates only for a
         // LATER suspension), and the second member is consumed here so it is not re-processed as
         // a plain `let` that would push it into `declared` prematurely.
-        if !past_wait && spike_first_idx == Some(idx) {
+        if spike_first_idx == Some(idx) {
+            if past_wait {
+                for member_idx in [idx, idx + 1] {
+                    collect_ident_refs_in_stmt(&stmts[member_idx], declared, out);
+                }
+                for name in declared_since_suspension.drain(..) {
+                    if !declared.contains(&name) {
+                        declared.push(name);
+                    }
+                }
+            }
             past_wait = true;
             for member_idx in [idx, idx + 1] {
                 if let Stmt::Let { name, .. } = &stmts[member_idx] {
