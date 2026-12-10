@@ -1,3 +1,4 @@
+use crate::support::read_counter;
 use std::fmt;
 use std::ops::Range;
 
@@ -172,20 +173,7 @@ pub struct AllocCounters {
 
 impl AllocCounters {
     pub fn parse(counter_file_text: &str) -> Result<Self, String> {
-        let value = |key: &str| -> Result<u64, String> {
-            let prefix = format!("{key}=");
-            counter_file_text
-                .lines()
-                .find_map(|line| line.strip_prefix(prefix.as_str()))
-                .ok_or_else(|| format!("counter key `{key}` missing from:\n{counter_file_text}"))?
-                .trim()
-                .parse()
-                .map_err(|error| {
-                    format!(
-                        "counter key `{key}` is not a number ({error}) in:\n{counter_file_text}"
-                    )
-                })
-        };
+        let value = |key: &str| read_counter(counter_file_text, key);
         Ok(AllocCounters {
             alloc: value("alloc")?,
             free: value("free")?,
