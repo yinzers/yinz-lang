@@ -2480,6 +2480,7 @@ struct Cg<'ctx, 'g> {
     // the rest of codegen); flush zexts i1→i64 for the frame slot and reload truncates
     // the i64 frame slot back to i1 before storing. One frame slot (8 bytes) per bool.
     sm_crossing_bool_set: HashSet<String>,
+    sm_crossing_options_set: HashSet<String>,
     // Slot index for each crossing local (parallel to sm_crossing_names).
     // int/bool/float/ptr types use 1 slot; decimal128 and ErrorsCapable use 2 slots
     // (16 bytes stored directly in the frame — not a pointer to a stack buffer).
@@ -8543,6 +8544,7 @@ fn plain_cg<'ctx, 'g>(
         sm_crossing_names: None,
         sm_crossing_scalar_set: HashSet::new(),
         sm_crossing_bool_set: HashSet::new(),
+        sm_crossing_options_set: HashSet::new(),
         sm_crossing_slot_indices: Vec::new(),
         sm_param_names: Vec::new(),
         sm_wait_temporary_base: 0,
@@ -9006,6 +9008,7 @@ fn lower_function_with_waits<'ctx, 'g>(
         sm_crossing_names: Some(crossing_names.clone()),
         sm_crossing_scalar_set: HashSet::new(), // populated during alloca creation below
         sm_crossing_bool_set: HashSet::new(),   // populated during alloca creation below
+        sm_crossing_options_set: HashSet::new(),
         sm_crossing_slot_indices: crossing_slot_indices.clone(),
         sm_param_names: param_names.clone(),
         sm_wait_temporary_base: wait_temporary_base,
@@ -9113,6 +9116,7 @@ fn lower_function_with_waits<'ctx, 'g>(
     {
         let mut scalar_set: HashSet<String> = HashSet::new();
         let mut bool_set: HashSet<String> = HashSet::new();
+        let mut options_set: HashSet<String> = HashSet::new();
         let mut decimal128_set: HashSet<String> = HashSet::new();
         let mut float_set: HashSet<String> = HashSet::new();
         let mut errors_capable_set: HashSet<String> = HashSet::new();
@@ -9161,25 +9165,24 @@ fn lower_function_with_waits<'ctx, 'g>(
             // Bool is separate from Int: both get 1 frame slot, but Bool's alloca is i1
             // (matching the rest of codegen) while Int's is i64. Flush zexts i1→i64;
             // reload truncates the i64 frame slot back to i1.
-            let is_int = matches!(&crossing_ty, Type::Int);
-            let is_bool = matches!(&crossing_ty, Type::Bool);
-            let is_float = matches!(&crossing_ty, Type::Float);
-            let is_decimal128 =
-                matches!(&crossing_ty, Type::Number { precision } if *precision <= 34);
+            let home = ynz_typeck::frame_home::frame_home(&crossing_ty);
+            let is_int = home == FrameHome::Int;
+            let is_bool = home == FrameHome::Bool;
+            let is_options = home == FrameHome::Options;
+            let is_float = home == FrameHome::Float;
+            let is_decimal128 = home == FrameHome::Decimal128;
             let is_errors_capable = matches!(&crossing_ty, Type::ErrorsCapable { .. });
-            // EC<Number>: ErrorsCapable wrapping decimal128. Uses 3 frame slots
-            // ({f0, i128_lo, i128_hi}) so the decimal bits are stable across resumes
-            // even when the callee's staging slot is reused by a second same-callee call.
-            let is_ec_number = matches!(&crossing_ty,
-                Type::ErrorsCapable { inner }
-                    if matches!(inner.as_ref(), Type::Number { precision } if *precision <= 34));
-            let is_shape = matches!(&crossing_ty, Type::Shape { .. });
+            let is_ec_number = home == FrameHome::ErrorsDecimal128;
+            let is_shape = matches!(home, FrameHome::Shape(_));
 
             if is_int {
                 scalar_set.insert(cname.clone());
             }
             if is_bool {
                 bool_set.insert(cname.clone());
+            }
+            if is_options {
+                options_set.insert(cname.clone());
             }
             if is_float {
                 float_set.insert(cname.clone());
@@ -9221,6 +9224,7 @@ fn lower_function_with_waits<'ctx, 'g>(
                 Type::Int => cg_resume.i64().into(),
                 // Bool keeps its natural i1 alloca; flush/reload convert at the frame boundary.
                 Type::Bool => cg_resume.ctx.bool_type().into(),
+                Type::Options { .. } => cg_resume.ctx.i8_type().into(),
                 Type::Float => cg_resume.ctx.f64_type().into(),
                 // decimal128: i128 alloca; 2 consecutive frame slots hold the bits directly.
                 Type::Number { precision } if *precision <= 34 => cg_resume.ctx.i128_type().into(),
@@ -9271,6 +9275,7 @@ fn lower_function_with_waits<'ctx, 'g>(
         }
         cg_resume.sm_crossing_scalar_set = scalar_set;
         cg_resume.sm_crossing_bool_set = bool_set;
+        cg_resume.sm_crossing_options_set = options_set;
         cg_resume.sm_crossing_decimal128_set = decimal128_set;
         cg_resume.sm_crossing_float_set = float_set;
         cg_resume.sm_crossing_errors_capable_set = errors_capable_set;
@@ -10368,6 +10373,7 @@ fn reload_params_from_frame<'ctx>(
             let slot_indices = cg.sm_crossing_slot_indices.clone();
             let scalar_set = cg.sm_crossing_scalar_set.clone();
             let bool_set = cg.sm_crossing_bool_set.clone();
+            let options_set = cg.sm_crossing_options_set.clone();
             let float_set = cg.sm_crossing_float_set.clone();
             let decimal128_set = cg.sm_crossing_decimal128_set.clone();
             let errors_capable_set = cg.sm_crossing_errors_capable_set.clone();
@@ -10392,6 +10398,7 @@ fn reload_params_from_frame<'ctx>(
                 if let Some(alloca) = cg.reload_slot(cname) {
                     let is_int = scalar_set.contains(cname.as_str());
                     let is_bool = bool_set.contains(cname.as_str());
+                    let is_options = options_set.contains(cname.as_str());
                     let is_float = float_set.contains(cname.as_str());
                     let is_decimal128 = decimal128_set.contains(cname.as_str());
                     let is_errors_capable = errors_capable_set.contains(cname.as_str());
@@ -10415,6 +10422,20 @@ fn reload_params_from_frame<'ctx>(
                         cg.builder
                             .build_store(alloca, bit)
                             .map_err(|e| format!("sm crossing reload bool store {cname}: {e}"))?;
+                    } else if is_options {
+                        let tag = cg
+                            .builder
+                            .build_int_truncate(
+                                bits,
+                                ctx.i8_type(),
+                                &format!("{cname}_reload_options_trunc"),
+                            )
+                            .map_err(|e| {
+                                format!("sm crossing reload options trunc {cname}: {e}")
+                            })?;
+                        cg.builder.build_store(alloca, tag).map_err(|e| {
+                            format!("sm crossing reload options store {cname}: {e}")
+                        })?;
                     } else if is_float {
                         // Float: bitcast i64 frame bits back to f64, store into f64 alloca.
                         let f_val = cg
@@ -11624,6 +11645,17 @@ fn flush_var_slot_to_frame<'ctx>(
             .builder
             .build_int_z_extend(bit, ctx.i64_type(), &format!("{name}_flush_zext"))
             .map_err(|e| format!("crossing flush bool zext {name}: {e}"))?;
+        state_machine::store_local_slot(ctx, &cg.builder, frame_ptr, slot_idx, bits)?;
+    } else if cg.sm_crossing_options_set.contains(name) {
+        let tag = cg
+            .builder
+            .build_load(ctx.i8_type(), alloca, &format!("{name}_flush_options"))
+            .map_err(|e| format!("crossing flush options load {name}: {e}"))?
+            .into_int_value();
+        let bits = cg
+            .builder
+            .build_int_z_extend(tag, ctx.i64_type(), &format!("{name}_flush_options_zext"))
+            .map_err(|e| format!("crossing flush options zext {name}: {e}"))?;
         state_machine::store_local_slot(ctx, &cg.builder, frame_ptr, slot_idx, bits)?;
     } else if cg.sm_crossing_float_set.contains(name) {
         // Float: f64 alloca — load f64, bitcast to i64, 1 slot.
@@ -14136,6 +14168,11 @@ fn bind_sm_result_and_flush_value<'ctx>(
                     cg.builder
                         .build_int_truncate(bits, cg.ctx.bool_type(), &format!("{name}_bind_trunc"))
                         .map_err(|e| format!("bind_sm_result bool trunc {name}: {e}"))?
+                        .into()
+                } else if cg.sm_crossing_options_set.contains(name) {
+                    cg.builder
+                        .build_int_truncate(bits, cg.ctx.i8_type(), &format!("{name}_bind_trunc"))
+                        .map_err(|e| format!("bind_sm_result options trunc {name}: {e}"))?
                         .into()
                 } else {
                     bits.into()
