@@ -543,10 +543,6 @@ impl Builder {
         let f = self.rng.pick(&self.io_fns).0.clone();
         let a = self.int_lit();
         let v = self.fresh("v");
-        // ALWAYS `wait`-prefixed. An un-prefixed adjacent pair of suspending calls is an
-        // auto-parallel I/O group whose members may finish in either order; that is a
-        // documented Model-A intended reorder (`IMP-concurrency.md`), not a miscompile, and
-        // this generator has no business manufacturing one for the oracle to flag.
         self.push(format!("let {v} = wait {f}({a})"));
         self.ints.push(v);
     }

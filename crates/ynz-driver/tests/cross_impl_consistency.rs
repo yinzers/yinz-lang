@@ -27,6 +27,7 @@ use std::{
 /// `run_ynz_mode`, `parallel_sweep`) instead of growing a second copy of it — the
 /// `authoritative-derivation.md` constraint applied to the test tree.
 mod fuzz_grammar;
+mod support;
 use fuzz_grammar::findings::{
     gate_known_findings, AllocCounters, Finding, FindingKind, KNOWN_FINDINGS,
 };
@@ -206,9 +207,6 @@ fn run_ynz_mode_bounded_impl(
     run_command_bounded(cmd, &tag, budget, scratch, killed_pgid_out)
 }
 
-/// The bounded-run mechanism both `ynz run` modes and the alloc-counter mode share: `cmd` runs in
-/// its own process group, its stdout and stderr go to files named by `tag` under `scratch`, and
-/// a child still running after `budget` is killed with its whole group (`None`).
 fn run_command_bounded(
     mut cmd: Command,
     tag: &str,
@@ -225,7 +223,7 @@ fn run_command_bounded(
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        // pgid == this child's own pid — see the WHY on `run_ynz_mode_bounded`.
+        // pgid == this child's own pid — see the WHY above.
         cmd.process_group(0);
     }
     let mut child = cmd
@@ -908,29 +906,12 @@ fn fuzz_env<T: std::str::FromStr>(key: &str, default: T) -> T {
 // WHY: the whole point of Track 4b. Every program the grammar can emit must observe the SAME
 // stdout multiset, the same stderr and the same exit code across the full 2×2 compilation-mode
 // matrix — a divergence is a silent miscompile in a shape nobody wrote a fixture for. A fifth
-// run of the default build under the runtime's alloc counters (the alloc-counter mode) must also
-// end with every allocation freed: heap frames, CPU join handles and strings.
-//
-// Seven failure kinds are reported, each by program and seed (never as one "sweep failed"):
-//   - GENERATOR BUG   — the program did not compile or exited non-zero without crashing. The
-//                       generator claims type-validity by construction, so this is its defect,
-//                       not the compiler's; the source is saved for the report.
-//   - COMPILER ICE    — the compiler reported an internal error ("This is a compiler bug").
-//   - CRASH           — the default build died on a signal or a runtime error.
-//   - TIMED OUT       — the program outlived FUZZ_RUN_BUDGET in some mode.
-//   - MODE-DIVERGENT  — the finding this harness exists for.
-//   - ALLOC != FREE   — the alloc-counter mode saw a leak or an unbalanced release. When only
-//                       the string pair differs and the program calls `Number`, the kind is
-//                       NUMBER-STRING LEAK (card #702: a number-to-string result is never
-//                       released; see KNOWN_PLAIN_LEAKS in v03_m9_c7_leak_sweep.rs).
-//
-// A finding listed in `KNOWN_FINDINGS` (seed, kind, owning card) is printed but does not fail the
-// test; every other finding does.
+// run of the default build under the runtime's alloc counters must also free everything it
+// allocated. Each failure is reported by program and seed (kinds: `fuzz_grammar/findings.rs`,
+// `fuzz_grammar/README.md`), never as one "sweep failed".
 //
 // Vacuity guards: a corpus of zero programs FAILS, and so does a corpus in which fewer than a
-// quarter of the programs form a CPU or fused group. A "passing" fuzz lane that generated nothing,
-// or that never reaches the group machinery, is the exact shape of green rot this milestone's
-// loom lane also guards against.
+// quarter of the programs form a CPU or fused group.
 // bug: a generated program observes a different stdout multiset, stderr or exit code in some mode of the 2x2 matrix (a silent miscompile in a shape nobody wrote a fixture for), leaks under the alloc counters, or the fuzz lane generates nothing or no CPU or fused group and passes | tier: High
 #[test]
 fn generated_corpus_byte_identical_across_mode_matrix() {
@@ -1284,10 +1265,6 @@ struct CountedRun {
     result: CountedResult,
 }
 
-/// The alloc-counter mode: build `path` once in the default mode with its IR kept, read the IR for
-/// a CPU join (`ynz_rt_spawn_blocking_joinable`, one call per spawned group member, emitted for
-/// pure-CPU and fused groups alike — the compiler's own admission decision, not the generator's
-/// intent), then run the binary with the runtime's alloc counters on.
 fn run_alloc_counted_mode(path: &Path, budget: Duration, scratch: &Path) -> CountedRun {
     let binary = path.with_extension("");
     let ir_path = binary.with_extension("ll");
