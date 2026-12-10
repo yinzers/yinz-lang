@@ -9299,7 +9299,7 @@ fn lower_function_with_waits<'ctx, 'g>(
     // cg_resume.m3d_spike is true, meaning spike_cpu_candidates already admitted the group;
     // all three gates use identical predicates and therefore agree on admission.
     if cg_resume.m3d_spike {
-        let candidate_names = spike_cpu_group_result_names(&f.body.stmts, suspend_set, typed);
+        let candidate_names = spike_cpu_group_result_names(f, suspend_set, typed);
         let mut result_allocas: HashMap<String, PointerValue> = HashMap::new();
         for name in &candidate_names {
             let alloca = cg_resume
@@ -11293,7 +11293,7 @@ fn lower_sm_block_stmts<'ctx, 'g>(
     // it entirely), so the flag never has to arbitrate between two competing groups — the single
     // group-0 slot region is owned by the one admitted group with no aliasing possible.
     if cg.m3d_spike && !cg.m3d_spike_fired {
-        let cpu_group = spike_extract_cpu_group(&block.stmts, cg.suspend_set, cg.typed);
+        let cpu_group = spike_extract_cpu_group(&block.stmts, f, cg.suspend_set, cg.typed);
         if let Some((pre_stmts, cpu_stmts, post_stmts)) = cpu_group {
             // Lower pre-pair statements sequentially before spawning. Any locals they
             // produce (e.g. `let n = 10` before the CPU pair) are allocated to their
@@ -11511,7 +11511,7 @@ fn lower_sm_block_stmts<'ctx, 'g>(
                 // lowering, so a CPU-group-bearing control-flow statement must not take it.
                 // `m3d_spike` gates the extra recursion to promoted functions only.
                 let routes_to_sm = stmt_needs_sm_walker(cg, stmt)
-                    || (cg.m3d_spike && stmt_contains_cpu_group(stmt, cg.suspend_set, cg.typed));
+                    || (cg.m3d_spike && stmt_contains_cpu_group(stmt, f, cg.suspend_set, cg.typed));
                 if routes_to_sm {
                     lower_sm_stmt_with_wait(
                         cg,
@@ -13323,13 +13323,14 @@ fn lower_sm_match<'ctx, 'g>(
         // fires; the plain `lower_stmt` path below has none. The arm body is itself a
         // straight-line block, so a direct group there is detected with
         // `stmt_block_has_direct_cpu_group`.
-        let arm_routes_to_sm =
-            function_contains_wait(&arm.body)
-                || arm.body.stmts.iter().any(|s| {
-                    stmt_contains_suspending_call(s, cg.suspend_set, &cg.typed.expr_types)
-                })
-                || (cg.m3d_spike
-                    && stmt_block_has_direct_cpu_group(&arm.body.stmts, cg.suspend_set, cg.typed));
+        let arm_routes_to_sm = function_contains_wait(&arm.body)
+            || arm
+                .body
+                .stmts
+                .iter()
+                .any(|s| stmt_contains_suspending_call(s, cg.suspend_set, &cg.typed.expr_types))
+            || (cg.m3d_spike
+                && stmt_block_has_direct_cpu_group(&arm.body.stmts, f, cg.suspend_set, cg.typed));
         let locals_snapshot = cg.locals.clone();
         // `is Variant =>`: re-point the scrutinee binding at the variant payload for the arm
         // body, the same window typeck's overlay uses. A `wait` inside the arm re-derives the
@@ -13390,7 +13391,7 @@ fn lower_sm_match<'ctx, 'g>(
                 .iter()
                 .any(|s| stmt_contains_suspending_call(s, cg.suspend_set, &cg.typed.expr_types))
             || (cg.m3d_spike
-                && stmt_block_has_direct_cpu_group(&else_body.stmts, cg.suspend_set, cg.typed));
+                && stmt_block_has_direct_cpu_group(&else_body.stmts, f, cg.suspend_set, cg.typed));
         let locals_snapshot = cg.locals.clone();
         cg.sm_scope_depth += 1;
         if else_routes_to_sm {
@@ -15347,7 +15348,7 @@ fn spike_cpu_candidates(
         &supported,
         &typed.expr_types,
     )?;
-    spike_group_representative_callee(f, &group, suspend_set, &supported, &typed.expr_types)
+    group.representative_callee(&f.body.stmts)
 }
 
 /// The admitted FUSED (mixed CPU+I/O) top-level group for `f`, or `None` — v0.3-M3g Phase 3.
@@ -15369,190 +15370,57 @@ fn fused_admitted_group(
     ynz_typeck::cpu_admission::admitted_fused_group(f, suspend_set, &supported, &typed.expr_types)
 }
 
-/// Map an admitted CPU group to its representative (first) callee name by navigating the group's
-/// `block_path` to the block that holds it, then reading the first member's callee. This is a
-/// pure extraction over the decision `admitted_cpu_group` already made — it does not re-run any
-/// admission gate. Returns `None` only if the path is malformed (the authority and the navigation
-/// disagree on structure), which cannot happen for a group the authority just produced.
+/// Member count of `f`'s admitted CPU group, or 0 when `admitted_cpu_group` declines `f`.
 ///
-/// Time: O(D + n) where D = nesting depth, n = target block length  Space: O(1).
-fn spike_group_representative_callee(
-    f: &FunctionDecl,
-    group: &ynz_typeck::cpu_admission::AdmittedCpuGroup,
-    suspend_set: &SuspendSet,
-    supported: &std::collections::HashSet<String>,
-    expr_types: &ynz_typeck::cpu_admission::ExprTypes,
-) -> Option<String> {
-    let mut block: &[Stmt] = &f.body.stmts;
-    for step in &group.block_path {
-        let stmt = block.get(step.stmt_index)?;
-        block = *spike_nested_blocks(stmt).get(step.block_index)?;
-    }
-    spike_pair_in_block(block, suspend_set, supported, expr_types)
-}
-
-/// Find the first admissible adjacent CPU pair in a single straight-line statement list and
-/// return its representative (first) callee name. Applies the same adjacency, pre-pair-clean,
-/// rest-assignment, and post-pair-suspending gates the depth-0 path enforces, so block-level
-/// admission matches what `spike_extract_cpu_group` extracts for the same block.
-///
-/// `stmts` is one block's statements (top-level body or a nested arm/iteration body) — the
-/// gates operate within that block; cross-block control flow is the caller's concern.
-///
-/// Time: O(n) where n = stmts length  Space: O(1).
-fn spike_pair_in_block(
-    stmts: &[Stmt],
-    suspend_set: &SuspendSet,
-    cpu_supported_callees: &std::collections::HashSet<String>,
-    expr_types: &ynz_typeck::cpu_admission::ExprTypes,
-) -> Option<String> {
-    ynz_typeck::cpu_admission::pair_representative_callee(
-        stmts,
-        suspend_set,
-        cpu_supported_callees,
-        expr_types,
-    )
-}
-
-/// The statement indices of the single admissible CPU group in one straight-line block, or
-/// `None` if no group is admissible there. A group is a maximal run of N ≥ 2 adjacent eligible
-/// CPU calls (`let x = callee(arg)` / `callee(arg)` where the callee is non-suspending and in
-/// `cpu_supported_callees`) that passes every admission gate. This is the SINGLE source of
-/// truth for "which statements are this block's CPU group" — `spike_pair_in_block` (counting +
-/// representative callee), `count_cpu_groups_all_depths`, and `spike_extract_cpu_group`
-/// (lowering) all derive from it, so the count gate, the admission gate, and the extraction
-/// can never disagree on the member set (a divergence would size the frame for a group that
-/// does not fire, or fire a group the frame did not reserve for).
-///
-/// Admission gates (all must hold; sequential fallback is always correct):
-/// - run length ≥ 2 (a lone eligible call is not a group),
-/// - every member has exactly one literal/ident argument (the 8-byte trampoline ctx),
-/// - no member's argument references an EARLIER member's bind name (independence),
-/// - no pre-group statement suspends (a pre-group wait leaves a terminator-less block),
-/// - no post-group statement assigns a member's bind name (the bind would source a stale slot),
-/// - no post-group statement calls a user-defined suspending callee (its embedded child
-///   sub-frame would alias a joined result slot; intrinsic `wait sleep` is exempt — it has no
-///   embedded child sub-frame).
-///
-/// Time: O(n) where n = stmts length  Space: O(m) where m = group members.
-fn spike_cpu_group_member_indices(
-    stmts: &[Stmt],
-    suspend_set: &SuspendSet,
-    cpu_supported_callees: &std::collections::HashSet<String>,
-    expr_types: &ynz_typeck::cpu_admission::ExprTypes,
-) -> Option<Vec<usize>> {
-    ynz_typeck::cpu_admission::cpu_group_member_indices(
-        stmts,
-        suspend_set,
-        cpu_supported_callees,
-        expr_types,
-    )
-}
-
-/// The nested straight-line blocks (`if`/`match` arm bodies) reachable directly inside `stmts`,
-/// in lowering order. Hosts a CPU group placed one level inside a branch arm.
-///
-/// `for` and `while` bodies are excluded: a CPU group inside any loop body needs the loop index
-/// (and every loop-carried local) frame-backed across the group's poll-yield, because the SM
-/// resumes inside the body without re-running the loop header. The spike host's single-group
-/// reservation does not cover those synthetic-index slots — and nested loop placement needs
-/// multi-level synthetic-index reservation the spike path does not yet provide. A CPU group in a
-/// loop body therefore DECLINES to sequential lowering (it is never detected here, so the spike
-/// never fires there).
-///
-/// Time: O(A) where A = match arms  Space: O(A)
-fn spike_nested_blocks(stmt: &Stmt) -> Vec<&[Stmt]> {
-    ynz_typeck::cpu_admission::nested_blocks(stmt)
-}
-
-/// Count admissible CPU groups across `stmts` and every nested block reachable from it. Used
-/// to enforce the single-group constraint: a function spike-hosts exactly one group (top-level
-/// OR nested) so the group-0 frame slots are never aliased by a second group.
-///
-/// Time: O(N) where N = AST nodes  Space: O(D) recursion depth.
-fn count_cpu_groups_all_depths(
-    stmts: &[Stmt],
-    suspend_set: &SuspendSet,
-    cpu_supported_callees: &std::collections::HashSet<String>,
-    expr_types: &ynz_typeck::cpu_admission::ExprTypes,
-) -> usize {
-    ynz_typeck::cpu_admission::count_cpu_groups_all_depths(
-        stmts,
-        suspend_set,
-        cpu_supported_callees,
-        expr_types,
-    )
-}
-
-/// Member count of `f`'s single admitted CPU group (top-level or one level inside an `if`/`match`
-/// arm). The caller establishes exactly one group exists (`count_cpu_groups_all_depths == 1`), so
-/// the first group found at any depth is THE group. Reads from `spike_cpu_group_member_indices`,
-/// the same source the spawn/join emission iterates, so the frame reserve and the emission agree
-/// on N. Returns 0 if no admissible group exists.
-///
-/// Time: O(N) where N = AST nodes  Space: O(D) recursion depth.
+/// Time: O(N) where N = AST nodes  Space: O(k) where k = CPU-ABI-returning fns.
 fn spike_cpu_group_member_count(
     f: &FunctionDecl,
     typed: &TypedModule,
     suspend_set: &SuspendSet,
 ) -> usize {
     let supported = cpu_supported_callees(typed);
-    fn group_size_in_block(
-        stmts: &[Stmt],
-        suspend_set: &SuspendSet,
-        supported: &std::collections::HashSet<String>,
-        expr_types: &ynz_typeck::cpu_admission::ExprTypes,
-    ) -> Option<usize> {
-        if let Some(members) =
-            spike_cpu_group_member_indices(stmts, suspend_set, supported, expr_types)
-        {
-            return Some(members.len());
-        }
-        for stmt in stmts {
-            for block in spike_nested_blocks(stmt) {
-                if let Some(n) = group_size_in_block(block, suspend_set, supported, expr_types) {
-                    return Some(n);
-                }
-            }
-        }
-        None
-    }
-    group_size_in_block(&f.body.stmts, suspend_set, &supported, &typed.expr_types).unwrap_or(0)
+    ynz_typeck::cpu_admission::admitted_cpu_group(f, suspend_set, &supported, &typed.expr_types)
+        .map_or(0, |group| group.member_indices.len())
 }
 
-/// True when a statement (an `if`/`match` arm) directly contains an admissible CPU group at any
-/// depth inside it. Used at the SM dispatch to route such a statement through the recursive
-/// `lower_sm_block` path (where the spike machinery fires) instead of the plain non-SM
-/// `lower_stmt` path that has no spawn-join lowering. Loop bodies are excluded
-/// (`spike_nested_blocks`), so a CPU group inside a `for`/`while` body is not detected here.
-///
-/// Builds the CPU-ABI callee set from `typed` (via `cpu_supported_callees`) so the routing
-/// predicate and the admission gate (`spike_cpu_candidates`) read the same set and agree on
-/// which callees are CPU members.
+/// True when `stmt` encloses `f`'s admitted CPU group (the group sits in one of its `if`/`match`
+/// blocks), so the statement must route through the SM walker where the spawn-join fires.
 ///
 /// Time: O(N) where N = AST nodes  Space: O(k) where k = CPU-ABI-returning fns.
-fn stmt_contains_cpu_group(stmt: &Stmt, suspend_set: &SuspendSet, typed: &TypedModule) -> bool {
-    let supported = cpu_supported_callees(typed);
-    for block in spike_nested_blocks(stmt) {
-        if count_cpu_groups_all_depths(block, suspend_set, &supported, &typed.expr_types) > 0 {
-            return true;
-        }
-    }
-    false
-}
-
-/// True when the straight-line block `stmts` contains an admissible CPU group at its own top
-/// level (not only inside a deeper nested block). Used where the caller already holds a block
-/// (e.g. a match-arm body) and needs to know whether the spike will fire directly in it.
-///
-/// Time: O(N) where N = AST nodes  Space: O(k) where k = CPU-ABI-returning fns.
-fn stmt_block_has_direct_cpu_group(
-    stmts: &[Stmt],
+fn stmt_contains_cpu_group(
+    stmt: &Stmt,
+    f: &FunctionDecl,
     suspend_set: &SuspendSet,
     typed: &TypedModule,
 ) -> bool {
     let supported = cpu_supported_callees(typed);
-    spike_pair_in_block(stmts, suspend_set, &supported, &typed.expr_types).is_some()
+    ynz_typeck::cpu_admission::stmt_encloses_admitted_group(
+        f,
+        suspend_set,
+        &supported,
+        &typed.expr_types,
+        stmt,
+    )
+}
+
+/// True when `stmts` is the block that directly holds `f`'s admitted CPU group.
+///
+/// Time: O(N) where N = AST nodes  Space: O(k) where k = CPU-ABI-returning fns.
+fn stmt_block_has_direct_cpu_group(
+    stmts: &[Stmt],
+    f: &FunctionDecl,
+    suspend_set: &SuspendSet,
+    typed: &TypedModule,
+) -> bool {
+    let supported = cpu_supported_callees(typed);
+    ynz_typeck::cpu_admission::admitted_group_members_in_block(
+        f,
+        suspend_set,
+        &supported,
+        &typed.expr_types,
+        stmts,
+    )
+    .is_some()
 }
 
 /// Of the functions typeck promoted, the subset codegen will actually spike-HOST in this
@@ -15626,98 +15494,55 @@ pub fn spike_host_subset(
     hosts
 }
 
-/// Return the bind names of the CPU group that `spike_extract_cpu_group` would extract, at
-/// ANY depth (top-level body OR one level inside an `if`/`match` arm — mirroring
-/// `spike_cpu_group_member_count`'s depth-aware traversal via `spike_nested_blocks`).
+/// The `let` bind names of `f`'s admitted CPU group, which Step-1c pre-allocates an entry alloca
+/// for. Empty when `admitted_cpu_group` declines `f`.
 ///
-/// Applies the same adjacency, arg-lowering, data-dependency, and result-assignment-decline
-/// checks as `spike_extract_cpu_group` so the two functions always agree on which statements
-/// form the group. Returns the `let`-binding names for each group member; returns an empty
-/// Vec when no eligible adjacent pair exists at any depth or when any gate declines the group.
-///
-/// **Why depth-aware (v0.3-M3g Phase 3):** before this fix, a NESTED group's bind names had no
-/// Step-1c entry alloca (the scan was top-level-only), so any LATER suspension in the same
-/// function (an outer `wait`, or a call to another suspending function) crashed
-/// `spike_reload_cpu_results_from_frame` with "no sm_entry alloca for `<name>`" — the pending
-/// group's result names were reloaded unconditionally on every later resume
-/// (`reload_params_from_frame`'s `reload_spike_results` path) but Step 1c never allocated a
-/// slot for them. This was the ROOT CAUSE the (now-removed) admission-gate decline
-/// "nested group co-resident with another suspension" existed to paper over — fixing the
-/// pre-allocation directly, rather than declining the shape, is the durable answer.
-///
-/// The function-level admission gates (single-group, param-read-after-join, nested-param) are
-/// enforced by the caller (`lower_function_with_waits` step 1c) which only calls this function
-/// when `spike_candidates.is_some()`. This function applies the remaining gates that operate on
-/// the statement list.
-///
-/// Used during sm_entry pre-allocation (Step 1c) to create allocas in the function entry
-/// block before the state machine blocks exist. Pre-allocating here ensures the allocas
-/// dominate every state block, satisfying LLVM SSA dominance. When the group is declined,
-/// the empty return means no allocas are created — correct because gate-2 will also decline.
-///
-/// Time: O(N) where N = AST nodes  Space: O(D) recursion depth + O(k) where k = CPU-ABI-returning
-/// fns in module.
+/// Time: O(N) where N = AST nodes  Space: O(k) where k = CPU-ABI-returning fns in module.
 fn spike_cpu_group_result_names(
-    stmts: &[Stmt],
+    f: &FunctionDecl,
     suspend_set: &SuspendSet,
     typed: &TypedModule,
 ) -> Vec<String> {
-    // Derive the group from the single source of truth so the Step-1c pre-alloc set agrees
-    // with `spike_extract_cpu_group`'s lowering set member-for-member.
     let supported = cpu_supported_callees(typed);
-    fn names_in_block(
-        stmts: &[Stmt],
-        suspend_set: &SuspendSet,
-        supported: &std::collections::HashSet<String>,
-        expr_types: &ynz_typeck::cpu_admission::ExprTypes,
-    ) -> Vec<String> {
-        if let Some(member_indices) =
-            spike_cpu_group_member_indices(stmts, suspend_set, supported, expr_types)
-        {
-            return member_indices
-                .iter()
-                .filter_map(|&i| match &stmts[i] {
-                    Stmt::Let { name, .. } => Some(name.clone()),
-                    _ => None,
-                })
-                .collect();
-        }
-        for stmt in stmts {
-            for block in spike_nested_blocks(stmt) {
-                let names = names_in_block(block, suspend_set, supported, expr_types);
-                if !names.is_empty() {
-                    return names;
-                }
-            }
-        }
-        Vec::new()
-    }
-    names_in_block(stmts, suspend_set, &supported, &typed.expr_types)
+    let Some(group) = ynz_typeck::cpu_admission::admitted_cpu_group(
+        f,
+        suspend_set,
+        &supported,
+        &typed.expr_types,
+    ) else {
+        return Vec::new();
+    };
+    let Some(block) = group.block(&f.body.stmts) else {
+        return Vec::new();
+    };
+    group
+        .member_indices
+        .iter()
+        .filter_map(|&index| match block.get(index)? {
+            Stmt::Let { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
-/// Extract the single CPU group from `stmts`, returning `(pre_stmts, group_stmts, post_stmts)`.
+/// Split `stmts` around `f`'s admitted CPU group into `(pre_stmts, group_stmts, post_stmts)`.
+/// `None` unless `stmts` is the block that holds the group `admitted_cpu_group` admitted.
 ///
-/// The group is the maximal run of N ≥ 2 ADJACENT non-suspending CPU-result-ABI direct calls
-/// (computed by [`spike_cpu_group_member_indices`], the single source of truth shared with the
-/// count gate and the Step-1c pre-alloc). All N members spawn together as one group.
-///
-/// `pre_stmts`: statements before the group. Lowered sequentially before spawning, so any
-/// locals they produce are in scope at spawn time. `post_stmts`: statements after the group,
-/// lowered after the join. Returns `None` when no admissible group exists (see
-/// `spike_cpu_group_member_indices` for the admission gates).
-///
-/// Time: O(n) where n = stmts length  Space: O(k) where k = CPU-ABI-returning fns in module
+/// Time: O(N) where N = AST nodes  Space: O(k) where k = CPU-ABI-returning fns in module
 fn spike_extract_cpu_group<'s>(
     stmts: &'s [Stmt],
+    f: &FunctionDecl,
     suspend_set: &SuspendSet,
     typed: &TypedModule,
 ) -> Option<(Vec<&'s Stmt>, Vec<&'s Stmt>, Vec<&'s Stmt>)> {
-    // Derive the group from the single source of truth so the count gate
-    // (`count_cpu_groups_all_depths` → `spike_pair_in_block`), the Step-1c pre-alloc set
-    // (`spike_cpu_group_result_names`), and this extraction all agree member-for-member.
     let supported = cpu_supported_callees(typed);
-    let member_indices =
-        spike_cpu_group_member_indices(stmts, suspend_set, &supported, &typed.expr_types)?;
+    let member_indices = ynz_typeck::cpu_admission::admitted_group_members_in_block(
+        f,
+        suspend_set,
+        &supported,
+        &typed.expr_types,
+        stmts,
+    )?;
     let first_idx = member_indices[0];
     let last_idx = member_indices[member_indices.len() - 1];
 
@@ -36491,98 +36316,12 @@ mod tests {
         build_cpu_group_slots, cpu_slot_reserve_slots, function_contains_wait,
         return_type_fits_cpu_result_abi, CpuGroupSlot, FrameLayout,
     };
-    use std::collections::HashSet;
-    use ynz_ast::nodes::{Block, CallExpr, Expr, MatchArm, MatchPattern, MatchPatternKind, Stmt};
+    use ynz_ast::nodes::{Block, Expr, Stmt};
     use ynz_diagnostics::SourceSpan;
     use ynz_typeck::independence::cpu_result_abi_supports;
 
     fn dummy_span() -> SourceSpan {
         SourceSpan::new("test.ynz", 0, 1)
-    }
-
-    // These exercise the pure block-scan helpers (`spike_pair_in_block`,
-    // `count_cpu_groups_all_depths`, and the authority's `nested_group_representative_callee`)
-    // directly on hand-built statement lists — no TypedModule needed because they take the
-    // CPU-callee set as input.
-
-    /// `let _ = callee(0)` — one admissible CPU-call statement (callee returns a CPU-ABI class
-    /// and is not suspending, as long as `callee` is in the passed cpu-supported set).
-    fn cpu_call_let(bind: &str, callee: &str) -> Stmt {
-        Stmt::Let {
-            is_const: false,
-            name: bind.to_string(),
-            name_span: dummy_span(),
-            ty: None,
-            value: Expr::Call(Box::new(CallExpr {
-                callee: Expr::Ident(callee.to_string(), dummy_span()),
-                type_args: None,
-                args: vec![Expr::IntLit(0, dummy_span())],
-                span: dummy_span(),
-            })),
-            span: dummy_span(),
-        }
-    }
-
-    fn block(stmts: Vec<Stmt>) -> Block {
-        Block {
-            stmts,
-            span: dummy_span(),
-        }
-    }
-
-    fn if_stmt(body: Vec<Stmt>) -> Stmt {
-        Stmt::If {
-            cond: Expr::Ident("flag".to_string(), dummy_span()),
-            body: block(body),
-            span: dummy_span(),
-        }
-    }
-
-    fn match_stmt(arm_body: Vec<Stmt>) -> Stmt {
-        Stmt::Match {
-            scrutinee: Expr::Ident("sel".to_string(), dummy_span()),
-            arms: vec![MatchArm {
-                pattern: MatchPattern {
-                    kind: MatchPatternKind::Value(Expr::IntLit(1, dummy_span())),
-                    span: dummy_span(),
-                },
-                body: block(arm_body),
-                arrow_span: dummy_span(),
-            }],
-            else_arm: None,
-            span: dummy_span(),
-        }
-    }
-
-    fn for_stmt(body: Vec<Stmt>) -> Stmt {
-        Stmt::For {
-            var: "k".to_string(),
-            var_span: dummy_span(),
-            iter: Expr::Call(Box::new(CallExpr {
-                callee: Expr::Ident("range".to_string(), dummy_span()),
-                type_args: None,
-                args: vec![Expr::IntLit(0, dummy_span()), Expr::IntLit(3, dummy_span())],
-                span: dummy_span(),
-            })),
-            body: block(body),
-            span: dummy_span(),
-            destructure_pattern: None,
-            map_destructure_pattern: None,
-        }
-    }
-
-    /// `score` is a CPU-ABI callee; the suspend set is empty (pure CPU).
-    fn cpu_callee_set() -> HashSet<String> {
-        ["score".to_string()].into_iter().collect()
-    }
-    fn empty_suspend() -> HashSet<String> {
-        HashSet::new()
-    }
-
-    /// Empty expr-types map — these unit fixtures exercise Call-based groups only, so the
-    /// UFCS arm (which needs shape receiver types) never fires and an empty map is exact.
-    fn no_types() -> ynz_typeck::cpu_admission::ExprTypes {
-        std::collections::HashMap::new()
     }
 
     /// A bare FrameLayout carrying only the CPU slots under test. The other fields are
@@ -37037,97 +36776,6 @@ mod tests {
         let layout = layout_with_cpu_slots(build_cpu_group_slots(2));
         assert_eq!(cpu_slot_reserve_slots(&layout), 6);
     }
-
-    fn pair() -> Vec<Stmt> {
-        vec![cpu_call_let("lo", "score"), cpu_call_let("hi", "score")]
-    }
-
-    /// One named test per case so the runner names the failing case. Counts the CPU groups of a
-    /// statement list through typeck's public `cpu_admission::count_cpu_groups_all_depths`, the
-    /// authority codegen's wrapper delegates to.
-    macro_rules! cpu_group_count_case {
-        ($test_name:ident, stmts: $stmts:expr, groups: $groups:expr) => {
-            // bug: the CPU-group count is wrong, so a second group aliases the single reserved slot region (a corrupt binary), a lone call is taken for a group, or a loop-body group fires with no reserved index slot | tier: High
-            #[test]
-            fn $test_name() {
-                let stmts: Vec<Stmt> = $stmts;
-                assert_eq!(
-                    ynz_typeck::cpu_admission::count_cpu_groups_all_depths(
-                        &stmts,
-                        &empty_suspend(),
-                        &cpu_callee_set(),
-                        &no_types()
-                    ),
-                    $groups
-                );
-            }
-        };
-    }
-
-    // Seven cases (High guide of 8): the admit/decline matrix of the single-group constraint.
-    // Case bug: a single call is counted as a group.
-    cpu_group_count_case!(a_single_call_is_no_group, stmts: vec![cpu_call_let("lo", "score")], groups: 0);
-    // Case bug: a sole top-level pair is not counted.
-    cpu_group_count_case!(a_top_level_pair_is_one_group, stmts: pair(), groups: 1);
-    // Case bug: a pair inside an `if` arm is not counted.
-    cpu_group_count_case!(a_pair_in_an_if_arm_is_one_group, stmts: vec![if_stmt(pair())], groups: 1);
-    // Case bug: a pair inside a match arm is not counted.
-    cpu_group_count_case!(a_pair_in_a_match_arm_is_one_group, stmts: vec![match_stmt(pair())], groups: 1);
-    // Case bug: a top-level group followed by a nested one is counted as one, so both are admitted.
-    cpu_group_count_case!(
-        a_top_level_group_then_a_nested_group_is_two,
-        stmts: {
-            let mut stmts = pair();
-            stmts.push(if_stmt(pair()));
-            stmts
-        },
-        groups: 2
-    );
-    // Case bug: the count depends on source order (a nested group then a top-level one reads as one).
-    cpu_group_count_case!(
-        a_nested_group_then_a_top_level_group_is_two,
-        stmts: {
-            let mut stmts = vec![if_stmt(pair())];
-            stmts.extend(pair());
-            stmts
-        },
-        groups: 2
-    );
-    // Case bug: a loop body counts as a hosting site (it has no reserved synthetic iteration index).
-    cpu_group_count_case!(a_pair_in_a_for_body_is_no_group, stmts: vec![for_stmt(pair())], groups: 0);
-
-    /// The representative callee of the one nested group (the callee the reservation is sized for).
-    macro_rules! nested_representative_case {
-        ($test_name:ident, stmts: $stmts:expr, representative: $representative:expr) => {
-            // bug: the nested-group authority names a group in a loop body (no reserved iteration index) or misses one in a branch, so the reservation is sized for the wrong callee or not at all | tier: High
-            #[test]
-            fn $test_name() {
-                let stmts: Vec<Stmt> = $stmts;
-                assert_eq!(
-                    ynz_typeck::cpu_admission::nested_group_representative_callee(
-                        &stmts,
-                        &empty_suspend(),
-                        &cpu_callee_set(),
-                        &no_types()
-                    ),
-                    $representative
-                );
-            }
-        };
-    }
-
-    // Case bug: a group in a branch is not found.
-    nested_representative_case!(
-        a_group_in_a_branch_names_its_callee,
-        stmts: vec![if_stmt(pair())],
-        representative: Some("score".to_string())
-    );
-    // Case bug: a group in a loop body is found.
-    nested_representative_case!(
-        a_group_in_a_loop_body_names_no_callee,
-        stmts: vec![for_stmt(pair())],
-        representative: None
-    );
 
     fn wait_expr() -> Expr {
         // A bare `wait` wrapping an integer literal: only the Wait variant matters to the walk.

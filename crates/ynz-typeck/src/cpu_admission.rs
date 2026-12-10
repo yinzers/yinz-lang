@@ -27,6 +27,7 @@ use std::collections::{HashMap, HashSet};
 use ynz_ast::nodes::{Block, Expr, FunctionDecl, Stmt};
 
 use crate::independence::collect_ident_names;
+use crate::release_plan::stmt_span;
 use crate::suspension_source::is_base_suspension_intrinsic;
 use crate::types::Type;
 
@@ -52,6 +53,31 @@ pub struct AdmittedCpuGroup {
     pub block_path: Vec<BlockStep>,
     /// Member statement indices within the group's block (≥2, contiguous).
     pub member_indices: Vec<usize>,
+}
+
+impl AdmittedCpuGroup {
+    /// The block of `body` that directly holds the group's members, or `None` when `body` does
+    /// not have the structure `block_path` describes.
+    ///
+    /// Time: O(D) where D = nesting depth  Space: O(1).
+    pub fn block<'a>(&self, body: &'a [Stmt]) -> Option<&'a [Stmt]> {
+        let mut block = body;
+        for step in &self.block_path {
+            let stmt = block.get(step.stmt_index)?;
+            block = *nested_blocks(stmt).get(step.block_index)?;
+        }
+        Some(block)
+    }
+
+    /// The callee name of the group's first member, read from `body`.
+    ///
+    /// Time: O(D)  Space: O(1).
+    pub fn representative_callee(&self, body: &[Stmt]) -> Option<String> {
+        let block = self.block(body)?;
+        let first_member = *self.member_indices.first()?;
+        let (callee, _) = stmt_direct_call(block.get(first_member)?)?;
+        Some(callee.to_string())
+    }
 }
 
 /// One step of nested-block descent: which statement, and which sub-block of it.
@@ -115,7 +141,7 @@ pub fn admitted_cpu_group(
     // result names are correctly frame-backed — which `spike_cpu_group_result_names`'s
     // depth-aware pre-allocation (Step 1c) now guarantees for both top-level and nested groups.
     if let Some(members) =
-        cpu_group_member_indices(&f.body.stmts, suspend_set, supported_callees, expr_types)
+        block_cpu_group_members(&f.body.stmts, suspend_set, supported_callees, expr_types)
     {
         let last_idx = *members.last().expect("group has ≥2 members");
         let post_stmts = &f.body.stmts[(last_idx + 1)..];
@@ -171,13 +197,66 @@ pub fn admitted_cpu_group(
     nested_group_member_path(&f.body.stmts, suspend_set, supported_callees, expr_types)
 }
 
+/// The member statement indices of the admitted CPU group when `block` is the block that holds
+/// it, else `None`. This is how a pass that walks blocks one at a time (codegen's lowering) learns
+/// what the authority admitted: the answer is `admitted_cpu_group`'s, never a second derivation.
+/// `block` is matched to the admitted block by the source span of the group's first member, so a
+/// block reached through any copy of the AST still matches.
+///
+/// Time: O(N) where N = AST nodes (one `admitted_cpu_group` run)  Space: O(m) members.
+pub fn admitted_group_members_in_block(
+    f: &FunctionDecl,
+    suspend_set: &SuspendSet,
+    supported_callees: &HashSet<String>,
+    expr_types: &ExprTypes,
+    block: &[Stmt],
+) -> Option<Vec<usize>> {
+    let group = admitted_cpu_group(f, suspend_set, supported_callees, expr_types)?;
+    let admitted_block = group.block(&f.body.stmts)?;
+    let first_member = *group.member_indices.first()?;
+    let admitted_span = stmt_span(admitted_block.get(first_member)?);
+    let block_span = stmt_span(block.get(first_member)?);
+    (admitted_span == block_span).then_some(group.member_indices)
+}
+
+/// True when `stmt` encloses the admitted CPU group (the group sits inside one of `stmt`'s
+/// `if`/`match` blocks). A top-level group is enclosed by no statement.
+///
+/// Time: O(N) where N = AST nodes (one `admitted_cpu_group` run)  Space: O(1).
+pub fn stmt_encloses_admitted_group(
+    f: &FunctionDecl,
+    suspend_set: &SuspendSet,
+    supported_callees: &HashSet<String>,
+    expr_types: &ExprTypes,
+    stmt: &Stmt,
+) -> bool {
+    let Some(group) = admitted_cpu_group(f, suspend_set, supported_callees, expr_types) else {
+        return false;
+    };
+    if group.block_path.is_empty() {
+        return false;
+    }
+    let Some(first_member) = group
+        .block(&f.body.stmts)
+        .zip(group.member_indices.first())
+        .and_then(|(block, &index)| block.get(index))
+    else {
+        return false;
+    };
+    let (member_start, member_end) = stmt_span(first_member);
+    let (stmt_start, stmt_end) = stmt_span(stmt);
+    stmt_start <= member_start
+        && member_end <= stmt_end
+        && (stmt_start, stmt_end) != (member_start, member_end)
+}
+
 // ── Fused (mixed CPU+I/O) top-level group — v0.3-M3g Phase 3 ───────────────────────────────
 
 /// The execution class of one member of an [`AdmittedFusedGroup`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FusedMemberClass {
     /// A pure-CPU call spawned onto the blocking pool (same eligibility as
-    /// [`cpu_group_member_indices`]'s per-member checks).
+    /// [`block_cpu_group_members`]'s per-member checks).
     Cpu,
     /// A suspending (I/O) call inline-polled via its embedded child sub-frame.
     Suspending,
@@ -191,13 +270,13 @@ pub enum FusedMemberClass {
 /// beyond the three non-negotiable flip fixtures MAY decline safely"):** top-level only (a NESTED
 /// mixed group declines to sequential — the existing pure-CPU nested machinery's frame-slot
 /// reasoning does not extend to a nested FUSED group without further work); every member's call
-/// takes exactly one `IntLit`/`Ident` argument (mirrors [`cpu_group_member_indices`]'s existing
+/// takes exactly one `IntLit`/`Ident` argument (mirrors [`block_cpu_group_members`]'s existing
 /// CPU-member restriction — the 8-byte spawn ctx cannot carry more, and restricting BOTH classes
 /// to this shape sidesteps re-deriving the write-effect/alias soundness floor
 /// `crate::independence`'s full analysis provides: a scalar-only argument set has no possible
 /// aliased-write hazard between members, so independence holds by construction regardless of what
 /// each callee does internally). A group with only ONE class present is NOT fused — the existing,
-/// separately-tested pure-CPU (`cpu_group_member_indices`) or pure-I/O
+/// separately-tested pure-CPU (`block_cpu_group_members`) or pure-I/O
 /// (`crate::independence::partition_independent_groups`) paths already handle it and are left
 /// untouched by this function.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,11 +304,38 @@ fn stmt_direct_call(stmt: &Stmt) -> Option<(&str, &[Expr])> {
 }
 
 /// True when `args` is exactly one `IntLit`/`Ident` argument — the shape both
-/// [`cpu_group_member_indices`] (CPU members) and [`admitted_fused_group`] (both classes) require.
+/// [`block_cpu_group_members`] (CPU members) and [`admitted_fused_group`] (both classes) require.
 ///
 /// Time: O(1).
 fn single_scalar_arg(args: &[Expr]) -> bool {
     args.len() == 1 && matches!(args[0], Expr::IntLit(_, _) | Expr::Ident(_, _))
+}
+
+/// True when the 8-byte spawn ctx codegen's `emit_cpu_member_spawn` writes can carry `arg` to the
+/// callee's trampoline: an `Int` (literal or local) or a bare `Number` local (staged as a heap
+/// cell pointer). Every other type is declined, because the ctx word is passed to the callee as
+/// an `i64` (or the `Number` cell pointer), so a `Float`, `Boolean`, `String`, collection, shape
+/// or a literal typed to another param type would be handed over with the wrong LLVM type.
+/// A missing `expr_types` entry declines too: an unknown type cannot be proven carried.
+///
+/// Time: O(1).
+fn arg_carried_by_spawn_ctx(arg: &Expr, expr_types: &ExprTypes) -> bool {
+    match arg {
+        Expr::IntLit(_, span) => matches!(expr_types.get(&(span.start, span.end)), Some(Type::Int)),
+        Expr::Ident(_, span) => matches!(
+            expr_types.get(&(span.start, span.end)),
+            Some(Type::Int | Type::Number { .. })
+        ),
+        _ => false,
+    }
+}
+
+/// [`single_scalar_arg`] plus [`arg_carried_by_spawn_ctx`]: the one argument shape and type a
+/// CPU member may have.
+///
+/// Time: O(1).
+fn single_carried_scalar_arg(args: &[Expr], expr_types: &ExprTypes) -> bool {
+    single_scalar_arg(args) && arg_carried_by_spawn_ctx(&args[0], expr_types)
 }
 
 /// Return the single admitted FUSED (mixed CPU+I/O) group for `f`'s TOP-LEVEL body, or `None`.
@@ -246,13 +352,13 @@ fn single_scalar_arg(args: &[Expr]) -> bool {
 /// - the run contains AT LEAST ONE member of EACH class (else it is not fused — see the doc
 ///   comment above),
 /// - no member's argument references an EARLIER member's bind name (independence — mirrors
-///   [`cpu_group_member_indices`]'s existing dependency check),
+///   [`block_cpu_group_members`]'s existing dependency check),
 /// - no two Suspending members share the same callee name (mirrors the pre-existing M3b
 ///   same-callee-suspending restriction — one embedded child sub-frame per unique callee name;
 ///   out of this dispatch's scope to lift),
 /// - no pre-group statement suspends,
 /// - no post-group statement assigns a member's bind name or calls a user-defined suspending
-///   callee (mirrors [`cpu_group_member_indices`]'s existing post-group gates).
+///   callee (mirrors [`block_cpu_group_members`]'s existing post-group gates).
 ///
 /// Time: O(n) where n = stmts length  Space: O(m) where m = group members.
 pub fn admitted_fused_group(
@@ -288,7 +394,10 @@ pub fn admitted_fused_group(
         }
         if suspend_set.contains(callee) {
             Some(FusedMemberClass::Suspending)
-        } else if supported_callees.contains(callee) && callee != f.name {
+        } else if supported_callees.contains(callee)
+            && callee != f.name
+            && single_carried_scalar_arg(args, expr_types)
+        {
             Some(FusedMemberClass::Cpu)
         } else {
             None
@@ -300,7 +409,7 @@ pub fn admitted_fused_group(
         .collect();
 
     // Anchor on the first adjacent pair (any class combination), then extend forward over every
-    // further adjacent eligible statement — mirrors `cpu_group_member_indices`'s anchoring.
+    // further adjacent eligible statement — mirrors `block_cpu_group_members`'s anchoring.
     let first_idx = eligible
         .windows(2)
         .find(|w| w[1].0 == w[0].0 + 1)
@@ -366,7 +475,7 @@ pub fn admitted_fused_group(
     }
 
     // No post-group statement may assign a member's bind name or call a user-defined suspending
-    // callee (mirrors `cpu_group_member_indices`'s existing post-group gates).
+    // callee (mirrors `block_cpu_group_members`'s existing post-group gates).
     let bind_names: Vec<&str> = members.iter().filter_map(|&(i, _)| bind_name(i)).collect();
     let post_stmts = &stmts[(last_idx + 1)..];
     for bn in &bind_names {
@@ -421,7 +530,7 @@ fn stmt_has_explicit_wait_stmt(stmt: &Stmt) -> bool {
 ///   alias a joined result slot; intrinsic `wait sleep` is exempt).
 ///
 /// Time: O(n) where n = stmts length  Space: O(m) where m = group members.
-pub fn cpu_group_member_indices(
+fn block_cpu_group_members(
     stmts: &[Stmt],
     suspend_set: &SuspendSet,
     supported_callees: &HashSet<String>,
@@ -468,11 +577,7 @@ pub fn cpu_group_member_indices(
             | Stmt::Expr(Expr::Call(c)) => c,
             _ => return false,
         };
-        call.args.len() == 1
-            && call
-                .args
-                .iter()
-                .all(|arg| matches!(arg, Expr::IntLit(_, _) | Expr::Ident(_, _)))
+        single_carried_scalar_arg(&call.args, expr_types)
     };
     if member_indices.iter().any(|&i| !args_lowerable(i)) {
         return None;
@@ -546,30 +651,6 @@ pub fn cpu_group_member_indices(
     Some(member_indices)
 }
 
-/// The representative (first) callee name of the admissible CPU group in one straight-line block.
-///
-/// Time: O(n) where n = stmts length  Space: O(1).
-pub fn pair_representative_callee(
-    stmts: &[Stmt],
-    suspend_set: &SuspendSet,
-    supported_callees: &HashSet<String>,
-    expr_types: &ExprTypes,
-) -> Option<String> {
-    let members = cpu_group_member_indices(stmts, suspend_set, supported_callees, expr_types)?;
-    let first_idx = members[0];
-    match &stmts[first_idx] {
-        Stmt::Let {
-            value: Expr::Call(c),
-            ..
-        }
-        | Stmt::Expr(Expr::Call(c)) => match &c.callee {
-            Expr::Ident(name, _) => Some(name.clone()),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 /// The nested straight-line blocks (`if`/`match` arm bodies) reachable directly inside `stmts`,
 /// in lowering order. `for`/`while` bodies are excluded — a CPU group in a loop body needs
 /// loop-index frame backing the spike path does not provide, so it never fires there.
@@ -593,14 +674,14 @@ pub fn nested_blocks(stmt: &Stmt) -> Vec<&[Stmt]> {
 /// the single-group constraint so the group-0 frame slots are never aliased by a second group.
 ///
 /// Time: O(N) where N = AST nodes  Space: O(D) recursion depth.
-pub fn count_cpu_groups_all_depths(
+fn count_cpu_groups_all_depths(
     stmts: &[Stmt],
     suspend_set: &SuspendSet,
     supported_callees: &HashSet<String>,
     expr_types: &ExprTypes,
 ) -> usize {
     let mut count = 0;
-    if cpu_group_member_indices(stmts, suspend_set, supported_callees, expr_types).is_some() {
+    if block_cpu_group_members(stmts, suspend_set, supported_callees, expr_types).is_some() {
         count += 1;
     }
     for stmt in stmts {
@@ -609,36 +690,6 @@ pub fn count_cpu_groups_all_depths(
         }
     }
     count
-}
-
-/// The representative callee of the single CPU group nested inside `stmts` (one level into a
-/// branch arm), searched in lowering order.
-///
-/// Time: O(N) where N = AST nodes  Space: O(D) recursion depth.
-pub fn nested_group_representative_callee(
-    stmts: &[Stmt],
-    suspend_set: &SuspendSet,
-    supported_callees: &HashSet<String>,
-    expr_types: &ExprTypes,
-) -> Option<String> {
-    for stmt in stmts {
-        for block in nested_blocks(stmt) {
-            if let Some(callee) =
-                pair_representative_callee(block, suspend_set, supported_callees, expr_types)
-            {
-                return Some(callee);
-            }
-            if let Some(callee) = nested_group_representative_callee(
-                block,
-                suspend_set,
-                supported_callees,
-                expr_types,
-            ) {
-                return Some(callee);
-            }
-        }
-    }
-    None
 }
 
 /// The `block_path` + `member_indices` of the single nested CPU group inside `stmts`, in lowering
@@ -655,7 +706,7 @@ fn nested_group_member_path(
     for (stmt_index, stmt) in stmts.iter().enumerate() {
         for (block_index, block) in nested_blocks(stmt).into_iter().enumerate() {
             if let Some(members) =
-                cpu_group_member_indices(block, suspend_set, supported_callees, expr_types)
+                block_cpu_group_members(block, suspend_set, supported_callees, expr_types)
             {
                 return Some(AdmittedCpuGroup {
                     block_path: vec![BlockStep {
