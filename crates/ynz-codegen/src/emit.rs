@@ -1797,6 +1797,8 @@ fn llvm_type_for_ctx<'ctx>(ctx: &'ctx Context, ty: &Type) -> Option<BasicTypeEnu
         // N ≤ 34: hardware decimal128 path (i128 pair).
         // N > 34: bignum path — pointer to heap-allocated decimal string.
         Type::Number { precision } if *precision <= 34 => Some(ctx.i128_type().into()),
+        // An `options` value is its i8 tag, passed by value like any scalar.
+        Type::Options { .. } => Some(ctx.i8_type().into()),
         Type::Nothing => None,
         _ => Some(ctx.ptr_type(AddressSpace::default()).into()),
     }
@@ -1881,8 +1883,10 @@ fn lower_generic_function<'ctx>(
 
 /// Compute the LLVM parameter types for a function declaration.
 ///
-/// Primitive scalars pass by value. Everything else (string, number, shape, dynamic)
-/// passes as an opaque pointer — the callee accesses the actual data via loads/GEPs.
+/// Primitive scalars and `options` tags pass by value. Everything else (string, number, shape,
+/// dynamic) passes as an opaque pointer — the callee accesses the actual data via loads/GEPs.
+/// The class comes from the resolved typeck type (`ast_type_to_typeck_type`), the same lookup
+/// every other site uses, so a named type can never be classified differently here.
 fn llvm_param_types<'ctx>(
     ctx: &'ctx Context,
     f: &FunctionDecl,
@@ -1891,21 +1895,15 @@ fn llvm_param_types<'ctx>(
     let ptr = ctx.ptr_type(AddressSpace::default());
     f.params
         .iter()
-        .map(|p| {
-            match &p.ty {
-                ynz_ast::nodes::Type::Int => ctx.i64_type().into(),
-                ynz_ast::nodes::Type::Float => ctx.f64_type().into(),
-                ynz_ast::nodes::Type::Bool => ctx.bool_type().into(),
-                // Named shape type or self — all shapes pass as ptr
-                ynz_ast::nodes::Type::Named(n, _) if shape_table.contains(n) || n == "self" => {
-                    ptr.into()
-                }
-                ynz_ast::nodes::Type::SelfType { .. } => ptr.into(),
-                ynz_ast::nodes::Type::Dynamic { .. } => ptr.into(),
-                // String, Number, and everything else: ptr
+        .map(
+            |param| match ast_type_to_typeck_type(&param.ty, shape_table) {
+                Type::Int => ctx.i64_type().into(),
+                Type::Float => ctx.f64_type().into(),
+                Type::Bool => ctx.bool_type().into(),
+                Type::Options { .. } => ctx.i8_type().into(),
                 _ => ptr.into(),
-            }
-        })
+            },
+        )
         .collect()
 }
 
@@ -2175,6 +2173,8 @@ fn abi_return_type<'ctx>(
         Type::Float => Some(ctx.f64_type().into()),
         Type::Bool => Some(ctx.bool_type().into()),
         Type::Number { precision } if *precision <= 34 => Some(ctx.i128_type().into()),
+        // An `options` value is its i8 tag, returned by value like any scalar.
+        Type::Options { .. } => Some(ctx.i8_type().into()),
         Type::ErrorsCapable { inner } => Some(ec_result_type(ctx, shape_types, inner)?.into()),
         // A `maybe` of an envelope union comes back as the union's slot, `none` its `UNION_NONE_TAG`
         // (`Cg::maybe_union_variants`): a `{flag, bits}` pair's bits would point at a view in the
@@ -19606,21 +19606,6 @@ fn value_to_i64_bits<'ctx>(
 /// Map an AST type annotation to the typeck `Type` for use in codegen decisions.
 fn ast_type_to_typeck_type(ast_ty: &ynz_ast::nodes::Type, shape_table: &ShapeTable) -> Type {
     match ast_ty {
-        ynz_ast::nodes::Type::Nothing => Type::Nothing,
-        ynz_ast::nodes::Type::Int => Type::Int,
-        ynz_ast::nodes::Type::Float => Type::Float,
-        ynz_ast::nodes::Type::Bool => Type::Bool,
-        ynz_ast::nodes::Type::Named(n, _) if n == "String" => Type::String,
-        // M6: union type aliases.
-        ynz_ast::nodes::Type::Named(n, _) if shape_table.union_aliases.contains_key(n) => {
-            shape_table.union_aliases[n].clone()
-        }
-        ynz_ast::nodes::Type::Named(n, _) if shape_table.contains(n) => {
-            Type::Shape { name: n.clone() }
-        }
-        ynz_ast::nodes::Type::Dynamic { contract, .. } => Type::Dynamic {
-            contract: contract.clone(),
-        },
         // `self` parameter and SelfType: the typeck stores the concrete Shape type in
         // expr_types; for parameter materialization we just need to know it's a ptr.
         ynz_ast::nodes::Type::Named(n, _) if n == "self" => Type::Shape {
@@ -19629,10 +19614,6 @@ fn ast_type_to_typeck_type(ast_ty: &ynz_ast::nodes::Type, shape_table: &ShapeTab
         ynz_ast::nodes::Type::SelfType { .. } => Type::Shape {
             name: String::new(),
         },
-        // M5 generic types — delegate to shape_table.resolve_ast_type for proper resolution.
-        ynz_ast::nodes::Type::Generic { .. }
-        | ynz_ast::nodes::Type::Maybe { .. }
-        | ynz_ast::nodes::Type::TypeParam { .. } => shape_table.resolve_ast_type(ast_ty),
         // M6: union types in parameter position.
         ynz_ast::nodes::Type::Union { variants, .. } => {
             let resolved: Vec<Type> = variants
@@ -19656,11 +19637,9 @@ fn ast_type_to_typeck_type(ast_ty: &ynz_ast::nodes::Type, shape_table: &ShapeTab
                 inner: Box::new(inner_ty),
             }
         }
-        // M8 P6: `number<N>` with explicit precision in parameter position.
-        ynz_ast::nodes::Type::Number { precision } => Type::Number {
-            precision: *precision,
-        },
-        _ => Type::Error,
+        // Every other name (String, union alias, shape, options, built-in shapes, Range) and every
+        // structural type resolves through the one lookup typeck uses for them.
+        _ => shape_table.resolve_ast_type(ast_ty),
     }
 }
 
@@ -37382,4 +37361,105 @@ mod errors_capable_release_tests {
             elem: Box::new(Type::String)
         }
     );
+}
+
+#[cfg(test)]
+mod named_type_lookup_tests {
+    use super::{ast_type_to_typeck_type, llvm_param_types};
+    use inkwell::context::Context;
+    use inkwell::types::BasicMetadataTypeEnum;
+    use ynz_ast::nodes::{Block, FunctionDecl, Param, Type as AstType};
+    use ynz_diagnostics::SourceSpan;
+    use ynz_typeck::shapes::{ShapeDef, ShapeTable};
+    use ynz_typeck::Type;
+
+    fn span() -> SourceSpan {
+        SourceSpan::new("test.ynz", 0, 1)
+    }
+
+    fn table_with_every_named_kind() -> ShapeTable {
+        let mut table = ShapeTable::empty();
+        table.options_names.insert("Status".to_string());
+        table.shapes.insert(
+            "Point".to_string(),
+            ShapeDef {
+                name: "Point".to_string(),
+                is_base: false,
+                extends: None,
+                follows: Vec::new(),
+                fields: Vec::new(),
+                contract_sigs: Vec::new(),
+                defined_at: span(),
+            },
+        );
+        table.union_aliases.insert(
+            "Either".to_string(),
+            Type::Union {
+                variants: vec![Type::Int, Type::String],
+            },
+        );
+        table
+    }
+
+    fn function_taking(parameter_type: AstType) -> FunctionDecl {
+        FunctionDecl {
+            name: "probe".to_string(),
+            generics: Vec::new(),
+            params: vec![Param {
+                name: "value".to_string(),
+                name_span: span(),
+                ownership: None,
+                ty: parameter_type,
+                ty_span: span(),
+                span: span(),
+            }],
+            return_type: AstType::Nothing,
+            body: Block {
+                stmts: Vec::new(),
+                span: span(),
+            },
+            span: span(),
+            name_span: span(),
+            errors_capable: false,
+            is_exported: false,
+            doc: None,
+        }
+    }
+
+    // bug: an `options` name resolved to `Type::Error` here while typeck resolved it, so a plain function with an `options` parameter or return failed with "cannot alloca for type Error" | tier: High
+    #[test]
+    fn every_named_type_resolves_as_typeck_resolves_it() {
+        let table = table_with_every_named_kind();
+        for name in ["Status", "Point", "String", "Either", "Frame", "Range"] {
+            let written = AstType::Named(name.to_string(), span());
+            assert_eq!(
+                ast_type_to_typeck_type(&written, &table),
+                table.resolve_ast_type(&written),
+                "`{name}` must resolve through the shared lookup"
+            );
+        }
+        assert_eq!(
+            ast_type_to_typeck_type(&AstType::Named("Status".to_string(), span()), &table),
+            Type::Options {
+                name: "Status".to_string()
+            }
+        );
+    }
+
+    // bug: an `options` parameter was declared as a `ptr` while its value is an i8 tag, so the call and the callee disagreed on the parameter's type | tier: High
+    #[test]
+    fn options_parameter_is_declared_as_its_i8_tag() {
+        let context = Context::create();
+        let table = table_with_every_named_kind();
+        let declared = |name: &str| {
+            let function = function_taking(AstType::Named(name.to_string(), span()));
+            llvm_param_types(&context, &function, &table)[0]
+        };
+        assert_eq!(
+            declared("Status"),
+            BasicMetadataTypeEnum::from(context.i8_type())
+        );
+        assert!(declared("Point").is_pointer_type());
+        assert!(declared("String").is_pointer_type());
+    }
 }
