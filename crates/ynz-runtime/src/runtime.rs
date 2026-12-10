@@ -1313,6 +1313,8 @@ impl Future for SpawnStateFnFuture {
         let unwind_guard = ReturnedOnUnwind {
             frame_ptr: self.frame_ptr,
         };
+        std::mem::forget(unwind_guard);
+        let unwind_guard = ();
         // SAFETY: resume_fn is a valid C-ABI function pointer (caller guarantee).
         // frame_ptr is valid for frame_size bytes (caller guarantee).
         let result = unsafe { (self.resume_fn)(self.frame_ptr, waker_ctx) };
