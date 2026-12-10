@@ -10735,22 +10735,17 @@ fn innermost_statement(block: &ynz_ast::nodes::Block, offset: usize) -> Option<&
 /// O(entries + frame-backed names) time.
 fn frame_backed_drop_entries(
     cg: &Cg<'_, '_>,
-    param_names: &[String],
     entries: &[ynz_typeck::release_plan::ReleaseEntry],
     function_name: &str,
 ) -> Result<Vec<ynz_typeck::release_plan::ReleaseEntry>, String> {
     use ynz_typeck::release_plan::Fate;
-    let crossing = cg.sm_crossing_names.as_deref().ok_or_else(|| {
-        format!("internal: the drop entry of `{function_name}` has no crossing set")
-    })?;
-    let is_frame_backed = |name: &str| {
-        param_names.iter().any(|param| param == name)
-            || crossing.iter().any(|local| local == name)
-            || cg
-                .m3d_spike_cpu_result_names
-                .iter()
-                .any(|(result, _)| result == name)
-    };
+    if cg.sm_crossing_names.is_none() {
+        return Err(format!(
+            "internal: the drop entry of `{function_name}` has no crossing set"
+        ));
+    }
+    let is_frame_backed =
+        |name: &str| cg.frame_slot_of(name).is_some() || cg.region_flag_of(name).is_some();
     let mut kept = Vec::with_capacity(entries.len());
     for entry in entries {
         if is_frame_backed(&entry.codegen_name) {
@@ -10871,7 +10866,7 @@ fn register_drop_state<'ctx, 'g>(
     }
     reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, state != 0, true)?;
     cg.release_open_temporaries("drop_temporary")?;
-    let entries = frame_backed_drop_entries(cg, param_names, entries, &f.name)?;
+    let entries = frame_backed_drop_entries(cg, entries, &f.name)?;
     cg.emit_release_edge_with(&entries, "drop", true)?;
     for member in children {
         let which = &member.child;
@@ -31019,7 +31014,8 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     }
 
     /// The frame slot index that backs the binding `name` across a suspension in a resume
-    /// function: its parameter index, or its crossing slot. `None` for a local that never leaves
+    /// function: its parameter index, its crossing slot, or the slot a CPU-group result sits in
+    /// (`SPIKE_RESULT_N_OFFSET`). `None` for a local that never leaves
     /// one resume invocation, and in a plain function.
     ///
     /// O(parameters + crossing locals) time.
@@ -31030,6 +31026,16 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         }
         if let Some(index) = self.sm_param_names.iter().position(|param| param == name) {
             return Some(index);
+        }
+        if let Some((_, byte_offset)) = self
+            .m3d_spike_cpu_result_names
+            .iter()
+            .find(|(result, _)| result == name)
+        {
+            return Some(
+                ((byte_offset - state_machine::FRAME_OFFSET_LOCALS_START)
+                    / state_machine::FRAME_LOCAL_SLOT_SIZE) as usize,
+            );
         }
         let position = self
             .sm_crossing_names
