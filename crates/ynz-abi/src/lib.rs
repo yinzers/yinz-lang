@@ -163,6 +163,13 @@ pub const BG_ARG_KIND_RELEASE_GLUE: u64 = 5;
 /// payload.
 pub const BG_ARG_KIND_OWNED_CELL: u64 = 6;
 
+/// The largest capacity a channel can have, `2^61 - 1`: the most slots the runtime's bounded
+/// queue can count. `ynz-typeck` rejects a literal capacity above it at compile time and
+/// `ynz_channel_create` rejects any larger value that reaches run time, so both sides agree on
+/// one limit. The smallest valid capacity is 1 (a channel that holds nothing could never accept
+/// a value).
+pub const MAX_CHANNEL_CAPACITY: i64 = (1_i64 << 61) - 1;
+
 /// Every `BG_ARG_KIND_*` value, for the runtime's per-kind alloc/free parity test that links
 /// [`bg_arg_kind_is_releasable_payload`] to the drop ladder's free match: a kind added here
 /// without a ladder arm (or the reverse) fails that test rather than leaking or double-freeing.

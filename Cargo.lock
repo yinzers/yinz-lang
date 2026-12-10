@@ -2654,6 +2654,7 @@ dependencies = [
  "insta",
  "salsa",
  "tempfile",
+ "ynz-abi",
  "ynz-ast",
  "ynz-diagnostics",
  "ynz-parser",
