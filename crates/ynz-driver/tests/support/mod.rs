@@ -831,3 +831,9 @@ pub fn assert_source_asan_and_leaks_clean(label: &str, source: &str, expected: &
         assert_asan_and_leaks_clean(label, source, expected, no_optimize);
     });
 }
+
+/// Run an already built program under the liveness watchdog, with no counters and no sanitizer:
+/// for a program that is meant to stop with a runtime error, which never writes the counter file.
+pub fn run_built(built: &Built) -> RunOutput {
+    run_with_watchdog(Command::new(&built.binary))
+}
