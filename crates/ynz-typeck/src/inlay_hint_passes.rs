@@ -2307,50 +2307,29 @@ fn collect_io_overlap_hints(
 
 /// Compute `parallel_groups` inlay hints for every group the compiler actually runs concurrently.
 ///
-/// The hint set MUST equal the codegen spawn set — the registry promise on `parallel_groups`
-/// ("the same set that drives codegen routing, so the hint and the binary always agree"). To
-/// enforce that, this pass reads the SAME admission decision codegen reads:
-///   - CPU groups come from [`crate::cpu_admission::admitted_cpu_group`] — the exact group codegen
-///     spawns. A function that owns a parallelizable group the admission gate DECLINES (two
-///     groups, a post-join param read, etc.) yields no hint, because codegen emits no spawn.
-///   - A suspending function's TOP-LEVEL group is checked against
-///     [`crate::cpu_admission::admitted_fused_group`] FIRST (v0.3-M3g Phase 5) — the mixed
-///     CPU+I/O group `emit_fused_group_spawn_poll` spawns/inline-polls through one shared
-///     continuation. A member's hint carries "separate core" or not per its OWN
-///     [`crate::cpu_admission::FusedMemberClass`] (see [`emit_fused_group_member_hints`]) — a
-///     mixed group is never uniformly tagged.
-///   - Absent a fused group, a suspending function's overlap groups come from
-///     `partition_independent_groups` — every member is [`GroupClass::Io`] (no separate core),
-///     since none of those members were admitted as a CPU-spawning member of a fused group.
-///
-/// A function is either promoted (pure-CPU host, non-suspending), suspending-with-a-fused-group,
-/// or plain-suspending — never more than one of the three (`compute_cpu_promotions` only promotes
-/// non-suspending functions, and `admitted_fused_group`/`admitted_cpu_group`'s own gates are
-/// mutually exclusive by construction — see `emit.rs`'s `fused_candidates` computation), so these
-/// paths never double-emit on the same statement.
-///
-/// Per `.claude/rules/inference.md` this is an Informational-category hint: no typeable Yinz form
-/// exists for "run at the same time as"; the hint is a muted comment showing the scheduling
-/// decision without requiring a source change.
-///
-/// **Suspend-set parity with codegen (v0.3-M3g Phase 5 should-fix).** Every classification call
-/// below reads `suspends_with_promotions` — the SAME union codegen's real call sites read
-/// (`base_suspend_set ∪ spike_hosts`, `queries.rs`'s `codegen_query`/`frame_layouts_query`), not
-/// the narrower `effective_suspends`. Before this fix, this pass classified group members against
-/// `effective_suspends` alone: a member call to a function that is ITSELF a promoted CPU-group
-/// host elsewhere in the module resolves to `Suspending` under codegen's real (unioned) set but
-/// `Cpu` under the narrower one — the hint could claim a top-level group is mixed and admitted
-/// (2 hints, one "separate core") when codegen's real classification declines fusion entirely
-/// (e.g. both members resolve `Suspending` — not mixed), or the inverse (a silent hint gap where
-/// codegen genuinely overlaps a member the narrower set never recognized as suspending at all).
-/// `spike_hosts` cannot be read from `ynz_codegen::emit::spike_host_subset` directly (crate
-/// direction is codegen → typeck — see `cpu_admission.rs`'s module doc), so it is RE-DERIVED here
-/// via the SAME shared authority (`admitted_cpu_group`) `spike_host_subset` itself composes —
-/// not a second decision, a second call to the one query, exactly the same shape codegen's own
-/// helper uses (see the inline computation below).
+/// The hint set equals the codegen spawn set (the registry promise on `parallel_groups`). Both read
+/// the same admission authority in `cpu_admission`:
+///   - `spike_hosts`: promoted functions whose own group [`crate::cpu_admission::admitted_cpu_group`]
+///     admits under `effective_suspends` (the set `ynz_codegen::emit::spike_host_subset` computes;
+///     typeck cannot call codegen, so it composes the same query). `suspends_with_promotions` is
+///     `effective_suspends` plus `spike_hosts` — the set every codegen call site classifies group
+///     members against, so every classification below reads it.
+///   - CPU groups: codegen lowers a CPU group only in a function of `suspends_with_promotions`, and
+///     only when the module has at least one spike host. For such a function the group is
+///     [`crate::cpu_admission::admitted_cpu_group`] under `suspends_with_promotions`; its members
+///     are tagged "separate core". Any other function — including a non-suspending, non-promoted
+///     one — yields no CPU hint, because codegen emits no spawn for it.
+///   - A suspending function that owns no CPU group checks its top-level group against
+///     [`crate::cpu_admission::admitted_fused_group`]: the mixed CPU+I/O group
+///     `emit_fused_group_spawn_poll` spawns/inline-polls through one shared continuation. A
+///     member's hint carries "separate core" or not per its OWN
+///     [`crate::cpu_admission::FusedMemberClass`] (see [`emit_fused_group_member_hints`]).
+///   - A suspending function's remaining overlap groups come from `partition_independent_groups`;
+///     every member is [`GroupClass::Io`] (no separate core). They are emitted alongside a CPU
+///     group, never over its statements (a CPU member is not suspending).
 ///
 /// Time: O(F · N · S²) where F = functions, N = AST nodes, S = statements per block, plus O(P · N)
-/// for the `spike_hosts` re-derivation (P = promotion candidates).
+/// for the `spike_hosts` derivation (P = promotion candidates).
 /// Space: O(hints) + O(D) recursion depth.
 #[salsa::tracked]
 pub fn parallel_group_hints(
@@ -2406,11 +2385,8 @@ pub fn parallel_group_hints(
         })
         .map(|g| g.name.clone())
         .collect();
-    // The suspend set codegen's REAL call sites read for group-member classification
-    // (`base_suspend_set ∪ spike_hosts`, `queries.rs`'s `codegen_query`/`frame_layouts_query`) —
-    // used below everywhere codegen classifies a member callee as Cpu vs Suspending, so this pass
-    // and the binary can never disagree on a promoted-CPU-host member (the E5 divergence this fix
-    // closes; see this function's doc comment).
+    // The suspend set codegen's call sites read for group-member classification
+    // (`base_suspend_set ∪ spike_hosts`, `queries.rs`'s `codegen_query`/`frame_layouts_query`).
     let mut suspends_with_promotions = effective_suspends.clone();
     let module_has_spike_host = !spike_hosts.is_empty();
     suspends_with_promotions.extend(spike_hosts);
@@ -2436,20 +2412,11 @@ pub fn parallel_group_hints(
         }
 
         if effective_suspends.contains(&f.name) {
-            // v0.3-M3g Phase 5: a suspending function may ALSO host a top-level FUSED (mixed
-            // CPU+I/O) group — `admitted_fused_group` is the exact query
-            // `emit_fused_group_spawn_poll` reads at codegen (see that function's doc comment).
-            // Before this fix, this branch never consulted it at all: a fused-admitted function
-            // fell straight into `collect_io_overlap_hints`, whose `partition_independent_groups`
-            // does not recognize a CPU-eligible callee as a group candidate (only `suspend_set`
-            // membership counts there) — so the fused pair broke into two ungrouped singletons
-            // and the hint pass rendered NOTHING for a group the binary genuinely spawns/polls
-            // concurrently. `admitted_fused_group` is checked FIRST and, when it fires, taken
-            // instead of (never in addition to) the plain I/O partition on the SAME top-level
-            // statements — the two must never both claim the same range (E5: hint == binary).
-            //
-            // `suspend_set` here is `suspends_with_promotions` — codegen's real unioned set (see
-            // this function's doc comment for the should-fix this closes).
+            // A suspending function with no CPU group may host a top-level FUSED (mixed CPU+I/O)
+            // group: `admitted_fused_group` is the query `emit_fused_group_spawn_poll` reads at
+            // codegen. When it fires it is taken instead of (never in addition to) the plain I/O
+            // partition on the same top-level statements. `suspends_with_promotions` is
+            // codegen's unioned set.
             let fused_group = if cpu_group.is_none() {
                 crate::cpu_admission::admitted_fused_group(
                     f,

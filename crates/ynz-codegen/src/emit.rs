@@ -11504,8 +11504,8 @@ fn lower_sm_block_stmts<'ctx, 'g>(
                 // A wait-bearing statement, OR an `if`/`match` statement that wraps a CPU group,
                 // routes through the SM walker: its arm bodies recurse into `lower_sm_block`,
                 // where the depth-agnostic spike path fires the nested group's spawn-join. `for`
-                // and `while` bodies are deliberately NOT detected here (`spike_nested_blocks`,
-                // which `stmt_contains_cpu_group` consults, excludes loop bodies), so a group in a
+                // and `while` bodies are deliberately NOT detected here (`ynz_typeck::cpu_admission::nested_blocks`,
+                // which the admission authority walks, excludes loop bodies), so a group in a
                 // loop body declines to sequential — the loop index and loop-carried locals are
                 // not frame-backed across the join. The plain `lower_stmt` path has no spawn-join
                 // lowering, so a CPU-group-bearing control-flow statement must not take it.
@@ -15278,7 +15278,7 @@ fn spike_host_cpu_supported<'a>(
 /// callees are NOT suspending (pure CPU) and return a class fitting the `YnzCpuResult` ABI
 /// (`return_type_fits_cpu_result_abi`). The group may be top-level or inside ONE straight-line
 /// nested branch block (an `if`/`match` arm); both placements reserve the same group-0
-/// handle/result slots (32/40/48/64). Loop bodies are excluded (`spike_nested_blocks`).
+/// handle/result slots (32/40/48/64). Loop bodies are excluded (`ynz_typeck::cpu_admission::nested_blocks`).
 ///
 /// **Admission envelope** (enforced by the authority; all must hold; sequential fallback is
 /// always correct):
