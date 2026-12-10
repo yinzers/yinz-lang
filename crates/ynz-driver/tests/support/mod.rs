@@ -837,3 +837,10 @@ pub fn assert_source_asan_and_leaks_clean(label: &str, source: &str, expected: &
 pub fn run_built(built: &Built) -> RunOutput {
     run_with_watchdog(Command::new(&built.binary))
 }
+
+/// Run an ASan-built binary with LeakSanitizer on, under the liveness watchdog.
+pub fn run_asan_binary_detecting_leaks(sanitized_binary: &Path) -> RunOutput {
+    let mut command = Command::new(sanitized_binary);
+    command.env("ASAN_OPTIONS", "detect_leaks=1:free_fill_byte=0");
+    run_with_watchdog(command)
+}

@@ -5,7 +5,13 @@
 
 mod support;
 
-use support::{at_both_optimization_levels, build_asan, build_source, run_asan_binary, run_built};
+use support::{
+    at_both_optimization_levels, build_asan, build_source, run_asan_binary_detecting_leaks,
+    run_built,
+};
+
+const CARD_630: &str =
+    "card #630: a pure-CPU group inside a failed task never frees its other members' join handles";
 
 /// The two runtime errors, each as the expression that raises it from `total` (4950 at that
 /// point) and `seed` (the argument the program passes in).
@@ -131,17 +137,35 @@ function entrypoint() -> Nothing {
         .replace("SEED", error.seed)
 }
 
-/// The waiter sees the failure, the sibling task still finishes, and the program exits 0.
-fn assert_task_fails_alone(label: &str, program: &str, error: &RuntimeError) {
+/// The waiter sees the failure, the sibling task still finishes, and the program exits 0. Under
+/// LeakSanitizer the run is clean, except for `known_leak`: the producer card of a leak that is
+/// still open. A listed case must still leak, so the entry leaves with the fix.
+fn assert_task_fails_alone(
+    label: &str,
+    program: &str,
+    error: &RuntimeError,
+    known_leak: Option<&str>,
+) {
     at_both_optimization_levels(|no_optimize| {
         let built = build_source(program, label, no_optimize);
         let runs = [
-            ("plain", run_built(&built)),
-            ("asan", run_asan_binary(&build_asan(&built))),
+            ("plain", run_built(&built), None),
+            (
+                "asan with leaks",
+                run_asan_binary_detecting_leaks(&build_asan(&built)),
+                known_leak,
+            ),
         ];
-        for (how, run) in runs {
+        for (how, run, leak_expected) in runs {
             let context = format!("{label} ({how}, no_optimize={no_optimize})");
-            assert_eq!(run.exit_code, 0, "{context}: stderr:\n{}", run.stderr);
+            match leak_expected {
+                None => assert_eq!(run.exit_code, 0, "{context}: stderr:\n{}", run.stderr),
+                Some(card) => assert!(
+                    run.stderr.contains("LeakSanitizer"),
+                    "{context}: the leak of {card} is fixed: remove the case's known leak; stderr:\n{}",
+                    run.stderr
+                ),
+            }
             assert!(
                 run.stderr.starts_with(&format!(
                     "RUNTIME ERROR: {}",
@@ -151,10 +175,13 @@ fn assert_task_fails_alone(label: &str, program: &str, error: &RuntimeError) {
                 run.stderr
             );
             assert!(
-                !run.stderr.contains("Sanitizer"),
+                !run.stderr.contains("ERROR: AddressSanitizer"),
                 "{context}: sanitizer report:\n{}",
                 run.stderr
             );
+            if leak_expected.is_some() {
+                continue;
+            }
             let lines: Vec<&str> = run.stdout.lines().collect();
             assert_eq!(lines.len(), 5, "{context}: stdout:\n{}", run.stdout);
             assert_eq!(lines[0], "start", "{context}");
@@ -212,11 +239,17 @@ runtime_error_table_high_case! {
             DIVISION_BY_ZERO.name,
             &background_task_program(&DIVISION_BY_ZERO),
             &DIVISION_BY_ZERO,
+            None,
         );
     }
     // case: an overflow in a background task stops the program or hides from the waiter
     background_task_overflow_fails_only_that_task => {
-        assert_task_fails_alone(OVERFLOW.name, &background_task_program(&OVERFLOW), &OVERFLOW);
+        assert_task_fails_alone(
+            OVERFLOW.name,
+            &background_task_program(&OVERFLOW),
+            &OVERFLOW,
+            None,
+        );
     }
     // case: a division by zero in a CPU group member stops the program or hides from the waiter
     cpu_group_member_division_by_zero_fails_only_that_task => {
@@ -224,11 +257,17 @@ runtime_error_table_high_case! {
             DIVISION_BY_ZERO.name,
             &cpu_group_member_program(&DIVISION_BY_ZERO),
             &DIVISION_BY_ZERO,
+            Some(CARD_630),
         );
     }
     // case: an overflow in a CPU group member stops the program or hides from the waiter
     cpu_group_member_overflow_fails_only_that_task => {
-        assert_task_fails_alone(OVERFLOW.name, &cpu_group_member_program(&OVERFLOW), &OVERFLOW);
+        assert_task_fails_alone(
+            OVERFLOW.name,
+            &cpu_group_member_program(&OVERFLOW),
+            &OVERFLOW,
+            Some(CARD_630),
+        );
     }
     // case: a division by zero in main's own chain loses buffered stdout or stops without the message
     main_chain_division_by_zero_stops_program_after_flush => {
