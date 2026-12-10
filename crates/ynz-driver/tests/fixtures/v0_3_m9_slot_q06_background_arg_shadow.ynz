@@ -1,19 +1,25 @@
 // S2-verify: background spawns capture args by value; inner shadow `tag` also crosses; handle names differ.
-// Expected: inner-task prints "in", outer-task prints "out", then main prints "in" then "out".
-function work(tag: String) -> Nothing {
-  wait sleep(5)
+// Expected: outer-task prints "out", inner-task prints "in", then main prints "in" then "out".
+// Order comes from the completion value: main receives each task's result before it goes on, so no
+// sleep decides whether the task runs to its print before its handle leaves the block (`wait sleep(1)`
+// only makes `work` suspending, which a handled task needs; it orders nothing).
+function work(tag: String) -> Int errors {
+  wait sleep(1)
   print(tag)
+  return 1
 }
 function entrypoint() -> Nothing {
   let a = true
   if (a) {
     let tag = `out`
     let h1 = background work(tag)
-    wait sleep(20)
+    let outerDone = h1.receive()
+    let outerResult = outerDone.or(0)
     if (a) {
       let tag = `in`
       let h2 = background work(tag)
-      wait sleep(20)
+      let innerDone = h2.receive()
+      let innerResult = innerDone.or(0)
       print(tag)
     }
     print(tag)
