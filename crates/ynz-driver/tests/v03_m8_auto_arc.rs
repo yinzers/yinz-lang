@@ -65,7 +65,7 @@ auto_arc_run_high_case! {
     // case: a caller write between the spawns forces a decline; the second task copies the CURRENT value (42 + 70)
     caller_side_write_between_spawns_declines_and_second_task_sees_the_update, "m8_arc_write_between_declines.ynz", "tasks total 112\ncaller keeps Stargell 10x7\n";
     // case: a write inside a member spawn's own argument list (`bump(scene)`) forces a decline; admitting it made task 2 read the block minted before the bump
-    caller_side_write_inside_a_member_spawns_own_argument_declines, "m8_arc_write_in_member_arg_declines.ynz", "task saw 112\ntask saw 106\ncaller keeps Wagner 106x7\n";
+    caller_side_write_inside_a_member_spawns_own_argument_declines, "m8_arc_write_in_member_arg_declines.ynz", "task saw 212\ntask saw 106\ncaller keeps Wagner 106x7\n";
     // case: a `wait` between the spawns would force the transient across a frame boundary; the group declines
     suspension_between_spawns_declines, "m8_arc_suspend_between_declines.ynz", "tasks total 84\ncaller keeps Mazeroski 6x7\n";
     // case: an early return between the spawns would skip the transient's straight-line release; the group declines
