@@ -1,0 +1,15 @@
+function work(d: Int) -> Int {
+  let label: String = `task ${d}`
+  let rows: Array<Int> = [1, 2, 3]
+  wait sleep(10)
+  let z = 10 / d
+  return z + label.count() + rows.count()
+}
+
+function entrypoint() -> Nothing {
+  print(`start`)
+  let h = background work(0)
+  let got = h.receive()
+  print(`waiter saw ${got.or(-1)}`)
+  print(`main done`)
+}

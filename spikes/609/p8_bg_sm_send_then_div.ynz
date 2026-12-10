@@ -1,0 +1,19 @@
+function work(d: Int, out: Channel<Array<Int>>) -> Nothing {
+  let rows: Array<Int> = [1, 2, 3]
+  let label: String = `task ${d}`
+  wait sleep(10)
+  out.send(rows)
+  let z = 10 / d
+  print(`unreachable ${z} ${label}`)
+}
+
+function entrypoint() -> Nothing {
+  let out: Channel<Array<Int>> = Channel<Array<Int>>()
+  background work(0, out)
+  let got = out.receive()
+  let fallback: Array<Int> = []
+  let arr = got.or(fallback)
+  print(`received ${arr.count()}`)
+  wait sleep(100)
+  print(`main done`)
+}

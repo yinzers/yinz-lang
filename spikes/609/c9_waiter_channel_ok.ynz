@@ -1,0 +1,14 @@
+function work(d: Int, out: Channel<Int>) -> Nothing {
+  wait sleep(10)
+  let z = 10 / d
+  print(`task ends without sending ${z}`)
+}
+
+function entrypoint() -> Nothing {
+  let out: Channel<Int> = Channel<Int>()
+  background work(1, out)
+  print(`waiting`)
+  let got = out.receive()
+  print(`waiter saw exists=${got.exists()}`)
+  print(`main done`)
+}

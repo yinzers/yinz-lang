@@ -1,0 +1,12 @@
+function work(start: Int) -> Nothing {
+  let label: String = `task ${start}`
+  let rows: Array<Int> = [1, 2, 3]
+  let big = start + 1
+  print(`unreachable ${big} ${label} ${rows.count()}`)
+}
+
+function entrypoint() -> Nothing {
+  background work(9223372036854775807)
+  sleepBlocking(300)
+  print(`main done`)
+}

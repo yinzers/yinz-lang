@@ -1,0 +1,32 @@
+function crunch(seed: Int) -> Int {
+  let label: String = `crunch ${seed}`
+  let rows: Array<Int> = [1, 2, 3]
+  let total = 0
+  let i = 0
+  while (i < 100) {
+    total = total + i
+    i = i + 1
+  }
+  let guard = total / seed
+  return guard + seed + label.count() + rows.count()
+}
+
+function combine() -> Int {
+  let lo = crunch(2)
+  let hi = crunch(4)
+  return lo + hi
+}
+
+function groupTask() -> Nothing {
+  let note: String = `group task`
+  let rows: Array<Int> = [7, 8, 9]
+  let result = combine()
+  print(`unreachable ${result} ${note} ${rows.count()}`)
+}
+
+function entrypoint() -> Nothing {
+  print(`start`)
+  background groupTask()
+  wait sleep(300)
+  print(`main done`)
+}

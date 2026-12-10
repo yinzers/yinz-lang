@@ -1,0 +1,36 @@
+function badSm(d: Int) -> Nothing {
+  let label: String = `bad ${d}`
+  wait sleep(20)
+  let z = 10 / d
+  print(`unreachable ${z} ${label}`)
+}
+
+function goodSm(n: Int) -> Nothing {
+  let label: String = `good sm ${n}`
+  wait sleep(60)
+  print(label)
+}
+
+function badCpu(d: Int) -> Nothing {
+  let label: String = `bad cpu ${d}`
+  let z = 10 / d
+  print(`unreachable ${z} ${label}`)
+}
+
+function goodCpu(n: Int) -> Nothing {
+  let label: String = `good cpu ${n}`
+  print(label)
+}
+
+function entrypoint() -> Nothing {
+  background badSm(0)
+  background goodSm(1)
+  background badCpu(0)
+  background goodCpu(2)
+  background badSm(0)
+  background goodSm(3)
+  background badCpu(0)
+  background goodCpu(4)
+  wait sleep(400)
+  print(`main done`)
+}
