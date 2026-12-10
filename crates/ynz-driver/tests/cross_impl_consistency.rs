@@ -1085,3 +1085,130 @@ fn indent_source(path: &Path) -> String {
         .concat();
     format!("  --- generated source ---\n{body}  --- end ---")
 }
+
+fn cpu_calls_by_end_offset<'a>(
+    stmts: &'a [ynz_ast::nodes::Stmt],
+    host: &str,
+    out: &mut std::collections::HashMap<usize, String>,
+) {
+    use ynz_ast::nodes::{Expr, Stmt};
+    for stmt in stmts {
+        if let Stmt::Let {
+            value: Expr::Call(call),
+            ..
+        }
+        | Stmt::Expr(Expr::Call(call)) = stmt
+        {
+            if let Expr::Ident(callee, _) = &call.callee {
+                let (_, end) = ynz_typeck::release_plan::stmt_span(stmt);
+                out.insert(end, format!("{host}_{callee}"));
+            }
+        }
+        for block in ynz_typeck::release_plan::nested_blocks(stmt) {
+            cpu_calls_by_end_offset(&block.stmts, host, out);
+        }
+    }
+}
+
+fn cpu_member_names_the_hint_pass_tags(
+    db: &ynz_parser::CompilerDb,
+    source: ynz_parser::SourceFile,
+) -> Vec<String> {
+    let parse = ynz_parser::parse_query(db, source);
+    let mut calls_by_end = std::collections::HashMap::new();
+    for item in &parse.module.items {
+        if let ynz_ast::nodes::Item::Function(function) = item {
+            cpu_calls_by_end_offset(&function.body.stmts, &function.name, &mut calls_by_end);
+        }
+    }
+    let mut names: Vec<String> = ynz_typeck::parallel_group_hints(db, source)
+        .into_iter()
+        .filter(|hint| hint.label.contains("separate core"))
+        .map(|hint| {
+            calls_by_end
+                .get(&hint.position)
+                .cloned()
+                .unwrap_or_else(|| format!("<no call statement ends at {}>", hint.position))
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+fn cpu_member_names_the_binary_spawns(ir: &str) -> Vec<String> {
+    let mut names: Vec<String> = ir
+        .lines()
+        .filter(|line| line.starts_with("define"))
+        .filter_map(|line| {
+            let after_at = line.split('@').nth(1)?;
+            let symbol = after_at.split('(').next()?;
+            let tail = symbol
+                .strip_prefix("__ynz_spike_trampoline_")
+                .or_else(|| symbol.strip_prefix("__ynz_fused_trampoline_"))?;
+            let (name, member_index) = tail.rsplit_once('_')?;
+            member_index.parse::<usize>().ok()?;
+            Some(name.to_string())
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+// bug: the IDE hint claims a separate core for a CPU member the binary never spawns, or the binary spawns a member the hint never shows, on a program nobody wrote a parity case for | tier: High
+#[test]
+fn cpu_group_hint_set_equals_spawned_set_over_the_corpus() {
+    let generated = tempfile::Builder::new()
+        .prefix("ynz-hint-spawn-")
+        .tempdir()
+        .expect("create generated-program dir");
+    let mut corpus = collect_corpus();
+    for seed in 0..FUZZ_DEFAULT_PROGRAMS as u64 {
+        let program = fuzz_grammar::generate(seed);
+        let path = generated.path().join(format!("gen_{seed:020}.ynz"));
+        std::fs::write(&path, &program.source).expect("write generated program");
+        corpus.push(path);
+    }
+
+    let compiled = AtomicUsize::new(0);
+    let spawning = AtomicUsize::new(0);
+    let findings = parallel_sweep(&corpus, |path| {
+        let source_text = std::fs::read_to_string(path).expect("read corpus program");
+        let db = ynz_parser::CompilerDb::default();
+        let source =
+            ynz_parser::SourceFile::new(&db, path.to_string_lossy().into_owned(), source_text);
+        let output = ynz_codegen::codegen_query(&db, source);
+        let gated = output
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity != ynz_diagnostics::Severity::Suggestion);
+        if gated || output.artifact.object_bytes.is_empty() {
+            return Vec::new();
+        }
+        compiled.fetch_add(1, Ordering::Relaxed);
+
+        let spawned = cpu_member_names_the_binary_spawns(&output.artifact.ir_text);
+        let hinted = cpu_member_names_the_hint_pass_tags(&db, source);
+        if !spawned.is_empty() {
+            spawning.fetch_add(1, Ordering::Relaxed);
+        }
+        if hinted == spawned {
+            return Vec::new();
+        }
+        vec![format!(
+            "{}: hint pass tags {hinted:?} but the binary spawns {spawned:?}",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        )]
+    });
+
+    assert!(
+        findings.is_empty(),
+        "the hint set and the spawned set differ — fix the shared admission, never either side's copy:\n{}",
+        findings.join("\n")
+    );
+    assert!(
+        spawning.load(Ordering::Relaxed) >= 20,
+        "vacuity guard: only {} of {} compiled corpus programs spawn a CPU member",
+        spawning.load(Ordering::Relaxed),
+        compiled.load(Ordering::Relaxed)
+    );
+}
