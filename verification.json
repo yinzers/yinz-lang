@@ -11,8 +11,8 @@
     "dead-code": { "check": "Unused dependencies (cargo-machete)", "defines": ["crates/"] },
     "spelling": { "check": "Spelling (typos)", "defines": ["crates/", "docs/", "examples/", "**/*.md"] },
     "stray-markdown": { "check": "Stray markdown", "defines": ["**/*.md"] },
-    "tests": { "check": "Tests, partition 1/4", "defines": ["crates/"] },
-    "property-tests": { "check": "Tests, partition 1/4", "defines": ["crates/ynz-numerics/", "crates/ynz-fmt/"] },
+    "tests": { "check": "Tests", "defines": ["crates/"] },
+    "property-tests": { "check": "Tests", "defines": ["crates/ynz-numerics/", "crates/ynz-fmt/"] },
     "ui-exploration": { "na": "static docs site, no app state or user flows" },
     "ui-proof": { "na": "static docs site, no app state or user flows" },
     "infra-validators": {

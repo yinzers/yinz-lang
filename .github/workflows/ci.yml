@@ -240,6 +240,25 @@ jobs:
           path: target/nextest/ci/junit.xml
           if-no-files-found: warn
 
+  # One check for the four partitions: the verification manifest names a single job per kind, and
+  # a required check on only partition 1 would let the other three fail unseen. `always()` makes it
+  # run when a partition failed or was skipped, and it fails then.
+  tests:
+    name: Tests
+    needs: test
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Fail unless every partition passed
+        env:
+          PARTITIONS_RESULT: ${{ needs.test.result }}
+        run: |
+          if [ "${PARTITIONS_RESULT}" != "success" ]; then
+            echo "::error::The test partitions finished as '${PARTITIONS_RESULT}', not 'success'. Open the failed or skipped 'Tests, partition N/4' job, fix the failing test at its cause, and do not rerun until green."
+            exit 1
+          fi
+
   # The two corpus sweeps, one runner each (see `test` above). Keep the matrix names in step with
   # SWEEP_TESTS. /tmp is a tmpfs here (prepare-test-runner): the sweeps write and link a 53 MB
   # runtime library per program, and on a slow runner disk they spent 55% of their time in iowait.
