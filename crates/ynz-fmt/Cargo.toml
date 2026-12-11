@@ -10,7 +10,6 @@ description = "Zero-config Yinz source formatter — library crate consumed by `
 [dependencies]
 ynz-parser      = { workspace = true }
 ynz-ast         = { workspace = true }
-ynz-registry    = { workspace = true }
 ynz-diagnostics = { workspace = true }
 
 [dev-dependencies]
