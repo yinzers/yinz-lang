@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Runs jscpd over the Rust sources and fails when the duplicated-line total is above
 # .github/baselines/duplicate-code.txt. Run with --update to rewrite the baseline.
-# JSCPD overrides the command (default: npx --yes jscpd@4.0.5), for a local install.
+# Runs the jscpd pinned by tools/jscpd/bun.lock; install it with
+#   bun install --frozen-lockfile --cwd tools/jscpd
+# JSCPD overrides the command (the tests use a stub).
 set -euo pipefail
 repo_root="$(git rev-parse --show-toplevel)"
 cd "${repo_root}"
@@ -9,6 +11,7 @@ cd "${repo_root}"
 . "${repo_root}/script/lib-ratchet.sh"
 
 baseline_file=".github/baselines/duplicate-code.txt"
+pinned_jscpd="tools/jscpd/node_modules/.bin/jscpd"
 fix_message="Move the repeated block into one function or module and call it from both places, or delete the copy. Do not raise the baseline, exclude paths in the jscpd call or loosen this check to get green: new copy-pasted code is a second place to fix every later bug. Lower the baseline when you remove duplication."
 
 duplicated_lines_from_report() {
@@ -19,7 +22,11 @@ duplicate_counts() {
   local report_dir
   local -a jscpd_command
   report_dir="$(mktemp -d)"
-  read -r -a jscpd_command <<< "${JSCPD:-npx --yes jscpd@4.0.5}"
+  read -r -a jscpd_command <<< "${JSCPD:-${pinned_jscpd}}"
+  if [ ! -x "${jscpd_command[0]}" ]; then
+    echo "jscpd is not installed: run bun install --frozen-lockfile --cwd tools/jscpd" >&2
+    return 1
+  fi
   "${jscpd_command[@]}" crates --format rust --min-tokens 50 --min-lines 5 \
     --ignore '**/target/**' --reporters json --output "${report_dir}" --silent > /dev/null
   duplicated_lines_from_report < "${report_dir}/jscpd-report.json"
