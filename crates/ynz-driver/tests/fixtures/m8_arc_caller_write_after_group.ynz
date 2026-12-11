@@ -1,0 +1,38 @@
+// v0.3-M8 #546 — a caller WRITE after the spawn group. Two spawns share one Arc block of `scene`;
+// the caller then rewrites `scene.width` while both tasks are still suspended in `wait sleep`.
+// The tasks must keep reading the block minted at the spawns (6 * 7 each), never the caller's
+// new width, and the caller must see its own write.
+//
+// Expected output (order relaxed — the tasks run concurrently):
+//   tasks saw 84
+//   caller keeps Honus 100x7
+shape Scene {
+  name: String
+  width: Int
+  height: Int
+}
+
+function render(scene: Scene, results: Channel<Int>) -> Nothing {
+  wait sleep(20)
+  let area = scene.width * scene.height
+  results.send(area)
+}
+
+function entrypoint() -> Nothing {
+  let results: Channel<Int> = Channel<Int>()
+  let scene: Scene = { name: `Honus`, width: 6, height: 7 }
+  background render(scene, results)
+  background render(scene, results)
+  scene.width = 100
+  let total = 0
+  let a = results.receive()
+  if (a.exists()) {
+    total = total + a.value
+  }
+  let b = results.receive()
+  if (b.exists()) {
+    total = total + b.value
+  }
+  print(`tasks saw ${total}`)
+  print(`caller keeps ${scene.name} ${scene.width}x${scene.height}`)
+}
