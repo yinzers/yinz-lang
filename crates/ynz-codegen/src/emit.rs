@@ -2622,38 +2622,6 @@ struct Cg<'ctx, 'g> {
     // CPU-parallel join path may fire for any function `spike_cpu_candidates` admits.
     // False for every module that promotes nothing — zero behavior change there.
     m3d_spike: bool,
-    // CPU-result (name, frame_offset) pairs owned by the spike reload mechanism.
-    //
-    // Each pair names a local bound by the CPU group's all_done_bb AND records the
-    // SPIKE_RESULT_N_OFFSET where its value lives persistently across suspensions.
-    //
-    // Two invariants:
-    //   1. reload_params_from_frame SKIPS these names in its crossing-local loop (they
-    //      live at SPIKE_RESULT_N_OFFSET, not SM crossing slot indices) AND calls
-    //      spike_reload_cpu_results_from_frame for the pairs at reload_crossing:true time
-    //      — this fires at ANY sm_scope_depth, fixing the depth-asymmetry bug (#10).
-    //   2. When rest_stmts processes a Stmt::Assign whose target matches a name here,
-    //      the pair is REMOVED before the assign is lowered — the crossing machinery
-    //      then owns that name (flush + reload from crossing slot), so the mutation is
-    //      visible after the next suspension (#9 fix).
-    //
-    // Only consulted when m3d_spike is true (always empty for non-spike builds).
-    m3d_spike_cpu_result_names: Vec<(String, u64)>,
-    // sm_entry allocas for CPU-group result bindings.
-    //
-    // Pre-allocated in the function entry block (sm_entry) so they dominate all state
-    // blocks. LLVM SSA requires allocas to be in the entry block when their values are
-    // loaded in multiple basic blocks (e.g., after each suspension the reload path reads
-    // from the same alloca). Creating allocas in a non-entry state block would produce
-    // "Instruction does not dominate all uses" for any load that follows a different
-    // control-flow path (e.g., a second suspension state block).
-    //
-    // emit_cpu_group_spawn_join stores results into these allocas (found via cg.locals).
-    // spike_reload_cpu_results_from_frame reloads frame bytes into these same allocas
-    // instead of creating fresh ones — no alloca needed at reload time.
-    //
-    // Always empty when m3d_spike is false.
-    m3d_spike_cpu_result_allocas: HashMap<String, PointerValue<'ctx>>,
     // True once this function's single CPU group has spike-fired (top-level or nested).
     // The frame reserves exactly one group's handle/result slots (group 0); a second fire
     // would reuse those slots and alias the first group's handles. `spike_cpu_candidates`
@@ -8586,8 +8554,6 @@ fn plain_cg<'ctx, 'g>(
         // Non-SM functions are never in the spike suspend_set extension, so m3d_spike
         // only matters for SM functions. Forward the flag so future callers are consistent.
         m3d_spike,
-        m3d_spike_cpu_result_names: Vec::new(),
-        m3d_spike_cpu_result_allocas: HashMap::new(),
         m3d_spike_fired: false,
         // Non-SM functions never reach lower_sm_block — the M3g fused path is never consulted.
         fused_group: None,
@@ -9056,8 +9022,6 @@ fn lower_function_with_waits<'ctx, 'g>(
         // declined (e.g. has params) — set m3d_spike to false so gate 2 cannot emit a CPU
         // group that gate 1 never allocated state slots or frame bytes for.
         m3d_spike: spike_candidates.is_some(),
-        m3d_spike_cpu_result_names: Vec::new(),
-        m3d_spike_cpu_result_allocas: HashMap::new(), // populated in Step 1c below
         m3d_spike_fired: false,
         // v0.3-M3g Phase 3: mirrors the m3d_spike gate-1/gate-2 coherence note above — forward
         // the same `fused_candidates` gate-1 decision so `lower_sm_block`'s fused gate (gate 2)
@@ -9285,37 +9249,6 @@ fn lower_function_with_waits<'ctx, 'g>(
         cg_resume.sm_crossing_ec_struct_allocas = ec_struct_allocas;
         cg_resume.sm_crossing_shape_names = shape_names_map;
         cg_resume.sm_crossing_shape_allocas = shape_allocas_map;
-    }
-
-    // Step 1c — Pre-allocate CPU-group result allocas in sm_entry (spike only).
-    //
-    // emit_cpu_group_spawn_join stores results into these allocas after the join completes
-    // (all_done_bb). spike_reload_cpu_results_from_frame reloads frame bytes into these
-    // same allocas after every subsequent suspension. Both use the alloca via cg.locals.
-    //
-    // Pre-allocation here — while the builder is still in sm_entry (resume_entry) — is
-    // required so that the allocas dominate all state blocks. Creating allocas later (e.g.
-    // in a state block like cont_state_bb) would violate LLVM SSA dominance: a load in a
-    // different state block would not be dominated by the alloca's defining block.
-    //
-    // The candidate names are extracted by the same adjacency + arg-lowering + dependency
-    // scan as spike_extract_cpu_group so the sets always agree. When spike_cpu_group_result_names
-    // declines a group (suspending callee or mutation in rest stmts), it returns an empty set,
-    // so no allocas are pre-allocated for that group. This function is invoked only when
-    // cg_resume.m3d_spike is true, meaning spike_cpu_candidates already admitted the group;
-    // all three gates use identical predicates and therefore agree on admission.
-    if cg_resume.m3d_spike {
-        let candidate_names = spike_cpu_group_result_names(&f.body.stmts, suspend_set, typed);
-        let mut result_allocas: HashMap<String, PointerValue> = HashMap::new();
-        for name in &candidate_names {
-            let alloca = cg_resume
-                .builder
-                .build_alloca(cg_resume.i64(), &format!("{name}_result_alloca"))
-                .map_err(|e| format!("spike result pre-alloc `{name}`: {e}"))?;
-            cg_resume.locals.insert(name.clone(), alloca);
-            result_allocas.insert(name.clone(), alloca);
-        }
-        cg_resume.m3d_spike_cpu_result_allocas = result_allocas;
     }
 
     // Step 1b — Wire shape crossing-local ptr allocas to point into the composed frame.
@@ -10338,13 +10271,6 @@ fn stmt_contains_suspending_call(
 /// `reload_crossing` controls whether frame-backed crossing locals are also reloaded.
 /// Pass `false` for state 0 (locals not yet stored) and `true` for all continuation states.
 ///
-/// `reload_spike_results` controls the trailing reload of spike CPU-group result names. The
-/// `wait`/I/O resume paths pass `true`: a result bound by a top-level group must be restored
-/// from its frame slot in every later resume invocation, into the sm_entry alloca Step 1c
-/// pre-allocated for it. The immediate post-join caller passes `false`: the results were just
-/// bound in the join's all-done block (no reload needed yet), AND a nested group's result names
-/// have no Step 1c entry alloca (Step 1c scans only the top-level body), so reloading them there
-/// would fail the entry-alloca lookup. Only the surrounding crossing locals need restoring there.
 fn reload_params_from_frame<'ctx>(
     cg: &mut Cg<'ctx, '_>,
     frame_ptr: PointerValue<'ctx>,
@@ -10352,7 +10278,6 @@ fn reload_params_from_frame<'ctx>(
     f: &FunctionDecl,
     shape_table: &ShapeTable,
     reload_crossing: bool,
-    reload_spike_results: bool,
 ) -> Result<(), String> {
     let ctx = cg.ctx;
     // Reload parameters.
@@ -10383,17 +10308,7 @@ fn reload_params_from_frame<'ctx>(
             let ec_number_i128_allocas = cg.sm_crossing_ec_number_i128_allocas.clone();
             let shape_embed_set = cg.sm_crossing_shape_embed_set.clone();
             let ec_struct_allocas = cg.sm_crossing_ec_struct_allocas.clone();
-            // Spike CPU-result names are reloaded exclusively by
-            // spike_reload_cpu_results_from_frame (called below, after the crossing loop).
-            // That function plants fresh allocas from SPIKE_RESULT_N_OFFSET — the fixed
-            // per-result frame slots. Letting the crossing loop handle these names would use
-            // sm_crossing_slot_indices (SM slot indices, NOT the fixed result offsets) and
-            // would clobber the freshly-planted allocas.
-            let spike_pairs = cg.m3d_spike_cpu_result_names.clone();
             for (i, cname) in crossing_names.iter().enumerate() {
-                if !spike_pairs.is_empty() && spike_pairs.iter().any(|(n, _)| n == cname) {
-                    continue;
-                }
                 let slot_idx = slot_indices[i];
                 let bits =
                     state_machine::load_local_slot(ctx, &cg.builder, frame_ptr, slot_idx, cname)?;
@@ -10658,16 +10573,6 @@ fn reload_params_from_frame<'ctx>(
                 // that was never entered before the first suspension), the frame slot holds zeroed
                 // bytes — safe to skip since the local is not yet in scope.
             }
-            // Reload any spike CPU-result pairs that remain after the join. The admission
-            // gate already declined groups where any post-pair statement assigns a CPU-result
-            // bind name, so every name in spike_pairs is stable across the entire post-pair
-            // region. The SM crossing loop above skips these names (their frame offsets are
-            // SPIKE_RESULT_N_OFFSET, not SM crossing slot indices), so this call provides
-            // the exclusive reload for spike-owned results. Skipped at the immediate post-join
-            // (results just bound; a nested group's names have no Step 1c entry alloca).
-            if reload_spike_results && !spike_pairs.is_empty() {
-                spike_reload_cpu_results_from_frame(cg, &spike_pairs, frame_ptr)?;
-            }
         }
     } // end reload_crossing guard
     cg.renarrow_union_locals()
@@ -10866,7 +10771,7 @@ fn register_drop_state<'ctx, 'g>(
     if parked_in_sleep {
         free_parked_sleep_handle(cg, frame_ptr)?;
     }
-    reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, state != 0, true)?;
+    reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, state != 0)?;
     cg.release_open_temporaries("drop_temporary")?;
     let entries = frame_backed_drop_entries(cg, entries, &f.name)?;
     cg.emit_release_edge_with(&entries, "drop", true)?;
@@ -11152,7 +11057,7 @@ fn lower_sm_body<'ctx, 'g>(
     // State 0 already has the builder positioned by the caller. Reload params from frame.
     // Crossing locals are NOT reloaded here — they are defined inline later in this state
     // and stored to the frame at their definition site (no prior stored value to load).
-    reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, false, true)?;
+    reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, false)?;
 
     // Track which state block index we are currently emitting into.
     let mut current_state: usize = 0;
@@ -11191,12 +11096,8 @@ fn lower_sm_body<'ctx, 'g>(
             cg.builder.position_at_end(bb);
             // Orphan state blocks are dead code: they exist only to satisfy LLVM's
             // requirement that every basic block carry a terminator, and no control
-            // path reaches them. Spike CPU-result reload must be `false` here: a nested
-            // group populates `m3d_spike_cpu_result_names` but Step 1c scans only the
-            // top-level body, leaving `m3d_spike_cpu_result_allocas` empty, so a reload
-            // would fail the entry-alloca lookup. The reload is a no-op in unreachable
-            // code, so `false` is safe regardless of top-level vs nested placement.
-            reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, false, false)?;
+            // path reaches them.
+            reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, false)?;
             state_machine::store_return_value_i64(
                 cg.ctx,
                 &cg.builder,
@@ -11344,7 +11245,7 @@ fn lower_sm_block_stmts<'ctx, 'g>(
                 }
             }
 
-            let spike_crossing = emit_cpu_group_spawn_join(
+            emit_cpu_group_spawn_join(
                 cg,
                 &cpu_stmts,
                 f,
@@ -11356,13 +11257,6 @@ fn lower_sm_block_stmts<'ctx, 'g>(
                 waker_ctx,
                 current_state,
             )?;
-            // Store (name, frame_offset) pairs so reload_params_from_frame can call
-            // spike_reload at ANY suspension depth (fixes depth-asymmetry: spike_reload
-            // now fires inside reload_params_from_frame's reload_crossing:true path, which
-            // is reached from lower_sm_stmt_with_wait at all sm_scope_depths — depth-0
-            // post_stmts loop AND nested if/while/for bodies).
-            cg.m3d_spike_cpu_result_names = spike_crossing.clone();
-
             // This function's single CPU group has now spawned; the flag prevents any further
             // spike fire so nothing can re-enter and reuse the single group-0 slot region.
             cg.m3d_spike_fired = true;
@@ -11378,7 +11272,7 @@ fn lower_sm_block_stmts<'ctx, 'g>(
             // locals are restored. Typeck's crossing collector registered the join as the
             // suspension that makes these locals crossing, and `build_frame_layouts` reserved
             // their slots; the pre-pair lowering above flushed them on first entry.
-            reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true, false)?;
+            reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true)?;
 
             // Lower the post-pair statements via the normal sequential path.
             // spike_extract_cpu_group already declined if any post stmt assigns a CPU-result
@@ -11389,9 +11283,7 @@ fn lower_sm_block_stmts<'ctx, 'g>(
                 }
                 if stmt_needs_sm_walker(cg, stmt) {
                     // lower_sm_stmt_with_wait calls reload_params_from_frame internally after
-                    // the suspension. reload_params_from_frame now calls spike_reload for
-                    // any remaining pairs in cg.m3d_spike_cpu_result_names — no explicit
-                    // post-suspension spike_reload call needed here.
+                    // the suspension, which restores a CPU result like any crossing local.
                     lower_sm_stmt_with_wait(
                         cg,
                         stmt,
@@ -11478,9 +11370,8 @@ fn lower_sm_block_stmts<'ctx, 'g>(
             // Reload ordinary crossing locals declared in pre_stmts — a fresh resume-fn
             // invocation reached via the SM dispatch switch landing directly in the group's
             // poll state skips the pre_stmts lowering above entirely (same reasoning as the
-            // pure-CPU spike block's post-join reload). `reload_spike_results:false` — this
-            // path never populates `cg.m3d_spike_cpu_result_names`, so that half is a no-op.
-            reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true, false)?;
+            // pure-CPU spike block's post-join reload).
+            reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true)?;
 
             // Lower post-group statements via the normal sequential path. `admitted_fused_group`
             // already declined if any post-group statement assigns a member's bind name or
@@ -15764,75 +15655,6 @@ pub fn spike_host_subset(
     hosts
 }
 
-/// Return the bind names of the CPU group that `spike_extract_cpu_group` would extract, at
-/// ANY depth (top-level body OR one level inside an `if`/`match` arm — mirroring
-/// `spike_cpu_group_member_count`'s depth-aware traversal via `spike_nested_blocks`).
-///
-/// Applies the same adjacency, arg-lowering, data-dependency, and result-assignment-decline
-/// checks as `spike_extract_cpu_group` so the two functions always agree on which statements
-/// form the group. Returns the `let`-binding names for each group member; returns an empty
-/// Vec when no eligible adjacent pair exists at any depth or when any gate declines the group.
-///
-/// **Why depth-aware (v0.3-M3g Phase 3):** before this fix, a NESTED group's bind names had no
-/// Step-1c entry alloca (the scan was top-level-only), so any LATER suspension in the same
-/// function (an outer `wait`, or a call to another suspending function) crashed
-/// `spike_reload_cpu_results_from_frame` with "no sm_entry alloca for `<name>`" — the pending
-/// group's result names were reloaded unconditionally on every later resume
-/// (`reload_params_from_frame`'s `reload_spike_results` path) but Step 1c never allocated a
-/// slot for them. This was the ROOT CAUSE the (now-removed) admission-gate decline
-/// "nested group co-resident with another suspension" existed to paper over — fixing the
-/// pre-allocation directly, rather than declining the shape, is the durable answer.
-///
-/// The function-level admission gates (single-group, param-read-after-join, nested-param) are
-/// enforced by the caller (`lower_function_with_waits` step 1c) which only calls this function
-/// when `spike_candidates.is_some()`. This function applies the remaining gates that operate on
-/// the statement list.
-///
-/// Used during sm_entry pre-allocation (Step 1c) to create allocas in the function entry
-/// block before the state machine blocks exist. Pre-allocating here ensures the allocas
-/// dominate every state block, satisfying LLVM SSA dominance. When the group is declined,
-/// the empty return means no allocas are created — correct because gate-2 will also decline.
-///
-/// Time: O(N) where N = AST nodes  Space: O(D) recursion depth + O(k) where k = CPU-ABI-returning
-/// fns in module.
-fn spike_cpu_group_result_names(
-    stmts: &[Stmt],
-    suspend_set: &SuspendSet,
-    typed: &TypedModule,
-) -> Vec<String> {
-    // Derive the group from the single source of truth so the Step-1c pre-alloc set agrees
-    // with `spike_extract_cpu_group`'s lowering set member-for-member.
-    let supported = cpu_supported_callees(typed);
-    fn names_in_block(
-        stmts: &[Stmt],
-        suspend_set: &SuspendSet,
-        supported: &std::collections::HashSet<String>,
-        expr_types: &ynz_typeck::cpu_admission::ExprTypes,
-    ) -> Vec<String> {
-        if let Some(member_indices) =
-            spike_cpu_group_member_indices(stmts, suspend_set, supported, expr_types)
-        {
-            return member_indices
-                .iter()
-                .filter_map(|&i| match &stmts[i] {
-                    Stmt::Let { name, .. } => Some(name.clone()),
-                    _ => None,
-                })
-                .collect();
-        }
-        for stmt in stmts {
-            for block in spike_nested_blocks(stmt) {
-                let names = names_in_block(block, suspend_set, supported, expr_types);
-                if !names.is_empty() {
-                    return names;
-                }
-            }
-        }
-        Vec::new()
-    }
-    names_in_block(stmts, suspend_set, &supported, &typed.expr_types)
-}
-
 /// Extract the single CPU group from `stmts`, returning `(pre_stmts, group_stmts, post_stmts)`.
 ///
 /// The group is the maximal run of N ≥ 2 ADJACENT non-suspending CPU-result-ABI direct calls
@@ -15863,91 +15685,6 @@ fn spike_extract_cpu_group<'s>(
     let group: Vec<&Stmt> = member_indices.iter().map(|&i| &stmts[i]).collect();
     let post_stmts: Vec<&Stmt> = stmts[(last_idx + 1)..].iter().collect();
     Some((pre_stmts, group, post_stmts))
-}
-
-/// Reload CPU-group result locals from their persistent frame slots into pre-allocated sm_entry allocas.
-///
-/// After `emit_cpu_group_spawn_join` completes all joins, each CPU result is stored in
-/// both a local alloca (for the current resume-fn invocation) AND in the persistent frame
-/// slot at `SPIKE_RESULT_{0,1}_OFFSET`. When a subsequent suspension causes Tokio to call
-/// resume_fn again with a fresh stack frame, the frame slot still holds the value. This
-/// function reloads each remaining bound CPU result from its persistent frame slot into the
-/// pre-allocated sm_entry alloca for that name, refreshing the alloca's content for the
-/// current resume invocation.
-///
-/// **Pre-allocated allocas**: result allocas are created in the function entry block
-/// (sm_entry) during Step 1c of `lower_function_with_waits`. This ensures they dominate
-/// all state blocks, satisfying LLVM SSA dominance. This function NEVER calls `build_alloca`
-/// — doing so in a non-entry state block would place the alloca after a conditional branch,
-/// violating "Instruction does not dominate all uses" for any load in a different state.
-///
-/// **Called from**: `reload_params_from_frame`'s `reload_crossing: true` path (fires at
-/// every suspension depth, not just the outermost one). The crossing-local loop in that
-/// function skips names present in `cg.m3d_spike_cpu_result_names` because their frame
-/// offsets are `SPIKE_RESULT_N_OFFSET` — distinct from SM crossing slot indices. Loading
-/// from a crossing slot index for a spike name would read the wrong frame bytes.
-///
-/// **Edge case — mutated result**: if any post-pair statement assigns a CPU-result bind
-/// name, the static admission gate declines the group entirely so that sequential
-/// lowering handles the whole body. This means every name in `crossing_results` is
-/// stable (never reassigned in rest_stmts), and this function is only called for groups
-/// that the gate admitted.
-///
-/// Time: O(k) where k = crossing_results length  Space: O(1) per call
-fn spike_reload_cpu_results_from_frame<'ctx, 'g>(
-    cg: &mut Cg<'ctx, 'g>,
-    crossing_results: &[(String, u64)],
-    frame_ptr: inkwell::values::PointerValue<'ctx>,
-) -> Result<(), String> {
-    if crossing_results.is_empty() {
-        return Ok(());
-    }
-    let ctx = cg.ctx;
-    let i64_ty = ctx.i64_type();
-    let i8_ty = ctx.i8_type();
-    for (name, frame_offset) in crossing_results {
-        // GEP to the byte at frame_ptr + frame_offset (SPIKE_RESULT_N_OFFSET).
-        // The frame slot holds YnzCpuResult = {i64, i64}; the first i64 is the value.
-        let slot_ptr = if *frame_offset == 0 {
-            frame_ptr
-        } else {
-            unsafe {
-                cg.builder
-                    .build_gep(
-                        i8_ty,
-                        frame_ptr,
-                        &[i64_ty.const_int(*frame_offset, false)],
-                        &format!("{name}_reload_slot"),
-                    )
-                    .map_err(|e| format!("spike reload GEP `{name}`: {e}"))?
-            }
-        };
-        // Load the i64 value from the slot (same layout as result_slot in all_done_bb).
-        let reloaded = cg
-            .builder
-            .build_load(i64_ty, slot_ptr, &format!("{name}_reloaded"))
-            .map_err(|e| format!("spike reload load `{name}`: {e}"))?;
-        // Use the sm_entry alloca pre-allocated in Step 1c. LLVM SSA requires that the
-        // alloca dominate all uses — a build_alloca here (in a state block) would not
-        // dominate loads in other state blocks, producing "does not dominate all uses".
-        let pre_alloc = cg
-            .m3d_spike_cpu_result_allocas
-            .get(name.as_str())
-            .copied()
-            .ok_or_else(|| {
-                format!(
-                    "spike reload: no sm_entry alloca for `{name}` — \
-                     Step 1c pre-allocation and gate-2 must agree on group membership"
-                )
-            })?;
-        cg.builder
-            .build_store(pre_alloc, reloaded)
-            .map_err(|e| format!("spike reload store `{name}`: {e}"))?;
-        // cg.locals already points to pre_alloc from Step 1c; refreshing the store above
-        // makes the alloca's content valid for this resume invocation without re-inserting.
-        cg.locals.insert(name.clone(), pre_alloc);
-    }
-    Ok(())
 }
 
 /// Emit a CPU-parallel spawn+join group via the spike polling protocol.
@@ -16647,11 +16384,7 @@ fn emit_cpu_group_spawn_join<'ctx, 'g>(
     frame_ptr: PointerValue<'ctx>,
     waker_ctx: PointerValue<'ctx>,
     current_state: &mut usize,
-) -> Result<Vec<(String, u64)>, String> {
-    // Returns: Vec<(bind_name, frame_result_offset)> for each CPU-group member that bound
-    // its result to a local name. The caller uses this to reload the results from their
-    // persistent frame slots after any subsequent suspension (where the local allocas
-    // created in this invocation's all_done_bb would otherwise be unreachable).
+) -> Result<(), String> {
     let ctx = cg.ctx;
 
     // --- Collect call info for the two group members ---
@@ -16970,22 +16703,8 @@ fn emit_cpu_group_spawn_join<'ctx, 'g>(
         }
     }
 
-    // Build the caller-visible list of (name, frame_offset) for result-crossing reload.
-    // The frame result slots are persistent across suspension — the callee uses them to
-    // reload bound names into fresh allocas after any subsequent suspension in rest_stmts.
-    let crossing_results: Vec<(String, u64)> = children
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, child)| {
-            child
-                .bind_name
-                .as_ref()
-                .map(|name| (name.clone(), result_offsets[idx]))
-        })
-        .collect();
-
     *current_state += 2;
-    Ok(crossing_results)
+    Ok(())
 }
 
 /// Emit interleaved inline-poll for a parallel group of ≥2 independent suspending statements.
@@ -17244,7 +16963,7 @@ fn emit_independent_group_poll<'ctx, 'g>(
     // still have a live sleep timer return 1 and re-register the parent waker for the
     // next wake-up. After polling all children, yield if any still Pending; otherwise post.
     cg.builder.position_at_end(cont_state_bb);
-    reload_params_from_frame(cg, parent_frame, param_names, f, shape_table, true, true)?;
+    reload_params_from_frame(cg, parent_frame, param_names, f, shape_table, true)?;
 
     let re_suspend_bb = ctx.append_basic_block(cg.current_fn, "par_re_suspend");
     let re_post_bb = ctx.append_basic_block(cg.current_fn, "par_re_post");
@@ -18058,7 +17777,7 @@ fn emit_suspending_call_inline_poll<'ctx, 'g>(
         false,
     )?;
     cg.builder.position_at_end(cont_state_bb);
-    reload_params_from_frame(cg, parent_frame, param_names, f, shape_table, true, true)?;
+    reload_params_from_frame(cg, parent_frame, param_names, f, shape_table, true)?;
 
     // Recompute child frame pointer (same offset, but new instruction in this BB).
     let child_frame_re = state_machine::child_frame_ptr(
@@ -18494,7 +18213,7 @@ fn emit_suspending_call_heap_boxed<'ctx, 'g>(
         false,
     )?;
     cg.builder.position_at_end(cont_state_bb);
-    reload_params_from_frame(cg, parent_frame, param_names, f, shape_table, true, true)?;
+    reload_params_from_frame(cg, parent_frame, param_names, f, shape_table, true)?;
 
     // Reload the heap child frame pointer from the recursion slot.
     let rec_frame =
@@ -19216,7 +18935,7 @@ fn emit_conduit_suspend_point<'ctx, 'g>(
 
     // ── continuation state: re-poll after wakeup ────────────────────────────
     cg.builder.position_at_end(cont_state_bb);
-    reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true, true)?;
+    reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true)?;
     let (code2, outs2) = emit_poll(cg, i64t.const_int(0, false), "resume")?;
     let ready2_bb = ctx.append_basic_block(cg.current_fn, "conduit_ready2");
     let closed2_bb = ctx.append_basic_block(cg.current_fn, "conduit_closed2");
@@ -19565,7 +19284,7 @@ fn emit_wait_point<'ctx, 'g>(
         *current_state = continuation_state;
         // Fill the continuation state with a direct branch to post_wait_bb.
         cg.builder.position_at_end(cont_state_bb);
-        reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true, true)?;
+        reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true)?;
         cg.builder
             .build_unconditional_branch(post_wait_bb)
             .map_err(|e| format!("cont noop branch: {e}"))?;
@@ -19672,7 +19391,7 @@ fn emit_wait_point<'ctx, 'g>(
         true,
     )?;
     cg.builder.position_at_end(cont_state_bb);
-    reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true, true)?;
+    reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true)?;
     state_machine::emit_sleep_poll_branch(
         ctx,
         &cg.builder,
@@ -20014,7 +19733,7 @@ fn emit_sm_loop_back_edge<'ctx, 'g>(
         false,
     )?;
     cg.builder.position_at_end(cont_state_bb);
-    reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true, true)?;
+    reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true)?;
     cg.builder
         .build_unconditional_branch(header_bb)
         .map_err(|e| format!("{err_label} cont->header: {e}"))?;
@@ -30995,8 +30714,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     }
 
     /// The frame slot index that backs the binding `name` across a suspension in a resume
-    /// function: its parameter index, its crossing slot, or the slot a CPU-group result sits in
-    /// (`SPIKE_RESULT_N_OFFSET`). `None` for a local that never leaves
+    /// function: its parameter index or its crossing slot. `None` for a local that never leaves
     /// one resume invocation, and in a plain function.
     ///
     /// O(parameters + crossing locals) time.
@@ -31007,16 +30725,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         }
         if let Some(index) = self.sm_param_names.iter().position(|param| param == name) {
             return Some(index);
-        }
-        if let Some((_, byte_offset)) = self
-            .m3d_spike_cpu_result_names
-            .iter()
-            .find(|(result, _)| result == name)
-        {
-            return Some(
-                ((byte_offset - state_machine::FRAME_OFFSET_LOCALS_START)
-                    / state_machine::FRAME_LOCAL_SLOT_SIZE) as usize,
-            );
         }
         let position = self
             .sm_crossing_names
