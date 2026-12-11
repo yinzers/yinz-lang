@@ -9,7 +9,7 @@ ratchet_compare() {
   local check_name="$1" baseline_file="$2" current_file="$3" fix_message="$4" direction="${5:-exact}"
   local report
   report="$(awk -v check_name="${check_name}" -v direction="${direction}" '
-    NR == FNR { baseline[$2] = $1; next }
+    FILENAME == ARGV[1] { baseline[$2] = $1; next }
     { current[$2] = $1 }
     END {
       for (path in current) {
@@ -37,6 +37,7 @@ ratchet_run() {
   current_file="$(mktemp)"
   "${counts_function}" | sort -k2 > "${current_file}"
   if [ "${mode}" = "--update" ]; then
+    mkdir -p "$(dirname "${baseline_file}")"
     cp "${current_file}" "${baseline_file}"
     rm -f "${current_file}"
     return 0
