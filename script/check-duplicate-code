@@ -23,6 +23,10 @@ duplicate_counts() {
   local -a jscpd_command
   report_dir="$(mktemp -d)"
   read -r -a jscpd_command <<< "${JSCPD:-${pinned_jscpd}}"
+  if [ -z "${JSCPD:-}" ] && ! node -e 'process.exit(process.versions.bun ? 1 : 0)' 2> /dev/null; then
+    echo "jscpd must run on Node.js, not bun's stand-in: its duplicated-line count differs between the two (1757 on bun, 1760 on Node 20). Put a real node first on PATH." >&2
+    return 1
+  fi
   if [ ! -x "${jscpd_command[0]}" ]; then
     echo "jscpd is not installed: run bun install --frozen-lockfile --cwd tools/jscpd" >&2
     return 1
