@@ -7,6 +7,8 @@ repo_root="$(git rev-parse --show-toplevel)"
 . "${repo_root}/script/lib-ratchet.sh"
 # shellcheck source=script/check-no-rule-bypass
 . "${repo_root}/script/check-no-rule-bypass"
+# shellcheck source=script/check-stray-markdown
+. "${repo_root}/script/check-stray-markdown"
 
 scratch="$(mktemp -d)"
 trap 'rm -rf "${scratch}"' EXIT
@@ -73,6 +75,14 @@ fn works() {}
 RUST
 counted="$(cd "${scratch}" && printf 'src/silenced.rs\0src/clean.rs\0' | bypass_counts_for_files)"
 expect_equal "counter sees all 7 bypass forms and no false positive" "7 src/silenced.rs" "${counted}"
+
+# High: an exemption that matches too much hides a stray file. Only the exact doc patterns pass.
+stray="$(printf '%s\n' \
+  docs/reference/REF-modules.md docs/internal/implementation/IMP-modules.md docs/README.md \
+  .claude/rules/golden-rules.md \
+  docs/reference/notes.md docs/reference/sub/REF-x.md docs/internal/scratchpad/SCRATCH-a.md NOTES.md \
+  | stray_markdown_counts_for_paths)"
+expect_equal "only the exact exempt doc patterns pass" "$(printf '1 docs/reference/notes.md\n1 docs/reference/sub/REF-x.md\n1 docs/internal/scratchpad/SCRATCH-a.md\n1 NOTES.md')" "${stray}"
 
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} ratchet test(s) failed"
