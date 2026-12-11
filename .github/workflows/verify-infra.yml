@@ -1,0 +1,58 @@
+name: Verify infra files
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  ACTIONLINT_VERSION: "1.7.7"
+  ACTIONLINT_SHA256: 023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757
+  HADOLINT_VERSION: "2.12.0"
+  HADOLINT_SHA256: 56de6d5e5ec427e17b74fa48d51271c7fc0d61244bf5c90e828aab8362d55010
+
+jobs:
+  infra-validators:
+    name: Infra validators (actionlint + hadolint + shellcheck)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # Both binaries are pinned by version and by sha256, so a build today equals a build
+      # tomorrow and a swapped release asset fails here instead of running.
+      - name: Install actionlint and hadolint
+        run: |
+          set -euo pipefail
+          mkdir -p "${HOME}/bin"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-all-errors -o actionlint.tar.gz \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  actionlint.tar.gz" | sha256sum --check
+          tar -xzf actionlint.tar.gz -C "${HOME}/bin" actionlint
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-all-errors -o "${HOME}/bin/hadolint" \
+            "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/hadolint-Linux-x86_64"
+          echo "${HADOLINT_SHA256}  ${HOME}/bin/hadolint" | sha256sum --check
+          chmod +x "${HOME}/bin/hadolint"
+          echo "${HOME}/bin" >> "${GITHUB_PATH}"
+
+      # actionlint runs the runner's preinstalled shellcheck over every `run:` block.
+      - name: actionlint (workflows and composite actions)
+        run: |
+          actionlint -color
+          echo "::notice::Fix the workflow or action at the reported line. Do not add an ignore entry or skip this job: a broken workflow fails later, on a runner, with a worse message."
+
+      - name: hadolint (every Dockerfile)
+        run: |
+          set -euo pipefail
+          git ls-files -z -- 'Dockerfile' '*/Dockerfile' '*/Dockerfile.*' '*.Dockerfile' | xargs -0 -r hadolint \
+            || { echo "::error::Fix the Dockerfile instruction at the reported line. Do not add 'hadolint ignore' or lower the failure threshold to get green: each rule names a build that breaks or a layer that bloats."; exit 1; }
+
+      - name: shellcheck (every tracked shell script)
+        run: |
+          set -euo pipefail
+          git ls-files -z | xargs -0 -r grep -lZE '^#!.*[/ ](ba|da|k)?sh( |$)' | xargs -0 -r shellcheck \
+            || { echo "::error::Fix the shell script at the reported line. Do not add a 'shellcheck disable' to get green: each code names a quoting, word-splitting or exit-status bug."; exit 1; }
