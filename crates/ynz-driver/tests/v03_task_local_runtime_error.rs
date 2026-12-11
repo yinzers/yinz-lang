@@ -137,6 +137,47 @@ function entrypoint() -> Nothing {
         .replace("SEED", error.seed)
 }
 
+fn fire_and_forget_state_machine_program(error: &RuntimeError) -> String {
+    let program = "
+function failingTask(seed: Int) -> Nothing {
+  wait sleep(10)
+  let total = 4950
+  let broken = RAISING_EXPRESSION
+  print(broken)
+}
+
+function entrypoint() -> Nothing {
+  print(`start`)
+  background failingTask(SEED)
+  wait sleep(500)
+  print(`still running`)
+}
+";
+    program
+        .replace("RAISING_EXPRESSION", error.raising_expression)
+        .replace("SEED", error.seed)
+}
+
+fn fire_and_forget_cpu_program(error: &RuntimeError) -> String {
+    let program = "
+function failingTask(seed: Int) -> Nothing {
+  let total = 4950
+  let broken = RAISING_EXPRESSION
+  print(broken)
+}
+
+function entrypoint() -> Nothing {
+  print(`start`)
+  background failingTask(SEED)
+  wait sleep(500)
+  print(`still running`)
+}
+";
+    program
+        .replace("RAISING_EXPRESSION", error.raising_expression)
+        .replace("SEED", error.seed)
+}
+
 /// The exit code AddressSanitizer forces when LeakSanitizer reports a leak at exit.
 const LEAK_REPORT_EXIT_CODE: i32 = 1;
 
@@ -271,6 +312,44 @@ fn assert_task_fails_alone(
     });
 }
 
+/// A task nobody holds a handle for fails alone: its `RUNTIME ERROR` text is on stderr, the
+/// entrypoint carries on past it, the program exits 0 with its stdout written out, and nothing
+/// leaks. The 500 ms sleep in the entrypoint is the time the failing task has to run; if it has
+/// not run, the stderr check fails the case.
+fn assert_fire_and_forget_task_fails_alone(label: &str, program: &str, error: &RuntimeError) {
+    at_both_optimization_levels(|no_optimize| {
+        let built = build_source(program, label, no_optimize);
+        let runs = [
+            ("plain", run_built(&built)),
+            (
+                "asan with leaks",
+                run_asan_binary_detecting_leaks(&build_asan(&built)),
+            ),
+        ];
+        for (how, run) in runs {
+            let context = format!("{label} ({how}, no_optimize={no_optimize})");
+            assert_eq!(run.exit_code, 0, "{context}: stderr:\n{}", run.stderr);
+            assert!(
+                run.stderr.starts_with(&format!(
+                    "RUNTIME ERROR: {}",
+                    error.message_start.trim_end_matches(" at ")
+                )),
+                "{context}: the failing site prints the RUNTIME ERROR text; stderr:\n{}",
+                run.stderr
+            );
+            assert!(
+                !run.stderr.contains("Sanitizer"),
+                "{context}: sanitizer report:\n{}",
+                run.stderr
+            );
+            assert_eq!(
+                run.stdout, "start\nstill running\n",
+                "{context}: the entrypoint carries on and its stdout is written out"
+            );
+        }
+    });
+}
+
 /// Outside any task: stops with the `RUNTIME ERROR` text, non-zero, with what was printed before
 /// it written out.
 fn assert_program_stops(label: &str, program: &str, error: &RuntimeError) {
@@ -337,6 +416,22 @@ runtime_error_table_high_case! {
             &cpu_group_member_program(&OVERFLOW),
             &OVERFLOW,
             Some(CARD_630),
+        );
+    }
+    // case: a division by zero in a handle-less state-machine background task stops the program
+    fire_and_forget_state_machine_task_division_by_zero_fails_only_that_task => {
+        assert_fire_and_forget_task_fails_alone(
+            DIVISION_BY_ZERO.name,
+            &fire_and_forget_state_machine_program(&DIVISION_BY_ZERO),
+            &DIVISION_BY_ZERO,
+        );
+    }
+    // case: an overflow in a handle-less pure-CPU background task stops the program
+    fire_and_forget_cpu_task_overflow_fails_only_that_task => {
+        assert_fire_and_forget_task_fails_alone(
+            OVERFLOW.name,
+            &fire_and_forget_cpu_program(&OVERFLOW),
+            &OVERFLOW,
         );
     }
     // case: a division by zero in main's own chain loses buffered stdout or stops without the message
