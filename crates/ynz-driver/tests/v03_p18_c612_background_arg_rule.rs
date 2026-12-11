@@ -37,4 +37,8 @@ background_arg_rule_high_case! {
     an_argument_is_not_copied_before_a_later_argument_runs_in_a_statement_form_spawn => { assert_fixture_balanced_and_asan_clean_task_then_done("v03_p18_c612_evaluation_order_statement.ynz", "4 4\ndone\n"); }
     // case: #544 through the handle form
     an_argument_is_not_copied_before_a_later_argument_runs_in_a_handle_form_spawn => { assert_fixture_balanced_and_asan_clean("v03_p18_c612_evaluation_order_handle.ynz", "4 4\ndone 1 4\n"); }
+    // case: a `const` string is never consumed by the spawn, so it must be copied for the task, not handed over (string_free 3 > alloc 2 before `48a3bf35dc9f`)
+    a_const_string_given_to_a_handle_form_task_is_copied_not_moved => { assert_fixture_balanced_and_asan_clean("v03_p18_c612_const_string_handle.ynz", "lit\ngot 1\n"); }
+    // case: the same const string through the statement form
+    a_const_string_given_to_a_statement_form_task_is_copied_not_moved => { assert_fixture_balanced_and_asan_clean("v03_p18_c612_const_string_statement.ynz", "lit\n"); }
 }
