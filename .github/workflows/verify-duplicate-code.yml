@@ -1,0 +1,25 @@
+name: Verify duplicate code
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  duplicate-code:
+    name: Duplicate code (jscpd)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Test the ratchet scripts
+        run: script/test-ratchet.sh
+
+      # jscpd is pinned to one version inside the script; node and npx come with the runner.
+      - name: Count duplicated lines
+        run: script/check-duplicate-code

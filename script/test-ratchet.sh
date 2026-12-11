@@ -11,6 +11,8 @@ repo_root="$(git rev-parse --show-toplevel)"
 . "${repo_root}/script/check-stray-markdown"
 # shellcheck source=script/check-crate-boundaries
 . "${repo_root}/script/check-crate-boundaries"
+# shellcheck source=script/check-duplicate-code
+. "${repo_root}/script/check-duplicate-code"
 # shellcheck source=script/check-no-prose-comments
 . "${repo_root}/script/check-no-prose-comments"
 
@@ -121,6 +123,10 @@ edges="$(printf '%s' '{"packages":[
   {"name":"app","dependencies":[{"name":"core"},{"name":"core-extra"},{"name":"serde"}]},
   {"name":"core-extra","dependencies":[{"name":"core"}]}]}' | crate_edges_from_metadata)"
 expect_equal "only workspace-member edges are listed" "$(printf '1 app->core\n1 app->core-extra\n1 core-extra->core')" "${edges}"
+
+# High: the baseline number must be the duplicated-line total of jscpd's report, not its percentage or clone count.
+duplicated="$(printf '%s' '{"statistics":{"total":{"lines":72773,"clones":159,"duplicatedLines":1757,"percentage":2.41}}}' | duplicated_lines_from_report)"
+expect_equal "jscpd report gives the duplicated-line total" "1757 duplicated-lines" "${duplicated}"
 
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} ratchet test(s) failed"
