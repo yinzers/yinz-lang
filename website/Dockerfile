@@ -10,12 +10,11 @@ WORKDIR /app
 COPY website/ ./
 COPY tooling/vscode-ynz/syntaxes/ynz.tmLanguage.json /tooling/vscode-ynz/syntaxes/ynz.tmLanguage.json
 
-RUN bun install --frozen-lockfile
-RUN bun run generate
+RUN bun install --frozen-lockfile && bun run generate
 
 # Stage 2: Serve with nginx (no bun in final image)
 FROM nginx:1.27-alpine AS runtime
 COPY --from=builder /app/.output/public /usr/share/nginx/html
 # SPA-style routing: try files, fall back to index.html for client-side routes
-RUN printf 'server {\n  listen 80;\n  root /usr/share/nginx/html;\n  location / {\n    try_files $uri $uri/ /index.html;\n  }\n}\n' > /etc/nginx/conf.d/default.conf
+COPY website/nginx-default.conf /etc/nginx/conf.d/default.conf
 EXPOSE 80
