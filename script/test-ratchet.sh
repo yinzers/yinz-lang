@@ -25,10 +25,10 @@ expect_equal() {
 }
 
 compare_status() {
-  local baseline="$1" current="$2" report_file="$3"
+  local baseline="$1" current="$2" report_file="$3" direction="${4:-exact}"
   printf '%s\n' "${baseline}" > "${scratch}/baseline.txt"
   printf '%s\n' "${current}" > "${scratch}/current.txt"
-  if ratchet_compare "check" "${scratch}/baseline.txt" "${scratch}/current.txt" "fix it" > "${report_file}"; then
+  if ratchet_compare "check" "${scratch}/baseline.txt" "${scratch}/current.txt" "fix it" "${direction}" > "${report_file}"; then
     echo pass
   else
     echo fail
@@ -49,6 +49,11 @@ grep -q '^SHRANK a.rs: 1 now, 2 in the baseline' "${scratch}/report" || { echo "
 
 # High: a file whose debt is fully removed (absent now) must also demand a lower baseline.
 expect_equal "removed file fails until the baseline is lowered" "fail" "$(compare_status "$(printf '2 a.rs\n1 b.rs')" "2 a.rs" "${scratch}/report")"
+
+# High: the base-branch comparison must fail on growth and a new path, and must let a shrink through.
+expect_equal "growth-only: grown count fails" "fail" "$(compare_status "2 a.rs" "3 a.rs" "${scratch}/report" growth-only)"
+expect_equal "growth-only: new path fails" "fail" "$(compare_status "2 a.rs" "$(printf '2 a.rs\n1 b.rs')" "${scratch}/report" growth-only)"
+expect_equal "growth-only: shrunk and removed pass" "pass" "$(compare_status "$(printf '2 a.rs\n1 b.rs')" "1 a.rs" "${scratch}/report" growth-only)"
 
 expect_equal "equal counts pass" "pass" "$(compare_status "$(printf '2 a.rs\n1 b.rs')" "$(printf '2 a.rs\n1 b.rs')" "${scratch}/report")"
 
