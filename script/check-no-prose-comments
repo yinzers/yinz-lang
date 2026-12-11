@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Counts, per Rust file, the lines that are comment prose (`//`, `///`, `//!`, `/* */`, and a
-# trailing `// ...` after code) and holds them against .github/baselines/no-prose-comments.txt.
+# Counts, per Rust file, the lines that are comment prose (`//`, `///`, `//!`, `/* */`, a
+# trailing `// ...` or `/* ...` after code, and `#[doc = "text"]`) and holds them against .github/baselines/no-prose-comments.txt.
 # Run with --update to rewrite the baseline.
 set -euo pipefail
 repo_root="$(git rev-parse --show-toplevel)"
@@ -38,7 +38,18 @@ prose_comment_counts_for_files() {
           if (index(trimmed, "*/") == 0) in_block = 1
           next
         }
-        if ($0 ~ /[^:\/[:space:]][[:space:]]+\/\/[[:space:]]/) note_comment()
+        if (trimmed ~ /^#!?\[doc[[:space:]]*=[[:space:]]*"/) { note_comment(); next }
+        code = $0
+        gsub(/"([^"\\]|\\.)*"/, "S", code)
+        sub(/"([^"\\]|\\.)*\\?$/, "S", code)
+        line_comment_at = match(code, /[^:\/[:space:]][[:space:]]*\/\//)
+        block_comment_at = index(code, "/*")
+        if (line_comment_at > 0 && (block_comment_at == 0 || line_comment_at < block_comment_at)) {
+          note_comment()
+        } else if (block_comment_at > 0) {
+          note_comment()
+          if (index(substr(code, block_comment_at + 2), "*/") == 0) in_block = 1
+        }
       }
       END { if (lines > 0) printf "%d %s\n", lines, path }' "${path}"
   done

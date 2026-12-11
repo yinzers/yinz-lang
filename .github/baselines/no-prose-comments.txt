@@ -206,9 +206,9 @@
 3 crates/ynz-parser/tests/common/mod.rs
 20 crates/ynz-parser/tests/error_recovery.rs
 29 crates/ynz-parser/tests/keyword_sync.rs
-56 crates/ynz-parser/tests/lex.rs
+54 crates/ynz-parser/tests/lex.rs
 80 crates/ynz-parser/tests/parse.rs
-15 crates/ynz-parser/tests/trivia.rs
+13 crates/ynz-parser/tests/trivia.rs
 8 crates/ynz-parser/tests/type_positions.rs
 19 crates/ynz-pascalcase-codemod/src/main.rs
 4 crates/ynz-pascalcase-codemod/src/markdown.rs
