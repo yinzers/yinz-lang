@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Tests for script/lib-ratchet.sh and the counting in script/check-no-rule-bypass.
-# Each case names the bug it catches. Run: script/test-ratchet.sh
+# Tests for script/lib-ratchet.sh and the counting in each script/check-*, then the end-to-end
+# run of every check (script/test-checks-end-to-end.sh). Each case names the bug it catches.
+# Run: script/test-ratchet.sh
 set -euo pipefail
 repo_root="$(git rev-parse --show-toplevel)"
 # shellcheck source=script/lib-ratchet.sh
 . "${repo_root}/script/lib-ratchet.sh"
+# shellcheck source=script/lib-test.sh
+. "${repo_root}/script/lib-test.sh"
 # shellcheck source=script/check-no-rule-bypass
 . "${repo_root}/script/check-no-rule-bypass"
 # shellcheck source=script/check-stray-markdown
@@ -18,20 +21,20 @@ repo_root="$(git rev-parse --show-toplevel)"
 
 scratch="$(mktemp -d)"
 trap 'rm -rf "${scratch}"' EXIT
-failures=0
 
-expect_equal() {
-  local case_name="$1" expected="$2" actual="$3"
-  if [ "${expected}" != "${actual}" ]; then
-    echo "FAIL ${case_name}: expected [${expected}] got [${actual}]"
-    failures=$((failures + 1))
+write_counts() {
+  local counts="$1" file="$2"
+  if [ -z "${counts}" ]; then
+    : > "${file}"
+  else
+    printf '%s\n' "${counts}" > "${file}"
   fi
 }
 
 compare_status() {
   local baseline="$1" current="$2" report_file="$3" direction="${4:-exact}"
-  printf '%s\n' "${baseline}" > "${scratch}/baseline.txt"
-  printf '%s\n' "${current}" > "${scratch}/current.txt"
+  write_counts "${baseline}" "${scratch}/baseline.txt"
+  write_counts "${current}" "${scratch}/current.txt"
   if ratchet_compare "check" "${scratch}/baseline.txt" "${scratch}/current.txt" "fix it" "${direction}" > "${report_file}"; then
     echo pass
   else
@@ -58,6 +61,13 @@ expect_equal "removed file fails until the baseline is lowered" "fail" "$(compar
 expect_equal "growth-only: grown count fails" "fail" "$(compare_status "2 a.rs" "3 a.rs" "${scratch}/report" growth-only)"
 expect_equal "growth-only: new path fails" "fail" "$(compare_status "2 a.rs" "$(printf '2 a.rs\n1 b.rs')" "${scratch}/report" growth-only)"
 expect_equal "growth-only: shrunk and removed pass" "pass" "$(compare_status "$(printf '2 a.rs\n1 b.rs')" "1 a.rs" "${scratch}/report" growth-only)"
+
+# High: a baseline at zero debt is an empty file; debt that comes back must still be reported as growth.
+expect_equal "empty baseline: a new file fails" "fail" "$(compare_status "" "1 a.rs" "${scratch}/report")"
+grep -q '^GREW   a.rs: 1 now, 0 allowed' "${scratch}/report" || { echo "FAIL empty baseline report: expected a GREW line for a.rs, got:"; sed 's/^/    /' "${scratch}/report"; failures=$((failures + 1)); }
+expect_equal "empty baseline, growth-only: a new path fails" "fail" "$(compare_status "" "1 a.rs" "${scratch}/report" growth-only)"
+expect_equal "empty current against a baseline, growth-only: passes" "pass" "$(compare_status "1 a.rs" "" "${scratch}/report" growth-only)"
+expect_equal "both empty pass" "pass" "$(compare_status "" "" "${scratch}/report")"
 
 expect_equal "equal counts pass" "pass" "$(compare_status "$(printf '2 a.rs\n1 b.rs')" "$(printf '2 a.rs\n1 b.rs')" "${scratch}/report")"
 
@@ -127,6 +137,12 @@ expect_equal "only workspace-member edges are listed" "$(printf '1 app->core\n1 
 # High: the baseline number must be the duplicated-line total of jscpd's report, not its percentage or clone count.
 duplicated="$(printf '%s' '{"statistics":{"total":{"lines":72773,"clones":159,"duplicatedLines":1757,"percentage":2.41}}}' | duplicated_lines_from_report)"
 expect_equal "jscpd report gives the duplicated-line total" "1757 duplicated-lines" "${duplicated}"
+
+end_to_end_status=0
+"${repo_root}/script/test-checks-end-to-end.sh" || end_to_end_status=$?
+if [ "${end_to_end_status}" -ne 0 ]; then
+  failures=$((failures + 1))
+fi
 
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} ratchet test(s) failed"

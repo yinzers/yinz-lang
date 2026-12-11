@@ -250,14 +250,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
       - name: Fail unless every partition passed
         env:
           PARTITIONS_RESULT: ${{ needs.test.result }}
-        run: |
-          if [ "${PARTITIONS_RESULT}" != "success" ]; then
-            echo "::error::The test partitions finished as '${PARTITIONS_RESULT}', not 'success'. Open the failed or skipped 'Tests, partition N/4' job, fix the failing test at its cause, and do not rerun until green."
-            exit 1
-          fi
+        run: script/check-test-partitions "${PARTITIONS_RESULT}"
 
   # The two corpus sweeps, one runner each (see `test` above). Keep the matrix names in step with
   # SWEEP_TESTS. /tmp is a tmpfs here (prepare-test-runner): the sweeps write and link a 53 MB
