@@ -1,3 +1,4 @@
+#![allow(clippy::undocumented_unsafe_blocks)]
 pub mod arc;
 pub mod channel;
 pub mod handle;

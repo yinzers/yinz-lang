@@ -65,7 +65,7 @@ jobs:
         run: cargo build -p ynz-runtime
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
 
   release:
     name: Release build + Loom
