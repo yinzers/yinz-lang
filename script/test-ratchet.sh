@@ -9,6 +9,8 @@ repo_root="$(git rev-parse --show-toplevel)"
 . "${repo_root}/script/check-no-rule-bypass"
 # shellcheck source=script/check-stray-markdown
 . "${repo_root}/script/check-stray-markdown"
+# shellcheck source=script/check-crate-boundaries
+. "${repo_root}/script/check-crate-boundaries"
 # shellcheck source=script/check-no-prose-comments
 . "${repo_root}/script/check-no-prose-comments"
 
@@ -112,6 +114,13 @@ fn counted() {
 RUST
 counted_prose="$(cd "${scratch}" && printf 'src/prose.rs\0' | prose_comment_counts_for_files)"
 expect_equal "prose forms counted, SAFETY block, directive and URL exempt" "7 src/prose.rs" "${counted_prose}"
+
+# High: only edges between workspace members count; an external crate, or a crate that merely shares a name prefix, must not.
+edges="$(printf '%s' '{"packages":[
+  {"name":"core","dependencies":[{"name":"serde"}]},
+  {"name":"app","dependencies":[{"name":"core"},{"name":"core-extra"},{"name":"serde"}]},
+  {"name":"core-extra","dependencies":[{"name":"core"}]}]}' | crate_edges_from_metadata)"
+expect_equal "only workspace-member edges are listed" "$(printf '1 app->core\n1 app->core-extra\n1 core-extra->core')" "${edges}"
 
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} ratchet test(s) failed"

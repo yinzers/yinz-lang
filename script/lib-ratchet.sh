@@ -32,7 +32,7 @@ ratchet_compare() {
 }
 
 ratchet_run() {
-  local check_name="$1" baseline_file="$2" fix_message="$3" counts_function="$4" mode="${5:-check}"
+  local check_name="$1" baseline_file="$2" fix_message="$3" counts_function="$4" mode="${5:-check}" direction="${6:-exact}"
   local current_file
   current_file="$(mktemp)"
   "${counts_function}" | sort -k2 > "${current_file}"
@@ -47,7 +47,7 @@ ratchet_run() {
     return 1
   fi
   local status=0
-  ratchet_compare "${check_name}" "${baseline_file}" "${current_file}" "${fix_message}" || status=1
+  ratchet_compare "${check_name}" "${baseline_file}" "${current_file}" "${fix_message}" "${direction}" || status=1
   rm -f "${current_file}"
   return "${status}"
 }
