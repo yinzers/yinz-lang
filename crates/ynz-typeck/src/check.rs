@@ -7500,8 +7500,7 @@ impl<'b> Checker<'b> {
         // discipline: a clean teaching error, never a silent dangling read). The admitted
         // set is DERIVED from the ONE element-kind classification (`channel_elem_supported`
         // over `channel_elem_drop`) — never a third hand-maintained list.
-        let elem_supported = elem == Type::Error
-                || crate::types::channel_elem_supported(&elem);
+        let elem_supported = elem == Type::Error || crate::types::channel_elem_supported(&elem);
         if !elem_supported {
             self.diags.push(Diagnostic::error(
                 call.span.clone(),
