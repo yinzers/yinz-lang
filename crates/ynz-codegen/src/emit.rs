@@ -1949,7 +1949,7 @@ fn declare_function<'ctx>(
         // M7 P4a: errors-capable functions return `{i64 error_ptr, i64 success_val}`.
         // field 0 = error pointer (0 = success, non-zero = *YnzError)
         // field 1 = success value as i64 (valid only when field 0 = 0)
-        let success_ty = ast_type_to_typeck_type(&f.return_type, shape_table);
+        let success_ty = substitute_lengths(&declared_return_type(typed, shape_table, f), &lengths);
         let result_ty = ec_result_type(ctx, shape_types, &success_ty)?;
         result_ty.fn_type(&params, false)
     } else {
@@ -2036,6 +2036,8 @@ fn errors_result_type(ctx: &Context) -> inkwell::types::StructType<'_> {
 /// - an envelope union (a union with a shape variant): `{ i64 err, <slot> }`, the success value
 ///   as the union's inline slot (`UnionLayout`), so a call allocates nothing and the caller
 ///   reads nothing from the callee's frame;
+/// - a `fixed` list of known length (#470): `{ i64 err, [N x i64] ok }`, the list's cells by
+///   value, so a call reads nothing from the callee's dead frame;
 /// - everything else: `{ i64 err, i64 ok }` (`errors_result_type`).
 ///
 /// Inside a function an `errors` VALUE is always the standard `{ err, ok }` pair (`ok` for a
@@ -2062,13 +2064,26 @@ fn ec_result_type<'ctx>(
                 false,
             ))
         }
+        Type::BuiltinFixed {
+            elem,
+            size: FixedLength::Known(count),
+        } => Ok(ctx.struct_type(
+            &[
+                ctx.i64_type().into(),
+                ctx.i64_type()
+                    .array_type(fixed_cell_words(elem, *count))
+                    .into(),
+            ],
+            false,
+        )),
         _ => Ok(errors_result_type(ctx)),
     }
 }
 
 /// The return type a function is declared and lowered with: the length typeck worked out from its
 /// `return` statements when its type is a `fixed` without a written length, else the type as
-/// written. THE one reader (C1h, #433). A length that is a parameter's placeholder is still
+/// written. THE one reader (C1h, #433). An `errors` function's is its success type, the `errors`
+/// wrapper peeled. A length that is a parameter's placeholder is still
 /// symbolic here (`substitute_lengths` makes it a number per version). O(size of the type).
 fn declared_return_type(
     typed: &TypedModule,
@@ -2076,6 +2091,7 @@ fn declared_return_type(
     function: &FunctionDecl,
 ) -> Type {
     match typed.inferred_return_types.get(&function.name) {
+        Some(Type::ErrorsCapable { inner }) => inner.as_ref().clone(),
         Some(worked_out) => worked_out.clone(),
         None => ast_type_to_typeck_type(&function.return_type, shape_table),
     }
@@ -2247,6 +2263,16 @@ struct PayloadCopy {
     heap: bool,
     moved: bool,
     take: bool,
+}
+
+/// How the success value of an `errors` function that is not one i64 word rides its result: an
+/// envelope union as its slot (C1f, #423), a `fixed` list of known length as its cells (#470).
+/// The ONE dispatch every place that makes or reads such a result goes through
+/// (`Cg::callee_ec_slot`, `Cg::current_ec_slot`).
+#[derive(Clone)]
+enum EcSlot {
+    Union { variants: Vec<Type>, maybe: bool },
+    Fixed { elem: Type, count: usize },
 }
 
 /// What `union_persist_if_ok` persists: the union's `variants`, whether the `view` it is given is
@@ -4985,25 +5011,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         declared.map(|param_ty| self.resolve_type(&param_ty))
     }
 
-    /// The union a `return` must produce: the current function's declared return type (the
-    /// state machine's Yinz type inside a resume function) with an `errors` wrapper peeled,
-    /// when that is a union.
-    fn union_return_slot_ty(&self) -> Option<Type> {
-        let declared = self
-            .sm_yinz_ret_ty
-            .clone()
-            .unwrap_or_else(|| self.current_fn_ret_ty.clone());
-        let peeled = match self.resolve_type(&declared) {
-            Type::ErrorsCapable { inner } => self.resolve_type(&inner),
-            other => other,
-        };
-        let holds_union = match &peeled {
-            Type::Maybe { inner } => matches!(self.resolve_type(inner), Type::Union { .. }),
-            other => matches!(other, Type::Union { .. }),
-        };
-        holds_union.then_some(peeled)
-    }
-
     /// Whether `expr` is an identifier use that `narrowed_envelope_use` answers with the
     /// union envelope: an `is` arm's narrowed binding that typeck recorded as flowing into a
     /// union-typed slot (`TypedModule::union_coercions`: the one record of such flows).
@@ -6231,24 +6238,19 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .into_pointer_value())
     }
 
-    /// The variants of the union a call to the `errors` function `callee` yields on success, when
-    /// that success type is an envelope union: such a callee returns its slot by value
-    /// (`ec_result_type`) and a suspending one a `Return` region address, so a caller converts the
-    /// result at the call boundary (`ec_union_result_to_standard`, `ec_region_to_standard`).
+    /// The success type of the `errors` function `callee`, as its callers read it: the local
+    /// function's (`declared_return_type`, length included) or the imported signature's. `None`
+    /// for a callee that is not an `errors` function.
     ///
-    /// Time: O(f) for f items in the module  Space: O(v)
-    fn callee_ec_union_variants(&self, callee: &str) -> Option<(Vec<Type>, bool)> {
-        let success = self
-            .typed
+    /// Time: O(f) for f items in the module  Space: O(1)
+    fn callee_ec_success(&self, callee: &str) -> Option<Type> {
+        self.typed
             .module
             .items
             .iter()
             .find_map(|item| match item {
                 Item::Function(function) if function.name == callee && function.errors_capable => {
-                    Some(ast_type_to_typeck_type(
-                        &function.return_type,
-                        self.shape_table,
-                    ))
+                    Some(declared_return_type(self.typed, self.shape_table, function))
                 }
                 _ => None,
             })
@@ -6259,8 +6261,47 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                         Type::ErrorsCapable { inner } => Some((**inner).clone()),
                         _ => None,
                     })
-            })?;
-        self.ec_success_union(&success)
+            })
+    }
+
+    /// How a call to the `errors` function `callee` yields its success value when that value is
+    /// not one i64 word: an envelope union's slot or a `fixed` list's cells. Such a callee
+    /// returns it by value (`ec_result_type`) and a suspending one a `Return` region address, so
+    /// a caller converts the result at the call boundary (`ec_slot_result_to_standard`,
+    /// `ec_slot_region_to_standard`).
+    ///
+    /// Time: O(f) for f items in the module  Space: O(v)
+    fn callee_ec_slot(&self, callee: &str) -> Option<EcSlot> {
+        self.ec_success_slot(&self.callee_ec_success(callee)?)
+    }
+
+    /// The `EcSlot` an `errors` function's success type `success` rides its result as, if any.
+    ///
+    /// Time: O(v)  Space: O(v)
+    fn ec_success_slot(&self, success: &Type) -> Option<EcSlot> {
+        if let Some((variants, maybe)) = self.ec_success_union(success) {
+            return Some(EcSlot::Union { variants, maybe });
+        }
+        self.fixed_list_result(success)
+            .map(|(elem, count)| EcSlot::Fixed { elem, count })
+    }
+
+    /// The success type of the function being lowered (an `errors` wrapper peeled, a state
+    /// machine's declared type preferred).
+    fn declared_success_type(&self) -> Type {
+        let declared = self
+            .sm_yinz_ret_ty
+            .clone()
+            .unwrap_or_else(|| self.current_fn_ret_ty.clone());
+        match self.resolve_type(&declared) {
+            Type::ErrorsCapable { inner } => self.resolve_type(&inner),
+            other => other,
+        }
+    }
+
+    /// The `EcSlot` the success value of the function being lowered rides its result as.
+    fn current_ec_slot(&self) -> Option<EcSlot> {
+        self.ec_success_slot(&self.declared_success_type())
     }
 
     /// The variants of an `errors` function's success type `success` when it is an envelope
@@ -6284,10 +6325,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     ///
     /// Time: O(v)  Space: O(1)
     fn ec_result_llvm(&self) -> Result<inkwell::types::StructType<'ctx>, String> {
-        match self.union_return_slot_ty() {
-            Some(success) => ec_result_type(self.ctx, self.shape_types, &success),
-            None => Ok(errors_result_type(self.ctx)),
-        }
+        ec_result_type(self.ctx, self.shape_types, &self.declared_success_type())
     }
 
     /// Persist the union value `view` into the slot `dst` only when `err` is 0: on a failed call
@@ -6523,6 +6561,256 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .map_err(|err| format!("{site}: copy->join: {err}"))?;
         self.builder.position_at_end(join_bb);
         self.ec_standard_over_slot(err, slot, variants, maybe, site)
+    }
+
+    /// Copy the `bytes` of cells at `src` to `dst` only when `err` is 0: on a failed call the
+    /// success word is not a list, so it is never read. A list of no cells copies nothing.
+    ///
+    /// Time: O(1) + one memcpy of the list  Space: O(1)
+    fn fixed_cells_copy_if_ok(
+        &self,
+        err: inkwell::values::IntValue<'ctx>,
+        src: PointerValue<'ctx>,
+        dst: PointerValue<'ctx>,
+        bytes: u64,
+        site: &str,
+    ) -> Result<(), String> {
+        if bytes == 0 {
+            return Ok(());
+        }
+        let copy_bb = self.append_block(&format!("{site}_cells"));
+        let join_bb = self.append_block(&format!("{site}_cells_copied"));
+        let is_ok = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                err,
+                self.i64().const_zero(),
+                &format!("{site}_is_ok"),
+            )
+            .map_err(|err| format!("{site}: err compare: {err}"))?;
+        self.builder
+            .build_conditional_branch(is_ok, copy_bb, join_bb)
+            .map_err(|err| format!("{site}: branch: {err}"))?;
+        self.builder.position_at_end(copy_bb);
+        self.builder
+            .build_memcpy(dst, 8, src, 8, self.i64().const_int(bytes, false))
+            .map_err(|err| format!("{site}: copy the cells: {err}"))?;
+        self.builder
+            .build_unconditional_branch(join_bb)
+            .map_err(|err| format!("{site}: copy->join: {err}"))?;
+        self.builder.position_at_end(join_bb);
+        Ok(())
+    }
+
+    /// The error word and the success value's address of the value a `return` of an `errors`
+    /// function produced: an `errors` result as a struct value (a nested call's), a pointer to
+    /// one (an `errors` local), or the success value itself (error word 0). The success address
+    /// is only meaningful when the error word is 0.
+    ///
+    /// Time: O(1)  Space: O(1)
+    fn ec_err_and_value_ptr(
+        &self,
+        val: BasicValueEnum<'ctx>,
+        val_ty: &Type,
+        site: &str,
+    ) -> Result<(inkwell::values::IntValue<'ctx>, PointerValue<'ctx>), String> {
+        let pair = match val {
+            BasicValueEnum::StructValue(pair) => pair,
+            BasicValueEnum::PointerValue(ptr) if matches!(val_ty, Type::ErrorsCapable { .. }) => {
+                self.builder
+                    .build_load(errors_result_type(self.ctx), ptr, &format!("{site}_pair"))
+                    .map_err(|err| format!("{site}: load the pair: {err}"))?
+                    .into_struct_value()
+            }
+            BasicValueEnum::PointerValue(ptr) => return Ok((self.i64().const_zero(), ptr)),
+            other => {
+                return Err(format!(
+                    "codegen: an `errors` return produced `{other:?}`, neither a success value \
+                     nor an errors result; this is a compiler bug"
+                ))
+            }
+        };
+        let err = self
+            .builder
+            .build_extract_value(pair, 0, &format!("{site}_err"))
+            .map_err(|err| format!("{site}: extract err: {err}"))?
+            .into_int_value();
+        let ok_bits = self
+            .builder
+            .build_extract_value(pair, 1, &format!("{site}_ok"))
+            .map_err(|err| format!("{site}: extract ok: {err}"))?
+            .into_int_value();
+        let value = self
+            .builder
+            .build_int_to_ptr(ok_bits, self.ptr(), &format!("{site}_value"))
+            .map_err(|err| format!("{site}: value pointer: {err}"))?;
+        Ok((err, value))
+    }
+
+    /// Build the by-value result `{ err, cells }` of an `errors` function whose success type is a
+    /// `fixed` list: the cells of the list at `list` when `err` is 0, zero otherwise (`list` is not
+    /// a list then, so it is never read).
+    ///
+    /// Time: O(cells)  Space: O(cells) entry-block scratch
+    fn ec_fixed_result(
+        &self,
+        err: inkwell::values::IntValue<'ctx>,
+        list: PointerValue<'ctx>,
+        elem: &Type,
+        count: usize,
+        site: &str,
+    ) -> Result<inkwell::values::StructValue<'ctx>, String> {
+        let result_ty = ec_result_type(
+            self.ctx,
+            self.shape_types,
+            &Type::BuiltinFixed {
+                elem: Box::new(elem.clone()),
+                size: FixedLength::Known(count),
+            },
+        )?;
+        let cells_ty = self.i64().array_type(fixed_cell_words(elem, count));
+        let scratch = self.alloca_in_entry_llvm(cells_ty, &format!("{site}_cells"))?;
+        store_fixed_cells(&self.builder, scratch, cells_ty.const_zero())?;
+        self.fixed_cells_copy_if_ok(err, list, scratch, fixed_region_bytes(elem, count), site)?;
+        let cells = load_fixed_cells(&self.builder, cells_ty, scratch, &format!("{site}_value"))?;
+        let with_err = self
+            .builder
+            .build_insert_value(result_ty.const_zero(), err, 0, &format!("{site}_err"))
+            .map_err(|err| format!("{site}: insert err: {err}"))?
+            .into_struct_value();
+        Ok(self
+            .builder
+            .build_insert_value(with_err, cells, 1, &format!("{site}_val"))
+            .map_err(|err| format!("{site}: insert cells: {err}"))?
+            .into_struct_value())
+    }
+
+    /// Build the standard `{ err, ok }` pair whose `ok` is the address of the list at `list`.
+    ///
+    /// Time: O(1)  Space: O(1)
+    fn ec_standard_over_list(
+        &self,
+        err: inkwell::values::IntValue<'ctx>,
+        list: PointerValue<'ctx>,
+        site: &str,
+    ) -> Result<inkwell::values::StructValue<'ctx>, String> {
+        let ok_bits = self
+            .builder
+            .build_ptr_to_int(list, self.i64(), &format!("{site}_ok_bits"))
+            .map_err(|err| format!("{site}: list bits: {err}"))?;
+        let standard = errors_result_type(self.ctx);
+        let with_err = self
+            .builder
+            .build_insert_value(standard.const_zero(), err, 0, &format!("{site}_std_err"))
+            .map_err(|err| format!("{site}: insert err: {err}"))?
+            .into_struct_value();
+        Ok(self
+            .builder
+            .build_insert_value(with_err, ok_bits, 1, &format!("{site}_std_ok"))
+            .map_err(|err| format!("{site}: insert ok: {err}"))?
+            .into_struct_value())
+    }
+
+    /// Turn the by-value result of a call to an `errors` function whose success value is `slot`
+    /// into the standard `{ err, ok }` pair over a caller-owned copy, so `.failed()`, `.or(...)`,
+    /// auto-propagation and every use of the binding read it like any other `errors` value.
+    ///
+    /// Time: O(v) for a union, O(cells) for a list  Space: O(1) entry-block storage
+    fn ec_slot_result_to_standard(
+        &self,
+        result: inkwell::values::StructValue<'ctx>,
+        slot: &EcSlot,
+        site: &str,
+    ) -> Result<inkwell::values::StructValue<'ctx>, String> {
+        match slot {
+            EcSlot::Union { variants, maybe } => {
+                self.ec_union_result_to_standard(result, variants, *maybe, site)
+            }
+            EcSlot::Fixed { elem, count } => {
+                let err = self
+                    .builder
+                    .build_extract_value(result, 0, &format!("{site}_err"))
+                    .map_err(|err| format!("{site}: extract err: {err}"))?
+                    .into_int_value();
+                let cells = self
+                    .builder
+                    .build_extract_value(result, 1, &format!("{site}_cells"))
+                    .map_err(|err| format!("{site}: extract cells: {err}"))?
+                    .into_array_value();
+                let list = self.alloca_in_entry_llvm(
+                    self.i64().array_type(fixed_cell_words(elem, *count)),
+                    &format!("{site}_list"),
+                )?;
+                store_fixed_cells(&self.builder, list, cells)?;
+                self.ec_standard_over_list(err, list, site)
+            }
+        }
+    }
+
+    /// The suspending-callee face of `ec_slot_result_to_standard`: the return slot's success word
+    /// is the address of the callee frame's `Return` region (0 when the call failed). Copy the
+    /// value out into caller-owned storage (the child frame is freed or reused after this read)
+    /// and return the standard `{ err, ok }` pair over the copy.
+    ///
+    /// Time: O(v) for a union, O(cells) for a list  Space: O(1) entry-block storage
+    fn ec_slot_region_to_standard(
+        &self,
+        err: inkwell::values::IntValue<'ctx>,
+        region_bits: inkwell::values::IntValue<'ctx>,
+        slot: &EcSlot,
+        site: &str,
+    ) -> Result<inkwell::values::StructValue<'ctx>, String> {
+        match slot {
+            EcSlot::Union { variants, maybe } => {
+                self.ec_region_to_standard(err, region_bits, variants, *maybe, site)
+            }
+            EcSlot::Fixed { elem, count } => {
+                let cells_ty = self.i64().array_type(fixed_cell_words(elem, *count));
+                let list = self.alloca_in_entry_llvm(cells_ty, &format!("{site}_list"))?;
+                store_fixed_cells(&self.builder, list, cells_ty.const_zero())?;
+                let region = self
+                    .builder
+                    .build_int_to_ptr(region_bits, self.ptr(), &format!("{site}_region"))
+                    .map_err(|err| format!("{site}: region cast: {err}"))?;
+                self.fixed_cells_copy_if_ok(
+                    err,
+                    region,
+                    list,
+                    fixed_region_bytes(elem, *count),
+                    site,
+                )?;
+                self.ec_standard_over_list(err, list, site)
+            }
+        }
+    }
+
+    /// The standard `{ err, ok }` result of the suspending `errors` callee `callee` whose finished
+    /// frame is `frame`: read from its return slot, a union's or list's value copied out of the
+    /// frame's `Return` region first. THE one reader of an `errors` return slot (the inline,
+    /// recursive and group call sites).
+    ///
+    /// Time: O(v) for a union, O(cells) for a list  Space: O(1)
+    fn sm_ec_result_from_return_slot(
+        &self,
+        frame: PointerValue<'ctx>,
+        callee: &str,
+        site: &str,
+    ) -> Result<inkwell::values::StructValue<'ctx>, String> {
+        let (err, ok) = state_machine::load_return_value_errors(self.ctx, &self.builder, frame)?;
+        if let Some(slot) = self.callee_ec_slot(callee) {
+            return self.ec_slot_region_to_standard(err, ok, &slot, site);
+        }
+        let mut result = errors_result_type(self.ctx).const_zero();
+        result = self
+            .builder
+            .build_insert_value(result, err, 0, &format!("{site}_err"))
+            .map_err(|e| format!("{site}_err insert: {e}"))?
+            .into_struct_value();
+        self.builder
+            .build_insert_value(result, ok, 1, &format!("{site}_ok"))
+            .map_err(|e| format!("{site}_ok insert: {e}"))
+            .map(|value| value.into_struct_value())
     }
 
     /// COPY a union value into storage the binding owns: a slot of its own in this frame's entry
@@ -8952,7 +9240,7 @@ fn lower_function_with_waits<'ctx, 'g>(
     // the full ErrorsCapable type so lower_stmt_return dispatches to the correct arm.
     let fn_is_errors_capable = f.errors_capable;
     let yinz_ret_ty = if fn_is_errors_capable {
-        let inner = ast_type_to_typeck_type(&f.return_type, shape_table);
+        let inner = declared_return_type(typed, shape_table, f);
         Type::ErrorsCapable {
             inner: Box::new(inner),
         }
@@ -9720,77 +10008,95 @@ fn lower_function_with_waits<'ctx, 'g>(
         let (err_i64, mut ok_i64) =
             state_machine::load_return_value_errors(ctx, &builder, frame_ptr)?;
 
-        // C1f (#423): an envelope union success value is the slot in the frame's `Return`
-        // region (the ok word is its address, 0 on a failed call). The wrapper returns the
-        // by-value `{ err, slot }` (`ec_result_type`), copying the slot out before the frame is
-        // freed.
-        // A `maybe` of one rides the same way (`none` its none tag).
+        // C1f (#423), #470: an envelope union success value is the slot, and a `fixed` list its
+        // cells, in the frame's `Return` region (the ok word is its address, 0 on a failed call).
+        // The wrapper returns the by-value `{ err, slot }` (`ec_result_type`), copying the slot
+        // out before the frame is freed. A `maybe` of a union rides the same way (`none` its none
+        // tag).
         let slot_union = match &ret_ty {
             Type::Maybe { inner } => inner.as_ref(),
             other => other,
         };
-        if let Type::Union { variants } = slot_union {
-            if ynz_typeck::check::is_envelope_union(slot_union) {
+        let by_value_slot = match (slot_union, &ret_ty) {
+            (Type::Union { variants }, _) if ynz_typeck::check::is_envelope_union(slot_union) => {
                 let layout = shape_types.union_layout(variants)?;
-                let slot_ty = shape_types.union_slot_llvm(ctx, &layout);
-                let result_ty = ec_result_type(ctx, shape_types, &ret_ty)?;
-                let slot = builder
-                    .build_alloca(slot_ty, "wrap_ec_union_slot")
-                    .map_err(|err| format!("ec wrapper union slot: {err}"))?;
-                builder
-                    .build_store(slot, slot_ty.const_zero())
-                    .map_err(|err| format!("ec wrapper union zero: {err}"))?;
+                Some((
+                    BasicTypeEnum::from(shape_types.union_slot_llvm(ctx, &layout)),
+                    layout.slot_size,
+                ))
+            }
+            (
+                _,
+                Type::BuiltinFixed {
+                    elem,
+                    size: FixedLength::Known(count),
+                },
+            ) => Some((
+                BasicTypeEnum::from(ctx.i64_type().array_type(fixed_cell_words(elem, *count))),
+                fixed_region_bytes(elem, *count),
+            )),
+            _ => None,
+        };
+        if let Some((slot_ty, slot_bytes)) = by_value_slot {
+            let result_ty = ec_result_type(ctx, shape_types, &ret_ty)?;
+            let slot = builder
+                .build_alloca(slot_ty, "wrap_ec_slot")
+                .map_err(|err| format!("ec wrapper slot: {err}"))?;
+            builder
+                .build_store(slot, slot_ty.const_zero())
+                .map_err(|err| format!("ec wrapper slot zero: {err}"))?;
+            if slot_bytes > 0 {
                 let is_ok = builder
                     .build_int_compare(
                         IntPredicate::EQ,
                         err_i64,
                         ctx.i64_type().const_zero(),
-                        "wrap_ec_union_isok",
+                        "wrap_ec_slot_isok",
                     )
-                    .map_err(|err| format!("ec wrapper union isok: {err}"))?;
-                let copy_bb = ctx.append_basic_block(wrapper_fn, "wrap_ec_union_copy");
-                let merge_bb = ctx.append_basic_block(wrapper_fn, "wrap_ec_union_merge");
+                    .map_err(|err| format!("ec wrapper slot isok: {err}"))?;
+                let copy_bb = ctx.append_basic_block(wrapper_fn, "wrap_ec_slot_copy");
+                let merge_bb = ctx.append_basic_block(wrapper_fn, "wrap_ec_slot_merge");
                 builder
                     .build_conditional_branch(is_ok, copy_bb, merge_bb)
-                    .map_err(|err| format!("ec wrapper union branch: {err}"))?;
+                    .map_err(|err| format!("ec wrapper slot branch: {err}"))?;
                 builder.position_at_end(copy_bb);
                 let region = builder
                     .build_int_to_ptr(
                         ok_i64,
                         ctx.ptr_type(AddressSpace::default()),
-                        "wrap_ec_union_region",
+                        "wrap_ec_slot_region",
                     )
-                    .map_err(|err| format!("ec wrapper union region: {err}"))?;
+                    .map_err(|err| format!("ec wrapper slot region: {err}"))?;
                 builder
                     .build_memcpy(
                         slot,
                         1,
                         region,
                         1,
-                        ctx.i64_type().const_int(layout.slot_size, false),
+                        ctx.i64_type().const_int(slot_bytes, false),
                     )
-                    .map_err(|err| format!("ec wrapper union copy: {err}"))?;
+                    .map_err(|err| format!("ec wrapper slot copy: {err}"))?;
                 builder
                     .build_unconditional_branch(merge_bb)
-                    .map_err(|err| format!("ec wrapper union copy->merge: {err}"))?;
+                    .map_err(|err| format!("ec wrapper slot copy->merge: {err}"))?;
                 builder.position_at_end(merge_bb);
-                let slot_value = builder
-                    .build_load(slot_ty, slot, "wrap_ec_union_value")
-                    .map_err(|err| format!("ec wrapper union load: {err}"))?;
-                state_machine::free_frame(ctx, &builder, rt, frame_ptr, frame_bytes)?;
-                let with_err = builder
-                    .build_insert_value(result_ty.const_zero(), err_i64, 0, "wrap_ec_union_err")
-                    .map_err(|err| format!("ec wrapper union err: {err}"))?
-                    .into_struct_value();
-                let result = builder
-                    .build_insert_value(with_err, slot_value, 1, "wrap_ec_union_ok")
-                    .map_err(|err| format!("ec wrapper union ok: {err}"))?
-                    .into_struct_value();
-                builder
-                    .build_return(Some(&result))
-                    .map_err(|err| format!("ec wrapper union ret: {err}"))?;
-                return Ok(());
             }
+            let slot_value = builder
+                .build_load(slot_ty, slot, "wrap_ec_slot_value")
+                .map_err(|err| format!("ec wrapper slot load: {err}"))?;
+            state_machine::free_frame(ctx, &builder, rt, frame_ptr, frame_bytes)?;
+            let with_err = builder
+                .build_insert_value(result_ty.const_zero(), err_i64, 0, "wrap_ec_slot_err")
+                .map_err(|err| format!("ec wrapper slot err: {err}"))?
+                .into_struct_value();
+            let result = builder
+                .build_insert_value(with_err, slot_value, 1, "wrap_ec_slot_ok")
+                .map_err(|err| format!("ec wrapper slot ok: {err}"))?
+                .into_struct_value();
+            builder
+                .build_return(Some(&result))
+                .map_err(|err| format!("ec wrapper slot ret: {err}"))?;
+            return Ok(());
         }
 
         // `-> number errors`: copy the i128 out of the staging slot before freeing the frame.
@@ -13584,27 +13890,9 @@ fn load_sm_return_value_typed<'ctx>(
     // recursive EC-return load path (the `is_errors_capable_fn` branch in the non-parallel
     // callers).
     if is_errors_capable_fn(cg.typed, cg.imported_fns, callee_name) {
-        let (err_i64, ok_i64) =
-            state_machine::load_return_value_errors(ctx, &cg.builder, frame_ptr)?;
-        // C1f (#423): a union success word is the address of the callee frame's `Return` region.
-        if let Some((variants, maybe)) = cg.callee_ec_union_variants(callee_name) {
-            return Ok(cg
-                .ec_region_to_standard(err_i64, ok_i64, &variants, maybe, tag)?
-                .into());
-        }
-        let struct_ty = errors_result_type(ctx);
-        let mut result = struct_ty.const_zero();
-        result = cg
-            .builder
-            .build_insert_value(result, err_i64, 0, &format!("{tag}_err"))
-            .map_err(|e| format!("{tag}_err insert: {e}"))?
-            .into_struct_value();
-        result = cg
-            .builder
-            .build_insert_value(result, ok_i64, 1, &format!("{tag}_ok"))
-            .map_err(|e| format!("{tag}_ok insert: {e}"))?
-            .into_struct_value();
-        return Ok(result.into());
+        return Ok(cg
+            .sm_ec_result_from_return_slot(frame_ptr, callee_name, tag)?
+            .into());
     }
 
     let callee_ret_ty = sm_callee_return_type(cg, callee_name);
@@ -17930,26 +18218,9 @@ fn emit_suspending_call_inline_poll<'ctx, 'g>(
     // appropriate helper (the slot stores f64-as-i64 for float, full i128 for number).
     // For all other non-errors callees: load the i64 from the return slot.
     if is_errors_capable_fn(cg.typed, cg.imported_fns, &callee_name) {
-        let (err_i64, ok_i64) =
-            state_machine::load_return_value_errors(ctx, &cg.builder, child_frame_post)?;
-        if let Some((variants, maybe)) = cg.callee_ec_union_variants(&callee_name) {
-            return Ok(cg
-                .ec_region_to_standard(err_i64, ok_i64, &variants, maybe, "child_ret")?
-                .into());
-        }
-        let struct_ty = errors_result_type(ctx);
-        let mut result = struct_ty.const_zero();
-        result = cg
-            .builder
-            .build_insert_value(result, err_i64, 0, "child_ret_err")
-            .map_err(|e| format!("child_ret_err insert: {e}"))?
-            .into_struct_value();
-        result = cg
-            .builder
-            .build_insert_value(result, ok_i64, 1, "child_ret_ok")
-            .map_err(|e| format!("child_ret_ok insert: {e}"))?
-            .into_struct_value();
-        Ok(result.into())
+        Ok(cg
+            .sm_ec_result_from_return_slot(child_frame_post, &callee_name, "child_ret")?
+            .into())
     } else {
         load_sm_return_value_typed(cg, ctx, child_frame_post, &callee_name, "child_ret")
     }
@@ -18391,28 +18662,8 @@ fn emit_suspending_call_heap_boxed<'ctx, 'g>(
         };
 
     let ret_val = if is_errors_capable_fn(cg.typed, cg.imported_fns, callee_name) {
-        let (err_i64, ok_i64) =
-            state_machine::load_return_value_errors(ctx, &cg.builder, rec_frame_post)?;
-        if let Some((variants, maybe)) = cg.callee_ec_union_variants(callee_name) {
-            // C1f (#423): copy the slot out of the child's `Return` region before the heap frame
-            // is freed below.
-            cg.ec_region_to_standard(err_i64, ok_i64, &variants, maybe, "rec_ret")?
-                .into()
-        } else {
-            let struct_ty = errors_result_type(ctx);
-            let mut errors_result = struct_ty.const_zero();
-            errors_result = cg
-                .builder
-                .build_insert_value(errors_result, err_i64, 0, "rec_ret_err")
-                .map_err(|err| format!("rec_ret_err: {err}"))?
-                .into_struct_value();
-            errors_result = cg
-                .builder
-                .build_insert_value(errors_result, ok_i64, 1, "rec_ret_ok")
-                .map_err(|err| format!("rec_ret_ok: {err}"))?
-                .into_struct_value();
-            errors_result.into()
-        }
+        cg.sm_ec_result_from_return_slot(rec_frame_post, callee_name, "rec_ret")?
+            .into()
     } else {
         load_sm_return_value_typed(cg, ctx, rec_frame_post, callee_name, "rec_ret")?
     };
@@ -18495,7 +18746,7 @@ fn lower_let_background_handle<'ctx>(
         ret if cg.handle_union_variants(ret).is_some() => ynz_abi::HANDLE_RET_KIND_UNION,
         // A `fixed` list rides the same moved cell: its cells live in the task's frame, which dies
         // right after the completion is read.
-        ret if cg.handle_fixed_result(ret).is_some() => ynz_abi::HANDLE_RET_KIND_UNION,
+        ret if cg.fixed_list_result(ret).is_some() => ynz_abi::HANDLE_RET_KIND_UNION,
         Type::ErrorsCapable { inner } => match inner.as_ref() {
             Type::Number { precision } if *precision <= 34 => ynz_abi::HANDLE_RET_KIND_EC_NUMBER,
             t if is_heap_ptr(t) => ynz_abi::HANDLE_RET_KIND_EC_HEAP_PTR,
@@ -19238,7 +19489,7 @@ fn emit_conduit_suspend_point<'ctx, 'g>(
             // then free the cell's shell. The standard pair's ok word is the block's address.
             let mut received_ok = ok_phi.as_basic_value().into_int_value();
             if let Type::BackgroundHandle { result, .. } = cg.expr_type(receiver) {
-                if let Some((elem, count)) = cg.handle_fixed_result(&result) {
+                if let Some((elem, count)) = cg.fixed_list_result(&result) {
                     let cell_bits = received_ok;
                     let bytes = count as u64 * cg.fixed_cell_bytes(&elem);
                     let block = cg.alloca_in_entry_llvm(
@@ -21285,95 +21536,51 @@ fn lower_stmt_return<'ctx>(
                     }
                     _ => (val, val_ty),
                 };
-                // C1f (#423): an `errors` function whose success value is an envelope union
-                // writes the slot, payload inline, into its frame's `Return` region and puts the
-                // region's address in the result's ok word (`ec_region_to_standard` reads it).
-                // The value is the success union itself, or an `errors` result carrying one.
-                let ec_union_variants = match cg.resolve_type(&ret_ty) {
-                    Type::ErrorsCapable { .. } => cg
-                        .union_return_slot_ty()
-                        .and_then(|union_ty| cg.ec_success_union(&union_ty)),
+                // C1f (#423), #470: an `errors` function whose success value is an envelope union
+                // or a `fixed` list writes it, inline, into its frame's `Return` region and puts
+                // the region's address in the result's ok word (`ec_slot_region_to_standard` reads
+                // it). The value is the success value itself, or an `errors` result carrying one.
+                let ec_slot = match cg.resolve_type(&ret_ty) {
+                    Type::ErrorsCapable { .. } => cg.current_ec_slot(),
                     _ => None,
                 };
                 // Detect errors-capable return: the Yinz return type is ErrorsCapable, OR
                 // the actual value is a struct (from __testFallibleAsync or a nested SM errors call).
                 let is_ec_return = matches!(val, inkwell::values::BasicValueEnum::StructValue(_));
-                if let Some((variants, maybe)) = ec_union_variants {
-                    let (err_i64, view) = match val {
-                        inkwell::values::BasicValueEnum::StructValue(pair) => {
-                            let err = cg
-                                .builder
-                                .build_extract_value(pair, 0, "sm_ec_union_err")
-                                .map_err(|err| format!("sm ec union err: {err}"))?
-                                .into_int_value();
-                            let ok_bits = cg
-                                .builder
-                                .build_extract_value(pair, 1, "sm_ec_union_ok")
-                                .map_err(|err| format!("sm ec union ok: {err}"))?
-                                .into_int_value();
-                            let view = cg
-                                .builder
-                                .build_int_to_ptr(ok_bits, cg.ptr(), "sm_ec_union_view")
-                                .map_err(|err| format!("sm ec union view: {err}"))?;
-                            (err, view)
-                        }
-                        inkwell::values::BasicValueEnum::PointerValue(ptr)
-                            if matches!(val_ty, Type::ErrorsCapable { .. }) =>
-                        {
-                            let pair = cg
-                                .builder
-                                .build_load(errors_result_type(cg.ctx), ptr, "sm_ec_union_pair")
-                                .map_err(|err| format!("sm ec union pair: {err}"))?
-                                .into_struct_value();
-                            let err = cg
-                                .builder
-                                .build_extract_value(pair, 0, "sm_ec_union_pair_err")
-                                .map_err(|err| format!("sm ec union pair err: {err}"))?
-                                .into_int_value();
-                            let ok_bits = cg
-                                .builder
-                                .build_extract_value(pair, 1, "sm_ec_union_pair_ok")
-                                .map_err(|err| format!("sm ec union pair ok: {err}"))?
-                                .into_int_value();
-                            let view = cg
-                                .builder
-                                .build_int_to_ptr(ok_bits, cg.ptr(), "sm_ec_union_pair_view")
-                                .map_err(|err| format!("sm ec union pair view: {err}"))?;
-                            (err, view)
-                        }
-                        inkwell::values::BasicValueEnum::PointerValue(ptr) => {
-                            (cg.i64().const_zero(), ptr)
-                        }
-                        other => {
-                            return Err(format!(
-                                "codegen: an `errors` union return produced `{other:?}`, neither \
-                                 a union value nor an errors result; this is a compiler bug"
-                            ))
-                        }
-                    };
+                if let Some(slot) = ec_slot {
+                    let (err_i64, value) = cg.ec_err_and_value_ptr(val, &val_ty, "sm_ec_slot")?;
                     let region_offset = cg.sm_union_region(UnionRegionRole::Return)?;
                     let region = state_machine::frame_region_ptr(
                         cg.ctx,
                         &cg.builder,
                         frame_ptr,
                         region_offset,
-                        "sm_ec_union_region",
+                        "sm_ec_slot_region",
                     )?;
-                    cg.union_persist_if_ok(
-                        err_i64,
-                        view,
-                        region,
-                        UnionPersist {
-                            variants: &variants,
-                            maybe,
-                            deep: None,
-                        },
-                        "sm_ec_union_ret",
-                    )?;
+                    match &slot {
+                        EcSlot::Union { variants, maybe } => cg.union_persist_if_ok(
+                            err_i64,
+                            value,
+                            region,
+                            UnionPersist {
+                                variants,
+                                maybe: *maybe,
+                                deep: None,
+                            },
+                            "sm_ec_union_ret",
+                        )?,
+                        EcSlot::Fixed { elem, count } => cg.fixed_cells_copy_if_ok(
+                            err_i64,
+                            value,
+                            region,
+                            fixed_region_bytes(elem, *count),
+                            "sm_ec_fixed_ret",
+                        )?,
+                    }
                     let region_bits = cg
                         .builder
-                        .build_ptr_to_int(region, cg.ctx.i64_type(), "sm_ec_union_region_bits")
-                        .map_err(|err| format!("sm ec union region bits: {err}"))?;
+                        .build_ptr_to_int(region, cg.ctx.i64_type(), "sm_ec_slot_region_bits")
+                        .map_err(|err| format!("sm ec slot region bits: {err}"))?;
                     state_machine::store_return_value_errors(
                         cg.ctx,
                         &cg.builder,
@@ -21930,45 +22137,23 @@ fn lower_stmt_return<'ctx>(
                 let declared_success = cg.current_fn_ret_ty.clone();
                 let (val, val_ty) =
                     convert_to_declared_success_number(cg, val, val_ty, &declared_success)?;
-                // C1f (#423): an envelope union success value returns BY VALUE as the result's
-                // slot (`ec_result_type`), payload inline, so neither this frame's envelope nor a
-                // payload in this frame is read after `ret`. An `errors` value (a call result or
-                // an `errors` local returned as it is) is the standard `{ err, ok = view }` pair:
-                // its error passes through and its view is copied into the slot.
-                if let Some((variants, maybe)) = cg
-                    .union_return_slot_ty()
-                    .and_then(|union_ty| cg.ec_success_union(&union_ty))
-                {
-                    let (err, view) = if matches!(val_ty, Type::ErrorsCapable { .. }) {
-                        let pair = cg
-                            .builder
-                            .build_load(
-                                errors_result_type(cg.ctx),
-                                val.into_pointer_value(),
-                                "ec_union_pair",
-                            )
-                            .map_err(|err| format!("ec union ret load: {err}"))?
-                            .into_struct_value();
-                        let err = cg
-                            .builder
-                            .build_extract_value(pair, 0, "ec_union_pair_err")
-                            .map_err(|err| format!("ec union ret err: {err}"))?
-                            .into_int_value();
-                        let ok_bits = cg
-                            .builder
-                            .build_extract_value(pair, 1, "ec_union_pair_ok")
-                            .map_err(|err| format!("ec union ret ok: {err}"))?
-                            .into_int_value();
-                        let view = cg
-                            .builder
-                            .build_int_to_ptr(ok_bits, cg.ptr(), "ec_union_pair_view")
-                            .map_err(|err| format!("ec union ret view: {err}"))?;
-                        (err, view)
-                    } else {
-                        (cg.i64().const_zero(), val.into_pointer_value())
+                // C1f (#423), #470: an envelope union success value returns BY VALUE as the
+                // result's slot (`ec_result_type`), a `fixed` list as its cells, payload inline,
+                // so neither this frame's envelope nor a list or payload in this frame is read
+                // after `ret`. An `errors` value (a call result or an `errors` local returned as
+                // it is) is the standard `{ err, ok }` pair: its error passes through and its
+                // value is copied into the result.
+                if let Some(slot) = cg.current_ec_slot() {
+                    let (err, value) = cg.ec_err_and_value_ptr(val, &val_ty, "ec_slot_ret")?;
+                    let result = match &slot {
+                        EcSlot::Union { variants, maybe } => {
+                            cg.ec_union_result(err, value, variants, *maybe, "ec_union_ret")?
+                        }
+                        EcSlot::Fixed { elem, count } => {
+                            cg.ec_fixed_result(err, value, elem, *count, "ec_fixed_ret")?
+                        }
                     };
-                    let result = cg.ec_union_result(err, view, &variants, maybe, "ec_union_ret")?;
-                    build_return_after_release(cg, edge, Some(&result), "ec union ret")?;
+                    build_return_after_release(cg, edge, Some(&result), "ec slot ret")?;
                     return Ok(());
                 }
                 // v0.3-M7 Phase 3 / R9 sibling: the EC ok-WORD must never carry a
@@ -23878,16 +24063,13 @@ fn lower_expr_node<'ctx>(
                                 format!("errors-capable call `{effective_name}` returned void")
                             })?
                             .into_struct_value();
-                        // C1f (#423): a union success value comes back as the slot; hand the
-                        // rest of the lowering the standard `{ err, ok = view }` pair over a
-                        // caller-owned copy.
-                        let result_struct = match cg.callee_ec_union_variants(&effective_name) {
-                            Some((variants, maybe)) => cg.ec_union_result_to_standard(
-                                result_struct,
-                                &variants,
-                                maybe,
-                                "ec_call_union",
-                            )?,
+                        // C1f (#423), #470: a union or `fixed` success value comes back as
+                        // the slot or the cells; hand the rest of the lowering the standard
+                        // `{ err, ok }` pair over a caller-owned copy.
+                        let result_struct = match cg.callee_ec_slot(&effective_name) {
+                            Some(slot) => {
+                                cg.ec_slot_result_to_standard(result_struct, &slot, "ec_call_slot")?
+                            }
                             None => result_struct,
                         };
                         return lower_errors_capable_call_result(
@@ -31302,11 +31484,15 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .ok_or_else(|| format!("handle spawn: signature for `{callee}` not found"))
     }
 
-    /// The element type and length of a background task's result when it is a plain `fixed` list
-    /// of known length, `None` for any other result. Such a result rides the moved cell a union
-    /// result rides (`HANDLE_RET_KIND_UNION`). O(1).
-    fn handle_fixed_result(&self, ret: &Type) -> Option<(Type, usize)> {
-        match self.resolve_type(ret) {
+    /// The element type and length of `ret` when it is a `fixed` list of known length (an `errors`
+    /// wrapper peeled), `None` for any other type. A background task's such result rides the
+    /// moved cell a union result rides (`HANDLE_RET_KIND_UNION`). O(1).
+    fn fixed_list_result(&self, ret: &Type) -> Option<(Type, usize)> {
+        let resolved = match self.resolve_type(ret) {
+            Type::ErrorsCapable { inner } => self.resolve_type(&inner),
+            other => other,
+        };
+        match resolved {
             Type::BuiltinFixed {
                 elem,
                 size: FixedLength::Known(count),
@@ -31317,7 +31503,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
 
     /// The bytes of the cell a background task's union or `fixed` result is moved into. O(v).
     fn handle_cell_bytes(&self, ret: &Type) -> Result<u64, String> {
-        if let Some((elem, count)) = self.handle_fixed_result(ret) {
+        if let Some((elem, count)) = self.fixed_list_result(ret) {
             return Ok(count as u64 * self.fixed_cell_bytes(&elem));
         }
         let (variants, _) = self.handle_union_variants(ret).ok_or(
@@ -31613,7 +31799,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         if self.handle_union_variants(&resolved).is_some() {
             return self.handle_union_release_fn(&resolved);
         }
-        if self.handle_fixed_result(&resolved).is_some() {
+        if self.fixed_list_result(&resolved).is_some() {
             return Ok(Some(self.handle_fixed_release_fn(&resolved)?));
         }
         let plain_word = |ty: &Type| {
@@ -37360,11 +37546,7 @@ pub fn union_region_roles(
         // (the cells, then the slack the region's 8-byte alignment needs).
         // The length is the one typeck worked out for a return type written without one, else the
         // one the signature writes.
-        let returned_list = typed
-            .inferred_return_types
-            .get(&function.name)
-            .cloned()
-            .unwrap_or_else(|| ast_type_to_typeck_type(returned, shape_table));
+        let returned_list = declared_return_type(typed, shape_table, function);
         if let Type::BuiltinFixed {
             elem,
             size: FixedLength::Known(count),
