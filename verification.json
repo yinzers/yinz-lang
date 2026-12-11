@@ -1,0 +1,23 @@
+{
+  "categories": {
+    "format": { "check": "Lint (fmt + clippy)", "defines": ["crates/"] },
+    "lint": { "check": "Lint (fmt + clippy)", "defines": ["crates/"] },
+    "typecheck": { "check": "Lint (fmt + clippy)", "defines": ["crates/"] },
+    "baseline-only-shrinks": { "check": "Baselines only shrink", "defines": [".github/baselines/"] },
+    "no-prose-comments": { "check": "No prose comments", "defines": ["crates/"] },
+    "import-boundaries": { "check": "Crate boundaries", "defines": ["crates/**/Cargo.toml"] },
+    "no-rule-bypass": { "check": "No rule bypass (allow / expect / ignore)", "defines": ["crates/"] },
+    "duplicate-code": { "check": "Duplicate code (jscpd)", "defines": ["crates/"] },
+    "dead-code": { "check": "Unused dependencies (cargo-machete)", "defines": ["crates/"] },
+    "spelling": { "check": "Spelling (typos)", "defines": ["crates/", "docs/", "examples/", "**/*.md"] },
+    "stray-markdown": { "check": "Stray markdown", "defines": ["**/*.md"] },
+    "tests": { "check": "Tests, partition 1/4", "defines": ["crates/"] },
+    "property-tests": { "check": "Tests, partition 1/4", "defines": ["crates/ynz-numerics/", "crates/ynz-fmt/"] },
+    "ui-exploration": { "na": "static docs site, no app state or user flows" },
+    "ui-proof": { "na": "static docs site, no app state or user flows" },
+    "infra-validators": {
+      "check": "Infra validators (actionlint + hadolint + shellcheck)",
+      "defines": [".github/", "script/", "Dockerfile", "website/Dockerfile", "website/Dockerfile.dev"]
+    }
+  }
+}
