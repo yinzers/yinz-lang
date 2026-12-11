@@ -7127,6 +7127,47 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(cell)
     }
 
+    /// Free the 16-byte decimal cell a `-> number errors` CPU member's `return` made
+    /// (`number_to_heap_cell`), only when `err` is 0: a failed result carries no cell. The ONE
+    /// release of that cell for the CPU result path: the join calls it once the value is copied
+    /// out, a task dropped before the join calls it on the unclaimed result.
+    ///
+    /// Time: O(1)  Space: O(1)
+    fn free_number_ok_cell_if_ok(
+        &self,
+        err: inkwell::values::IntValue<'ctx>,
+        ok_bits: inkwell::values::IntValue<'ctx>,
+        site: &str,
+    ) -> Result<(), String> {
+        let free_bb = self.append_block(&format!("{site}_cell_free"));
+        let after_bb = self.append_block(&format!("{site}_cell_freed"));
+        let is_ok = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                err,
+                self.i64().const_zero(),
+                &format!("{site}_cell_is_ok"),
+            )
+            .map_err(|e| format!("{site}: number cell err compare: {e}"))?;
+        self.builder
+            .build_conditional_branch(is_ok, free_bb, after_bb)
+            .map_err(|e| format!("{site}: number cell branch: {e}"))?;
+        self.builder.position_at_end(free_bb);
+        let cell = self
+            .builder
+            .build_int_to_ptr(ok_bits, self.ptr(), &format!("{site}_cell"))
+            .map_err(|e| format!("{site}: number cell cast: {e}"))?;
+        self.builder
+            .build_call(self.rt.ynz_number_cell_free, &[cell.into()], "")
+            .map_err(|e| format!("{site}: number cell free: {e}"))?;
+        self.builder
+            .build_unconditional_branch(after_bb)
+            .map_err(|e| format!("{site}: number cell free->after: {e}"))?;
+        self.builder.position_at_end(after_bb);
+        Ok(())
+    }
+
     /// The ONE stable-bits marshalling point for persist surfaces (v0.3-M5 P2
     /// fix rounds 2–3; generalized from the round-2 map-only form).
     ///
@@ -10604,7 +10645,15 @@ struct DropMember<'ctx> {
 struct CpuDropMember {
     handle_offset: u64,
     result_offset: u64,
-    result_type: Type,
+    result: CpuDropResult,
+}
+
+/// What an unclaimed CPU member result holds for a drop state to release.
+enum CpuDropResult {
+    /// A value `callee_result_type` names, released through `release_returned_value`.
+    Value(Type),
+    /// A `-> number errors` result: the ok word is a 16-byte decimal cell, freed when ok.
+    NumberCell,
 }
 
 /// The innermost statement of `block` (nested blocks included) whose span holds source offset
@@ -10888,7 +10937,16 @@ fn register_drop_state<'ctx, 'g>(
             frame_ptr,
             cpu_member.result_offset - ynz_abi::FRAME_OFFSET_RETURN_SLOT,
         )?;
-        cg.release_returned_value(synthetic_frame, &cpu_member.result_type)?;
+        match &cpu_member.result {
+            CpuDropResult::Value(result_type) => {
+                cg.release_returned_value(synthetic_frame, result_type)?;
+            }
+            CpuDropResult::NumberCell => {
+                let (error_bits, ok_bits) =
+                    state_machine::load_return_value_errors(ctx, &cg.builder, synthetic_frame)?;
+                cg.free_number_ok_cell_if_ok(error_bits, ok_bits, "drop_cpu_number")?;
+            }
+        }
         cg.builder
             .build_unconditional_branch(joined_bb)
             .map_err(|e| format!("drop cpu join: {e}"))?;
@@ -10998,10 +11056,15 @@ fn cpu_drop_members(cg: &Cg<'_, '_>, callees: &[&str], slots: &[(u64, u64)]) -> 
         .iter()
         .zip(slots)
         .filter_map(|(callee, (handle_offset, result_offset))| {
-            callee_result_type(cg, callee).map(|result_type| CpuDropMember {
+            let result = if is_number_errors_callee(cg.typed, cg.imported_fns, callee) {
+                Some(CpuDropResult::NumberCell)
+            } else {
+                callee_result_type(cg, callee).map(CpuDropResult::Value)
+            };
+            result.map(|result| CpuDropMember {
                 handle_offset: *handle_offset,
                 result_offset: *result_offset,
-                result_type,
+                result,
             })
         })
         .collect()
@@ -15148,17 +15211,14 @@ const SPIKE_FRAME_TAG: u32 = ynz_abi::SPIKE_FRAME_TAG;
 /// the worker frame that produced it):
 /// - `int` / `bool` / `float` — scalar word; bare `number` (decimal128) — heap-stable ABI ptr.
 /// - `string` / `array<_>` / `map<_,_>` — a single owning heap pointer.
-/// - `T errors` ONLY when `T` is a safe-to-carry class (int/bool/float/string/array/map).
+/// - `T errors` ONLY when `T` is a safe-to-carry class (int/bool/float/number/string/array/map).
+///   A `number errors` ok word is the counted 16-byte cell the callee's `return` made; the join
+///   copies the decimal out and frees the cell, a drop state frees an unclaimed one.
 ///
 /// **DECLINES** (sequential lowering is always correct — declining is a first-class
 /// auto-promotion outcome, never an error):
 /// - bare `Shape` / `Shape errors` — by-value shape needs variable-size staging
 ///   (WideValueSuspendingReturn). At the AST level a shape is a `Named` that is not `string`.
-/// - `Number errors` (and any wide-value-EC inner) — the 24-byte `{i64 err + i128 ok}` pair
-///   overflows the 16-byte slot, so the ABI smuggles a pointer into the worker thread's dead
-///   stack; join-bind would dereference it (use-after-free). Wide-EC is the parallel-path
-///   manifestation of the staging-slot family tracked in `.claude/todos.md`; declined per the
-///   plan's "Hotfix that isn't" rule and fixed on its own track, NOT in M3d.
 /// - `Fixed<_>` — the non-suspending `Fixed`-return path returns a count of 0 (a separate
 ///   pre-existing base-codegen bug, byte-identical in both modes so not a parallel divergence);
 ///   admitting it would be dead anyway (it never fires), so it declines here to keep both
@@ -15184,16 +15244,13 @@ fn return_type_fits_cpu_result_abi(ret: &ynz_ast::nodes::Type) -> bool {
 }
 
 /// True when `T` in an AST `T errors` return is safe to carry in the 8-byte ok-word of the
-/// `{i64, i64}` errors ABI. Mirrors typeck's `cpu_result_ec_inner_is_safe`. `number` is
-/// EXCLUDED even though bare `number` is admitted by [`return_type_fits_cpu_result_abi`]: bare
-/// `number` returns a heap-stable ABI pointer, but `number errors` packs the i128 into the
-/// callee's worker-thread staging slot and the ok-word points into it — that pointer dangles
-/// the instant the worker frame dies. Shapes (`Named` ≠ `string`) and `fixed` are excluded for
-/// the same wide/unstable-value family of reasons.
+/// `{i64, i64}` errors ABI. Mirrors typeck's `cpu_result_ec_inner_is_safe`. A `number` ok word is a
+/// counted heap cell (`number_to_heap_cell`), stable across the worker boundary. Shapes (`Named` ≠
+/// `string`) and `fixed` are excluded: variable-size values.
 fn ec_inner_fits_cpu_result_abi(inner: &ynz_ast::nodes::Type) -> bool {
     use ynz_ast::nodes::Type as AstType;
     match inner {
-        AstType::Int | AstType::Float | AstType::Bool => true,
+        AstType::Int | AstType::Float | AstType::Bool | AstType::Number { .. } => true,
         AstType::Named(n, _) => n == "String",
         AstType::Generic { name, .. } => matches!(name.as_str(), "Array" | "Map"),
         _ => false,
@@ -16372,6 +16429,38 @@ fn emit_io_member_poll<'ctx, 'g>(
     Ok(())
 }
 
+/// After a CPU member's `-> number errors` result is bound (the binder copied the decimal out of
+/// the ok word's cell), free that cell: the join is its one consumer. Any other result owns
+/// nothing here.
+///
+/// Time: O(1)  Space: O(1)
+fn free_joined_cpu_number_cell<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    ret_val: inkwell::values::BasicValueEnum<'ctx>,
+    callee: &str,
+    site: &str,
+) -> Result<(), String> {
+    if !is_number_errors_callee(cg.typed, cg.imported_fns, callee) {
+        return Ok(());
+    }
+    let inkwell::values::BasicValueEnum::StructValue(result) = ret_val else {
+        return Err(format!(
+            "{site}: a number-errors CPU result for `{callee}` was not a pair"
+        ));
+    };
+    let err = cg
+        .builder
+        .build_extract_value(result, 0, &format!("{site}_err"))
+        .map_err(|e| format!("{site}: extract err: {e}"))?
+        .into_int_value();
+    let ok_bits = cg
+        .builder
+        .build_extract_value(result, 1, &format!("{site}_ok"))
+        .map_err(|e| format!("{site}: extract ok: {e}"))?
+        .into_int_value();
+    cg.free_number_ok_cell_if_ok(err, ok_bits, site)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_cpu_group_spawn_join<'ctx, 'g>(
     cg: &mut Cg<'ctx, 'g>,
@@ -16689,6 +16778,7 @@ fn emit_cpu_group_spawn_join<'ctx, 'g>(
         // crossing result it reuses the dominating entry-block alloca and flushes to its frame
         // slot(s).
         let alloca = bind_sm_result_and_flush(cg, bind_name, ret_val, frame_ptr, &child.callee)?;
+        free_joined_cpu_number_cell(cg, ret_val, &child.callee, &format!("spike_ret_{idx}"))?;
         cg.locals.insert(bind_name.clone(), alloca);
 
         // `T errors` results must be tracked so a later `.or(...)` / propagation extracts the
@@ -17496,6 +17586,7 @@ fn emit_fused_group_spawn_poll<'ctx, 'g>(
             &format!("fused_cpu_ret_{idx}"),
         )?;
         let alloca = bind_sm_result_and_flush(cg, bind_name, ret_val, frame_ptr, &child.callee)?;
+        free_joined_cpu_number_cell(cg, ret_val, &child.callee, &format!("fused_cpu_ret_{idx}"))?;
         cg.locals.insert(bind_name.clone(), alloca);
         if cg
             .sm_crossing_errors_capable_set
@@ -36710,14 +36801,12 @@ mod tests {
                 bare_expected: true,
                 ec_expected: true,
             },
-            // bare `number` admits (heap-stable ABI ptr); `number errors` declines — the i128
-            // ok-word points into the worker thread's dead staging slot (wide-EC UAF).
             Resolved::Number { .. } => ParityCase::Reachable {
                 label: "Number",
                 ast: Ast::Number { precision: 34 },
                 resolved: Resolved::Number { precision: 34 },
                 bare_expected: true,
-                ec_expected: false,
+                ec_expected: true,
             },
             // `array<_>`/`map<_,_>` resolve to `BuiltinArray`/`BuiltinMap` (never `Generic`);
             // both admit bare and EC (the ok-word is the collection's owning heap pointer).

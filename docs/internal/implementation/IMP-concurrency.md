@@ -850,9 +850,10 @@ did before M3g existed (unchanged pure-CPU or pure-I/O path, or fully sequential
   same-callee-I/O restriction, unchanged by M3g).
 - **A loop-body group, or a function with a second (multi-group ≥2) parallelizable run** — the
   same M3d decline shapes, unchanged; a mixed group is not a new escape hatch for either.
-- **A wide-EC-return member** (`Shape errors` / `number errors` / any return class the
-  `YnzCpuResult` ABI cannot carry) — never admitted as a CPU member of a fused group, same as the
-  pure-CPU path's own `cpu_result_abi_supports` gate.
+- **A wide-EC-return member** (`Shape errors` / any return class the `YnzCpuResult` ABI cannot
+  carry) — never admitted as a CPU member of a fused group, same as the pure-CPU path's own
+  `cpu_result_abi_supports` gate. `number errors` IS admitted: its ok word is the counted 16-byte
+  decimal cell the callee's `return` made, and the join frees it.
 - **A non-scalar argument** (anything other than a bare `IntLit`/`Ident`) — rule 2 above.
 
 Each of these is a scoped, permanent-for-now decline with its own trigger and cost, tracked in
