@@ -10092,6 +10092,8 @@ fn lower_function_with_waits<'ctx, 'g>(
             // WideValueSuspendingReturn rejects every `-> Shape` suspending function,
             // so this arm is unreachable for shapes today.
             Type::String
+            | Type::Number { .. }
+            | Type::BuiltinChannel { .. }
             | Type::Shape { .. }
             | Type::BuiltinArray { .. }
             | Type::BuiltinFixed { .. }
