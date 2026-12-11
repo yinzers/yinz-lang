@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Tests for script/lib-ratchet.sh and the counting in script/check-no-rule-bypass.
+# Each case names the bug it catches. Run: script/test-ratchet.sh
+set -euo pipefail
+repo_root="$(git rev-parse --show-toplevel)"
+# shellcheck source=script/lib-ratchet.sh
+. "${repo_root}/script/lib-ratchet.sh"
+# shellcheck source=script/check-no-rule-bypass
+. "${repo_root}/script/check-no-rule-bypass"
+
+scratch="$(mktemp -d)"
+trap 'rm -rf "${scratch}"' EXIT
+failures=0
+
+expect_equal() {
+  local case_name="$1" expected="$2" actual="$3"
+  if [ "${expected}" != "${actual}" ]; then
+    echo "FAIL ${case_name}: expected [${expected}] got [${actual}]"
+    failures=$((failures + 1))
+  fi
+}
+
+compare_status() {
+  local baseline="$1" current="$2" report_file="$3"
+  printf '%s\n' "${baseline}" > "${scratch}/baseline.txt"
+  printf '%s\n' "${current}" > "${scratch}/current.txt"
+  if ratchet_compare "check" "${scratch}/baseline.txt" "${scratch}/current.txt" "fix it" > "${report_file}"; then
+    echo pass
+  else
+    echo fail
+  fi
+}
+
+# High: a count above its baseline lets new debt in unseen.
+expect_equal "grown count fails" "fail" "$(compare_status "2 a.rs" "3 a.rs" "${scratch}/report")"
+grep -q '^GREW   a.rs: 3 now, 2 allowed' "${scratch}/report" || { echo "FAIL grown count report"; failures=$((failures + 1)); }
+
+# High: a file missing from the baseline has zero allowed, so a new file with debt fails.
+expect_equal "new file fails" "fail" "$(compare_status "2 a.rs" "$(printf '2 a.rs\n1 b.rs')" "${scratch}/report")"
+grep -q '^GREW   b.rs: 1 now, 0 allowed' "${scratch}/report" || { echo "FAIL new file report"; failures=$((failures + 1)); }
+
+# High: a count below its baseline must fail, or the freed room lets the debt grow back.
+expect_equal "shrunk count fails until the baseline is lowered" "fail" "$(compare_status "2 a.rs" "1 a.rs" "${scratch}/report")"
+grep -q '^SHRANK a.rs: 1 now, 2 in the baseline' "${scratch}/report" || { echo "FAIL shrunk count report"; failures=$((failures + 1)); }
+
+# High: a file whose debt is fully removed (absent now) must also demand a lower baseline.
+expect_equal "removed file fails until the baseline is lowered" "fail" "$(compare_status "$(printf '2 a.rs\n1 b.rs')" "2 a.rs" "${scratch}/report")"
+
+expect_equal "equal counts pass" "pass" "$(compare_status "$(printf '2 a.rs\n1 b.rs')" "$(printf '2 a.rs\n1 b.rs')" "${scratch}/report")"
+
+# High: the counter must see every way to silence a check and nothing else.
+mkdir -p "${scratch}/src"
+cat > "${scratch}/src/silenced.rs" <<'RUST'
+#![allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
+#[expect(unused)]
+#[ignore]
+#[ignore = "reason"]
+#[cfg_attr(
+    miri,
+    ignore = "needs a process"
+)]
+#[cfg_attr(miri, allow(unused))]
+RUST
+cat > "${scratch}/src/clean.rs" <<'RUST'
+// #[allow(dead_code)] in a comment is not a bypass
+/// #[ignore] in a doc comment is not a bypass
+#[derive(Debug)]
+#[allowed_name]
+#[cfg_attr(miri, derive(Debug))]
+#[test]
+fn works() {}
+RUST
+counted="$(cd "${scratch}" && printf 'src/silenced.rs\0src/clean.rs\0' | bypass_counts_for_files)"
+expect_equal "counter sees all 7 bypass forms and no false positive" "7 src/silenced.rs" "${counted}"
+
+if [ "${failures}" -ne 0 ]; then
+  echo "${failures} ratchet test(s) failed"
+  exit 1
+fi
+echo "ratchet tests passed"
