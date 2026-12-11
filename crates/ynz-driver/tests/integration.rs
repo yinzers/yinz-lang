@@ -7787,9 +7787,9 @@ fn v03_m3g_background_fused_group_detach_completes_before_exit_no_leak() {
     // WHY: the sibling test above (`..._no_leak_and_rate_unchanged`) lands almost entirely in the
     // "task gets ABORTED at shutdown" regime — its 5ms I/O member races an immediate main-thread
     // exit. It does NOT positively prove the complementary "task completes normally, result
-    // discarded because nothing ever joins it" regime. This fixture's `entrypoint` waits 50ms
-    // (10x the fused group's 5ms I/O member) before returning, so the background-hosted fused
-    // group is deterministically FINISHED before the process exits — proving cleanup after a
+    // discarded because nothing ever joins it" regime. This fixture's `entrypoint` receives a
+    // message the fused group sends after its print, so the background-hosted fused group is
+    // FINISHED before the process exits whatever the machine load — proving cleanup after a
     // COMPLETED-and-discarded fused group works identically to the aborted-and-discarded case.
     let src = fixture("v0_3_m3g_background_fused_group_detach_completes.ynz");
 
@@ -7808,9 +7808,9 @@ fn v03_m3g_background_fused_group_detach_completes_before_exit_no_leak() {
     );
     assert!(
         !stderr.contains("panicked"),
-        "the background group is given a generous head start (50ms main wait vs. 5ms I/O \
-         member) — it must complete cleanly with ZERO shutdown-race panic noise, unlike the \
-         abort-regime sibling fixture; stderr:\n{stderr}"
+        "main waits for the background group's completion message — it must complete \
+         cleanly with ZERO shutdown-race panic noise, unlike the abort-regime sibling \
+         fixture; stderr:\n{stderr}"
     );
     assert!(
         stdout.contains("1229"),
@@ -7819,7 +7819,7 @@ fn v03_m3g_background_fused_group_detach_completes_before_exit_no_leak() {
     );
     assert!(
         stdout.contains("main-done"),
-        "main thread's own output must still land after its 50ms wait; stdout:\n{stdout}"
+        "main thread's own output must still land after the completion message; stdout:\n{stdout}"
     );
 
     let (alloc, free) =
