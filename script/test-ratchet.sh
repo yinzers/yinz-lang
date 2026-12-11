@@ -9,6 +9,8 @@ repo_root="$(git rev-parse --show-toplevel)"
 . "${repo_root}/script/check-no-rule-bypass"
 # shellcheck source=script/check-stray-markdown
 . "${repo_root}/script/check-stray-markdown"
+# shellcheck source=script/check-no-prose-comments
+. "${repo_root}/script/check-no-prose-comments"
 
 scratch="$(mktemp -d)"
 trap 'rm -rf "${scratch}"' EXIT
@@ -83,6 +85,28 @@ stray="$(printf '%s\n' \
   docs/reference/notes.md docs/reference/sub/REF-x.md docs/internal/scratchpad/SCRATCH-a.md NOTES.md \
   | stray_markdown_counts_for_paths)"
 expect_equal "only the exact exempt doc patterns pass" "$(printf '1 docs/reference/notes.md\n1 docs/reference/sub/REF-x.md\n1 docs/internal/scratchpad/SCRATCH-a.md\n1 NOTES.md')" "${stray}"
+
+# High: prose hidden in a form the counter skips (doc, trailing, block) escapes the ratchet, and a
+# counted SAFETY comment or URL string would punish what clippy requires or what is not a comment.
+cat > "${scratch}/src/prose.rs" <<'RUST'
+//! module doc
+/// item doc
+// plain comment
+fn counted() {
+    let value = 1; // trailing comment
+    /* block
+       comment */
+    let url = "https://example.com";
+    // SAFETY: the pointer is valid
+    //   and this line continues the safety reason
+    unsafe { read(value) };
+    // not safety, counted
+    // rustfmt::skip
+    let escaped = 2;
+}
+RUST
+counted_prose="$(cd "${scratch}" && printf 'src/prose.rs\0' | prose_comment_counts_for_files)"
+expect_equal "prose forms counted, SAFETY block, directive and URL exempt" "7 src/prose.rs" "${counted_prose}"
 
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} ratchet test(s) failed"
