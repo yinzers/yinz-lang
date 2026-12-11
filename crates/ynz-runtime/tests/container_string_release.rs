@@ -1,3 +1,4 @@
+#![allow(clippy::undocumented_unsafe_blocks)]
 //! v0.3-M9 C3c: releasing an array or a map releases the heap strings it owns and never frees a
 //! static one.
 //!

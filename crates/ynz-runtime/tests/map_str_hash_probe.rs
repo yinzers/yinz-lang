@@ -1,3 +1,4 @@
+#![allow(clippy::undocumented_unsafe_blocks)]
 /// String-keyed map hash-probe tests (audit F1, 2026-07-11 non-concurrency audit).
 ///
 /// F1 confirmed that `ynz_map_get_str` / `ynz_map_set_str` did a full O(capacity)

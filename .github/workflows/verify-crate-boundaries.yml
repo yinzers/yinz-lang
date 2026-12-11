@@ -1,0 +1,28 @@
+name: Verify crate boundaries
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  import-boundaries:
+    name: Crate boundaries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      # rust-toolchain.toml would make rustup download a toolchain and components; cargo metadata
+      # only reads manifests, so the runner's preinstalled stable is enough.
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Test the boundary scripts
+        run: script/test-ratchet.sh
+
+      - name: Check the workspace dependency edges
+        run: script/check-crate-boundaries

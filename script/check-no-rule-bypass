@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Counts, per Rust file, the attributes that silence a check instead of fixing it, and holds
+# them against .github/baselines/no-rule-bypass.txt. Run with --update to rewrite the baseline.
+set -euo pipefail
+repo_root="$(git rev-parse --show-toplevel)"
+cd "${repo_root}"
+# shellcheck source=script/lib-ratchet.sh
+. "${repo_root}/script/lib-ratchet.sh"
+
+baseline_file=".github/baselines/no-rule-bypass.txt"
+fix_message="Fix the code the attribute silences instead of adding or keeping the attribute: an #[allow] or #[expect] hides a lint that names a real problem, and an #[ignore] hides a test that should run (move a slow test to the nightly_ lane in .config/nextest.toml). Do not raise the baseline, delete it or loosen this check to get green: the baseline may only shrink."
+
+bypass_counts_for_files() {
+  local path
+  while IFS= read -r -d '' path; do
+    { grep -vE '^[[:space:]]*//' "${path}" || true; } | tr '\n' ' ' | awk -v path="${path}" '
+      {
+        text = $0
+        found = 0
+        while (match(text, /#!?\[(allow|expect|ignore)[^a-zA-Z_]/)) { found++; text = substr(text, RSTART + RLENGTH) }
+        text = $0
+        while (match(text, /cfg_attr\([^]]*[ (,](allow|expect|ignore)[ =(,)]/)) { found++; text = substr(text, RSTART + RLENGTH) }
+        if (found > 0) printf "%d %s\n", found, path
+      }'
+  done
+}
+
+bypass_counts() {
+  git ls-files -z '*.rs' | bypass_counts_for_files
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  ratchet_run "no-rule-bypass" "${baseline_file}" "${fix_message}" bypass_counts "${1:-check}"
+fi
