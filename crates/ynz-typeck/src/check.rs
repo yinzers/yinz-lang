@@ -3219,7 +3219,7 @@ impl<'b> Checker<'b> {
                 let last_read_by_owner = remaining.is_some_and(|remaining| {
                     let (origin_ok, members) = match self.scope.lookup(name) {
                         Some(e) => (
-                            origin_owns_value(&e.origin),
+                            !e.is_const && origin_owns_value(&e.origin),
                             self.scope.visible_members_of(e.alias_class),
                         ),
                         None => (false, vec![name.to_string()]),
