@@ -227,7 +227,7 @@ wire.send(`three`)
 // Send an `Int` value, or create a `Channel<String>` for this data.
 ```
 
-**The capacity must be at least 1:**
+**The capacity must be between 1 and 2,305,843,009,213,693,951 (2^61 - 1):**
 
 ```
 let wire: Channel<Int> = Channel<Int>(0)
@@ -235,6 +235,8 @@ let wire: Channel<Int> = Channel<Int>(0)
 // Use a positive capacity: `Channel<Int>(64)`. For very large buffering, pass a
 // large explicit number — there is deliberately no unbounded channel.
 ```
+
+A capacity above the maximum is rejected the same way (`A channel's capacity can be at most 2305843009213693951`). When the capacity is a variable, the compiler cannot see its value, so the program stops at run time with `RUNTIME ERROR: Channel capacity … is below the minimum of 1` (or `… above the maximum of 2305843009213693951`). Yinz never quietly changes the number you asked for.
 
 **A channel operation gets its own line.** `.send()` and `.receive()` can pause your task, so each one must be its own statement — `wire.send(5)` on its own line, or `let value = wire.receive()`. Putting one inside a bigger expression is a compile error that tells you to move it out into a named variable first.
 
