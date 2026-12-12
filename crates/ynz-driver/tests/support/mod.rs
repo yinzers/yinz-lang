@@ -831,3 +831,20 @@ pub fn assert_source_asan_and_leaks_clean(label: &str, source: &str, expected: &
         assert_asan_and_leaks_clean(label, source, expected, no_optimize);
     });
 }
+
+/// Run an already built program under the liveness watchdog, with no counters and no sanitizer:
+/// for a program that is meant to stop with a runtime error, which never writes the counter file.
+pub fn run_built(built: &Built) -> RunOutput {
+    run_with_watchdog(Command::new(&built.binary))
+}
+
+/// Run an ASan-built binary with LeakSanitizer on, under the liveness watchdog. Its stdout is
+/// unbuffered (`stdbuf -o0`): when LeakSanitizer reports a leak it ends the process from its exit
+/// hook, before the C library flushes a buffered stdout, so a buffered run would lose its output
+/// exactly when there is a leak to report.
+pub fn run_asan_binary_detecting_leaks(sanitized_binary: &Path) -> RunOutput {
+    let mut command = Command::new("stdbuf");
+    command.arg("-o0").arg(sanitized_binary);
+    command.env("ASAN_OPTIONS", "detect_leaks=1:free_fill_byte=0");
+    run_with_watchdog(command)
+}

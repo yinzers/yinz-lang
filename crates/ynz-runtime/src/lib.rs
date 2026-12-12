@@ -4,6 +4,7 @@ pub mod channel;
 pub mod handle;
 pub mod runtime;
 pub(crate) mod sync;
+pub(crate) mod task_failure;
 
 /// Loom model-checking harness (v0.3-M8 Phase 3) — compiled ONLY under
 /// `RUSTFLAGS='--cfg loom' cargo test`; see `sync.rs` for the swap and the boundary.
@@ -120,7 +121,7 @@ pub extern "C" fn ynz_decimal_to_string(a: *const D128) -> *const u8 {
 /// # Safety
 /// `op_name` and `file` must be valid, null-terminated C strings or null.
 #[no_mangle]
-pub unsafe extern "C" fn ynz_panic_overflow(
+pub unsafe extern "C-unwind" fn ynz_panic_overflow(
     op_name: *const u8,
     file: *const u8,
     line: u32,
@@ -136,7 +137,7 @@ pub unsafe extern "C" fn ynz_panic_overflow(
          Use .wrappingAdd() if wrap-around is intentional.\n\n  \
          Why: Yinz panics on integer overflow by default to prevent silent data corruption."
     );
-    std::process::abort();
+    task_failure::raise(format!("{msg} at {src}:{line}:{col}"));
 }
 
 /// Called by compiled code on division by zero.
@@ -147,7 +148,7 @@ pub unsafe extern "C" fn ynz_panic_overflow(
 /// # Safety
 /// `op_name` and `file` must be valid, null-terminated C strings or null.
 #[no_mangle]
-pub unsafe extern "C" fn ynz_panic_div_by_zero(
+pub unsafe extern "C-unwind" fn ynz_panic_div_by_zero(
     op_name: *const u8,
     file: *const u8,
     line: u32,
@@ -162,7 +163,7 @@ pub unsafe extern "C" fn ynz_panic_div_by_zero(
          Why: Dividing by zero produces an undefined result. Yinz panics rather\n  \
          than silently producing garbage."
     );
-    std::process::abort();
+    task_failure::raise(format!("{msg} at {src}:{line}:{col}"));
 }
 
 /// Write `x`'s decimal digits at the end of `buffer`, with a NUL after them, and return the

@@ -732,6 +732,16 @@ are joined.  The first panic wins; subsequent panics from other tasks are discar
 The user sees a normal panic (same message, same backtrace from the panicking task) — no
 special concurrency error type.
 
+### Runtime Errors Inside Tasks
+
+A runtime error (division by zero, overflow) unwinds to the task boundary of the task it happens
+in (`C-unwind`, no codegen change; the runtime marks task threads with a `TaskScope`). Only that
+task ends. A task with a handle delivers the failure through `h.receive()` as the error arm
+(`T errors`), carrying the cause; a fire-and-forget task leaves the `RUNTIME ERROR` text on stderr.
+A CPU group member's failure is re-raised into whoever joins the group, as above. Outside any
+task the failing site prints the `RUNTIME ERROR` text, flushes stdout and aborts. A pure-CPU group
+inside a failed task leaves its other members' join handles unfreed (card #630).
+
 ### Cancellation Detach Constraint
 
 Spawned tasks cannot be cancelled once dispatched.  If the driving function returns early
