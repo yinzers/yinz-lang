@@ -883,9 +883,10 @@ pub enum BgOwnership {
     /// the spawn, so the task needs its own independent copy.
     Copy,
     /// v0.3-M4: share the underlying channel with the background task (refcounted alias —
-    /// `ynz_channel_share`). Channels are the sanctioned cross-task conduit: BOTH sides must
-    /// operate on the SAME bounded buffer (that is the whole point of a channel), so neither
-    /// `give` (caller loses its end) nor `copy` (two disconnected buffers) is correct.
+    /// `ynz_channel_share`), because the spawner reads the binding again. Channels are the
+    /// sanctioned cross-task conduit: BOTH sides must operate on the SAME bounded buffer, so a
+    /// `copy` (two disconnected buffers) is never correct. A channel the spawner does not read
+    /// again is `Give`: the task takes the spawner's own reference.
     Channel,
     /// v0.3-M8 Phase 5 Auto-Arc (`IMP-ownership.md` "Auto-Arc — Sharing Topology Across
     /// `background` Boundaries", topology (B)): this argument is a member of an admitted
@@ -955,12 +956,11 @@ pub struct TypedModule {
     /// - `effective_ownership::provenance(arg) == Fresh` — a temporary nobody names (an
     ///   explicit `.copy()`, a call whose every return is fresh, a literal built from fresh
     ///   parts). The SAME classification every transfer sink consumes.
-    /// - or the argument is a plain binding this spawn CONSUMES: a `Give` recorded by the
-    ///   statement-form route, which pushes the name onto `gives` and consumes its alias class
-    ///   immediately after. The handle form (`let h = background f(x)`) has no
-    ///   remaining-statement view and consumes nothing, so it is deliberately NOT a member —
-    ///   and neither is the default-deny `Give` a non-ident argument gets, which consumes
-    ///   nothing either (`background eat(b.items)` leaves `b` holding the map).
+    /// - or the argument is a plain binding this spawn CONSUMES: a `Give` recorded for an
+    ///   ident, on either statement form (`background f(x)` and `let h = background f(x)`),
+    ///   which pushes the name onto `gives` and consumes its alias class immediately after.
+    ///   The default-deny `Give` a non-ident argument gets is NOT a member: it consumes
+    ///   nothing (`background eat(b.items)` leaves `b` holding the map).
     pub background_arg_sole_holder: std::collections::HashMap<(usize, usize), SoleHolder>,
     /// v0.3-M9 C5a: every named heap value a store handed over, keyed by the stored expression's
     /// `(span.start, span.end)`, with the place as the diagnostic names it (`` `list` ``,
@@ -1742,6 +1742,13 @@ struct SpawnArgSite<'call> {
     callee: Option<&'call str>,
     position: usize,
     later_args: &'call [&'call Expr],
+}
+
+/// A spawn whose argument labels `record_spawn_arguments` recorded: the callee it names (none for
+/// a target with no user function) and the argument bindings the spawn consumes.
+struct RecordedSpawn {
+    callee: Option<String>,
+    gives: Vec<(String, SourceSpan)>,
 }
 
 struct Checker<'b> {
@@ -3146,18 +3153,19 @@ impl<'b> Checker<'b> {
     /// proved safe).
     ///
     /// Precedence: an `Arc` entry the group admission placed wins outright (and a fill-only
-    /// caller never overwrites any existing entry); then a `channel` binding is `Channel`;
-    /// then a position the callee's signature declares `give` is `Give` (the binding IS
-    /// given — recording `Copy` there was parked item 16); then, when the remaining
-    /// statements are in hand, the class-aware liveness rule (v0.3-M8 Phase 4, `IMP-
-    /// ownership.md` sink 3: `Give` iff origin `Owned`/`Param(give)` and no alias-class
-    /// member is read afterwards, else `Copy`; a read by a LATER argument of the same call counts, so
-    /// of one binding passed twice only the last read gives it, the earlier ones copy it);
-    /// with no liveness view, `Copy` (the safe
-    /// direction — the caller keeps its original). A non-ident argument that is not provably
-    /// safe (`bg_arg_is_provably_safe`, default-deny FRAGO 022) records `Give` so codegen's
-    /// presence-gated heap-upgrade fires. A `Copy` is always RECORDED, never omitted —
-    /// codegen's `is_heap_arg` gate reads PRESENCE (parked item 19, the fr23 class).
+    /// caller never overwrites any existing entry). For a plain binding the label is `Give`
+    /// when the callee's signature declares the position `give`, or when the remaining
+    /// statements are in hand and the class-aware liveness rule (v0.3-M8 Phase 4, `IMP-
+    /// ownership.md` sink 3) holds: origin `Owned`/`Param(give)` and no alias-class member
+    /// is read afterwards (a read by a LATER argument of the same call counts, so of one
+    /// binding passed twice only the last read gives it, the earlier ones copy it). Otherwise
+    /// a `channel` binding is `Channel` (the spawner reads it again, so both sides share it)
+    /// and anything else is `Copy` (the safe direction — the caller keeps its original). Both
+    /// spawn statement forms pass the remaining statements, so they label identically; only
+    /// the `Expr::Background` backstop has no view and records `Copy`. A non-ident argument
+    /// that is not provably safe (`bg_arg_is_provably_safe`, default-deny FRAGO 022) records
+    /// `Give` so codegen's presence-gated heap-upgrade fires. A `Copy` is always RECORDED,
+    /// never omitted — codegen's `is_heap_arg` gate reads PRESENCE (parked item 19, the fr23 class).
     fn record_spawn_arg_ownership(
         &mut self,
         site: SpawnArgSite<'_>,
@@ -3179,9 +3187,10 @@ impl<'b> Checker<'b> {
         // "provably safe" and returns early, and it is exactly the argument codegen was
         // double-copying).
         //
-        // Half one: a temporary nobody names. `provenance` is the whole-program
-        // classification every transfer sink already consumes; asking it here is what stops
-        // the spawn path from having a syntactic opinion of its own about who holds a value.
+        // Half one: a temporary nobody names (`spawn_arg_is_fresh_temporary`: `provenance`, the
+        // whole-program classification every transfer sink consumes, and for text the string
+        // authority), so the spawn path has no syntactic opinion of its own about who holds a
+        // value.
         // Called on EVERY visit rather than once: the three recording sites run at different
         // points in the check, and only the `Expr::Background` backstop runs after
         // `infer_expr` has typed the argument's own sub-expressions. A visit with less type
@@ -3189,7 +3198,7 @@ impl<'b> Checker<'b> {
         // SKIP value-typed parts and to type a `.copy()` receiver; an absent answer degrades
         // to `Reaches`/`Unknown`), so a union across visits cannot manufacture a false
         // `Fresh`.
-        if matches!(self.provenance_of(arg), Provenance::Fresh) {
+        if self.spawn_arg_is_fresh_temporary(arg) {
             self.bg_sole_holder.insert(key, SoleHolder::FreshTemporary);
         }
         if let Some(existing) = self.bg_inferred.get(&key) {
@@ -3207,28 +3216,20 @@ impl<'b> Checker<'b> {
                     .and_then(|c| self.sig_table.fns.get(c))
                     .and_then(|sig| sig.param_ownerships.get(position))
                     .is_some_and(|o| matches!(o, Some(OwnershipModifier::Give)));
-                if is_channel {
-                    BgOwnership::Channel
-                } else if declared_give {
-                    BgOwnership::Give
-                } else if let Some(remaining) = remaining {
+                let last_read_by_owner = remaining.is_some_and(|remaining| {
                     let (origin_ok, members) = match self.scope.lookup(name) {
                         Some(e) => (
-                            origin_owns_value(&e.origin),
+                            !e.is_const && origin_owns_value(&e.origin),
                             self.scope.visible_members_of(e.alias_class),
                         ),
                         None => (false, vec![name.to_string()]),
                     };
-                    // A later argument of this same call reads the binding after this one does:
-                    // the spawn consumes it at its last read, never at an earlier one (the
-                    // slot is nulled where the consuming read happens, so a second read would
-                    // clone a null).
-                    let used_after = self.class_used_after(name, &members, later_args, remaining);
-                    if origin_ok && !used_after {
-                        BgOwnership::Give
-                    } else {
-                        BgOwnership::Copy
-                    }
+                    origin_ok && !self.class_used_after(name, &members, later_args, remaining)
+                });
+                if declared_give || last_read_by_owner {
+                    BgOwnership::Give
+                } else if is_channel {
+                    BgOwnership::Channel
                 } else {
                     BgOwnership::Copy
                 }
@@ -3326,17 +3327,12 @@ impl<'b> Checker<'b> {
             }
         }
         // Half two of the sole-holder record: a plain binding this spawn CONSUMES. `Give`
-        // alone is NOT that fact — `record_spawn_arg_ownership` reaches `Give` by three routes
-        // and only the ident routes consume anything. The `ident.is_none()`
-        // default-deny route (FRAGO 022) records `Give` for any non-ident argument it cannot
-        // prove safe while consuming NOTHING, so `background eat(b.items)` would otherwise
-        // claim the task is the sole holder of a map `b` still owns. An ident `Give` consumes its binding
-        // on both statement forms: the `check_stmts` statement form (`remaining` in hand) pushes it
-        // onto `gives` and consumes its alias class right after this returns; the handle form and the
-        // backstop (`remaining` is `None`, so the liveness route cannot run) reach an ident `Give` only
-        // through the callee's declared `give` parameter, which the call check consumes (a later read is
-        // "already given away"). Leaving the handle form out left the consumed original with no
-        // releaser once the task took its copy (`a_handle_form_spawn_releases_the_consumed_original_once`).
+        // alone is NOT that fact: the `ident.is_none()` default-deny route (FRAGO 022)
+        // records `Give` for any non-ident argument it cannot prove safe while consuming
+        // NOTHING, so `background eat(b.items)` would otherwise claim the task is the sole
+        // holder of a map `b` still owns. An ident `Give` consumes its binding on both
+        // statement forms (`consume_spawn_gives`), and a callee's declared `give` parameter
+        // is consumed by the call check on the backstop.
         if ident.is_some() && matches!(label, BgOwnership::Give) {
             self.bg_sole_holder
                 .entry(key)
@@ -3344,6 +3340,84 @@ impl<'b> Checker<'b> {
         }
         self.bg_inferred.insert(key, label.clone());
         Some(label)
+    }
+
+    /// True when the spawn argument `arg` is a temporary nobody names. Text (`string`, `sensitive
+    /// string`, a bignum) is judged by the string authority (`string_ownership::
+    /// is_fresh_string_expr`), because `provenance` counts every text value as value-like bits:
+    /// a store copies it, so `maybe.or(text)` and a literal read `Fresh` there while the task
+    /// would be handed a string the spawner (or the program's static data) still holds. An
+    /// argument whose type is not known yet is judged as text too, so an earlier visit can never
+    /// record a hand-over a later, better-typed visit would refuse.
+    fn spawn_arg_is_fresh_temporary(&self, arg: &Expr) -> bool {
+        let span = arg.span();
+        let is_text = match self.expr_types.get(&(span.start, span.end)) {
+            None => true,
+            Some(Type::Sensitive { inner }) => crate::types::is_owned_text(inner),
+            Some(ty) => crate::types::is_owned_text(ty),
+        };
+        if is_text {
+            let callable = callable_fns_of(&self.local_fn_names, self.imported_fn_names);
+            return crate::string_ownership::is_fresh_string_expr(arg, &self.expr_types, &callable);
+        }
+        matches!(self.provenance_of(arg), Provenance::Fresh)
+    }
+
+    /// Record the label of every argument of the spawn `inner` through
+    /// `record_spawn_arg_ownership`, for both spawn statement forms. `remaining` is the rest of the
+    /// statement's block. Returns the bindings the labels give away, to be consumed by
+    /// `consume_spawn_gives` once the spawn has been checked.
+    fn record_spawn_arguments(
+        &mut self,
+        inner: &Expr,
+        remaining: Option<&[Stmt]>,
+    ) -> Option<RecordedSpawn> {
+        let (callee, args) = self.background_spawn_call_form(inner)?;
+        let callee = callee.map(str::to_string);
+        let mut gives: Vec<(String, SourceSpan)> = Vec::new();
+        for (position, arg) in args.iter().enumerate() {
+            let ident = match arg {
+                Expr::Ident(name, _) => Some(name.as_str()),
+                _ => None,
+            };
+            let recorded = self.record_spawn_arg_ownership(
+                SpawnArgSite {
+                    arg,
+                    ident,
+                    callee: callee.as_deref(),
+                    position,
+                    later_args: &args[position + 1..],
+                },
+                remaining,
+                false,
+            );
+            if let (Some(name), Some(BgOwnership::Give)) = (ident, recorded.as_ref()) {
+                gives.push((name.to_string(), arg.span().clone()));
+            }
+        }
+        Some(RecordedSpawn { callee, gives })
+    }
+
+    /// Consume the bindings a checked spawn gives away, at the argument's span, so a later read
+    /// is the use-after-give error and codegen nulls the binding's slot where the spawn reads it.
+    /// A `const` is never consumed: its value is always live.
+    fn consume_spawn_gives(&mut self, spawn: &RecordedSpawn) {
+        let callee = spawn.callee.as_deref().unwrap_or("the task");
+        for (name, arg_span) in &spawn.gives {
+            if let Some(entry) = self.scope.lookup(name.as_str()) {
+                if !entry.is_const && entry.consumed.is_none() {
+                    self.consume_binding(
+                        name.as_str(),
+                        ConsumedBy::Given {
+                            callee: callee.to_string(),
+                            given: name.clone(),
+                            missed_revive: None,
+                        },
+                        arg_span,
+                    );
+                }
+            }
+        }
     }
 
     /// The spawn statement forms the Auto-Arc group admission scans: a bare
@@ -3545,88 +3619,11 @@ impl<'b> Checker<'b> {
                     // infer `.copy` (caller keeps original, task gets its own copy). Only infer
                     // `.give` when we can prove the binding is NOT read in any remaining statement.
                     if let Expr::Background(inner, _) = expr {
-                        // Normalize the spawn target to its Call-form argument list via
-                        // the ONE spawn-site normalization both `background` forms
-                        // consume (`background_spawn_call_form` — the typeck twin of
-                        // codegen's `synthesize_ufcs_call_expr`; the full UAF rationale
-                        // lives on the helper).
-                        let bg_args: Option<Vec<&Expr>> = self
-                            .background_spawn_call_form(inner.as_ref())
-                            .map(|(_, args)| args);
-                        if let Some(bg_args) = bg_args {
-                            let remaining = &stmts[i + 1..];
-                            let spawn_callee: String = self
-                                .background_spawn_call_form(inner.as_ref())
-                                .and_then(|(c, _)| c.map(str::to_string))
-                                .unwrap_or_else(|| "the task".to_string());
-                            // Only infer for plain Expr::Ident args — explicit .give/.copy()
-                            // postfix args are handled by the postfix-op path; explicit wins.
-                            //
-                            // v0.3-M8 Phase 5: every label comes from the ONE recording
-                            // function all three spawn-arg sites share
-                            // (`record_spawn_arg_ownership`): Channel / Arc (group
-                            // admission ran first, above the match) / declared-`give` /
-                            // liveness-inferred Give-or-Copy / default-deny Give for a
-                            // non-ident arg. This site is the only one with the remaining
-                            // statements in hand, so it is the only one that can prove
-                            // liveness-Give; it consumes the bindings it proved.
-                            let callee_for_sig: Option<String> = self
-                                .background_spawn_call_form(inner.as_ref())
-                                .and_then(|(c, _)| c.map(str::to_string));
-                            let mut gives: Vec<(String, SourceSpan)> = Vec::new();
-                            for (position, arg) in bg_args.iter().enumerate() {
-                                let ident = match arg {
-                                    Expr::Ident(name, _) => Some(name.as_str()),
-                                    _ => None,
-                                };
-                                let recorded = self.record_spawn_arg_ownership(
-                                    SpawnArgSite {
-                                        arg,
-                                        ident,
-                                        callee: callee_for_sig.as_deref(),
-                                        position,
-                                        later_args: &bg_args[position + 1..],
-                                    },
-                                    Some(remaining),
-                                    false,
-                                );
-                                if let (Some(name), Some(BgOwnership::Give)) =
-                                    (ident, recorded.as_ref())
-                                {
-                                    gives.push((name.to_string(), arg.span().clone()));
-                                }
-                            }
-                            // Infer_expr runs first (for diagnostics / type registration),
-                            // then we consume the .give bindings so any subsequent stmt
-                            // that reads the binding triggers the use-after-give error. The give is
-                            // recorded at the ARGUMENT's span: codegen nulls the binding's slot where it reads
-                            // that identifier (`null_handed_founders`), so a give inside a branch releases
-                            // once at the spawn, not again at the scope exit.
+                        if let Some(spawn) =
+                            self.record_spawn_arguments(inner.as_ref(), Some(&stmts[i + 1..]))
+                        {
                             self.infer_expr(expr, None);
-                            for (name, arg_span) in &gives {
-                                // `ident_read_in_stmt` does not distinguish `const` from `let`,
-                                // so a `const` binding not read after spawn would reach this
-                                // path. Consuming a `const` would incorrectly block re-reads in
-                                // later statements (const values are always live). The
-                                // `!entry.is_const` guard is intentionally unreachable via the
-                                // give-inference liveness walk for any well-typed program —
-                                // it exists as a conservative backstop for future liveness
-                                // changes that might re-derive give candidates without the
-                                // const distinction.
-                                if let Some(entry) = self.scope.lookup(name.as_str()) {
-                                    if !entry.is_const && entry.consumed.is_none() {
-                                        self.consume_binding(
-                                            name.as_str(),
-                                            ConsumedBy::Given {
-                                                callee: spawn_callee.clone(),
-                                                given: name.clone(),
-                                                missed_revive: None,
-                                            },
-                                            arg_span,
-                                        );
-                                    }
-                                }
-                            }
+                            self.consume_spawn_gives(&spawn);
                             continue;
                         }
                     }
@@ -3640,7 +3637,14 @@ impl<'b> Checker<'b> {
                     value,
                     span: _,
                 } => {
-                    self.check_let(*is_const, name, name_span, ty.as_ref(), value);
+                    self.check_let(
+                        *is_const,
+                        name,
+                        name_span,
+                        ty.as_ref(),
+                        value,
+                        &stmts[i + 1..],
+                    );
                 }
                 Stmt::Assign {
                     target,
@@ -3727,13 +3731,15 @@ impl<'b> Checker<'b> {
         name_span: &SourceSpan,
         annotation: Option<&AstType>,
         value: &Expr,
+        remaining: &[Stmt],
     ) {
         // v0.3-M4 Phase 2: `let h = background fn(...)` — the background handle-form
         // (lifting the M8 P5 rejection). The binding gets an inferred-only task-handle type
         // supporting `.send()` (into the task's first `channel<T>` parameter) and repeated
         // `.receive()` (message replies + the task's own completion value, typed `T errors`).
         if let Expr::Background(inner, bg_span) = value {
-            let handle_ty = self.check_background_handle_spawn(inner, bg_span, annotation, value);
+            let handle_ty =
+                self.check_background_handle_spawn(inner, bg_span, annotation, value, remaining);
             // v0.3-M4 conduit-origin discipline: a spawn binding is a derivable conduit —
             // mirrors the resolver's `Expr::Background` arm in `let_binds_derivable_conduit`.
             self.derivable_conduits.insert(name.to_string());
@@ -4456,6 +4462,7 @@ impl<'b> Checker<'b> {
         bg_span: &SourceSpan,
         annotation: Option<&AstType>,
         full_value: &Expr,
+        remaining: &[Stmt],
     ) -> Type {
         if let Some(ann) = annotation {
             // A task handle has no typeable source annotation in v0.3 — the binding's type
@@ -4471,52 +4478,31 @@ impl<'b> Checker<'b> {
         }
 
         // Pre-record inferred ownership for plain-ident args BEFORE the Background arm's
-        // large-copy warning reads it: channels are SHARED (refcounted alias — both sides
-        // must operate on the same bounded buffer); everything else defaults to Copy (safe
-        // direction — the caller keeps its original). The spawn target is normalized to
-        // its Call-form first (`background_spawn_call_form` — the one normalization both
-        // spawn forms consume), so a UFCS shape receiver registers exactly like a
-        // Call-form arg: its span entering `background_arg_inferred_ownership` is what
-        // gates codegen's Shape heap-upgrade. Without it the receiver rides into the
-        // task as a raw pointer to the spawner's dead resume-fn frame — the FRAGO 025
-        // handle-form twin of the FRAGO 024 statement-form use-after-free.
+        // large-copy warning reads it. The spawn target is normalized to its Call-form first
+        // (`background_spawn_call_form` — the one normalization both spawn forms consume), so
+        // a UFCS shape receiver registers exactly like a Call-form arg: its span entering
+        // `background_arg_inferred_ownership` is what gates codegen's Shape heap-upgrade.
+        // Without it the receiver rides into the task as a raw pointer to the spawner's dead
+        // resume-fn frame — the FRAGO 025 handle-form twin of the FRAGO 024 statement-form
+        // use-after-free.
         //
-        // v0.3-M8 Phase 5: labels come from the ONE shared recording function. With no
-        // remaining-statement view here the liveness-Give rule cannot run (Copy is the safe
-        // default), but a binding the callee's signature declares `give` is recorded `Give`
-        // — parked item 16: the handle form used to record `Copy` unconditionally, so a hint
-        // over this map would have said "copied" for a value that was given. An Arc entry
-        // the group admission already placed (the `check_stmts` loop runs it before this
-        // `let` is checked) is never overwritten.
-        let call_form = self.background_spawn_call_form(inner);
-        if let Some((callee, args)) = &call_form {
-            let callee_for_sig: Option<String> = callee.map(str::to_string);
-            for (position, &arg) in args.iter().enumerate() {
-                let ident = match arg {
-                    Expr::Ident(n, _) => Some(n.as_str()),
-                    _ => None,
-                };
-                let _ = self.record_spawn_arg_ownership(
-                    SpawnArgSite {
-                        arg,
-                        ident,
-                        callee: callee_for_sig.as_deref(),
-                        position,
-                        later_args: &args[position + 1..],
-                    },
-                    None,
-                    false,
-                );
-            }
-        }
+        // The labels come from the ONE shared recording function, with the statements after
+        // this `let` in hand, so a last-use binding is `Give` (and consumed below) exactly as
+        // on the statement form. An Arc entry the group admission already placed (the
+        // `check_stmts` loop runs it before this `let` is checked) is never overwritten.
+        let spawn = self.record_spawn_arguments(inner, Some(remaining));
 
         // Standard Background checks (kernel gate, call enforcement, borrow rejects,
         // large-copy warnings). Its Type::Nothing result is replaced below.
         let _ = self.infer_expr(full_value, None);
+        if let Some(spawn) = &spawn {
+            self.consume_spawn_gives(spawn);
+        }
 
         // Resolve the spawned callee's signature for the handle type — from the SAME
         // Call-form normalization (a UFCS spawn's callee is the method name: `haul` in
         // `let h = background barge.haul()`).
+        let call_form = self.background_spawn_call_form(inner);
         let callee_name = call_form
             .as_ref()
             .and_then(|(callee, _)| callee.map(str::to_string));

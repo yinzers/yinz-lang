@@ -1,0 +1,17 @@
+function bump(lend rows: Array<Int>) -> Int {
+  rows.add(99)
+  return rows.count()
+}
+
+function show(rows: Array<Int>, extra: Int) -> Int {
+  wait sleep(1)
+  print(`${rows.count()} ${extra}`)
+  return 1
+}
+
+function entrypoint() -> Nothing {
+  let rows: Array<Int> = [1, 2, 3]
+  let handle = background show(rows, bump(rows))
+  let result = handle.receive()
+  print(`done ${result.or(0)} ${rows.count()}`)
+}
