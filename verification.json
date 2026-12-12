@@ -1,0 +1,62 @@
+{
+  "categories": {
+    "format": {
+      "check": "Lint (fmt + clippy)",
+      "defines": [".github/workflows/ci.yml", ".github/actions/setup-rust/action.yml", ".github/actions/install-apt/action.yml", "rust-toolchain.toml", ".cargo/config.toml"]
+    },
+    "lint": {
+      "check": "Lint (fmt + clippy)",
+      "defines": [".github/workflows/ci.yml", ".github/actions/setup-rust/action.yml", ".github/actions/install-apt/action.yml", "rust-toolchain.toml", ".cargo/config.toml"]
+    },
+    "typecheck": {
+      "check": "Lint (fmt + clippy)",
+      "defines": [".github/workflows/ci.yml", ".github/actions/setup-rust/action.yml", ".github/actions/install-apt/action.yml", "rust-toolchain.toml", ".cargo/config.toml"]
+    },
+    "baseline-only-shrinks": {
+      "check": "Baselines only shrink",
+      "defines": [".github/workflows/verify-baselines-shrink.yml", "script/check-baselines-shrink", "script/lib-ratchet.sh"]
+    },
+    "no-prose-comments": {
+      "check": "No prose comments",
+      "defines": [".github/workflows/verify-no-prose-comments.yml", "script/check-no-prose-comments", "script/lib-ratchet.sh", "script/test-ratchet.sh", "script/lib-test.sh"]
+    },
+    "import-boundaries": {
+      "check": "Crate boundaries",
+      "defines": [".github/workflows/verify-crate-boundaries.yml", "script/check-crate-boundaries", "script/lib-ratchet.sh", "script/test-ratchet.sh", "script/lib-test.sh"]
+    },
+    "no-rule-bypass": {
+      "check": "No rule bypass (allow / expect / ignore)",
+      "defines": [".github/workflows/verify-no-rule-bypass.yml", "script/check-no-rule-bypass", "script/lib-ratchet.sh", "script/test-ratchet.sh", "script/lib-test.sh"]
+    },
+    "duplicate-code": {
+      "check": "Duplicate code (jscpd)",
+      "defines": [".github/workflows/verify-duplicate-code.yml", "script/check-duplicate-code", "script/lib-ratchet.sh", "script/test-ratchet.sh", "script/lib-test.sh", "tools/jscpd/package.json", "tools/jscpd/bun.lock"]
+    },
+    "dead-code": {
+      "check": "Unused dependencies (cargo-machete)",
+      "defines": [".github/workflows/verify-dead-deps.yml"]
+    },
+    "spelling": {
+      "check": "Spelling (typos)",
+      "defines": [".github/workflows/verify-spelling.yml", "_typos.toml"]
+    },
+    "stray-markdown": {
+      "check": "Stray markdown",
+      "defines": [".github/workflows/verify-stray-markdown.yml", "script/check-stray-markdown", "script/lib-ratchet.sh", "script/test-ratchet.sh", "script/lib-test.sh"]
+    },
+    "tests": {
+      "check": "Tests",
+      "defines": [".github/workflows/ci.yml", ".github/actions/install-nextest/action.yml", ".github/actions/prepare-test-runner/action.yml", ".github/actions/setup-rust/action.yml", ".github/actions/install-apt/action.yml", ".github/scripts/*.sh", ".config/nextest.toml", "script/check-test-partitions", "rust-toolchain.toml", ".cargo/config.toml"]
+    },
+    "property-tests": {
+      "check": "Tests",
+      "defines": [".github/workflows/ci.yml", ".github/actions/install-nextest/action.yml", ".github/actions/prepare-test-runner/action.yml", ".github/actions/setup-rust/action.yml", ".github/actions/install-apt/action.yml", ".github/scripts/*.sh", ".config/nextest.toml", "script/check-test-partitions", "rust-toolchain.toml", ".cargo/config.toml"]
+    },
+    "ui-exploration": { "na": "static docs site, no app state or user flows" },
+    "ui-proof": { "na": "static docs site, no app state or user flows" },
+    "infra-validators": {
+      "check": "Infra validators (actionlint + hadolint + shellcheck)",
+      "defines": [".github/workflows/verify-infra.yml"]
+    }
+  }
+}

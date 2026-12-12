@@ -1,3 +1,4 @@
+#![allow(clippy::undocumented_unsafe_blocks)]
 /// LLVM IR emission via inkwell.
 ///
 /// # LLVM context lifetime

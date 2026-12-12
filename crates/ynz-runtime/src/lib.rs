@@ -1,3 +1,4 @@
+#![allow(clippy::undocumented_unsafe_blocks)]
 pub mod arc;
 pub mod channel;
 pub mod handle;
@@ -4224,6 +4225,50 @@ mod m3d_join_shims {
             handle_ptr.is_null(),
             "spawn before ynz_rt_init (no Tokio context) must return a null handle (discard), \
              not a live handle"
+        );
+    }
+
+    // bug: ynz_rt_join_poll panics or frees the handle Box when Tokio cancels a cpu child during shutdown, so the parent's drop ladder frees it again | tier: High
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn cancelled_child_polls_pending_and_leaves_the_box_to_the_drop_ladder() {
+        use crate::runtime::CpuJoinHandle;
+        let cancelled_child = tokio::spawn(async {
+            std::future::pending::<()>().await;
+            YnzCpuResult([0, 0])
+        });
+        cancelled_child.abort();
+        while !cancelled_child.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        let drop_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut handle = CpuJoinHandle::new(cancelled_child);
+        handle.set_drop_probe(Arc::clone(&drop_count));
+        let handle_ptr = Box::into_raw(Box::new(handle)) as *mut u8;
+
+        let mut result_slot = AlignedResultSlot([0i64; 2]);
+        let result_ptr = result_slot.0.as_mut_ptr() as *mut u8;
+        for poll_number in 0..3 {
+            let status = with_cx(|cx| {
+                let waker_ctx = cx as *mut std::task::Context<'_> as *mut u8;
+                unsafe { ynz_rt_join_poll(handle_ptr, waker_ctx, result_ptr) }
+            })
+            .await;
+            assert_eq!(
+                status, 1,
+                "poll {poll_number}: a cancelled child must stay Pending (parent suspended until \
+                 the runtime drops it), never Ready and never a panic"
+            );
+        }
+        assert_eq!(
+            drop_count.load(Ordering::SeqCst),
+            0,
+            "join_poll must leave the Box to the parent's drop ladder; freeing it here is a double free"
+        );
+        unsafe { ynz_rt_join_handle_free(handle_ptr) };
+        assert_eq!(
+            drop_count.load(Ordering::SeqCst),
+            1,
+            "the drop ladder's free must release the cancelled handle exactly once"
         );
     }
 

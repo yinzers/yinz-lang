@@ -1,0 +1,8 @@
+{
+  "name": "ynz-jscpd",
+  "private": true,
+  "description": "Pinned jscpd install for script/check-duplicate-code",
+  "devDependencies": {
+    "jscpd": "4.0.5"
+  }
+}

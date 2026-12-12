@@ -9,6 +9,6 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-source "$HOME/.cargo/env" 2>/dev/null || true
+export PATH="$HOME/.cargo/bin:$PATH"
 "$REPO_ROOT/target/debug/ynz" run "$SCRIPT_DIR/" 2>/dev/null > "$SCRIPT_DIR/expected_stdout.txt"
 echo "Regenerated $SCRIPT_DIR/expected_stdout.txt"

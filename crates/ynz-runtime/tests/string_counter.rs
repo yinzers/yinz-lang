@@ -1,3 +1,4 @@
+#![allow(clippy::undocumented_unsafe_blocks)]
 //! v0.3-M9 C2: the heap-string alloc/free counter sees EVERY string allocator, byte-exact.
 //!
 //! Tier: Medium (test instrumentation that every later string-leak assertion stands on).

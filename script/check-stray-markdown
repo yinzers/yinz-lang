@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Lists every tracked markdown file nobody asked for and holds the list against
+# .github/baselines/stray-markdown.txt. Run with --update to rewrite the baseline.
+set -euo pipefail
+repo_root="$(git rev-parse --show-toplevel)"
+cd "${repo_root}"
+# shellcheck source=script/lib-ratchet.sh
+. "${repo_root}/script/lib-ratchet.sh"
+
+baseline_file=".github/baselines/stray-markdown.txt"
+fix_message="Do not add a markdown file: put what it says in the commit message, the PR description, a code name or a test. A file is allowed only when the task or a project rule names it. Do not add it to the baseline or loosen this check to get green: the baseline may only shrink."
+
+# Exempt: files a project rule requires or the hub writes.
+#   docs/reference/REF-*.md, docs/internal/implementation/IMP-*.md, docs/README.md: the Yinz Docs
+#     Protocol requires them for every language feature.
+#   .claude/rules/*.md: written by the hub's rules sync, never by hand.
+stray_markdown_counts_for_paths() {
+  { grep -vE '^(docs/reference/REF-[^/]*\.md|docs/internal/implementation/IMP-[^/]*\.md|docs/README\.md|\.claude/rules/[^/]*\.md)$' || true; } \
+    | awk '{ print "1 " $0 }'
+}
+
+stray_markdown_counts() {
+  git ls-files '*.md' | stray_markdown_counts_for_paths
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  ratchet_run "stray-markdown" "${baseline_file}" "${fix_message}" stray_markdown_counts "${1:-check}"
+fi
