@@ -3,7 +3,7 @@
 47 crates/ynz-ast/src/equality.rs
 367 crates/ynz-ast/src/nodes.rs
 18 crates/ynz-codegen/src/artifact.rs
-7985 crates/ynz-codegen/src/emit.rs
+7974 crates/ynz-codegen/src/emit.rs
 26 crates/ynz-codegen/src/lib.rs
 199 crates/ynz-codegen/src/queries.rs
 235 crates/ynz-codegen/src/runtime_decls.rs
@@ -251,7 +251,7 @@
 15 crates/ynz-typeck/src/ast_offset.rs
 84 crates/ynz-typeck/src/binding_names.rs
 102 crates/ynz-typeck/src/builtins.rs
-4308 crates/ynz-typeck/src/check.rs
+4281 crates/ynz-typeck/src/check.rs
 58 crates/ynz-typeck/src/check/fixed_lengths.rs
 285 crates/ynz-typeck/src/cpu_admission.rs
 584 crates/ynz-typeck/src/effective_ownership.rs
