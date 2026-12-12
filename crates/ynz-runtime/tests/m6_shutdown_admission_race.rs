@@ -1,3 +1,4 @@
+#![allow(clippy::undocumented_unsafe_blocks)]
 //! Regression fixture — v0.3-M6 Phase 6b fix-loop round 1: shutdown-admission TOCTOU race.
 //!
 //! Before this round's fix, `PendingBlockingGuard::new()` unconditionally admitted every

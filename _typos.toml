@@ -1,0 +1,33 @@
+# Each word below is spelled this way on purpose. A real typo is fixed in the source, never added here.
+[default.extend-words]
+# `mis-` prefix before a hyphen (mis-sized, mis-parse, mis-lower); typos reads the prefix as a word.
+mis = "mis"
+# `ba` is "b then a" in the commutativity property tests; `ine`, `fle`, `iof`, `nam`, `caf`, `strat`
+# are LLVM value names, byte strings and variable names; `abd` is inside commit hashes in comments.
+ba = "ba"
+ine = "ine"
+fle = "fle"
+iof = "iof"
+nam = "nam"
+caf = "caf"
+strat = "strat"
+abd = "abd"
+# LLVM float predicate OLT, and the TEMA moving-average indicator.
+olt = "olt"
+tema = "tema"
+# Splits of `WHAT-INSTEADs` at the hyphen and plural.
+instea = "instea"
+# Deliberate misspellings that tests feed the compiler to check its did-you-mean suggestion.
+activ = "activ"
+entrpoint = "entrpoint"
+# `unparseable` is the spelling of the codemod API, its output text and a public field name.
+unparseable = "unparseable"
+# `v0_3_m3d_prepair_wait_declines` is "pre-pair wait", a recorded fixture name.
+prepair = "prepair"
+
+[default.extend-identifiers]
+# Test names that carry a typo; renaming a test changes its id, so each waits for the next edit of its file.
+parked_task_holding_its_childs_handle_composes = "parked_task_holding_its_childs_handle_composes"
+a_return_inside_a_map_loop_releases_the_entrys_copy = "a_return_inside_a_map_loop_releases_the_entrys_copy"
+a_task_dropped_while_an_embedded_child_sleeps_frees_that_childs_sleep_box_once = "a_task_dropped_while_an_embedded_child_sleeps_frees_that_childs_sleep_box_once"
+a_task_dropped_while_a_recursion_child_sleeps_frees_that_childs_sleep_box_once = "a_task_dropped_while_a_recursion_child_sleeps_frees_that_childs_sleep_box_once"

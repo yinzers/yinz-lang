@@ -1,0 +1,39 @@
+name: Verify dependencies
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  MACHETE_VERSION: "0.10.1"
+  MACHETE_SHA256: 785d381985140ffa172246d82089adeb7f2eb9c774d961c48f77a4494023afb5
+
+jobs:
+  unused-dependencies:
+    name: Unused dependencies (cargo-machete)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install cargo-machete
+        run: |
+          set -euo pipefail
+          mkdir -p "${HOME}/bin"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-all-errors -o machete.tar.gz \
+            "https://github.com/bnjbvr/cargo-machete/releases/download/v${MACHETE_VERSION}/cargo-machete-v${MACHETE_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          echo "${MACHETE_SHA256}  machete.tar.gz" | sha256sum --check
+          tar -xzf machete.tar.gz --strip-components=1 -C "${HOME}/bin" "cargo-machete-v${MACHETE_VERSION}-x86_64-unknown-linux-musl/cargo-machete"
+          echo "${HOME}/bin" >> "${GITHUB_PATH}"
+
+      - name: Find unused dependencies
+        run: |
+          cargo-machete || {
+            echo "::error::Remove each listed dependency from its Cargo.toml: an unused dependency slows every build and widens the supply chain for nothing. Do not add it to an 'ignored' list in [package.metadata.cargo-machete] unless the crate is loaded without a use statement (a build-script or macro-only crate), and say so in the commit."
+            exit 1
+          }

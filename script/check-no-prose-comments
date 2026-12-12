@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Counts, per Rust file, the lines that are comment prose (`//`, `///`, `//!`, `/* */`, a
+# trailing `// ...` or `/* ...` after code, and `#[doc = "text"]`) and holds them against .github/baselines/no-prose-comments.txt.
+# Run with --update to rewrite the baseline.
+set -euo pipefail
+repo_root="$(git rev-parse --show-toplevel)"
+cd "${repo_root}"
+# shellcheck source=script/lib-ratchet.sh
+. "${repo_root}/script/lib-ratchet.sh"
+
+baseline_file=".github/baselines/no-prose-comments.txt"
+fix_message="Delete the comment and make the code say it: rename the variable, function or type, add a type, or split the function. A reason the code cannot show goes in a test named for it, a project rule or the commit message. Do not raise the baseline, delete it or loosen this check to get green: the baseline may only shrink. A '// SAFETY:' comment on an unsafe block is exempt (clippy requires it), as are tool directives such as '// rustfmt::skip'."
+
+# A comment line is exempt when it is a tool directive or part of a SAFETY comment: the line
+# that starts `// SAFETY:` and the `//` lines that continue it directly below.
+prose_comment_counts_for_files() {
+  local path
+  while IFS= read -r -d '' path; do
+    awk -v path="${path}" '
+      function note_comment() { lines++ }
+      BEGIN { in_block = 0; in_safety = 0; lines = 0 }
+      {
+        trimmed = $0
+        sub(/^[[:space:]]+/, "", trimmed)
+        if (in_block) {
+          note_comment()
+          if (index(trimmed, "*/") > 0) in_block = 0
+          next
+        }
+        if (trimmed ~ /^\/\/ SAFETY:/) { in_safety = 1; next }
+        if (in_safety && trimmed ~ /^\/\/[^\/!]/) { next }
+        if (in_safety && trimmed ~ /^\/\/$/) { next }
+        in_safety = 0
+        if (trimmed ~ /^\/\/ (rustfmt|clippy)::/) next
+        if (trimmed ~ /^\/\//) { note_comment(); next }
+        if (trimmed ~ /^\/\*/) {
+          note_comment()
+          if (index(trimmed, "*/") == 0) in_block = 1
+          next
+        }
+        if (trimmed ~ /^#!?\[doc[[:space:]]*=[[:space:]]*"/) { note_comment(); next }
+        code = $0
+        gsub(/"([^"\\]|\\.)*"/, "S", code)
+        sub(/"([^"\\]|\\.)*\\?$/, "S", code)
+        line_comment_at = match(code, /[^:\/[:space:]][[:space:]]*\/\//)
+        block_comment_at = index(code, "/*")
+        if (line_comment_at > 0 && (block_comment_at == 0 || line_comment_at < block_comment_at)) {
+          note_comment()
+        } else if (block_comment_at > 0) {
+          note_comment()
+          if (index(substr(code, block_comment_at + 2), "*/") == 0) in_block = 1
+        }
+      }
+      END { if (lines > 0) printf "%d %s\n", lines, path }' "${path}"
+  done
+}
+
+prose_comment_counts() {
+  git ls-files -z '*.rs' | prose_comment_counts_for_files
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  ratchet_run "no-prose-comments" "${baseline_file}" "${fix_message}" prose_comment_counts "${1:-check}"
+fi

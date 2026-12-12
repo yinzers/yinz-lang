@@ -1702,6 +1702,9 @@ pub struct YnzCpuResult(pub [i64; 2]);
 /// mutually exclusive and must stay that way: Ready poll drops the box; drop-shim detaches).
 pub(crate) struct CpuJoinHandle {
     inner: tokio::task::JoinHandle<YnzCpuResult>,
+    /// Set once Tokio reports the child cancelled by runtime teardown; later polls must not
+    /// touch `inner`, whose output has been consumed.
+    cancelled_by_shutdown: bool,
     /// Test-only per-handle drop probe. When this specific handle is dropped, the Arc
     /// counter increments. Injected via `set_drop_probe` before boxing — scoped to ONE
     /// handle so concurrent drops from other tests can never race into the assertion window.
@@ -1719,6 +1722,7 @@ impl CpuJoinHandle {
         crate::handle_counter_record_alloc();
         CpuJoinHandle {
             inner: h,
+            cancelled_by_shutdown: false,
             #[cfg(test)]
             probe: None,
         }
@@ -1910,8 +1914,12 @@ pub unsafe extern "C" fn ynz_rt_spawn_blocking_joinable(
 ///    Drop the `Box<CpuJoinHandle>` (the JoinError already carries the panic payload
 ///    independently of the box), then re-raise via `resume_unwind` so the parent's
 ///    panic handler fires — matching the observable behavior of sequential execution
-///    on a panicking callee. (Other JoinError variants — like abort — are treated as
-///    panics for the same reason, and free the box the same way before panicking.)
+///    on a panicking callee.
+/// 7. On `Ready(Err(join_err))` where the child was cancelled (Tokio's own teardown during
+///    `ynz_rt_shutdown`): mark the handle cancelled and return 1 (Pending) on this and every
+///    later poll, without touching the consumed `JoinHandle`. The Box is NOT freed here —
+///    the parent frame still holds the slot, so the parent's drop ladder
+///    (`cleanup_spike_cpu_handles`) frees it when the runtime drops the parent.
 ///
 /// # Result layout in `result_out`
 /// Writes exactly 16 bytes: `[lo: i64, hi: i64]` in little-endian host byte order.
@@ -1925,8 +1933,9 @@ pub unsafe extern "C" fn ynz_rt_spawn_blocking_joinable(
 ///
 /// # Side effects
 /// Time: O(1)  Space: O(1) — one poll, writes ≤16 bytes, no loop; frees one box on Ready
-/// (success OR panic/abort — see item 6 above; confirmed via Miri, M6 Phase 6b, that the
-/// panic/abort arms must free the box too, not just the success arm).
+/// (success OR panic — see item 6 above; confirmed via Miri, M6 Phase 6b, that the
+/// panic arm must free the box too, not just the success arm). A cancelled child frees
+/// nothing here (item 7).
 /// On Ready(Ok): frees the `Box<CpuJoinHandle>` heap allocation (the JoinHandle is dropped,
 /// detaching the blocking thread if it hasn't already finished). Writes 16 bytes to `result_out`.
 ///
@@ -1977,6 +1986,10 @@ pub unsafe extern "C-unwind" fn ynz_rt_join_poll(
     // Valid for the duration of this call.
     let cx = &mut *(waker_ctx as *mut Context<'_>);
 
+    if join_box.cancelled_by_shutdown {
+        return 1i32;
+    }
+
     // Pin the JoinHandle reference for polling. JoinHandle<T> implements Future<Output=Result<T,JoinError>>.
     // The pin is trivial here — JoinHandle is Unpin.
     match std::pin::Pin::new(&mut join_box.inner).poll(cx) {
@@ -1991,10 +2004,6 @@ pub unsafe extern "C-unwind" fn ynz_rt_join_poll(
             0i32
         }
         Poll::Ready(Err(join_err)) => {
-            // Child panicked (real user-code panic) or was aborted (Tokio-internal
-            // cancellation — see the `is_panic == false` arm below for how that actually
-            // arises). The two arms free the Box differently; see each arm's own comment
-            // for why they are NOT symmetric despite both ending in a loud failure.
             let is_panic = join_err.is_panic();
             if is_panic {
                 // Box ownership on this path: the JoinHandle inside the Box is already
@@ -2015,31 +2024,8 @@ pub unsafe extern "C-unwind" fn ynz_rt_join_poll(
                 drop(Box::from_raw(handle_ptr as *mut CpuJoinHandle));
                 std::panic::resume_unwind(payload);
             } else {
-                // Abort (non-panic cancellation). `CpuJoinHandle`'s inner JoinHandle is
-                // never explicitly `.abort()`'d anywhere in this crate (verified: no
-                // `.abort()` call site exists on any `CpuJoinHandle`) — the ONLY way this
-                // arm is reachable is Tokio's OWN internal blocking-pool cancellation of a
-                // still-queued task during `ynz_rt_shutdown`'s `rt.shutdown_timeout()` (see
-                // `PENDING_BLOCKING_TASKS`'s doc comment above). That means, unlike the
-                // is_panic arm, this arm is reachable ONLY while the runtime is actively
-                // tearing itself down — "the program is terminating anyway" is actually TRUE
-                // here, so the Box is deliberately NOT freed (same leak-but-safe choice this
-                // function made before M6 Phase 6b, restored here after a real regression).
-                //
-                // Freeing the Box here — dropping the inner JoinHandle — was tried during
-                // M6 Phase 6b (by analogy with the is_panic arm above, without its own
-                // confirmed-leak repro) and caused a live, reproducible crash: freeing the
-                // JoinHandle for a task Tokio's own shutdown machinery just cancelled races
-                // with that same shutdown machinery's concurrent teardown of the task's
-                // shared internal state, corrupting Tokio's own task bookkeeping (observed
-                // as a misaligned-pointer abort inside `tokio::runtime::task::core::Core`'s
-                // atomic accessor, on the `ynz-driver` integration test
-                // `v03_m3g_background_fused_group_detach_no_leak_and_rate_unchanged`,
-                // reproducible within ~1-20 runs; 100+ runs clean once the free was removed
-                // again). Leaving this leaked (bounded to at most once per detached
-                // background CPU child that loses the shutdown race, never accumulating
-                // since the process is already exiting) is the correct, verified tradeoff.
-                panic!("ynz runtime: CPU child task was aborted before it could produce a result");
+                join_box.cancelled_by_shutdown = true;
+                1i32
             }
         }
     }
