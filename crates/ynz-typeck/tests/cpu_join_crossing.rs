@@ -56,7 +56,6 @@ fn crossing_names_of_host(source: &str, cpu_supported: &[&str]) -> Vec<String> {
     )
 }
 
-// bug: a local bound by an earlier suspension and read after a later CPU-group join gets no frame slot, so the drop entry cannot release it (ICE) or reads a dead stack slot | tier: High
 #[test]
 fn high_local_bound_before_a_cpu_group_join_crosses_it_even_after_an_earlier_suspension() {
     let crossing = crossing_names_of_host(HOST_WITH_RECEIVE_BEFORE_THE_GROUP, &["spin1"]);

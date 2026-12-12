@@ -3,7 +3,7 @@
 47 crates/ynz-ast/src/equality.rs
 367 crates/ynz-ast/src/nodes.rs
 18 crates/ynz-codegen/src/artifact.rs
-7985 crates/ynz-codegen/src/emit.rs
+7946 crates/ynz-codegen/src/emit.rs
 26 crates/ynz-codegen/src/lib.rs
 199 crates/ynz-codegen/src/queries.rs
 235 crates/ynz-codegen/src/runtime_decls.rs
@@ -283,7 +283,7 @@
 85 crates/ynz-typeck/src/string_ownership.rs
 117 crates/ynz-typeck/src/suspension_source.rs
 167 crates/ynz-typeck/src/symbol_lookup.rs
-190 crates/ynz-typeck/src/temporaries.rs
+179 crates/ynz-typeck/src/temporaries.rs
 173 crates/ynz-typeck/src/transfer_record.rs
 49 crates/ynz-typeck/src/type_at_offset.rs
 31 crates/ynz-typeck/src/type_variant_sampler.rs

@@ -12590,9 +12590,6 @@ fn flush_for_loop_var<'ctx>(
     flush_var_slot_to_frame(cg, var, var_slot, frame_ptr, slot_idx)
 }
 
-/// The frame slot index of the synthetic crossing local `name` of a suspending loop.
-/// `suspending_for_slot_names` pre-allocates a slot for every one the loop uses; a missing slot
-/// is a compiler bug.
 fn sm_synthetic_slot(cg: &Cg<'_, '_>, name: &str) -> Result<usize, String> {
     let slot_pos = cg
         .sm_crossing_names
@@ -12607,10 +12604,6 @@ fn sm_synthetic_slot(cg: &Cg<'_, '_>, name: &str) -> Result<usize, String> {
     Ok(cg.sm_crossing_slot_indices[slot_pos])
 }
 
-/// The frame slots a suspending array or map loop keeps its state in besides the index: the
-/// collection it walks and its count, read once before the first pass (a plain loop's SSA values
-/// do not reach the state blocks after a `wait`), and what holds the collection when the body
-/// reassigns the iterated place (`Cg::begin_suspending_loop_held`).
 struct SuspendingLoopSlots {
     collection: usize,
     count: usize,
@@ -12648,9 +12641,6 @@ fn suspending_loop_slots(
     })
 }
 
-/// Read a suspending loop's collection once, store it and its count in the loop's frame slots
-/// and start holding it when the body reassigns the iterated place. Returns the index of
-/// `loop_held` to pass to `end_loop_held` at the loop's exit.
 fn begin_suspending_collection_loop<'ctx>(
     cg: &mut Cg<'ctx, '_>,
     slots: &SuspendingLoopSlots,
@@ -12680,7 +12670,6 @@ fn begin_suspending_collection_loop<'ctx>(
     Ok(held_before)
 }
 
-/// The collection a suspending loop walks, read back from its frame slot.
 fn suspending_loop_collection<'ctx>(
     cg: &Cg<'ctx, '_>,
     slots: &SuspendingLoopSlots,
@@ -14560,7 +14549,6 @@ fn temporary_home(
             0,
             TemporaryRegionKind::ErrorsUnion(variants.clone()),
         ),
-        // The pair, the `maybe` pair over the view (16 bytes), then the view and the slot.
         FrameHome::ErrorsMaybeUnion(variants) => union_region(
             &variants,
             16,
@@ -14569,14 +14557,11 @@ fn temporary_home(
         FrameHome::ErrorsPlainWord => {
             TemporaryHome::Region(TemporaryRegionKind::Bytes(16), maybe_frame_slots(0))
         }
-        // The union a call returned sits in a slot that dies with the resume invocation: it is
-        // moved into a slot of the region behind the envelope.
         FrameHome::MaybeUnion(variants) => union_region(
             &variants,
             0,
             TemporaryRegionKind::MaybeUnion(variants.clone()),
         ),
-        // A counted channel reference: no frame bytes.
         FrameHome::Maybe(Type::BuiltinChannel { .. }) => TemporaryHome::Skip,
         FrameHome::Maybe(_) => {
             TemporaryHome::Region(TemporaryRegionKind::Bytes(16), maybe_frame_slots(0))
@@ -14693,9 +14678,6 @@ fn wait_temporary_slot_count(
 }
 
 /// The frame slots the region of a staged argument of type `ty` takes (`Cg::stage_value_in_frame`):
-/// a shape's bytes, a decimal128 `number`'s 16, a `fixed` list's cells, a `maybe`'s 16-byte
-/// envelope and the payload region behind it (`maybe_region_payload_bytes`). Any other type stages
-/// nothing (`FrameHome::stages_an_argument`).
 ///
 /// O(1) time.
 fn staged_region_slots(ty: &Type, sizes: &HashMap<String, u64>) -> usize {
@@ -30343,38 +30325,27 @@ struct TemporaryRegion {
 /// replaces it must not release it: the loop takes it over (`Cg::hold_for_walking_loops`,
 /// `Cg::hold_for_walking_field_loops`) and releases it when it exits (`Cg::release_loop_held`).
 struct LoopHeld<'ctx> {
-    /// What holds `collection`: the iterated binding's slot, or the iterated field's cell. An
-    /// assignment to that place replaces `collection`.
     place: HeldPlace<'ctx>,
     /// The collection the loop walks (a list, map or string pointer).
     collection: HeldWord<'ctx>,
-    /// Set once an assignment left `collection` for the loop to release.
     taken_over: HeldFlag<'ctx>,
     ty: Type,
 }
 
-/// The place a held loop walks.
 enum HeldPlace<'ctx> {
-    /// `for (row in rows)`: the binding's slot.
     Binding(PointerValue<'ctx>),
-    /// `for (row in holder.rows)`: the field as `["holder", "rows"]` and the address of its cell.
     Field {
         path: Vec<String>,
         cell: HeldWord<'ctx>,
     },
 }
 
-/// A pointer a held loop reads back: an SSA value of the function that holds a plain loop, or a
-/// frame slot (the index of a synthetic crossing local) for a suspending loop, whose SSA values
-/// do not reach the state blocks after a `wait`.
 #[derive(Clone, Copy)]
 enum HeldWord<'ctx> {
     Value(PointerValue<'ctx>),
     Frame(usize),
 }
 
-/// The `taken_over` flag of a held loop: an `i1` entry-block slot of a plain loop, or a frame
-/// slot of a suspending one.
 #[derive(Clone, Copy)]
 enum HeldFlag<'ctx> {
     Entry(PointerValue<'ctx>),
@@ -30994,8 +30965,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     }
 
     /// The frame slot index that backs the binding `name` across a suspension in a resume
-    /// function: its parameter index, its crossing slot, or the slot a CPU-group result sits in
-    /// (`SPIKE_RESULT_N_OFFSET`). `None` for a local that never leaves
     /// one resume invocation, and in a plain function.
     ///
     /// O(parameters + crossing locals) time.
@@ -32332,7 +32301,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// they own are the callee's now) and the emptied cell is freed here (a call result's, or the one an explicit `.copy()`
     /// minted). A payload that sits in this resume invocation's stack is copied the same way and left
     /// alone. A payload with no bytes of
-    /// its own (`maybe_region_payload_bytes` is 0) stays as the envelope has it.
     ///
     /// Time: O(1) + one memcpy of the payload's bytes  Space: O(1)
     fn stage_maybe_payload(
@@ -32609,13 +32577,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(())
     }
 
-    /// Move the `maybe` of an envelope union that `source` is into the region at `region_ptr`: the
-    /// union its view names moves into the slot behind the region's envelope (`take`: a view into a
-    /// collection is copied as it is and its owner keeps the value), and the envelope names the
-    /// region's view of it. The ONE move behind a temporary's home (`bind_temporary`) and a staged
-    /// argument's (`stage_value_in_frame`).
-    ///
-    /// Time: O(1) to emit  Space: O(1)
     fn move_maybe_union_into_region(
         &self,
         source: PointerValue<'ctx>,
@@ -32842,12 +32803,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     }
 
     /// Start holding the collection a plain `for` loop over the binding or field `iter` walks, when
-    /// the loop body reassigns it (`assigned_walked_place`): the loop reads `collection` on every
-    /// pass, and the release an assignment makes of the value it replaces (plan #17) would free it
-    /// under the loop. Any other loop is left as it was. Call after `collection` is evaluated and
-    /// before the loop's first branch; `held_before` is `self.loop_held.len()` then, for
-    /// `end_loop_held`. A loop that suspends keeps its state in the frame
-    /// (`begin_suspending_loop_held`).
     ///
     /// O(body) time to scan, O(1) to emit.
     fn begin_loop_held(
@@ -32888,13 +32843,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(())
     }
 
-    /// `begin_loop_held` for a suspending loop, whose state is in the frame: the collection it
-    /// walks (`slots.collection`), the flag (`slots.taken`) and, for a field, its cell
-    /// (`slots.cell`) are the loop's synthetic crossing locals, so the assignment that takes the
-    /// collection over reads them in any state block. The collection is already stored in
-    /// `slots.collection`.
-    ///
-    /// O(body) time to scan, O(1) to emit.
     fn begin_suspending_loop_held(
         &mut self,
         iter: &Expr,
@@ -32956,7 +32904,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(())
     }
 
-    /// The address of the cell of the field `iter` (`holder.rows`) names.
     fn walked_field_cell(&mut self, iter: &Expr) -> Result<PointerValue<'ctx>, String> {
         let Expr::FieldAccess {
             receiver, field, ..
@@ -32967,7 +32914,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(field_gep(self, receiver, field)?.0)
     }
 
-    /// A pointer a held loop reads back, at the builder's position.
     fn held_word(&self, word: HeldWord<'ctx>, name: &str) -> Result<PointerValue<'ctx>, String> {
         match word {
             HeldWord::Value(value) => Ok(value),
