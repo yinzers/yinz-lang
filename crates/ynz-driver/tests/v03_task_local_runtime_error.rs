@@ -139,8 +139,8 @@ function entrypoint() -> Nothing {
 
 fn fire_and_forget_state_machine_program(error: &RuntimeError) -> String {
     let program = "
-function failingTask(seed: Int) -> Nothing {
-  wait sleep(10)
+function failingTask(lend started: Channel<Int>, seed: Int) -> Nothing {
+  started.send(1)
   let total = 4950
   let broken = RAISING_EXPRESSION
   print(broken)
@@ -148,8 +148,9 @@ function failingTask(seed: Int) -> Nothing {
 
 function entrypoint() -> Nothing {
   print(`start`)
-  background failingTask(SEED)
-  wait sleep(500)
+  let started: Channel<Int> = Channel<Int>(1)
+  background failingTask(started, SEED)
+  let signal = started.receive()
   print(`still running`)
 }
 ";
@@ -169,7 +170,6 @@ function failingTask(seed: Int) -> Nothing {
 function entrypoint() -> Nothing {
   print(`start`)
   background failingTask(SEED)
-  wait sleep(500)
   print(`still running`)
 }
 ";
@@ -314,8 +314,10 @@ fn assert_task_fails_alone(
 
 /// A task nobody holds a handle for fails alone: its `RUNTIME ERROR` text is on stderr, the
 /// entrypoint carries on past it, the program exits 0 with its stdout written out, and nothing
-/// leaks. The 500 ms sleep in the entrypoint is the time the failing task has to run; if it has
-/// not run, the stderr check fails the case.
+/// leaks. No case waits on the clock: the state-machine program's entrypoint receives from a
+/// channel the failing task sends on just before it fails, so the failing poll has begun and
+/// shutdown joins it; the pure-CPU task runs on the blocking pool, which shutdown drains. If the
+/// failing task has not run, the stderr check fails the case.
 fn assert_fire_and_forget_task_fails_alone(label: &str, program: &str, error: &RuntimeError) {
     at_both_optimization_levels(|no_optimize| {
         let built = build_source(program, label, no_optimize);
