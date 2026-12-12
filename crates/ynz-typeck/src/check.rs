@@ -7070,7 +7070,8 @@ impl<'b> Checker<'b> {
     /// - Zero args → default capacity 64 (the P0-locked constant); one arg → an `int` capacity.
     /// - A non-positive integer LITERAL capacity is rejected at compile time (bounded by
     ///   construction, no unbounded constructor — stdlib-design Rule 4). A dynamic (non-literal)
-    ///   int capacity is allowed; the runtime shim clamps `< 1 → 1` as a defensive floor.
+    ///   int capacity is allowed; the runtime checks it and stops with a named runtime error.
+    ///   A literal above `ynz_abi::MAX_CHANNEL_CAPACITY` is rejected the same way.
     /// - Kernel-mode gate (R7): channel construction is a COMPILE ERROR under `--kernel` (the
     ///   scheduler runtime the channel needs does not run there), matching the `wait`/`background`
     ///   gates.
@@ -7499,8 +7500,7 @@ impl<'b> Checker<'b> {
         // discipline: a clean teaching error, never a silent dangling read). The admitted
         // set is DERIVED from the ONE element-kind classification (`channel_elem_supported`
         // over `channel_elem_drop`) — never a third hand-maintained list.
-        let elem_supported = elem == Type::Error /* already diagnosed upstream — don't cascade */
-                || crate::types::channel_elem_supported(&elem);
+        let elem_supported = elem == Type::Error || crate::types::channel_elem_supported(&elem);
         if !elem_supported {
             self.diags.push(Diagnostic::error(
                 call.span.clone(),
@@ -7551,7 +7551,7 @@ impl<'b> Checker<'b> {
                 // Reject a non-positive literal capacity at compile time (no unbounded/empty
                 // channel — stdlib-design Rule 4). Handles both `channel<int>(0)` (`IntLit`) and
                 // `channel<int>(-5)` (unary-negated literal). A dynamic int capacity is allowed;
-                // the runtime clamps `< 1 → 1` defensively.
+                // the runtime checks it (named runtime error, never a clamp).
                 let literal_cap: Option<(i64, SourceSpan)> = match &call.args[0] {
                     Expr::IntLit(v, span) => Some((*v, span.clone())),
                     Expr::UnaryOp {
@@ -7571,6 +7571,16 @@ impl<'b> Checker<'b> {
                             format!("A channel's capacity must be at least 1, but got {v}."),
                             format!("Use a positive capacity: `Channel<Int>({DEFAULT_CHANNEL_CAPACITY})`. For very large buffering, pass a large explicit number — there is deliberately no unbounded channel."),
                             "A zero- or negative-capacity channel could never accept a value (or would be unbounded), so it is rejected. Bounded capacity is what makes `send()` apply backpressure instead of growing memory without limit.",
+                        ));
+                    } else if v > ynz_abi::MAX_CHANNEL_CAPACITY {
+                        self.diags.push(Diagnostic::error(
+                            span,
+                            format!(
+                                "A channel's capacity can be at most {}, but got {v}.",
+                                ynz_abi::MAX_CHANNEL_CAPACITY
+                            ),
+                            format!("Use a smaller capacity, for example `Channel<Int>({DEFAULT_CHANNEL_CAPACITY})` or `Channel<Int>(1000000)`."),
+                            "A channel counts its free slots in a number that cannot go past that limit, so a bigger capacity cannot be stored. A bounded channel is also what makes `send()` apply backpressure instead of growing memory without limit.",
                         ));
                     }
                 }

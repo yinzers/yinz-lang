@@ -24,6 +24,8 @@
     "@tailwindcss/vite": "^4.3.0",
     "nuxt-schema-org": "^6.0.4",
     "shiki": "^4.1.0",
-    "tailwindcss": "^4.3.0"
+    "tailwindcss": "^4.3.0",
+    "typescript": "~5.9",
+    "vue-tsc": "^3.4.1"
   }
 }

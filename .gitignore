@@ -36,6 +36,7 @@ examples/*/bin
 
 # Website build artifacts (belt-and-suspenders; website/.gitignore is primary)
 website/node_modules/
+tools/jscpd/node_modules/
 website/.nuxt/
 website/.output/
 

@@ -1,3 +1,4 @@
+#![allow(clippy::undocumented_unsafe_blocks)]
 //! v0.3-M9 C3a: `ynz_string_release` frees a string's owned bytes and never static ones, and the
 //! owned `toString` conversions return independent strings.
 //!

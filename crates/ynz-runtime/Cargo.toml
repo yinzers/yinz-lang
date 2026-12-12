@@ -18,7 +18,6 @@ ynz-abi = { workspace = true }
 simdutf8 = "=0.1.4"
 unicode-normalization = "=0.1.24"
 memchr = "=2.7.4"
-unicase = "=2.7.0"
 unicode-segmentation = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 num_cpus = "1"
