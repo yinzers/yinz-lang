@@ -879,7 +879,7 @@ never fusable before; it never narrows what already fired.
 
 Two further facts bound what any fix can be:
 
-- **Holders have no role.** Every holder — the spawning function and each `background` task it passed the channel to — holds the SAME `Arc<YnzChannel>` (`ynz_channel_share` per spawn argument; `ynz_channel_free` from the drop ladder at task retirement). The strong count counts holders, not producers vs. consumers. The language surface has no role either: a `Channel<T>` binding is both ends.
+- **Holders have no role.** Every holder — the spawning function and each `background` task it passed the channel to — holds the SAME `Arc<YnzChannel>` (`ynz_channel_share` per spawn argument the spawner reads again, none for one it gives; `ynz_channel_free` from the drop ladder at task retirement). The strong count counts holders, not producers vs. consumers. The language surface has no role either: a `Channel<T>` binding is both ends.
 - **The spawner's own reference is released at its scope exit, with no role.** The scope-exit release pass releases every heap local, a channel binding included (`ynz_channel_free` through `Cg::emit_release_edge`, `crates/ynz-codegen/src/emit.rs:30830-30836` and `:29565-29569`; [`IMP-ownership.md`](IMP-ownership.md) "Scope-exit release on the plain path (C7)"); the drop ladder frees each spawned task's reference. The count still counts holders, not producers, so "all references except the consumer's are gone" is not an event a consumer can observe: a release says a holder left, never which end it was.
 
 ### Mechanism: explicit `.close()`

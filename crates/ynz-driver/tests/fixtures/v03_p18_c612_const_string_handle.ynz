@@ -1,0 +1,12 @@
+function eat(v: String) -> Int {
+  wait sleep(1)
+  print(v)
+  return 1
+}
+
+function entrypoint() -> Nothing {
+  const v = `lit`
+  let h = background eat(v)
+  let r = h.receive()
+  print(`got ${r.or(0)}`)
+}
