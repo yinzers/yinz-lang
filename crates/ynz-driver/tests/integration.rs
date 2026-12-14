@@ -2993,13 +2993,8 @@ bignum_table_high_case! {
 
 // ── P7: end-to-end demo golden test ──────────────────────────────────────────
 
-// bug: the pirates-roster demo's output, line order included, drifts from the committed byte-exact golden file (protected keep) | tier: Medium
 #[test]
-fn examples_basics_runs_end_to_end() {
-    // WHY: byte-exact stdout match against the committed golden file catches any
-    // regression in the language demo — wrong output in any M-section fails here.
-    // If the demo changes intentionally, run expected_stdout.txt.regenerate.sh
-    // and commit the new golden alongside the source change.
+fn medium_pirates_roster_output_drifts_from_golden_examples_basics_runs_end_to_end() {
     let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -3013,12 +3008,6 @@ fn examples_basics_runs_end_to_end() {
         code, 0,
         "examples/pirates-roster must compile and run; stderr:\n{stderr}"
     );
-    // The M1 section's `background recordPittsburghAnalytics(...)` is fire-and-forget
-    // ("Main never waits for it" — entrypoint.ynz), so its completion line lands at a
-    // scheduler-dependent point: under full-suite parallel load it drifts across
-    // section boundaries (observed: from the inferred-wait section into the nested-SM
-    // section) while every value stays identical. Check PRESENCE exactly once, then
-    // strip the line from both sides before the byte-exact comparison.
     let analytics_line = "background analytics done\n";
     assert_eq!(
         stdout.matches(analytics_line).count(),
