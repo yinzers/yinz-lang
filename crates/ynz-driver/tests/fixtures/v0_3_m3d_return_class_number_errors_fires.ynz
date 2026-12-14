@@ -1,8 +1,7 @@
-// v0.3-M3d return-class matrix DECLINE case: a `number errors` return is NOT eligible to run
-// at the same time as another computation — the compiler keeps these two calls in order
-// instead. The output is the same whether or not they could run together (each call uses a
-// distinct function, so each result stays its own value). This file locks that the compiler
-// declines to overlap them.
+// v0.3-M3d return-class matrix FIRE case: a `number errors` return is eligible to run at the same
+// time as another computation. The ok word is the counted 16-byte decimal cell the callee's
+// `return` made; the join copies the decimal out and frees the cell. Each call uses a distinct
+// function, so each result stays its own value (6.0, 10.0).
 
 function priceA(n: Int) -> Number errors {
   let total: Number = 0.0

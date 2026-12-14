@@ -1799,6 +1799,7 @@ fn llvm_type_for_ctx<'ctx>(ctx: &'ctx Context, ty: &Type) -> Option<BasicTypeEnu
         // N ≤ 34: hardware decimal128 path (i128 pair).
         // N > 34: bignum path — pointer to heap-allocated decimal string.
         Type::Number { precision } if *precision <= 34 => Some(ctx.i128_type().into()),
+        Type::Options { .. } => Some(ctx.i8_type().into()),
         Type::Nothing => None,
         _ => Some(ctx.ptr_type(AddressSpace::default()).into()),
     }
@@ -1893,21 +1894,15 @@ fn llvm_param_types<'ctx>(
     let ptr = ctx.ptr_type(AddressSpace::default());
     f.params
         .iter()
-        .map(|p| {
-            match &p.ty {
-                ynz_ast::nodes::Type::Int => ctx.i64_type().into(),
-                ynz_ast::nodes::Type::Float => ctx.f64_type().into(),
-                ynz_ast::nodes::Type::Bool => ctx.bool_type().into(),
-                // Named shape type or self — all shapes pass as ptr
-                ynz_ast::nodes::Type::Named(n, _) if shape_table.contains(n) || n == "self" => {
-                    ptr.into()
-                }
-                ynz_ast::nodes::Type::SelfType { .. } => ptr.into(),
-                ynz_ast::nodes::Type::Dynamic { .. } => ptr.into(),
-                // String, Number, and everything else: ptr
+        .map(
+            |param| match ast_type_to_typeck_type(&param.ty, shape_table) {
+                Type::Int => ctx.i64_type().into(),
+                Type::Float => ctx.f64_type().into(),
+                Type::Bool => ctx.bool_type().into(),
+                Type::Options { .. } => ctx.i8_type().into(),
                 _ => ptr.into(),
-            }
-        })
+            },
+        )
         .collect()
 }
 
@@ -1950,7 +1945,7 @@ fn declare_function<'ctx>(
         // M7 P4a: errors-capable functions return `{i64 error_ptr, i64 success_val}`.
         // field 0 = error pointer (0 = success, non-zero = *YnzError)
         // field 1 = success value as i64 (valid only when field 0 = 0)
-        let success_ty = ast_type_to_typeck_type(&f.return_type, shape_table);
+        let success_ty = substitute_lengths(&declared_return_type(typed, shape_table, f), &lengths);
         let result_ty = ec_result_type(ctx, shape_types, &success_ty)?;
         result_ty.fn_type(&params, false)
     } else {
@@ -2037,6 +2032,8 @@ fn errors_result_type(ctx: &Context) -> inkwell::types::StructType<'_> {
 /// - an envelope union (a union with a shape variant): `{ i64 err, <slot> }`, the success value
 ///   as the union's inline slot (`UnionLayout`), so a call allocates nothing and the caller
 ///   reads nothing from the callee's frame;
+/// - a `fixed` list of known length (#470): `{ i64 err, [N x i64] ok }`, the list's cells by
+///   value, so a call reads nothing from the callee's dead frame;
 /// - everything else: `{ i64 err, i64 ok }` (`errors_result_type`).
 ///
 /// Inside a function an `errors` VALUE is always the standard `{ err, ok }` pair (`ok` for a
@@ -2063,13 +2060,26 @@ fn ec_result_type<'ctx>(
                 false,
             ))
         }
+        Type::BuiltinFixed {
+            elem,
+            size: FixedLength::Known(count),
+        } => Ok(ctx.struct_type(
+            &[
+                ctx.i64_type().into(),
+                ctx.i64_type()
+                    .array_type(fixed_cell_words(elem, *count))
+                    .into(),
+            ],
+            false,
+        )),
         _ => Ok(errors_result_type(ctx)),
     }
 }
 
 /// The return type a function is declared and lowered with: the length typeck worked out from its
 /// `return` statements when its type is a `fixed` without a written length, else the type as
-/// written. THE one reader (C1h, #433). A length that is a parameter's placeholder is still
+/// written. THE one reader (C1h, #433). An `errors` function's is its success type, the `errors`
+/// wrapper peeled. A length that is a parameter's placeholder is still
 /// symbolic here (`substitute_lengths` makes it a number per version). O(size of the type).
 fn declared_return_type(
     typed: &TypedModule,
@@ -2077,6 +2087,7 @@ fn declared_return_type(
     function: &FunctionDecl,
 ) -> Type {
     match typed.inferred_return_types.get(&function.name) {
+        Some(Type::ErrorsCapable { inner }) => inner.as_ref().clone(),
         Some(worked_out) => worked_out.clone(),
         None => ast_type_to_typeck_type(&function.return_type, shape_table),
     }
@@ -2177,6 +2188,7 @@ fn abi_return_type<'ctx>(
         Type::Float => Some(ctx.f64_type().into()),
         Type::Bool => Some(ctx.bool_type().into()),
         Type::Number { precision } if *precision <= 34 => Some(ctx.i128_type().into()),
+        Type::Options { .. } => Some(ctx.i8_type().into()),
         Type::ErrorsCapable { inner } => Some(ec_result_type(ctx, shape_types, inner)?.into()),
         // A `maybe` of an envelope union comes back as the union's slot, `none` its `UNION_NONE_TAG`
         // (`Cg::maybe_union_variants`): a `{flag, bits}` pair's bits would point at a view in the
@@ -2248,6 +2260,16 @@ struct PayloadCopy {
     heap: bool,
     moved: bool,
     take: bool,
+}
+
+/// How the success value of an `errors` function that is not one i64 word rides its result: an
+/// envelope union as its slot (C1f, #423), a `fixed` list of known length as its cells (#470).
+/// The ONE dispatch every place that makes or reads such a result goes through
+/// (`Cg::callee_ec_slot`, `Cg::current_ec_slot`).
+#[derive(Clone)]
+enum EcSlot {
+    Union { variants: Vec<Type>, maybe: bool },
+    Fixed { elem: Type, count: usize },
 }
 
 /// What `union_persist_if_ok` persists: the union's `variants`, whether the `view` it is given is
@@ -2633,38 +2655,6 @@ struct Cg<'ctx, 'g> {
     // CPU-parallel join path may fire for any function `spike_cpu_candidates` admits.
     // False for every module that promotes nothing — zero behavior change there.
     m3d_spike: bool,
-    // CPU-result (name, frame_offset) pairs owned by the spike reload mechanism.
-    //
-    // Each pair names a local bound by the CPU group's all_done_bb AND records the
-    // SPIKE_RESULT_N_OFFSET where its value lives persistently across suspensions.
-    //
-    // Two invariants:
-    //   1. reload_params_from_frame SKIPS these names in its crossing-local loop (they
-    //      live at SPIKE_RESULT_N_OFFSET, not SM crossing slot indices) AND calls
-    //      spike_reload_cpu_results_from_frame for the pairs at reload_crossing:true time
-    //      — this fires at ANY sm_scope_depth, fixing the depth-asymmetry bug (#10).
-    //   2. When rest_stmts processes a Stmt::Assign whose target matches a name here,
-    //      the pair is REMOVED before the assign is lowered — the crossing machinery
-    //      then owns that name (flush + reload from crossing slot), so the mutation is
-    //      visible after the next suspension (#9 fix).
-    //
-    // Only consulted when m3d_spike is true (always empty for non-spike builds).
-    m3d_spike_cpu_result_names: Vec<(String, u64)>,
-    // sm_entry allocas for CPU-group result bindings.
-    //
-    // Pre-allocated in the function entry block (sm_entry) so they dominate all state
-    // blocks. LLVM SSA requires allocas to be in the entry block when their values are
-    // loaded in multiple basic blocks (e.g., after each suspension the reload path reads
-    // from the same alloca). Creating allocas in a non-entry state block would produce
-    // "Instruction does not dominate all uses" for any load that follows a different
-    // control-flow path (e.g., a second suspension state block).
-    //
-    // emit_cpu_group_spawn_join stores results into these allocas (found via cg.locals).
-    // spike_reload_cpu_results_from_frame reloads frame bytes into these same allocas
-    // instead of creating fresh ones — no alloca needed at reload time.
-    //
-    // Always empty when m3d_spike is false.
-    m3d_spike_cpu_result_allocas: HashMap<String, PointerValue<'ctx>>,
     // True once this function's single CPU group has spike-fired (top-level or nested).
     // The frame reserves exactly one group's handle/result slots (group 0); a second fire
     // would reuse those slots and alias the first group's handles. `spike_cpu_candidates`
@@ -5028,25 +5018,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         declared.map(|param_ty| self.resolve_type(&param_ty))
     }
 
-    /// The union a `return` must produce: the current function's declared return type (the
-    /// state machine's Yinz type inside a resume function) with an `errors` wrapper peeled,
-    /// when that is a union.
-    fn union_return_slot_ty(&self) -> Option<Type> {
-        let declared = self
-            .sm_yinz_ret_ty
-            .clone()
-            .unwrap_or_else(|| self.current_fn_ret_ty.clone());
-        let peeled = match self.resolve_type(&declared) {
-            Type::ErrorsCapable { inner } => self.resolve_type(&inner),
-            other => other,
-        };
-        let holds_union = match &peeled {
-            Type::Maybe { inner } => matches!(self.resolve_type(inner), Type::Union { .. }),
-            other => matches!(other, Type::Union { .. }),
-        };
-        holds_union.then_some(peeled)
-    }
-
     /// Whether `expr` is an identifier use that `narrowed_envelope_use` answers with the
     /// union envelope: an `is` arm's narrowed binding that typeck recorded as flowing into a
     /// union-typed slot (`TypedModule::union_coercions`: the one record of such flows).
@@ -6274,24 +6245,19 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .into_pointer_value())
     }
 
-    /// The variants of the union a call to the `errors` function `callee` yields on success, when
-    /// that success type is an envelope union: such a callee returns its slot by value
-    /// (`ec_result_type`) and a suspending one a `Return` region address, so a caller converts the
-    /// result at the call boundary (`ec_union_result_to_standard`, `ec_region_to_standard`).
+    /// The success type of the `errors` function `callee`, as its callers read it: the local
+    /// function's (`declared_return_type`, length included) or the imported signature's. `None`
+    /// for a callee that is not an `errors` function.
     ///
-    /// Time: O(f) for f items in the module  Space: O(v)
-    fn callee_ec_union_variants(&self, callee: &str) -> Option<(Vec<Type>, bool)> {
-        let success = self
-            .typed
+    /// Time: O(f) for f items in the module  Space: O(1)
+    fn callee_ec_success(&self, callee: &str) -> Option<Type> {
+        self.typed
             .module
             .items
             .iter()
             .find_map(|item| match item {
                 Item::Function(function) if function.name == callee && function.errors_capable => {
-                    Some(ast_type_to_typeck_type(
-                        &function.return_type,
-                        self.shape_table,
-                    ))
+                    Some(declared_return_type(self.typed, self.shape_table, function))
                 }
                 _ => None,
             })
@@ -6302,8 +6268,47 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                         Type::ErrorsCapable { inner } => Some((**inner).clone()),
                         _ => None,
                     })
-            })?;
-        self.ec_success_union(&success)
+            })
+    }
+
+    /// How a call to the `errors` function `callee` yields its success value when that value is
+    /// not one i64 word: an envelope union's slot or a `fixed` list's cells. Such a callee
+    /// returns it by value (`ec_result_type`) and a suspending one a `Return` region address, so
+    /// a caller converts the result at the call boundary (`ec_slot_result_to_standard`,
+    /// `ec_slot_region_to_standard`).
+    ///
+    /// Time: O(f) for f items in the module  Space: O(v)
+    fn callee_ec_slot(&self, callee: &str) -> Option<EcSlot> {
+        self.ec_success_slot(&self.callee_ec_success(callee)?)
+    }
+
+    /// The `EcSlot` an `errors` function's success type `success` rides its result as, if any.
+    ///
+    /// Time: O(v)  Space: O(v)
+    fn ec_success_slot(&self, success: &Type) -> Option<EcSlot> {
+        if let Some((variants, maybe)) = self.ec_success_union(success) {
+            return Some(EcSlot::Union { variants, maybe });
+        }
+        self.fixed_list_result(success)
+            .map(|(elem, count)| EcSlot::Fixed { elem, count })
+    }
+
+    /// The success type of the function being lowered (an `errors` wrapper peeled, a state
+    /// machine's declared type preferred).
+    fn declared_success_type(&self) -> Type {
+        let declared = self
+            .sm_yinz_ret_ty
+            .clone()
+            .unwrap_or_else(|| self.current_fn_ret_ty.clone());
+        match self.resolve_type(&declared) {
+            Type::ErrorsCapable { inner } => self.resolve_type(&inner),
+            other => other,
+        }
+    }
+
+    /// The `EcSlot` the success value of the function being lowered rides its result as.
+    fn current_ec_slot(&self) -> Option<EcSlot> {
+        self.ec_success_slot(&self.declared_success_type())
     }
 
     /// The variants of an `errors` function's success type `success` when it is an envelope
@@ -6327,10 +6332,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     ///
     /// Time: O(v)  Space: O(1)
     fn ec_result_llvm(&self) -> Result<inkwell::types::StructType<'ctx>, String> {
-        match self.union_return_slot_ty() {
-            Some(success) => ec_result_type(self.ctx, self.shape_types, &success),
-            None => Ok(errors_result_type(self.ctx)),
-        }
+        ec_result_type(self.ctx, self.shape_types, &self.declared_success_type())
     }
 
     /// Persist the union value `view` into the slot `dst` only when `err` is 0: on a failed call
@@ -6566,6 +6568,256 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .map_err(|err| format!("{site}: copy->join: {err}"))?;
         self.builder.position_at_end(join_bb);
         self.ec_standard_over_slot(err, slot, variants, maybe, site)
+    }
+
+    /// Copy the `bytes` of cells at `src` to `dst` only when `err` is 0: on a failed call the
+    /// success word is not a list, so it is never read. A list of no cells copies nothing.
+    ///
+    /// Time: O(1) + one memcpy of the list  Space: O(1)
+    fn fixed_cells_copy_if_ok(
+        &self,
+        err: inkwell::values::IntValue<'ctx>,
+        src: PointerValue<'ctx>,
+        dst: PointerValue<'ctx>,
+        bytes: u64,
+        site: &str,
+    ) -> Result<(), String> {
+        if bytes == 0 {
+            return Ok(());
+        }
+        let copy_bb = self.append_block(&format!("{site}_cells"));
+        let join_bb = self.append_block(&format!("{site}_cells_copied"));
+        let is_ok = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                err,
+                self.i64().const_zero(),
+                &format!("{site}_is_ok"),
+            )
+            .map_err(|err| format!("{site}: err compare: {err}"))?;
+        self.builder
+            .build_conditional_branch(is_ok, copy_bb, join_bb)
+            .map_err(|err| format!("{site}: branch: {err}"))?;
+        self.builder.position_at_end(copy_bb);
+        self.builder
+            .build_memcpy(dst, 8, src, 8, self.i64().const_int(bytes, false))
+            .map_err(|err| format!("{site}: copy the cells: {err}"))?;
+        self.builder
+            .build_unconditional_branch(join_bb)
+            .map_err(|err| format!("{site}: copy->join: {err}"))?;
+        self.builder.position_at_end(join_bb);
+        Ok(())
+    }
+
+    /// The error word and the success value's address of the value a `return` of an `errors`
+    /// function produced: an `errors` result as a struct value (a nested call's), a pointer to
+    /// one (an `errors` local), or the success value itself (error word 0). The success address
+    /// is only meaningful when the error word is 0.
+    ///
+    /// Time: O(1)  Space: O(1)
+    fn ec_err_and_value_ptr(
+        &self,
+        val: BasicValueEnum<'ctx>,
+        val_ty: &Type,
+        site: &str,
+    ) -> Result<(inkwell::values::IntValue<'ctx>, PointerValue<'ctx>), String> {
+        let pair = match val {
+            BasicValueEnum::StructValue(pair) => pair,
+            BasicValueEnum::PointerValue(ptr) if matches!(val_ty, Type::ErrorsCapable { .. }) => {
+                self.builder
+                    .build_load(errors_result_type(self.ctx), ptr, &format!("{site}_pair"))
+                    .map_err(|err| format!("{site}: load the pair: {err}"))?
+                    .into_struct_value()
+            }
+            BasicValueEnum::PointerValue(ptr) => return Ok((self.i64().const_zero(), ptr)),
+            other => {
+                return Err(format!(
+                    "codegen: an `errors` return produced `{other:?}`, neither a success value \
+                     nor an errors result; this is a compiler bug"
+                ))
+            }
+        };
+        let err = self
+            .builder
+            .build_extract_value(pair, 0, &format!("{site}_err"))
+            .map_err(|err| format!("{site}: extract err: {err}"))?
+            .into_int_value();
+        let ok_bits = self
+            .builder
+            .build_extract_value(pair, 1, &format!("{site}_ok"))
+            .map_err(|err| format!("{site}: extract ok: {err}"))?
+            .into_int_value();
+        let value = self
+            .builder
+            .build_int_to_ptr(ok_bits, self.ptr(), &format!("{site}_value"))
+            .map_err(|err| format!("{site}: value pointer: {err}"))?;
+        Ok((err, value))
+    }
+
+    /// Build the by-value result `{ err, cells }` of an `errors` function whose success type is a
+    /// `fixed` list: the cells of the list at `list` when `err` is 0, zero otherwise (`list` is not
+    /// a list then, so it is never read).
+    ///
+    /// Time: O(cells)  Space: O(cells) entry-block scratch
+    fn ec_fixed_result(
+        &self,
+        err: inkwell::values::IntValue<'ctx>,
+        list: PointerValue<'ctx>,
+        elem: &Type,
+        count: usize,
+        site: &str,
+    ) -> Result<inkwell::values::StructValue<'ctx>, String> {
+        let result_ty = ec_result_type(
+            self.ctx,
+            self.shape_types,
+            &Type::BuiltinFixed {
+                elem: Box::new(elem.clone()),
+                size: FixedLength::Known(count),
+            },
+        )?;
+        let cells_ty = self.i64().array_type(fixed_cell_words(elem, count));
+        let scratch = self.alloca_in_entry_llvm(cells_ty, &format!("{site}_cells"))?;
+        store_fixed_cells(&self.builder, scratch, cells_ty.const_zero())?;
+        self.fixed_cells_copy_if_ok(err, list, scratch, fixed_region_bytes(elem, count), site)?;
+        let cells = load_fixed_cells(&self.builder, cells_ty, scratch, &format!("{site}_value"))?;
+        let with_err = self
+            .builder
+            .build_insert_value(result_ty.const_zero(), err, 0, &format!("{site}_err"))
+            .map_err(|err| format!("{site}: insert err: {err}"))?
+            .into_struct_value();
+        Ok(self
+            .builder
+            .build_insert_value(with_err, cells, 1, &format!("{site}_val"))
+            .map_err(|err| format!("{site}: insert cells: {err}"))?
+            .into_struct_value())
+    }
+
+    /// Build the standard `{ err, ok }` pair whose `ok` is the address of the list at `list`.
+    ///
+    /// Time: O(1)  Space: O(1)
+    fn ec_standard_over_list(
+        &self,
+        err: inkwell::values::IntValue<'ctx>,
+        list: PointerValue<'ctx>,
+        site: &str,
+    ) -> Result<inkwell::values::StructValue<'ctx>, String> {
+        let ok_bits = self
+            .builder
+            .build_ptr_to_int(list, self.i64(), &format!("{site}_ok_bits"))
+            .map_err(|err| format!("{site}: list bits: {err}"))?;
+        let standard = errors_result_type(self.ctx);
+        let with_err = self
+            .builder
+            .build_insert_value(standard.const_zero(), err, 0, &format!("{site}_std_err"))
+            .map_err(|err| format!("{site}: insert err: {err}"))?
+            .into_struct_value();
+        Ok(self
+            .builder
+            .build_insert_value(with_err, ok_bits, 1, &format!("{site}_std_ok"))
+            .map_err(|err| format!("{site}: insert ok: {err}"))?
+            .into_struct_value())
+    }
+
+    /// Turn the by-value result of a call to an `errors` function whose success value is `slot`
+    /// into the standard `{ err, ok }` pair over a caller-owned copy, so `.failed()`, `.or(...)`,
+    /// auto-propagation and every use of the binding read it like any other `errors` value.
+    ///
+    /// Time: O(v) for a union, O(cells) for a list  Space: O(1) entry-block storage
+    fn ec_slot_result_to_standard(
+        &self,
+        result: inkwell::values::StructValue<'ctx>,
+        slot: &EcSlot,
+        site: &str,
+    ) -> Result<inkwell::values::StructValue<'ctx>, String> {
+        match slot {
+            EcSlot::Union { variants, maybe } => {
+                self.ec_union_result_to_standard(result, variants, *maybe, site)
+            }
+            EcSlot::Fixed { elem, count } => {
+                let err = self
+                    .builder
+                    .build_extract_value(result, 0, &format!("{site}_err"))
+                    .map_err(|err| format!("{site}: extract err: {err}"))?
+                    .into_int_value();
+                let cells = self
+                    .builder
+                    .build_extract_value(result, 1, &format!("{site}_cells"))
+                    .map_err(|err| format!("{site}: extract cells: {err}"))?
+                    .into_array_value();
+                let list = self.alloca_in_entry_llvm(
+                    self.i64().array_type(fixed_cell_words(elem, *count)),
+                    &format!("{site}_list"),
+                )?;
+                store_fixed_cells(&self.builder, list, cells)?;
+                self.ec_standard_over_list(err, list, site)
+            }
+        }
+    }
+
+    /// The suspending-callee face of `ec_slot_result_to_standard`: the return slot's success word
+    /// is the address of the callee frame's `Return` region (0 when the call failed). Copy the
+    /// value out into caller-owned storage (the child frame is freed or reused after this read)
+    /// and return the standard `{ err, ok }` pair over the copy.
+    ///
+    /// Time: O(v) for a union, O(cells) for a list  Space: O(1) entry-block storage
+    fn ec_slot_region_to_standard(
+        &self,
+        err: inkwell::values::IntValue<'ctx>,
+        region_bits: inkwell::values::IntValue<'ctx>,
+        slot: &EcSlot,
+        site: &str,
+    ) -> Result<inkwell::values::StructValue<'ctx>, String> {
+        match slot {
+            EcSlot::Union { variants, maybe } => {
+                self.ec_region_to_standard(err, region_bits, variants, *maybe, site)
+            }
+            EcSlot::Fixed { elem, count } => {
+                let cells_ty = self.i64().array_type(fixed_cell_words(elem, *count));
+                let list = self.alloca_in_entry_llvm(cells_ty, &format!("{site}_list"))?;
+                store_fixed_cells(&self.builder, list, cells_ty.const_zero())?;
+                let region = self
+                    .builder
+                    .build_int_to_ptr(region_bits, self.ptr(), &format!("{site}_region"))
+                    .map_err(|err| format!("{site}: region cast: {err}"))?;
+                self.fixed_cells_copy_if_ok(
+                    err,
+                    region,
+                    list,
+                    fixed_region_bytes(elem, *count),
+                    site,
+                )?;
+                self.ec_standard_over_list(err, list, site)
+            }
+        }
+    }
+
+    /// The standard `{ err, ok }` result of the suspending `errors` callee `callee` whose finished
+    /// frame is `frame`: read from its return slot, a union's or list's value copied out of the
+    /// frame's `Return` region first. THE one reader of an `errors` return slot (the inline,
+    /// recursive and group call sites).
+    ///
+    /// Time: O(v) for a union, O(cells) for a list  Space: O(1)
+    fn sm_ec_result_from_return_slot(
+        &self,
+        frame: PointerValue<'ctx>,
+        callee: &str,
+        site: &str,
+    ) -> Result<inkwell::values::StructValue<'ctx>, String> {
+        let (err, ok) = state_machine::load_return_value_errors(self.ctx, &self.builder, frame)?;
+        if let Some(slot) = self.callee_ec_slot(callee) {
+            return self.ec_slot_region_to_standard(err, ok, &slot, site);
+        }
+        let mut result = errors_result_type(self.ctx).const_zero();
+        result = self
+            .builder
+            .build_insert_value(result, err, 0, &format!("{site}_err"))
+            .map_err(|e| format!("{site}_err insert: {e}"))?
+            .into_struct_value();
+        self.builder
+            .build_insert_value(result, ok, 1, &format!("{site}_ok"))
+            .map_err(|e| format!("{site}_ok insert: {e}"))
+            .map(|value| value.into_struct_value())
     }
 
     /// COPY a union value into storage the binding owns: a slot of its own in this frame's entry
@@ -7313,6 +7565,47 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .build_store(cell, bits)
             .map_err(|e| format!("number_to_heap_cell store {site}: {e}"))?;
         Ok(cell)
+    }
+
+    /// Free the 16-byte decimal cell a `-> number errors` CPU member's `return` made
+    /// (`number_to_heap_cell`), only when `err` is 0: a failed result carries no cell. The ONE
+    /// release of that cell for the CPU result path: the join calls it once the value is copied
+    /// out, a task dropped before the join calls it on the unclaimed result.
+    ///
+    /// Time: O(1)  Space: O(1)
+    fn free_number_ok_cell_if_ok(
+        &self,
+        err: inkwell::values::IntValue<'ctx>,
+        ok_bits: inkwell::values::IntValue<'ctx>,
+        site: &str,
+    ) -> Result<(), String> {
+        let free_bb = self.append_block(&format!("{site}_cell_free"));
+        let after_bb = self.append_block(&format!("{site}_cell_freed"));
+        let is_ok = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                err,
+                self.i64().const_zero(),
+                &format!("{site}_cell_is_ok"),
+            )
+            .map_err(|e| format!("{site}: number cell err compare: {e}"))?;
+        self.builder
+            .build_conditional_branch(is_ok, free_bb, after_bb)
+            .map_err(|e| format!("{site}: number cell branch: {e}"))?;
+        self.builder.position_at_end(free_bb);
+        let cell = self
+            .builder
+            .build_int_to_ptr(ok_bits, self.ptr(), &format!("{site}_cell"))
+            .map_err(|e| format!("{site}: number cell cast: {e}"))?;
+        self.builder
+            .build_call(self.rt.ynz_number_cell_free, &[cell.into()], "")
+            .map_err(|e| format!("{site}: number cell free: {e}"))?;
+        self.builder
+            .build_unconditional_branch(after_bb)
+            .map_err(|e| format!("{site}: number cell free->after: {e}"))?;
+        self.builder.position_at_end(after_bb);
+        Ok(())
     }
 
     /// The ONE stable-bits marshalling point for persist surfaces (v0.3-M5 P2
@@ -8743,8 +9036,6 @@ fn plain_cg<'ctx, 'g>(
         // Non-SM functions are never in the spike suspend_set extension, so m3d_spike
         // only matters for SM functions. Forward the flag so future callers are consistent.
         m3d_spike,
-        m3d_spike_cpu_result_names: Vec::new(),
-        m3d_spike_cpu_result_allocas: HashMap::new(),
         m3d_spike_fired: false,
         // Non-SM functions never reach lower_sm_block — the M3g fused path is never consulted.
         fused_group: None,
@@ -9102,7 +9393,7 @@ fn lower_function_with_waits<'ctx, 'g>(
     // the full ErrorsCapable type so lower_stmt_return dispatches to the correct arm.
     let fn_is_errors_capable = f.errors_capable;
     let yinz_ret_ty = if fn_is_errors_capable {
-        let inner = ast_type_to_typeck_type(&f.return_type, shape_table);
+        let inner = declared_return_type(typed, shape_table, f);
         Type::ErrorsCapable {
             inner: Box::new(inner),
         }
@@ -9214,8 +9505,6 @@ fn lower_function_with_waits<'ctx, 'g>(
         // declined (e.g. has params) — set m3d_spike to false so gate 2 cannot emit a CPU
         // group that gate 1 never allocated state slots or frame bytes for.
         m3d_spike: spike_candidates.is_some(),
-        m3d_spike_cpu_result_names: Vec::new(),
-        m3d_spike_cpu_result_allocas: HashMap::new(), // populated in Step 1c below
         m3d_spike_fired: false,
         // v0.3-M3g Phase 3: mirrors the m3d_spike gate-1/gate-2 coherence note above — forward
         // the same `fused_candidates` gate-1 decision so `lower_sm_block`'s fused gate (gate 2)
@@ -9443,37 +9732,6 @@ fn lower_function_with_waits<'ctx, 'g>(
         cg_resume.sm_crossing_ec_struct_allocas = ec_struct_allocas;
         cg_resume.sm_crossing_shape_names = shape_names_map;
         cg_resume.sm_crossing_shape_allocas = shape_allocas_map;
-    }
-
-    // Step 1c — Pre-allocate CPU-group result allocas in sm_entry (spike only).
-    //
-    // emit_cpu_group_spawn_join stores results into these allocas after the join completes
-    // (all_done_bb). spike_reload_cpu_results_from_frame reloads frame bytes into these
-    // same allocas after every subsequent suspension. Both use the alloca via cg.locals.
-    //
-    // Pre-allocation here — while the builder is still in sm_entry (resume_entry) — is
-    // required so that the allocas dominate all state blocks. Creating allocas later (e.g.
-    // in a state block like cont_state_bb) would violate LLVM SSA dominance: a load in a
-    // different state block would not be dominated by the alloca's defining block.
-    //
-    // The candidate names are extracted by the same adjacency + arg-lowering + dependency
-    // scan as spike_extract_cpu_group so the sets always agree. When spike_cpu_group_result_names
-    // declines a group (suspending callee or mutation in rest stmts), it returns an empty set,
-    // so no allocas are pre-allocated for that group. This function is invoked only when
-    // cg_resume.m3d_spike is true, meaning spike_cpu_candidates already admitted the group;
-    // all three gates use identical predicates and therefore agree on admission.
-    if cg_resume.m3d_spike {
-        let candidate_names = spike_cpu_group_result_names(&f.body.stmts, suspend_set, typed);
-        let mut result_allocas: HashMap<String, PointerValue> = HashMap::new();
-        for name in &candidate_names {
-            let alloca = cg_resume
-                .builder
-                .build_alloca(cg_resume.i64(), &format!("{name}_result_alloca"))
-                .map_err(|e| format!("spike result pre-alloc `{name}`: {e}"))?;
-            cg_resume.locals.insert(name.clone(), alloca);
-            result_allocas.insert(name.clone(), alloca);
-        }
-        cg_resume.m3d_spike_cpu_result_allocas = result_allocas;
     }
 
     // Step 1b — Wire shape crossing-local ptr allocas to point into the composed frame.
@@ -9934,77 +10192,95 @@ fn lower_function_with_waits<'ctx, 'g>(
         let (err_i64, mut ok_i64) =
             state_machine::load_return_value_errors(ctx, &builder, frame_ptr)?;
 
-        // C1f (#423): an envelope union success value is the slot in the frame's `Return`
-        // region (the ok word is its address, 0 on a failed call). The wrapper returns the
-        // by-value `{ err, slot }` (`ec_result_type`), copying the slot out before the frame is
-        // freed.
-        // A `maybe` of one rides the same way (`none` its none tag).
+        // C1f (#423), #470: an envelope union success value is the slot, and a `fixed` list its
+        // cells, in the frame's `Return` region (the ok word is its address, 0 on a failed call).
+        // The wrapper returns the by-value `{ err, slot }` (`ec_result_type`), copying the slot
+        // out before the frame is freed. A `maybe` of a union rides the same way (`none` its none
+        // tag).
         let slot_union = match &ret_ty {
             Type::Maybe { inner } => inner.as_ref(),
             other => other,
         };
-        if let Type::Union { variants } = slot_union {
-            if ynz_typeck::check::is_envelope_union(slot_union) {
+        let by_value_slot = match (slot_union, &ret_ty) {
+            (Type::Union { variants }, _) if ynz_typeck::check::is_envelope_union(slot_union) => {
                 let layout = shape_types.union_layout(variants)?;
-                let slot_ty = shape_types.union_slot_llvm(ctx, &layout);
-                let result_ty = ec_result_type(ctx, shape_types, &ret_ty)?;
-                let slot = builder
-                    .build_alloca(slot_ty, "wrap_ec_union_slot")
-                    .map_err(|err| format!("ec wrapper union slot: {err}"))?;
-                builder
-                    .build_store(slot, slot_ty.const_zero())
-                    .map_err(|err| format!("ec wrapper union zero: {err}"))?;
+                Some((
+                    BasicTypeEnum::from(shape_types.union_slot_llvm(ctx, &layout)),
+                    layout.slot_size,
+                ))
+            }
+            (
+                _,
+                Type::BuiltinFixed {
+                    elem,
+                    size: FixedLength::Known(count),
+                },
+            ) => Some((
+                BasicTypeEnum::from(ctx.i64_type().array_type(fixed_cell_words(elem, *count))),
+                fixed_region_bytes(elem, *count),
+            )),
+            _ => None,
+        };
+        if let Some((slot_ty, slot_bytes)) = by_value_slot {
+            let result_ty = ec_result_type(ctx, shape_types, &ret_ty)?;
+            let slot = builder
+                .build_alloca(slot_ty, "wrap_ec_slot")
+                .map_err(|err| format!("ec wrapper slot: {err}"))?;
+            builder
+                .build_store(slot, slot_ty.const_zero())
+                .map_err(|err| format!("ec wrapper slot zero: {err}"))?;
+            if slot_bytes > 0 {
                 let is_ok = builder
                     .build_int_compare(
                         IntPredicate::EQ,
                         err_i64,
                         ctx.i64_type().const_zero(),
-                        "wrap_ec_union_isok",
+                        "wrap_ec_slot_isok",
                     )
-                    .map_err(|err| format!("ec wrapper union isok: {err}"))?;
-                let copy_bb = ctx.append_basic_block(wrapper_fn, "wrap_ec_union_copy");
-                let merge_bb = ctx.append_basic_block(wrapper_fn, "wrap_ec_union_merge");
+                    .map_err(|err| format!("ec wrapper slot isok: {err}"))?;
+                let copy_bb = ctx.append_basic_block(wrapper_fn, "wrap_ec_slot_copy");
+                let merge_bb = ctx.append_basic_block(wrapper_fn, "wrap_ec_slot_merge");
                 builder
                     .build_conditional_branch(is_ok, copy_bb, merge_bb)
-                    .map_err(|err| format!("ec wrapper union branch: {err}"))?;
+                    .map_err(|err| format!("ec wrapper slot branch: {err}"))?;
                 builder.position_at_end(copy_bb);
                 let region = builder
                     .build_int_to_ptr(
                         ok_i64,
                         ctx.ptr_type(AddressSpace::default()),
-                        "wrap_ec_union_region",
+                        "wrap_ec_slot_region",
                     )
-                    .map_err(|err| format!("ec wrapper union region: {err}"))?;
+                    .map_err(|err| format!("ec wrapper slot region: {err}"))?;
                 builder
                     .build_memcpy(
                         slot,
                         1,
                         region,
                         1,
-                        ctx.i64_type().const_int(layout.slot_size, false),
+                        ctx.i64_type().const_int(slot_bytes, false),
                     )
-                    .map_err(|err| format!("ec wrapper union copy: {err}"))?;
+                    .map_err(|err| format!("ec wrapper slot copy: {err}"))?;
                 builder
                     .build_unconditional_branch(merge_bb)
-                    .map_err(|err| format!("ec wrapper union copy->merge: {err}"))?;
+                    .map_err(|err| format!("ec wrapper slot copy->merge: {err}"))?;
                 builder.position_at_end(merge_bb);
-                let slot_value = builder
-                    .build_load(slot_ty, slot, "wrap_ec_union_value")
-                    .map_err(|err| format!("ec wrapper union load: {err}"))?;
-                state_machine::free_frame(ctx, &builder, rt, frame_ptr, frame_bytes)?;
-                let with_err = builder
-                    .build_insert_value(result_ty.const_zero(), err_i64, 0, "wrap_ec_union_err")
-                    .map_err(|err| format!("ec wrapper union err: {err}"))?
-                    .into_struct_value();
-                let result = builder
-                    .build_insert_value(with_err, slot_value, 1, "wrap_ec_union_ok")
-                    .map_err(|err| format!("ec wrapper union ok: {err}"))?
-                    .into_struct_value();
-                builder
-                    .build_return(Some(&result))
-                    .map_err(|err| format!("ec wrapper union ret: {err}"))?;
-                return Ok(());
             }
+            let slot_value = builder
+                .build_load(slot_ty, slot, "wrap_ec_slot_value")
+                .map_err(|err| format!("ec wrapper slot load: {err}"))?;
+            state_machine::free_frame(ctx, &builder, rt, frame_ptr, frame_bytes)?;
+            let with_err = builder
+                .build_insert_value(result_ty.const_zero(), err_i64, 0, "wrap_ec_slot_err")
+                .map_err(|err| format!("ec wrapper slot err: {err}"))?
+                .into_struct_value();
+            let result = builder
+                .build_insert_value(with_err, slot_value, 1, "wrap_ec_slot_ok")
+                .map_err(|err| format!("ec wrapper slot ok: {err}"))?
+                .into_struct_value();
+            builder
+                .build_return(Some(&result))
+                .map_err(|err| format!("ec wrapper slot ret: {err}"))?;
+            return Ok(());
         }
 
         // `-> number errors`: copy the i128 out of the staging slot before freeing the frame.
@@ -10280,6 +10556,8 @@ fn lower_function_with_waits<'ctx, 'g>(
             // WideValueSuspendingReturn rejects every `-> Shape` suspending function,
             // so this arm is unreachable for shapes today.
             Type::String
+            | Type::Number { .. }
+            | Type::BuiltinChannel { .. }
             | Type::Shape { .. }
             | Type::BuiltinArray { .. }
             | Type::BuiltinFixed { .. }
@@ -10524,13 +10802,6 @@ fn stmt_contains_suspending_call(
 /// `reload_crossing` controls whether frame-backed crossing locals are also reloaded.
 /// Pass `false` for state 0 (locals not yet stored) and `true` for all continuation states.
 ///
-/// `reload_spike_results` controls the trailing reload of spike CPU-group result names. The
-/// `wait`/I/O resume paths pass `true`: a result bound by a top-level group must be restored
-/// from its frame slot in every later resume invocation, into the sm_entry alloca Step 1c
-/// pre-allocated for it. The immediate post-join caller passes `false`: the results were just
-/// bound in the join's all-done block (no reload needed yet), AND a nested group's result names
-/// have no Step 1c entry alloca (Step 1c scans only the top-level body), so reloading them there
-/// would fail the entry-alloca lookup. Only the surrounding crossing locals need restoring there.
 fn reload_params_from_frame<'ctx>(
     cg: &mut Cg<'ctx, '_>,
     frame_ptr: PointerValue<'ctx>,
@@ -10538,7 +10809,6 @@ fn reload_params_from_frame<'ctx>(
     f: &FunctionDecl,
     shape_table: &ShapeTable,
     reload_crossing: bool,
-    reload_spike_results: bool,
 ) -> Result<(), String> {
     let ctx = cg.ctx;
     // Reload parameters.
@@ -10569,17 +10839,7 @@ fn reload_params_from_frame<'ctx>(
             let ec_number_i128_allocas = cg.sm_crossing_ec_number_i128_allocas.clone();
             let shape_embed_set = cg.sm_crossing_shape_embed_set.clone();
             let ec_struct_allocas = cg.sm_crossing_ec_struct_allocas.clone();
-            // Spike CPU-result names are reloaded exclusively by
-            // spike_reload_cpu_results_from_frame (called below, after the crossing loop).
-            // That function plants fresh allocas from SPIKE_RESULT_N_OFFSET — the fixed
-            // per-result frame slots. Letting the crossing loop handle these names would use
-            // sm_crossing_slot_indices (SM slot indices, NOT the fixed result offsets) and
-            // would clobber the freshly-planted allocas.
-            let spike_pairs = cg.m3d_spike_cpu_result_names.clone();
             for (i, cname) in crossing_names.iter().enumerate() {
-                if !spike_pairs.is_empty() && spike_pairs.iter().any(|(n, _)| n == cname) {
-                    continue;
-                }
                 let slot_idx = slot_indices[i];
                 let bits =
                     state_machine::load_local_slot(ctx, &cg.builder, frame_ptr, slot_idx, cname)?;
@@ -10852,16 +11112,6 @@ fn reload_params_from_frame<'ctx>(
                 // that was never entered before the first suspension), the frame slot holds zeroed
                 // bytes — safe to skip since the local is not yet in scope.
             }
-            // Reload any spike CPU-result pairs that remain after the join. The admission
-            // gate already declined groups where any post-pair statement assigns a CPU-result
-            // bind name, so every name in spike_pairs is stable across the entire post-pair
-            // region. The SM crossing loop above skips these names (their frame offsets are
-            // SPIKE_RESULT_N_OFFSET, not SM crossing slot indices), so this call provides
-            // the exclusive reload for spike-owned results. Skipped at the immediate post-join
-            // (results just bound; a nested group's names have no Step 1c entry alloca).
-            if reload_spike_results && !spike_pairs.is_empty() {
-                spike_reload_cpu_results_from_frame(cg, &spike_pairs, frame_ptr)?;
-            }
         }
     } // end reload_crossing guard
     cg.renarrow_union_locals()
@@ -10893,7 +11143,15 @@ struct DropMember<'ctx> {
 struct CpuDropMember {
     handle_offset: u64,
     result_offset: u64,
-    result_type: Type,
+    result: CpuDropResult,
+}
+
+/// What an unclaimed CPU member result holds for a drop state to release.
+enum CpuDropResult {
+    /// A value `callee_result_type` names, released through `release_returned_value`.
+    Value(Type),
+    /// A `-> number errors` result: the ok word is a 16-byte decimal cell, freed when ok.
+    NumberCell,
 }
 
 /// The innermost statement of `block` (nested blocks included) whose span holds source offset
@@ -11060,7 +11318,7 @@ fn register_drop_state<'ctx, 'g>(
     if parked_in_sleep {
         free_parked_sleep_handle(cg, frame_ptr)?;
     }
-    reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, state != 0, true)?;
+    reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, state != 0)?;
     cg.release_open_temporaries("drop_temporary")?;
     let entries = frame_backed_drop_entries(cg, entries, &f.name)?;
     cg.emit_release_edge_with(&entries, "drop", true)?;
@@ -11177,7 +11435,16 @@ fn register_drop_state<'ctx, 'g>(
             frame_ptr,
             cpu_member.result_offset - ynz_abi::FRAME_OFFSET_RETURN_SLOT,
         )?;
-        cg.release_returned_value(synthetic_frame, &cpu_member.result_type)?;
+        match &cpu_member.result {
+            CpuDropResult::Value(result_type) => {
+                cg.release_returned_value(synthetic_frame, result_type)?;
+            }
+            CpuDropResult::NumberCell => {
+                let (error_bits, ok_bits) =
+                    state_machine::load_return_value_errors(ctx, &cg.builder, synthetic_frame)?;
+                cg.free_number_ok_cell_if_ok(error_bits, ok_bits, "drop_cpu_number")?;
+            }
+        }
         cg.builder
             .build_unconditional_branch(joined_bb)
             .map_err(|e| format!("drop cpu join: {e}"))?;
@@ -11287,10 +11554,15 @@ fn cpu_drop_members(cg: &Cg<'_, '_>, callees: &[&str], slots: &[(u64, u64)]) -> 
         .iter()
         .zip(slots)
         .filter_map(|(callee, (handle_offset, result_offset))| {
-            callee_result_type(cg, callee).map(|result_type| CpuDropMember {
+            let result = if is_number_errors_callee(cg.typed, cg.imported_fns, callee) {
+                Some(CpuDropResult::NumberCell)
+            } else {
+                callee_result_type(cg, callee).map(CpuDropResult::Value)
+            };
+            result.map(|result| CpuDropMember {
                 handle_offset: *handle_offset,
                 result_offset: *result_offset,
-                result_type,
+                result,
             })
         })
         .collect()
@@ -11310,6 +11582,50 @@ fn build_resume_ready_return<'ctx>(
     cg.builder
         .build_return(Some(&cg.ctx.i32_type().const_int(0, false)))
         .map_err(|e| format!("{what}: {e}"))?;
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum SmErrorExit {
+    NarrowedRead,
+    DiscardedResult,
+}
+
+fn emit_sm_return_error_if_failed<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    frame_ptr: PointerValue<'ctx>,
+    error_ptr_i64: inkwell::values::IntValue<'ctx>,
+    edge: &ynz_diagnostics::SourceSpan,
+    exit: SmErrorExit,
+) -> Result<(), String> {
+    let is_error = cg
+        .builder
+        .build_int_compare(
+            IntPredicate::NE,
+            error_ptr_i64,
+            cg.i64().const_int(0, false),
+            "sm_exit_is_err",
+        )
+        .map_err(|e| format!("sm error exit icmp: {e}"))?;
+    let error_bb = cg.append_block("sm_exit_error");
+    let success_bb = cg.append_block("sm_exit_success");
+    cg.builder
+        .build_conditional_branch(is_error, error_bb, success_bb)
+        .map_err(|e| format!("sm error exit branch: {e}"))?;
+    cg.builder.position_at_end(error_bb);
+    match exit {
+        SmErrorExit::NarrowedRead => cg.release_at_narrowed_error_path(edge)?,
+        SmErrorExit::DiscardedResult => cg.release_at_propagation(edge)?,
+    }
+    state_machine::store_return_value_errors(
+        cg.ctx,
+        &cg.builder,
+        frame_ptr,
+        error_ptr_i64,
+        cg.i64().const_int(0, false),
+    )?;
+    build_resume_ready_return(cg, frame_ptr, "sm error exit ret")?;
+    cg.builder.position_at_end(success_bb);
     Ok(())
 }
 
@@ -11346,7 +11662,7 @@ fn lower_sm_body<'ctx, 'g>(
     // State 0 already has the builder positioned by the caller. Reload params from frame.
     // Crossing locals are NOT reloaded here — they are defined inline later in this state
     // and stored to the frame at their definition site (no prior stored value to load).
-    reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, false, true)?;
+    reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, false)?;
 
     // Track which state block index we are currently emitting into.
     let mut current_state: usize = 0;
@@ -11385,12 +11701,8 @@ fn lower_sm_body<'ctx, 'g>(
             cg.builder.position_at_end(bb);
             // Orphan state blocks are dead code: they exist only to satisfy LLVM's
             // requirement that every basic block carry a terminator, and no control
-            // path reaches them. Spike CPU-result reload must be `false` here: a nested
-            // group populates `m3d_spike_cpu_result_names` but Step 1c scans only the
-            // top-level body, leaving `m3d_spike_cpu_result_allocas` empty, so a reload
-            // would fail the entry-alloca lookup. The reload is a no-op in unreachable
-            // code, so `false` is safe regardless of top-level vs nested placement.
-            reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, false, false)?;
+            // path reaches them.
+            reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, false)?;
             state_machine::store_return_value_i64(
                 cg.ctx,
                 &cg.builder,
@@ -11538,7 +11850,7 @@ fn lower_sm_block_stmts<'ctx, 'g>(
                 }
             }
 
-            let spike_crossing = emit_cpu_group_spawn_join(
+            emit_cpu_group_spawn_join(
                 cg,
                 &cpu_stmts,
                 f,
@@ -11550,13 +11862,6 @@ fn lower_sm_block_stmts<'ctx, 'g>(
                 waker_ctx,
                 current_state,
             )?;
-            // Store (name, frame_offset) pairs so reload_params_from_frame can call
-            // spike_reload at ANY suspension depth (fixes depth-asymmetry: spike_reload
-            // now fires inside reload_params_from_frame's reload_crossing:true path, which
-            // is reached from lower_sm_stmt_with_wait at all sm_scope_depths — depth-0
-            // post_stmts loop AND nested if/while/for bodies).
-            cg.m3d_spike_cpu_result_names = spike_crossing.clone();
-
             // This function's single CPU group has now spawned; the flag prevents any further
             // spike fire so nothing can re-enter and reuse the single group-0 slot region.
             cg.m3d_spike_fired = true;
@@ -11572,7 +11877,7 @@ fn lower_sm_block_stmts<'ctx, 'g>(
             // locals are restored. Typeck's crossing collector registered the join as the
             // suspension that makes these locals crossing, and `build_frame_layouts` reserved
             // their slots; the pre-pair lowering above flushed them on first entry.
-            reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true, false)?;
+            reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true)?;
 
             // Lower the post-pair statements via the normal sequential path.
             // spike_extract_cpu_group already declined if any post stmt assigns a CPU-result
@@ -11583,9 +11888,7 @@ fn lower_sm_block_stmts<'ctx, 'g>(
                 }
                 if stmt_needs_sm_walker(cg, stmt) {
                     // lower_sm_stmt_with_wait calls reload_params_from_frame internally after
-                    // the suspension. reload_params_from_frame now calls spike_reload for
-                    // any remaining pairs in cg.m3d_spike_cpu_result_names — no explicit
-                    // post-suspension spike_reload call needed here.
+                    // the suspension, which restores a CPU result like any crossing local.
                     lower_sm_stmt_with_wait(
                         cg,
                         stmt,
@@ -11672,9 +11975,8 @@ fn lower_sm_block_stmts<'ctx, 'g>(
             // Reload ordinary crossing locals declared in pre_stmts — a fresh resume-fn
             // invocation reached via the SM dispatch switch landing directly in the group's
             // poll state skips the pre_stmts lowering above entirely (same reasoning as the
-            // pure-CPU spike block's post-join reload). `reload_spike_results:false` — this
-            // path never populates `cg.m3d_spike_cpu_result_names`, so that half is a no-op.
-            reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true, false)?;
+            // pure-CPU spike block's post-join reload).
+            reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true)?;
 
             // Lower post-group statements via the normal sequential path. `admitted_fused_group`
             // already declined if any post-group statement assigns a member's bind name or
@@ -12306,7 +12608,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
                 shape_table,
                 current_state,
             )?;
-            let _ = return_val; // bare statement — discard return value
+            bind_discarded_sm_call_result(cg, inner, return_val)?;
         }
 
         // Direct call to suspending callee without explicit `wait` (transitive case).
@@ -12326,7 +12628,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
                 shape_table,
                 current_state,
             )?;
-            let _ = return_val;
+            bind_discarded_sm_call_result(cg, inner, return_val)?;
         }
 
         // `wait sleep(ms)` as a bare expression statement (non-ident call — fallback).
@@ -12674,6 +12976,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
         // and read after it, or read inside the body) DO get sm_entry allocas via P1.
         Stmt::For {
             var,
+            var_span,
             iter,
             body,
             span,
@@ -12684,6 +12987,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
             lower_sm_for(
                 cg,
                 var,
+                var_span,
                 iter,
                 body,
                 span.start,
@@ -12902,6 +13206,7 @@ fn suspending_loop_collection<'ctx>(
 fn lower_sm_for<'ctx, 'g>(
     cg: &mut Cg<'ctx, 'g>,
     var: &str,
+    var_span: &ynz_diagnostics::SourceSpan,
     iter: &Expr,
     body: &ynz_ast::nodes::Block,
     loop_offset: usize,
@@ -13058,6 +13363,11 @@ fn lower_sm_for<'ctx, 'g>(
         // function lowers all body statements in ONE Cg, so a binding
         // registered at Let time is visible here across state blocks).
         let soa_info = cg.soa_expr_info(iter);
+        let hands_rows_over = soa_info.is_none()
+            && cg
+                .typed
+                .loop_row_handovers
+                .is_handover_loop(var_span.start, var_span.end);
         let held_iter = hold_loop_iterable(cg, iter)?;
         let loop_slots = suspending_loop_slots(cg, loop_idx, iter, body)?;
         let walked_array = loop_iterable_pointer(cg, iter, held_iter)?;
@@ -13163,7 +13473,11 @@ fn lower_sm_for<'ctx, 'g>(
             let _flag =
                 cg.array_elem_get_into(arr_cur, idx_cur, out, "sm_a_get_call", soa_info.as_ref())?;
             let elem_val = cg.array_elem_from_out(out, &elem, "sm_a_get")?;
-            owned_elem = Some(own_loop_element(cg, iter, elem_val, &elem, "sm_a_elem")?);
+            owned_elem = Some(if hands_rows_over {
+                handed_over_row(elem_val)
+            } else {
+                own_loop_element(cg, iter, elem_val, &elem, "sm_a_elem")?
+            });
             let elem_val = owned_elem.as_ref().map_or(elem_val, |owned| owned.value);
             if body_suspends && owned_elem.as_ref().is_some_and(|owned| owned.copied) {
                 held_copy = hold_loop_copy(cg, elem_val, &elem)?;
@@ -13171,6 +13485,15 @@ fn lower_sm_for<'ctx, 'g>(
             store(cg, elem_val, &elem, var_slot)?;
             flush_for_loop_var(cg, var, var_slot, frame_ptr)?;
         }
+        let outer_row = hands_rows_over.then(|| {
+            cg.handover_rows.insert(
+                var.to_string(),
+                HandoverCell::FrameArrayRow {
+                    collection_slot: loop_slots.collection,
+                    index_slot: slot_idx,
+                },
+            )
+        });
 
         // Row-439 parity for migrated leaf wait-free loops (see sm_leaf_loop_stack_save).
         let loop_sp = sm_leaf_loop_stack_save(cg, body)?;
@@ -13247,6 +13570,7 @@ fn lower_sm_for<'ctx, 'g>(
         cg.builder.position_at_end(exit_bb);
         cg.end_loop_held(held_before)?;
         cg.locals.remove(var);
+        end_handover_row(cg, var, outer_row);
         return Ok(());
     }
 
@@ -13834,27 +14158,9 @@ fn load_sm_return_value_typed<'ctx>(
     // recursive EC-return load path (the `is_errors_capable_fn` branch in the non-parallel
     // callers).
     if is_errors_capable_fn(cg.typed, cg.imported_fns, callee_name) {
-        let (err_i64, ok_i64) =
-            state_machine::load_return_value_errors(ctx, &cg.builder, frame_ptr)?;
-        // C1f (#423): a union success word is the address of the callee frame's `Return` region.
-        if let Some((variants, maybe)) = cg.callee_ec_union_variants(callee_name) {
-            return Ok(cg
-                .ec_region_to_standard(err_i64, ok_i64, &variants, maybe, tag)?
-                .into());
-        }
-        let struct_ty = errors_result_type(ctx);
-        let mut result = struct_ty.const_zero();
-        result = cg
-            .builder
-            .build_insert_value(result, err_i64, 0, &format!("{tag}_err"))
-            .map_err(|e| format!("{tag}_err insert: {e}"))?
-            .into_struct_value();
-        result = cg
-            .builder
-            .build_insert_value(result, ok_i64, 1, &format!("{tag}_ok"))
-            .map_err(|e| format!("{tag}_ok insert: {e}"))?
-            .into_struct_value();
-        return Ok(result.into());
+        return Ok(cg
+            .sm_ec_result_from_return_slot(frame_ptr, callee_name, tag)?
+            .into());
     }
 
     let callee_ret_ty = sm_callee_return_type(cg, callee_name);
@@ -15471,17 +15777,14 @@ const SPIKE_FRAME_TAG: u32 = ynz_abi::SPIKE_FRAME_TAG;
 /// the worker frame that produced it):
 /// - `int` / `bool` / `float` — scalar word; bare `number` (decimal128) — heap-stable ABI ptr.
 /// - `string` / `array<_>` / `map<_,_>` — a single owning heap pointer.
-/// - `T errors` ONLY when `T` is a safe-to-carry class (int/bool/float/string/array/map).
+/// - `T errors` ONLY when `T` is a safe-to-carry class (int/bool/float/number/string/array/map).
+///   A `number errors` ok word is the counted 16-byte cell the callee's `return` made; the join
+///   copies the decimal out and frees the cell, a drop state frees an unclaimed one.
 ///
 /// **DECLINES** (sequential lowering is always correct — declining is a first-class
 /// auto-promotion outcome, never an error):
 /// - bare `Shape` / `Shape errors` — by-value shape needs variable-size staging
 ///   (WideValueSuspendingReturn). At the AST level a shape is a `Named` that is not `string`.
-/// - `Number errors` (and any wide-value-EC inner) — the 24-byte `{i64 err + i128 ok}` pair
-///   overflows the 16-byte slot, so the ABI smuggles a pointer into the worker thread's dead
-///   stack; join-bind would dereference it (use-after-free). Wide-EC is the parallel-path
-///   manifestation of the staging-slot family tracked in `.claude/todos.md`; declined per the
-///   plan's "Hotfix that isn't" rule and fixed on its own track, NOT in M3d.
 /// - `Fixed<_>` — the non-suspending `Fixed`-return path returns a count of 0 (a separate
 ///   pre-existing base-codegen bug, byte-identical in both modes so not a parallel divergence);
 ///   admitting it would be dead anyway (it never fires), so it declines here to keep both
@@ -15507,16 +15810,13 @@ fn return_type_fits_cpu_result_abi(ret: &ynz_ast::nodes::Type) -> bool {
 }
 
 /// True when `T` in an AST `T errors` return is safe to carry in the 8-byte ok-word of the
-/// `{i64, i64}` errors ABI. Mirrors typeck's `cpu_result_ec_inner_is_safe`. `number` is
-/// EXCLUDED even though bare `number` is admitted by [`return_type_fits_cpu_result_abi`]: bare
-/// `number` returns a heap-stable ABI pointer, but `number errors` packs the i128 into the
-/// callee's worker-thread staging slot and the ok-word points into it — that pointer dangles
-/// the instant the worker frame dies. Shapes (`Named` ≠ `string`) and `fixed` are excluded for
-/// the same wide/unstable-value family of reasons.
+/// `{i64, i64}` errors ABI. Mirrors typeck's `cpu_result_ec_inner_is_safe`. A `number` ok word is a
+/// counted heap cell (`number_to_heap_cell`), stable across the worker boundary. Shapes (`Named` ≠
+/// `string`) and `fixed` are excluded: variable-size values.
 fn ec_inner_fits_cpu_result_abi(inner: &ynz_ast::nodes::Type) -> bool {
     use ynz_ast::nodes::Type as AstType;
     match inner {
-        AstType::Int | AstType::Float | AstType::Bool => true,
+        AstType::Int | AstType::Float | AstType::Bool | AstType::Number { .. } => true,
         AstType::Named(n, _) => n == "String",
         AstType::Generic { name, .. } => matches!(name.as_str(), "Array" | "Map"),
         _ => false,
@@ -15978,75 +16278,6 @@ pub fn spike_host_subset(
     hosts
 }
 
-/// Return the bind names of the CPU group that `spike_extract_cpu_group` would extract, at
-/// ANY depth (top-level body OR one level inside an `if`/`match` arm — mirroring
-/// `spike_cpu_group_member_count`'s depth-aware traversal via `spike_nested_blocks`).
-///
-/// Applies the same adjacency, arg-lowering, data-dependency, and result-assignment-decline
-/// checks as `spike_extract_cpu_group` so the two functions always agree on which statements
-/// form the group. Returns the `let`-binding names for each group member; returns an empty
-/// Vec when no eligible adjacent pair exists at any depth or when any gate declines the group.
-///
-/// **Why depth-aware (v0.3-M3g Phase 3):** before this fix, a NESTED group's bind names had no
-/// Step-1c entry alloca (the scan was top-level-only), so any LATER suspension in the same
-/// function (an outer `wait`, or a call to another suspending function) crashed
-/// `spike_reload_cpu_results_from_frame` with "no sm_entry alloca for `<name>`" — the pending
-/// group's result names were reloaded unconditionally on every later resume
-/// (`reload_params_from_frame`'s `reload_spike_results` path) but Step 1c never allocated a
-/// slot for them. This was the ROOT CAUSE the (now-removed) admission-gate decline
-/// "nested group co-resident with another suspension" existed to paper over — fixing the
-/// pre-allocation directly, rather than declining the shape, is the durable answer.
-///
-/// The function-level admission gates (single-group, param-read-after-join, nested-param) are
-/// enforced by the caller (`lower_function_with_waits` step 1c) which only calls this function
-/// when `spike_candidates.is_some()`. This function applies the remaining gates that operate on
-/// the statement list.
-///
-/// Used during sm_entry pre-allocation (Step 1c) to create allocas in the function entry
-/// block before the state machine blocks exist. Pre-allocating here ensures the allocas
-/// dominate every state block, satisfying LLVM SSA dominance. When the group is declined,
-/// the empty return means no allocas are created — correct because gate-2 will also decline.
-///
-/// Time: O(N) where N = AST nodes  Space: O(D) recursion depth + O(k) where k = CPU-ABI-returning
-/// fns in module.
-fn spike_cpu_group_result_names(
-    stmts: &[Stmt],
-    suspend_set: &SuspendSet,
-    typed: &TypedModule,
-) -> Vec<String> {
-    // Derive the group from the single source of truth so the Step-1c pre-alloc set agrees
-    // with `spike_extract_cpu_group`'s lowering set member-for-member.
-    let supported = cpu_supported_callees(typed);
-    fn names_in_block(
-        stmts: &[Stmt],
-        suspend_set: &SuspendSet,
-        supported: &std::collections::HashSet<String>,
-        expr_types: &ynz_typeck::cpu_admission::ExprTypes,
-    ) -> Vec<String> {
-        if let Some(member_indices) =
-            spike_cpu_group_member_indices(stmts, suspend_set, supported, expr_types)
-        {
-            return member_indices
-                .iter()
-                .filter_map(|&i| match &stmts[i] {
-                    Stmt::Let { name, .. } => Some(name.clone()),
-                    _ => None,
-                })
-                .collect();
-        }
-        for stmt in stmts {
-            for block in spike_nested_blocks(stmt) {
-                let names = names_in_block(block, suspend_set, supported, expr_types);
-                if !names.is_empty() {
-                    return names;
-                }
-            }
-        }
-        Vec::new()
-    }
-    names_in_block(stmts, suspend_set, &supported, &typed.expr_types)
-}
-
 /// Extract the single CPU group from `stmts`, returning `(pre_stmts, group_stmts, post_stmts)`.
 ///
 /// The group is the maximal run of N ≥ 2 ADJACENT non-suspending CPU-result-ABI direct calls
@@ -16065,8 +16296,8 @@ fn spike_extract_cpu_group<'s>(
     typed: &TypedModule,
 ) -> Option<(Vec<&'s Stmt>, Vec<&'s Stmt>, Vec<&'s Stmt>)> {
     // Derive the group from the single source of truth so the count gate
-    // (`count_cpu_groups_all_depths` → `spike_pair_in_block`), the Step-1c pre-alloc set
-    // (`spike_cpu_group_result_names`), and this extraction all agree member-for-member.
+    // (`count_cpu_groups_all_depths` → `spike_pair_in_block`) and this extraction agree
+    // member-for-member.
     let supported = cpu_supported_callees(typed);
     let member_indices =
         spike_cpu_group_member_indices(stmts, suspend_set, &supported, &typed.expr_types)?;
@@ -16077,91 +16308,6 @@ fn spike_extract_cpu_group<'s>(
     let group: Vec<&Stmt> = member_indices.iter().map(|&i| &stmts[i]).collect();
     let post_stmts: Vec<&Stmt> = stmts[(last_idx + 1)..].iter().collect();
     Some((pre_stmts, group, post_stmts))
-}
-
-/// Reload CPU-group result locals from their persistent frame slots into pre-allocated sm_entry allocas.
-///
-/// After `emit_cpu_group_spawn_join` completes all joins, each CPU result is stored in
-/// both a local alloca (for the current resume-fn invocation) AND in the persistent frame
-/// slot at `SPIKE_RESULT_{0,1}_OFFSET`. When a subsequent suspension causes Tokio to call
-/// resume_fn again with a fresh stack frame, the frame slot still holds the value. This
-/// function reloads each remaining bound CPU result from its persistent frame slot into the
-/// pre-allocated sm_entry alloca for that name, refreshing the alloca's content for the
-/// current resume invocation.
-///
-/// **Pre-allocated allocas**: result allocas are created in the function entry block
-/// (sm_entry) during Step 1c of `lower_function_with_waits`. This ensures they dominate
-/// all state blocks, satisfying LLVM SSA dominance. This function NEVER calls `build_alloca`
-/// — doing so in a non-entry state block would place the alloca after a conditional branch,
-/// violating "Instruction does not dominate all uses" for any load in a different state.
-///
-/// **Called from**: `reload_params_from_frame`'s `reload_crossing: true` path (fires at
-/// every suspension depth, not just the outermost one). The crossing-local loop in that
-/// function skips names present in `cg.m3d_spike_cpu_result_names` because their frame
-/// offsets are `SPIKE_RESULT_N_OFFSET` — distinct from SM crossing slot indices. Loading
-/// from a crossing slot index for a spike name would read the wrong frame bytes.
-///
-/// **Edge case — mutated result**: if any post-pair statement assigns a CPU-result bind
-/// name, the static admission gate declines the group entirely so that sequential
-/// lowering handles the whole body. This means every name in `crossing_results` is
-/// stable (never reassigned in rest_stmts), and this function is only called for groups
-/// that the gate admitted.
-///
-/// Time: O(k) where k = crossing_results length  Space: O(1) per call
-fn spike_reload_cpu_results_from_frame<'ctx, 'g>(
-    cg: &mut Cg<'ctx, 'g>,
-    crossing_results: &[(String, u64)],
-    frame_ptr: inkwell::values::PointerValue<'ctx>,
-) -> Result<(), String> {
-    if crossing_results.is_empty() {
-        return Ok(());
-    }
-    let ctx = cg.ctx;
-    let i64_ty = ctx.i64_type();
-    let i8_ty = ctx.i8_type();
-    for (name, frame_offset) in crossing_results {
-        // GEP to the byte at frame_ptr + frame_offset (SPIKE_RESULT_N_OFFSET).
-        // The frame slot holds YnzCpuResult = {i64, i64}; the first i64 is the value.
-        let slot_ptr = if *frame_offset == 0 {
-            frame_ptr
-        } else {
-            unsafe {
-                cg.builder
-                    .build_gep(
-                        i8_ty,
-                        frame_ptr,
-                        &[i64_ty.const_int(*frame_offset, false)],
-                        &format!("{name}_reload_slot"),
-                    )
-                    .map_err(|e| format!("spike reload GEP `{name}`: {e}"))?
-            }
-        };
-        // Load the i64 value from the slot (same layout as result_slot in all_done_bb).
-        let reloaded = cg
-            .builder
-            .build_load(i64_ty, slot_ptr, &format!("{name}_reloaded"))
-            .map_err(|e| format!("spike reload load `{name}`: {e}"))?;
-        // Use the sm_entry alloca pre-allocated in Step 1c. LLVM SSA requires that the
-        // alloca dominate all uses — a build_alloca here (in a state block) would not
-        // dominate loads in other state blocks, producing "does not dominate all uses".
-        let pre_alloc = cg
-            .m3d_spike_cpu_result_allocas
-            .get(name.as_str())
-            .copied()
-            .ok_or_else(|| {
-                format!(
-                    "spike reload: no sm_entry alloca for `{name}` — \
-                     Step 1c pre-allocation and gate-2 must agree on group membership"
-                )
-            })?;
-        cg.builder
-            .build_store(pre_alloc, reloaded)
-            .map_err(|e| format!("spike reload store `{name}`: {e}"))?;
-        // cg.locals already points to pre_alloc from Step 1c; refreshing the store above
-        // makes the alloca's content valid for this resume invocation without re-inserting.
-        cg.locals.insert(name.clone(), pre_alloc);
-    }
-    Ok(())
 }
 
 /// Emit a CPU-parallel spawn+join group via the spike polling protocol.
@@ -16849,6 +16995,38 @@ fn emit_io_member_poll<'ctx, 'g>(
     Ok(())
 }
 
+/// After a CPU member's `-> number errors` result is bound (the binder copied the decimal out of
+/// the ok word's cell), free that cell: the join is its one consumer. Any other result owns
+/// nothing here.
+///
+/// Time: O(1)  Space: O(1)
+fn free_joined_cpu_number_cell<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    ret_val: inkwell::values::BasicValueEnum<'ctx>,
+    callee: &str,
+    site: &str,
+) -> Result<(), String> {
+    if !is_number_errors_callee(cg.typed, cg.imported_fns, callee) {
+        return Ok(());
+    }
+    let inkwell::values::BasicValueEnum::StructValue(result) = ret_val else {
+        return Err(format!(
+            "{site}: a number-errors CPU result for `{callee}` was not a pair"
+        ));
+    };
+    let err = cg
+        .builder
+        .build_extract_value(result, 0, &format!("{site}_err"))
+        .map_err(|e| format!("{site}: extract err: {e}"))?
+        .into_int_value();
+    let ok_bits = cg
+        .builder
+        .build_extract_value(result, 1, &format!("{site}_ok"))
+        .map_err(|e| format!("{site}: extract ok: {e}"))?
+        .into_int_value();
+    cg.free_number_ok_cell_if_ok(err, ok_bits, site)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_cpu_group_spawn_join<'ctx, 'g>(
     cg: &mut Cg<'ctx, 'g>,
@@ -16861,11 +17039,7 @@ fn emit_cpu_group_spawn_join<'ctx, 'g>(
     frame_ptr: PointerValue<'ctx>,
     waker_ctx: PointerValue<'ctx>,
     current_state: &mut usize,
-) -> Result<Vec<(String, u64)>, String> {
-    // Returns: Vec<(bind_name, frame_result_offset)> for each CPU-group member that bound
-    // its result to a local name. The caller uses this to reload the results from their
-    // persistent frame slots after any subsequent suspension (where the local allocas
-    // created in this invocation's all_done_bb would otherwise be unreachable).
+) -> Result<(), String> {
     let ctx = cg.ctx;
 
     // --- Collect call info for the two group members ---
@@ -17170,6 +17344,7 @@ fn emit_cpu_group_spawn_join<'ctx, 'g>(
         // crossing result it reuses the dominating entry-block alloca and flushes to its frame
         // slot(s).
         let alloca = bind_sm_result_and_flush(cg, bind_name, ret_val, frame_ptr, &child.callee)?;
+        free_joined_cpu_number_cell(cg, ret_val, &child.callee, &format!("spike_ret_{idx}"))?;
         cg.locals.insert(bind_name.clone(), alloca);
 
         // `T errors` results must be tracked so a later `.or(...)` / propagation extracts the
@@ -17184,22 +17359,8 @@ fn emit_cpu_group_spawn_join<'ctx, 'g>(
         }
     }
 
-    // Build the caller-visible list of (name, frame_offset) for result-crossing reload.
-    // The frame result slots are persistent across suspension — the callee uses them to
-    // reload bound names into fresh allocas after any subsequent suspension in rest_stmts.
-    let crossing_results: Vec<(String, u64)> = children
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, child)| {
-            child
-                .bind_name
-                .as_ref()
-                .map(|name| (name.clone(), result_offsets[idx]))
-        })
-        .collect();
-
     *current_state += 2;
-    Ok(crossing_results)
+    Ok(())
 }
 
 /// Emit interleaved inline-poll for a parallel group of ≥2 independent suspending statements.
@@ -17268,8 +17429,11 @@ fn emit_independent_group_poll<'ctx, 'g>(
     }
 
     let mut children: Vec<Child<'ctx>> = Vec::with_capacity(stmts.len());
+    let mut opened_temporary_frames: Vec<bool> = Vec::with_capacity(stmts.len());
 
     for &stmt in stmts {
+        opened_temporary_frames
+            .push(cg.open_wait_temporaries(ynz_typeck::release_plan::stmt_span(stmt))?);
         // Extract (callee_name, call_args) from the statement.
         let (callee_name, call_args) = extract_call_and_args(stmt).ok_or_else(|| {
             "emit_independent_group_poll: stmt is not a direct ident call".to_string()
@@ -17458,7 +17622,7 @@ fn emit_independent_group_poll<'ctx, 'g>(
     // still have a live sleep timer return 1 and re-register the parent waker for the
     // next wake-up. After polling all children, yield if any still Pending; otherwise post.
     cg.builder.position_at_end(cont_state_bb);
-    reload_params_from_frame(cg, parent_frame, param_names, f, shape_table, true, true)?;
+    reload_params_from_frame(cg, parent_frame, param_names, f, shape_table, true)?;
 
     let re_suspend_bb = ctx.append_basic_block(cg.current_fn, "par_re_suspend");
     let re_post_bb = ctx.append_basic_block(cg.current_fn, "par_re_post");
@@ -17595,6 +17759,10 @@ fn emit_independent_group_poll<'ctx, 'g>(
             }
         }
         // For Stmt::Expr, return value is discarded (the existing sequential path does the same).
+    }
+
+    for opened in opened_temporary_frames.into_iter().rev() {
+        cg.close_temporaries(opened)?;
     }
 
     Ok(())
@@ -17991,6 +18159,7 @@ fn emit_fused_group_spawn_poll<'ctx, 'g>(
             &format!("fused_cpu_ret_{idx}"),
         )?;
         let alloca = bind_sm_result_and_flush(cg, bind_name, ret_val, frame_ptr, &child.callee)?;
+        free_joined_cpu_number_cell(cg, ret_val, &child.callee, &format!("fused_cpu_ret_{idx}"))?;
         cg.locals.insert(bind_name.clone(), alloca);
         if cg
             .sm_crossing_errors_capable_set
@@ -18272,7 +18441,7 @@ fn emit_suspending_call_inline_poll<'ctx, 'g>(
         false,
     )?;
     cg.builder.position_at_end(cont_state_bb);
-    reload_params_from_frame(cg, parent_frame, param_names, f, shape_table, true, true)?;
+    reload_params_from_frame(cg, parent_frame, param_names, f, shape_table, true)?;
 
     // Recompute child frame pointer (same offset, but new instruction in this BB).
     let child_frame_re = state_machine::child_frame_ptr(
@@ -18334,26 +18503,9 @@ fn emit_suspending_call_inline_poll<'ctx, 'g>(
     // appropriate helper (the slot stores f64-as-i64 for float, full i128 for number).
     // For all other non-errors callees: load the i64 from the return slot.
     if is_errors_capable_fn(cg.typed, cg.imported_fns, &callee_name) {
-        let (err_i64, ok_i64) =
-            state_machine::load_return_value_errors(ctx, &cg.builder, child_frame_post)?;
-        if let Some((variants, maybe)) = cg.callee_ec_union_variants(&callee_name) {
-            return Ok(cg
-                .ec_region_to_standard(err_i64, ok_i64, &variants, maybe, "child_ret")?
-                .into());
-        }
-        let struct_ty = errors_result_type(ctx);
-        let mut result = struct_ty.const_zero();
-        result = cg
-            .builder
-            .build_insert_value(result, err_i64, 0, "child_ret_err")
-            .map_err(|e| format!("child_ret_err insert: {e}"))?
-            .into_struct_value();
-        result = cg
-            .builder
-            .build_insert_value(result, ok_i64, 1, "child_ret_ok")
-            .map_err(|e| format!("child_ret_ok insert: {e}"))?
-            .into_struct_value();
-        Ok(result.into())
+        Ok(cg
+            .sm_ec_result_from_return_slot(child_frame_post, &callee_name, "child_ret")?
+            .into())
     } else {
         load_sm_return_value_typed(cg, ctx, child_frame_post, &callee_name, "child_ret")
     }
@@ -18708,7 +18860,7 @@ fn emit_suspending_call_heap_boxed<'ctx, 'g>(
         false,
     )?;
     cg.builder.position_at_end(cont_state_bb);
-    reload_params_from_frame(cg, parent_frame, param_names, f, shape_table, true, true)?;
+    reload_params_from_frame(cg, parent_frame, param_names, f, shape_table, true)?;
 
     // Reload the heap child frame pointer from the recursion slot.
     let rec_frame =
@@ -18795,28 +18947,8 @@ fn emit_suspending_call_heap_boxed<'ctx, 'g>(
         };
 
     let ret_val = if is_errors_capable_fn(cg.typed, cg.imported_fns, callee_name) {
-        let (err_i64, ok_i64) =
-            state_machine::load_return_value_errors(ctx, &cg.builder, rec_frame_post)?;
-        if let Some((variants, maybe)) = cg.callee_ec_union_variants(callee_name) {
-            // C1f (#423): copy the slot out of the child's `Return` region before the heap frame
-            // is freed below.
-            cg.ec_region_to_standard(err_i64, ok_i64, &variants, maybe, "rec_ret")?
-                .into()
-        } else {
-            let struct_ty = errors_result_type(ctx);
-            let mut errors_result = struct_ty.const_zero();
-            errors_result = cg
-                .builder
-                .build_insert_value(errors_result, err_i64, 0, "rec_ret_err")
-                .map_err(|err| format!("rec_ret_err: {err}"))?
-                .into_struct_value();
-            errors_result = cg
-                .builder
-                .build_insert_value(errors_result, ok_i64, 1, "rec_ret_ok")
-                .map_err(|err| format!("rec_ret_ok: {err}"))?
-                .into_struct_value();
-            errors_result.into()
-        }
+        cg.sm_ec_result_from_return_slot(rec_frame_post, callee_name, "rec_ret")?
+            .into()
     } else {
         load_sm_return_value_typed(cg, ctx, rec_frame_post, callee_name, "rec_ret")?
     };
@@ -18899,7 +19031,7 @@ fn lower_let_background_handle<'ctx>(
         ret if cg.handle_union_variants(ret).is_some() => ynz_abi::HANDLE_RET_KIND_UNION,
         // A `fixed` list rides the same moved cell: its cells live in the task's frame, which dies
         // right after the completion is read.
-        ret if cg.handle_fixed_result(ret).is_some() => ynz_abi::HANDLE_RET_KIND_UNION,
+        ret if cg.fixed_list_result(ret).is_some() => ynz_abi::HANDLE_RET_KIND_UNION,
         Type::ErrorsCapable { inner } => match inner.as_ref() {
             Type::Number { precision } if *precision <= 34 => ynz_abi::HANDLE_RET_KIND_EC_NUMBER,
             t if is_heap_ptr(t) => ynz_abi::HANDLE_RET_KIND_EC_HEAP_PTR,
@@ -19032,6 +19164,24 @@ fn emit_conduit_stmt<'ctx, 'g>(
         shape_table,
         current_state,
     )?;
+
+    if bind_name.is_none()
+        && f.errors_capable
+        && matches!(op, ConduitOp::ChanSend | ConduitOp::HandleSend)
+    {
+        let error_bits = cg
+            .builder
+            .build_extract_value(result.into_struct_value(), 0, "conduit_send_stmt_err")
+            .map_err(|e| format!("conduit send statement err extract: {e}"))?
+            .into_int_value();
+        emit_sm_return_error_if_failed(
+            cg,
+            frame_ptr,
+            error_bits,
+            expr.span(),
+            SmErrorExit::DiscardedResult,
+        )?;
+    }
 
     if let Some(name) = bind_name {
         let alloca = bind_sm_result_and_flush(cg, name, result, frame_ptr, method)?;
@@ -19430,7 +19580,7 @@ fn emit_conduit_suspend_point<'ctx, 'g>(
 
     // ── continuation state: re-poll after wakeup ────────────────────────────
     cg.builder.position_at_end(cont_state_bb);
-    reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true, true)?;
+    reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true)?;
     let (code2, outs2) = emit_poll(cg, i64t.const_int(0, false), "resume")?;
     let ready2_bb = ctx.append_basic_block(cg.current_fn, "conduit_ready2");
     let closed2_bb = ctx.append_basic_block(cg.current_fn, "conduit_closed2");
@@ -19642,7 +19792,7 @@ fn emit_conduit_suspend_point<'ctx, 'g>(
             // then free the cell's shell. The standard pair's ok word is the block's address.
             let mut received_ok = ok_phi.as_basic_value().into_int_value();
             if let Type::BackgroundHandle { result, .. } = cg.expr_type(receiver) {
-                if let Some((elem, count)) = cg.handle_fixed_result(&result) {
+                if let Some((elem, count)) = cg.fixed_list_result(&result) {
                     let cell_bits = received_ok;
                     let bytes = count as u64 * cg.fixed_cell_bytes(&elem);
                     let block = cg.alloca_in_entry_llvm(
@@ -19779,7 +19929,7 @@ fn emit_wait_point<'ctx, 'g>(
         *current_state = continuation_state;
         // Fill the continuation state with a direct branch to post_wait_bb.
         cg.builder.position_at_end(cont_state_bb);
-        reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true, true)?;
+        reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true)?;
         cg.builder
             .build_unconditional_branch(post_wait_bb)
             .map_err(|e| format!("cont noop branch: {e}"))?;
@@ -19886,7 +20036,7 @@ fn emit_wait_point<'ctx, 'g>(
         true,
     )?;
     cg.builder.position_at_end(cont_state_bb);
-    reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true, true)?;
+    reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true)?;
     state_machine::emit_sleep_poll_branch(
         ctx,
         &cg.builder,
@@ -19958,21 +20108,6 @@ fn value_to_i64_bits<'ctx>(
 /// Map an AST type annotation to the typeck `Type` for use in codegen decisions.
 fn ast_type_to_typeck_type(ast_ty: &ynz_ast::nodes::Type, shape_table: &ShapeTable) -> Type {
     match ast_ty {
-        ynz_ast::nodes::Type::Nothing => Type::Nothing,
-        ynz_ast::nodes::Type::Int => Type::Int,
-        ynz_ast::nodes::Type::Float => Type::Float,
-        ynz_ast::nodes::Type::Bool => Type::Bool,
-        ynz_ast::nodes::Type::Named(n, _) if n == "String" => Type::String,
-        // M6: union type aliases.
-        ynz_ast::nodes::Type::Named(n, _) if shape_table.union_aliases.contains_key(n) => {
-            shape_table.union_aliases[n].clone()
-        }
-        ynz_ast::nodes::Type::Named(n, _) if shape_table.contains(n) => {
-            Type::Shape { name: n.clone() }
-        }
-        ynz_ast::nodes::Type::Dynamic { contract, .. } => Type::Dynamic {
-            contract: contract.clone(),
-        },
         // `self` parameter and SelfType: the typeck stores the concrete Shape type in
         // expr_types; for parameter materialization we just need to know it's a ptr.
         ynz_ast::nodes::Type::Named(n, _) if n == "self" => Type::Shape {
@@ -19981,10 +20116,6 @@ fn ast_type_to_typeck_type(ast_ty: &ynz_ast::nodes::Type, shape_table: &ShapeTab
         ynz_ast::nodes::Type::SelfType { .. } => Type::Shape {
             name: String::new(),
         },
-        // M5 generic types — delegate to shape_table.resolve_ast_type for proper resolution.
-        ynz_ast::nodes::Type::Generic { .. }
-        | ynz_ast::nodes::Type::Maybe { .. }
-        | ynz_ast::nodes::Type::TypeParam { .. } => shape_table.resolve_ast_type(ast_ty),
         // M6: union types in parameter position.
         ynz_ast::nodes::Type::Union { variants, .. } => {
             let resolved: Vec<Type> = variants
@@ -20008,11 +20139,7 @@ fn ast_type_to_typeck_type(ast_ty: &ynz_ast::nodes::Type, shape_table: &ShapeTab
                 inner: Box::new(inner_ty),
             }
         }
-        // M8 P6: `number<N>` with explicit precision in parameter position.
-        ynz_ast::nodes::Type::Number { precision } => Type::Number {
-            precision: *precision,
-        },
-        _ => Type::Error,
+        _ => shape_table.resolve_ast_type(ast_ty),
     }
 }
 
@@ -20228,7 +20355,7 @@ fn emit_sm_loop_back_edge<'ctx, 'g>(
         false,
     )?;
     cg.builder.position_at_end(cont_state_bb);
-    reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true, true)?;
+    reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, true)?;
     cg.builder
         .build_unconditional_branch(header_bb)
         .map_err(|e| format!("{err_label} cont->header: {e}"))?;
@@ -21679,95 +21806,51 @@ fn lower_stmt_return<'ctx>(
                     }
                     _ => (val, val_ty),
                 };
-                // C1f (#423): an `errors` function whose success value is an envelope union
-                // writes the slot, payload inline, into its frame's `Return` region and puts the
-                // region's address in the result's ok word (`ec_region_to_standard` reads it).
-                // The value is the success union itself, or an `errors` result carrying one.
-                let ec_union_variants = match cg.resolve_type(&ret_ty) {
-                    Type::ErrorsCapable { .. } => cg
-                        .union_return_slot_ty()
-                        .and_then(|union_ty| cg.ec_success_union(&union_ty)),
+                // C1f (#423), #470: an `errors` function whose success value is an envelope union
+                // or a `fixed` list writes it, inline, into its frame's `Return` region and puts
+                // the region's address in the result's ok word (`ec_slot_region_to_standard` reads
+                // it). The value is the success value itself, or an `errors` result carrying one.
+                let ec_slot = match cg.resolve_type(&ret_ty) {
+                    Type::ErrorsCapable { .. } => cg.current_ec_slot(),
                     _ => None,
                 };
                 // Detect errors-capable return: the Yinz return type is ErrorsCapable, OR
                 // the actual value is a struct (from __testFallibleAsync or a nested SM errors call).
                 let is_ec_return = matches!(val, inkwell::values::BasicValueEnum::StructValue(_));
-                if let Some((variants, maybe)) = ec_union_variants {
-                    let (err_i64, view) = match val {
-                        inkwell::values::BasicValueEnum::StructValue(pair) => {
-                            let err = cg
-                                .builder
-                                .build_extract_value(pair, 0, "sm_ec_union_err")
-                                .map_err(|err| format!("sm ec union err: {err}"))?
-                                .into_int_value();
-                            let ok_bits = cg
-                                .builder
-                                .build_extract_value(pair, 1, "sm_ec_union_ok")
-                                .map_err(|err| format!("sm ec union ok: {err}"))?
-                                .into_int_value();
-                            let view = cg
-                                .builder
-                                .build_int_to_ptr(ok_bits, cg.ptr(), "sm_ec_union_view")
-                                .map_err(|err| format!("sm ec union view: {err}"))?;
-                            (err, view)
-                        }
-                        inkwell::values::BasicValueEnum::PointerValue(ptr)
-                            if matches!(val_ty, Type::ErrorsCapable { .. }) =>
-                        {
-                            let pair = cg
-                                .builder
-                                .build_load(errors_result_type(cg.ctx), ptr, "sm_ec_union_pair")
-                                .map_err(|err| format!("sm ec union pair: {err}"))?
-                                .into_struct_value();
-                            let err = cg
-                                .builder
-                                .build_extract_value(pair, 0, "sm_ec_union_pair_err")
-                                .map_err(|err| format!("sm ec union pair err: {err}"))?
-                                .into_int_value();
-                            let ok_bits = cg
-                                .builder
-                                .build_extract_value(pair, 1, "sm_ec_union_pair_ok")
-                                .map_err(|err| format!("sm ec union pair ok: {err}"))?
-                                .into_int_value();
-                            let view = cg
-                                .builder
-                                .build_int_to_ptr(ok_bits, cg.ptr(), "sm_ec_union_pair_view")
-                                .map_err(|err| format!("sm ec union pair view: {err}"))?;
-                            (err, view)
-                        }
-                        inkwell::values::BasicValueEnum::PointerValue(ptr) => {
-                            (cg.i64().const_zero(), ptr)
-                        }
-                        other => {
-                            return Err(format!(
-                                "codegen: an `errors` union return produced `{other:?}`, neither \
-                                 a union value nor an errors result; this is a compiler bug"
-                            ))
-                        }
-                    };
+                if let Some(slot) = ec_slot {
+                    let (err_i64, value) = cg.ec_err_and_value_ptr(val, &val_ty, "sm_ec_slot")?;
                     let region_offset = cg.sm_union_region(UnionRegionRole::Return)?;
                     let region = state_machine::frame_region_ptr(
                         cg.ctx,
                         &cg.builder,
                         frame_ptr,
                         region_offset,
-                        "sm_ec_union_region",
+                        "sm_ec_slot_region",
                     )?;
-                    cg.union_persist_if_ok(
-                        err_i64,
-                        view,
-                        region,
-                        UnionPersist {
-                            variants: &variants,
-                            maybe,
-                            deep: None,
-                        },
-                        "sm_ec_union_ret",
-                    )?;
+                    match &slot {
+                        EcSlot::Union { variants, maybe } => cg.union_persist_if_ok(
+                            err_i64,
+                            value,
+                            region,
+                            UnionPersist {
+                                variants,
+                                maybe: *maybe,
+                                deep: None,
+                            },
+                            "sm_ec_union_ret",
+                        )?,
+                        EcSlot::Fixed { elem, count } => cg.fixed_cells_copy_if_ok(
+                            err_i64,
+                            value,
+                            region,
+                            fixed_region_bytes(elem, *count),
+                            "sm_ec_fixed_ret",
+                        )?,
+                    }
                     let region_bits = cg
                         .builder
-                        .build_ptr_to_int(region, cg.ctx.i64_type(), "sm_ec_union_region_bits")
-                        .map_err(|err| format!("sm ec union region bits: {err}"))?;
+                        .build_ptr_to_int(region, cg.ctx.i64_type(), "sm_ec_slot_region_bits")
+                        .map_err(|err| format!("sm ec slot region bits: {err}"))?;
                     state_machine::store_return_value_errors(
                         cg.ctx,
                         &cg.builder,
@@ -22324,45 +22407,23 @@ fn lower_stmt_return<'ctx>(
                 let declared_success = cg.current_fn_ret_ty.clone();
                 let (val, val_ty) =
                     convert_to_declared_success_number(cg, val, val_ty, &declared_success)?;
-                // C1f (#423): an envelope union success value returns BY VALUE as the result's
-                // slot (`ec_result_type`), payload inline, so neither this frame's envelope nor a
-                // payload in this frame is read after `ret`. An `errors` value (a call result or
-                // an `errors` local returned as it is) is the standard `{ err, ok = view }` pair:
-                // its error passes through and its view is copied into the slot.
-                if let Some((variants, maybe)) = cg
-                    .union_return_slot_ty()
-                    .and_then(|union_ty| cg.ec_success_union(&union_ty))
-                {
-                    let (err, view) = if matches!(val_ty, Type::ErrorsCapable { .. }) {
-                        let pair = cg
-                            .builder
-                            .build_load(
-                                errors_result_type(cg.ctx),
-                                val.into_pointer_value(),
-                                "ec_union_pair",
-                            )
-                            .map_err(|err| format!("ec union ret load: {err}"))?
-                            .into_struct_value();
-                        let err = cg
-                            .builder
-                            .build_extract_value(pair, 0, "ec_union_pair_err")
-                            .map_err(|err| format!("ec union ret err: {err}"))?
-                            .into_int_value();
-                        let ok_bits = cg
-                            .builder
-                            .build_extract_value(pair, 1, "ec_union_pair_ok")
-                            .map_err(|err| format!("ec union ret ok: {err}"))?
-                            .into_int_value();
-                        let view = cg
-                            .builder
-                            .build_int_to_ptr(ok_bits, cg.ptr(), "ec_union_pair_view")
-                            .map_err(|err| format!("ec union ret view: {err}"))?;
-                        (err, view)
-                    } else {
-                        (cg.i64().const_zero(), val.into_pointer_value())
+                // C1f (#423), #470: an envelope union success value returns BY VALUE as the
+                // result's slot (`ec_result_type`), a `fixed` list as its cells, payload inline,
+                // so neither this frame's envelope nor a list or payload in this frame is read
+                // after `ret`. An `errors` value (a call result or an `errors` local returned as
+                // it is) is the standard `{ err, ok }` pair: its error passes through and its
+                // value is copied into the result.
+                if let Some(slot) = cg.current_ec_slot() {
+                    let (err, value) = cg.ec_err_and_value_ptr(val, &val_ty, "ec_slot_ret")?;
+                    let result = match &slot {
+                        EcSlot::Union { variants, maybe } => {
+                            cg.ec_union_result(err, value, variants, *maybe, "ec_union_ret")?
+                        }
+                        EcSlot::Fixed { elem, count } => {
+                            cg.ec_fixed_result(err, value, elem, *count, "ec_fixed_ret")?
+                        }
                     };
-                    let result = cg.ec_union_result(err, view, &variants, maybe, "ec_union_ret")?;
-                    build_return_after_release(cg, edge, Some(&result), "ec union ret")?;
+                    build_return_after_release(cg, edge, Some(&result), "ec slot ret")?;
                     return Ok(());
                 }
                 // v0.3-M7 Phase 3 / R9 sibling: the EC ok-WORD must never carry a
@@ -22706,6 +22767,27 @@ fn channel_drop_glue<'ctx>(
         }
     };
     Ok(glue_fn.as_global_value().as_pointer_value())
+}
+
+fn bind_discarded_sm_call_result<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    call: &Expr,
+    return_val: inkwell::values::BasicValueEnum<'ctx>,
+) -> Result<(), String> {
+    let span = call.span();
+    if !cg.typed.temporaries.is_temporary(span.start, span.end) {
+        return Ok(());
+    }
+    let held = match return_val {
+        inkwell::values::BasicValueEnum::IntValue(bits) if bits.get_type() == cg.i64() => cg
+            .builder
+            .build_int_to_ptr(bits, cg.ptr(), "discarded_result_ptr")
+            .map_err(|err| format!("discarded suspending call result cast: {err}"))?
+            .into(),
+        other => other,
+    };
+    cg.bind_temporary(call, held)?;
+    Ok(())
 }
 
 /// Lower `expr` to its value — THE one place a plain value entering a union-typed slot is
@@ -23901,33 +23983,14 @@ fn lower_expr_node<'ctx>(
                             .build_extract_value(result_struct, 0, "sm_nap_err")
                             .map_err(|e| format!("sm nap extract err: {e}"))?
                             .into_int_value();
-                        let is_err = cg
-                            .builder
-                            .build_int_compare(
-                                IntPredicate::NE,
-                                err_ptr_i64,
-                                cg.i64().const_int(0, false),
-                                "sm_nap_is_err",
-                            )
-                            .map_err(|e| format!("sm nap icmp: {e}"))?;
-                        let propagate_bb = cg.append_block("sm_nap_propagate");
-                        let success_bb = cg.append_block("sm_nap_success");
-                        cg.builder
-                            .build_conditional_branch(is_err, propagate_bb, success_bb)
-                            .map_err(|e| format!("sm nap branch: {e}"))?;
-                        // Error path: store {error_ptr, 0} to frame return slot, signal Ready.
-                        cg.builder.position_at_end(propagate_bb);
-                        cg.release_at_narrowed_error_path(ident_span)?;
-                        state_machine::store_return_value_errors(
-                            cg.ctx,
-                            &cg.builder,
+                        emit_sm_return_error_if_failed(
+                            cg,
                             frame_ptr,
                             err_ptr_i64,
-                            cg.i64().const_int(0, false),
+                            ident_span,
+                            SmErrorExit::NarrowedRead,
                         )?;
-                        build_resume_ready_return(cg, frame_ptr, "sm nap error ret")?;
                         // Success path: extract field1 (success bits), update slot to inner type.
-                        cg.builder.position_at_end(success_bb);
                         let success_bits = cg
                             .builder
                             .build_extract_value(result_struct, 1, "sm_nap_val")
@@ -24335,16 +24398,13 @@ fn lower_expr_node<'ctx>(
                                 format!("errors-capable call `{effective_name}` returned void")
                             })?
                             .into_struct_value();
-                        // C1f (#423): a union success value comes back as the slot; hand the
-                        // rest of the lowering the standard `{ err, ok = view }` pair over a
-                        // caller-owned copy.
-                        let result_struct = match cg.callee_ec_union_variants(&effective_name) {
-                            Some((variants, maybe)) => cg.ec_union_result_to_standard(
-                                result_struct,
-                                &variants,
-                                maybe,
-                                "ec_call_union",
-                            )?,
+                        // C1f (#423), #470: a union or `fixed` success value comes back as
+                        // the slot or the cells; hand the rest of the lowering the standard
+                        // `{ err, ok }` pair over a caller-owned copy.
+                        let result_struct = match cg.callee_ec_slot(&effective_name) {
+                            Some(slot) => {
+                                cg.ec_slot_result_to_standard(result_struct, &slot, "ec_call_slot")?
+                            }
                             None => result_struct,
                         };
                         return lower_errors_capable_call_result(
@@ -30619,6 +30679,10 @@ enum HandoverCell<'ctx> {
     },
     /// The 8-byte cell of a `fixed` list at `cell`.
     FixedItem { cell: PointerValue<'ctx> },
+    FrameArrayRow {
+        collection_slot: usize,
+        index_slot: usize,
+    },
     MapValue {
         map: PointerValue<'ctx>,
         key: inkwell::values::BasicMetadataValueEnum<'ctx>,
@@ -31307,16 +31371,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         if let Some(index) = self.sm_param_names.iter().position(|param| param == name) {
             return Some(index);
         }
-        if let Some((_, byte_offset)) = self
-            .m3d_spike_cpu_result_names
-            .iter()
-            .find(|(result, _)| result == name)
-        {
-            return Some(
-                ((byte_offset - state_machine::FRAME_OFFSET_LOCALS_START)
-                    / state_machine::FRAME_LOCAL_SLOT_SIZE) as usize,
-            );
-        }
         let position = self
             .sm_crossing_names
             .as_ref()?
@@ -31421,19 +31475,39 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// O(elem_size) time at run time, O(1) memory.
     fn blank_handover_cell(&self, cell: HandoverCell<'ctx>) -> Result<(), String> {
         match cell {
-            HandoverCell::ArrayItem { list, index } => {
-                self.builder
-                    .build_call(
-                        self.rt.ynz_array_blank_cell,
-                        &[list.into(), index.into()],
-                        "",
-                    )
-                    .map_err(|err| format!("blank a handed-over list cell: {err}"))?;
-            }
+            HandoverCell::ArrayItem { list, index } => self.blank_array_cell(list, index),
             HandoverCell::FixedItem { cell } => {
                 self.builder
                     .build_store(cell, self.i64().const_zero())
                     .map_err(|err| format!("blank a handed-over fixed cell: {err}"))?;
+                Ok(())
+            }
+            HandoverCell::FrameArrayRow {
+                collection_slot,
+                index_slot,
+            } => {
+                let frame_ptr = self.sm_frame_ptr.ok_or(
+                    "internal: a suspending loop's row is blanked outside a resume function",
+                )?;
+                let list_bits = state_machine::load_local_slot(
+                    self.ctx,
+                    &self.builder,
+                    frame_ptr,
+                    collection_slot,
+                    "handover_list_bits",
+                )?;
+                let list = self
+                    .builder
+                    .build_int_to_ptr(list_bits, self.ptr(), "handover_list")
+                    .map_err(|err| format!("handed-over list pointer: {err}"))?;
+                let index = state_machine::load_local_slot(
+                    self.ctx,
+                    &self.builder,
+                    frame_ptr,
+                    index_slot,
+                    "handover_index",
+                )?;
+                self.blank_array_cell(list, index)
             }
             HandoverCell::MapValue { map, key, kind } => {
                 let blank = match kind {
@@ -31444,8 +31518,23 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 self.builder
                     .build_call(blank, &[map.into(), key], "")
                     .map_err(|err| format!("blank a handed-over map value: {err}"))?;
+                Ok(())
             }
         }
+    }
+
+    fn blank_array_cell(
+        &self,
+        list: PointerValue<'ctx>,
+        index: inkwell::values::IntValue<'ctx>,
+    ) -> Result<(), String> {
+        self.builder
+            .build_call(
+                self.rt.ynz_array_blank_cell,
+                &[list.into(), index.into()],
+                "",
+            )
+            .map_err(|err| format!("blank a handed-over list cell: {err}"))?;
         Ok(())
     }
 
@@ -31869,11 +31958,15 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .ok_or_else(|| format!("handle spawn: signature for `{callee}` not found"))
     }
 
-    /// The element type and length of a background task's result when it is a plain `fixed` list
-    /// of known length, `None` for any other result. Such a result rides the moved cell a union
-    /// result rides (`HANDLE_RET_KIND_UNION`). O(1).
-    fn handle_fixed_result(&self, ret: &Type) -> Option<(Type, usize)> {
-        match self.resolve_type(ret) {
+    /// The element type and length of `ret` when it is a `fixed` list of known length (an `errors`
+    /// wrapper peeled), `None` for any other type. A background task's such result rides the
+    /// moved cell a union result rides (`HANDLE_RET_KIND_UNION`). O(1).
+    fn fixed_list_result(&self, ret: &Type) -> Option<(Type, usize)> {
+        let resolved = match self.resolve_type(ret) {
+            Type::ErrorsCapable { inner } => self.resolve_type(&inner),
+            other => other,
+        };
+        match resolved {
             Type::BuiltinFixed {
                 elem,
                 size: FixedLength::Known(count),
@@ -31884,7 +31977,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
 
     /// The bytes of the cell a background task's union or `fixed` result is moved into. O(v).
     fn handle_cell_bytes(&self, ret: &Type) -> Result<u64, String> {
-        if let Some((elem, count)) = self.handle_fixed_result(ret) {
+        if let Some((elem, count)) = self.fixed_list_result(ret) {
             return Ok(count as u64 * self.fixed_cell_bytes(&elem));
         }
         let (variants, _) = self.handle_union_variants(ret).ok_or(
@@ -31903,6 +31996,10 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         if let Some(existing) = self.module.get_function(&name) {
             return Ok(existing);
         }
+        let peeled = match &resolved {
+            Type::ErrorsCapable { inner } => self.resolve_type(inner),
+            other => other.clone(),
+        };
         let release = self.module.add_function(
             &name,
             self.ctx
@@ -31910,16 +32007,46 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 .fn_type(&[self.i64().into(), self.i64().into()], false),
             Some(inkwell::module::Linkage::Internal),
         );
-        let items = self.release_fn(&resolved, false)?;
+        let items = self.release_fn(&peeled, false)?;
         let saved_block = self.builder.get_insert_block();
         let entry = self.ctx.append_basic_block(release, "entry");
+        let failed_bb = self.ctx.append_basic_block(release, "failed");
+        let ok_bb = self.ctx.append_basic_block(release, "ok");
         let release_bb = self.ctx.append_basic_block(release, "release");
         let done_bb = self.ctx.append_basic_block(release, "done");
         self.builder.position_at_end(entry);
+        let error_bits = release
+            .get_nth_param(0)
+            .ok_or("handle fixed release: missing err")?
+            .into_int_value();
         let ok_bits = release
             .get_nth_param(1)
             .ok_or("handle fixed release: missing ok")?
             .into_int_value();
+        let failed = self
+            .builder
+            .build_int_compare(
+                IntPredicate::NE,
+                error_bits,
+                self.i64().const_zero(),
+                "completion_failed",
+            )
+            .map_err(|err| format!("handle fixed release failed cmp: {err}"))?;
+        self.builder
+            .build_conditional_branch(failed, failed_bb, ok_bb)
+            .map_err(|err| format!("handle fixed release failed branch: {err}"))?;
+        self.builder.position_at_end(failed_bb);
+        let error_object = self
+            .builder
+            .build_int_to_ptr(error_bits, self.ptr(), "completion_error")
+            .map_err(|err| format!("handle fixed release error: {err}"))?;
+        self.builder
+            .build_call(self.rt.ynz_error_drop, &[error_object.into()], "")
+            .map_err(|err| format!("handle fixed release error drop: {err}"))?;
+        self.builder
+            .build_unconditional_branch(done_bb)
+            .map_err(|err| format!("handle fixed release failed join: {err}"))?;
+        self.builder.position_at_end(ok_bb);
         let present = self
             .builder
             .build_int_compare(
@@ -32180,7 +32307,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         if self.handle_union_variants(&resolved).is_some() {
             return self.handle_union_release_fn(&resolved);
         }
-        if self.handle_fixed_result(&resolved).is_some() {
+        if self.fixed_list_result(&resolved).is_some() {
             return Ok(Some(self.handle_fixed_release_fn(&resolved)?));
         }
         let plain_word = |ty: &Type| {
@@ -32314,20 +32441,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 state_machine::load_return_value_errors(self.ctx, &self.builder, child_frame)?;
             let companion =
                 self.alloca_in_entry_llvm(errors_result_type(self.ctx), "returned_result")?;
-            let union_variants = match &resolved {
-                Type::ErrorsCapable { inner } => self.ec_success_union(inner),
+            let slot = match &resolved {
+                Type::ErrorsCapable { inner } => self.ec_success_slot(inner),
                 _ => None,
             };
-            let result = if let Some((variants, maybe)) = union_variants {
+            let result = if let Some(slot) = slot {
                 // The ok word is the address of the member frame's `Return` region; the release
                 // reads the standard pair over a copy of the slot, as a caller binding would.
-                self.ec_region_to_standard(
-                    error_bits,
-                    ok_bits,
-                    &variants,
-                    maybe,
-                    "returned_union_result",
-                )?
+                self.ec_slot_region_to_standard(error_bits, ok_bits, &slot, "returned_slot_result")?
             } else {
                 let mut pair = errors_result_type(self.ctx).const_zero();
                 pair = self
@@ -35653,7 +35774,7 @@ fn lower_ec_auto_propagate<'ctx>(
     inner_ty: &Type,
     edge: &ynz_diagnostics::SourceSpan,
 ) -> Result<BasicValueEnum<'ctx>, String> {
-    let result_ty = errors_result_type(cg.ctx);
+    let result_ty = cg.ec_result_llvm()?;
 
     let err_ptr_i64 = cg
         .builder
@@ -35688,11 +35809,6 @@ fn lower_ec_auto_propagate<'ctx>(
         .builder
         .build_insert_value(prop_result, err_ptr_i64, 0, "prop_err")
         .map_err(|e| format!("prop ins err: {e}"))?
-        .into_struct_value();
-    prop_result = cg
-        .builder
-        .build_insert_value(prop_result, cg.i64().const_int(0, false), 1, "prop_val")
-        .map_err(|e| format!("prop ins val: {e}"))?
         .into_struct_value();
     cg.builder
         .build_return(Some(&prop_result))
@@ -37489,14 +37605,12 @@ mod tests {
                 bare_expected: true,
                 ec_expected: true,
             },
-            // bare `number` admits (heap-stable ABI ptr); `number errors` declines — the i128
-            // ok-word points into the worker thread's dead staging slot (wide-EC UAF).
             Resolved::Number { .. } => ParityCase::Reachable {
                 label: "Number",
                 ast: Ast::Number { precision: 34 },
                 resolved: Resolved::Number { precision: 34 },
                 bare_expected: true,
-                ec_expected: false,
+                ec_expected: true,
             },
             // `array<_>`/`map<_,_>` resolve to `BuiltinArray`/`BuiltinMap` (never `Generic`);
             // both admit bare and EC (the ok-word is the collection's owning heap pointer).
@@ -38050,11 +38164,7 @@ pub fn union_region_roles(
         // (the cells, then the slack the region's 8-byte alignment needs).
         // The length is the one typeck worked out for a return type written without one, else the
         // one the signature writes.
-        let returned_list = typed
-            .inferred_return_types
-            .get(&function.name)
-            .cloned()
-            .unwrap_or_else(|| ast_type_to_typeck_type(returned, shape_table));
+        let returned_list = declared_return_type(typed, shape_table, function);
         if let Type::BuiltinFixed {
             elem,
             size: FixedLength::Known(count),
@@ -38207,4 +38317,103 @@ mod errors_capable_release_tests {
             elem: Box::new(Type::String)
         }
     );
+}
+
+#[cfg(test)]
+mod named_type_lookup_tests {
+    use super::{ast_type_to_typeck_type, llvm_param_types};
+    use inkwell::context::Context;
+    use inkwell::types::BasicMetadataTypeEnum;
+    use ynz_ast::nodes::{Block, FunctionDecl, Param, Type as AstType};
+    use ynz_diagnostics::SourceSpan;
+    use ynz_typeck::shapes::{ShapeDef, ShapeTable};
+    use ynz_typeck::Type;
+
+    fn span() -> SourceSpan {
+        SourceSpan::new("test.ynz", 0, 1)
+    }
+
+    fn table_with_every_named_kind() -> ShapeTable {
+        let mut table = ShapeTable::empty();
+        table.options_names.insert("Status".to_string());
+        table.shapes.insert(
+            "Point".to_string(),
+            ShapeDef {
+                name: "Point".to_string(),
+                is_base: false,
+                extends: None,
+                follows: Vec::new(),
+                fields: Vec::new(),
+                contract_sigs: Vec::new(),
+                defined_at: span(),
+            },
+        );
+        table.union_aliases.insert(
+            "Either".to_string(),
+            Type::Union {
+                variants: vec![Type::Int, Type::String],
+            },
+        );
+        table
+    }
+
+    fn function_taking(parameter_type: AstType) -> FunctionDecl {
+        FunctionDecl {
+            name: "probe".to_string(),
+            generics: Vec::new(),
+            params: vec![Param {
+                name: "value".to_string(),
+                name_span: span(),
+                ownership: None,
+                ty: parameter_type,
+                ty_span: span(),
+                span: span(),
+            }],
+            return_type: AstType::Nothing,
+            body: Block {
+                stmts: Vec::new(),
+                span: span(),
+            },
+            span: span(),
+            name_span: span(),
+            errors_capable: false,
+            is_exported: false,
+            doc: None,
+        }
+    }
+
+    #[test]
+    fn high_options_name_resolved_to_error_instead_of_through_shared_lookup() {
+        let table = table_with_every_named_kind();
+        for name in ["Status", "Point", "String", "Either", "Frame", "Range"] {
+            let written = AstType::Named(name.to_string(), span());
+            assert_eq!(
+                ast_type_to_typeck_type(&written, &table),
+                table.resolve_ast_type(&written),
+                "`{name}` must resolve through the shared lookup"
+            );
+        }
+        assert_eq!(
+            ast_type_to_typeck_type(&AstType::Named("Status".to_string(), span()), &table),
+            Type::Options {
+                name: "Status".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn high_options_parameter_declared_as_ptr_while_value_is_i8_tag() {
+        let context = Context::create();
+        let table = table_with_every_named_kind();
+        let declared = |name: &str| {
+            let function = function_taking(AstType::Named(name.to_string(), span()));
+            llvm_param_types(&context, &function, &table)[0]
+        };
+        assert_eq!(
+            declared("Status"),
+            BasicMetadataTypeEnum::from(context.i8_type())
+        );
+        assert!(declared("Point").is_pointer_type());
+        assert!(declared("String").is_pointer_type());
+    }
 }

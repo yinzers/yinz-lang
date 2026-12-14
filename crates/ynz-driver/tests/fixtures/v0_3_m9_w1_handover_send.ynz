@@ -1,0 +1,36 @@
+// v0.3-M9 W1 (#572 case 2): a row passed to `send` moves into the channel when the iterated list
+// is not read again (Rust's `for row in matrix { tx.send(row) }`): no `.copy()`, no row copy.
+// The `if` sends only some rows; `matrix` releases the rest.
+// Correct behavior: prints 2, then 6.
+
+function produce(rows: Channel<Array<Int>>) -> Nothing {
+  let matrix: Array<Array<Int>> = [[1, 2], [3, 4], [5, 6]]
+  let seen = 0
+  for (row in matrix) {
+    seen = seen + 1
+    if (seen != 2) {
+      rows.send(row)
+    }
+  }
+}
+
+function entrypoint() -> Nothing {
+  let rows: Channel<Array<Int>> = Channel<Array<Int>>(4)
+  background produce(rows)
+  let count = 0
+  let total = 0
+  let first = rows.receive()
+  if (first.exists()) {
+    let got = first.value
+    count = count + 1
+    total = total + got[0].or(0)
+  }
+  let second = rows.receive()
+  if (second.exists()) {
+    let got = second.value
+    count = count + 1
+    total = total + got[0].or(0)
+  }
+  print(count)
+  print(total)
+}
