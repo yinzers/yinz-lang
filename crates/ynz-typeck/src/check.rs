@@ -2448,11 +2448,7 @@ impl<'b> Checker<'b> {
                     crossing_name.as_str(),
                     &self.expr_types,
                 );
-                if release_only.contains(crossing_name.as_str())
-                    && !rhs_ty
-                        .as_ref()
-                        .is_some_and(is_errors_of_fixed_with_heap_items)
-                {
+                if release_only.contains(crossing_name.as_str()) {
                     continue;
                 }
                 let ann_ty =
@@ -2473,41 +2469,23 @@ impl<'b> Checker<'b> {
                                  `for ({crossing_name} in range(...))` instead of binding it to \
                                  a `let` first. An inline range expression is reconstructed on \
                                  each resume; a stored range is a stack-allocated value whose \
-                                 pointer dangles after suspension. \
-                                 See design/concurrency.md 'UnsupportedCrossingLocalType'."
+                                 pointer dangles after suspension."
                             ),
                             "A range value is stack-allocated by the codegen; when a `wait` \
                              suspends the function the stack frame is freed, and the crossing-local \
                              frame slot holds a dangling pointer on the next resume. Iterating \
-                             that dangling range produces zero iterations (silent wrong output). \
-                             See design/concurrency.md 'UnsupportedCrossingLocalType'.",
-                        ),
-                        Type::ErrorsCapable { inner }
-                            if matches!(inner.as_ref(), Type::BuiltinFixed { .. }) =>
-                        (
-                            format!(
-                                "Read what you need from `{crossing_name}` and finish with it \
-                                 before the `wait`: move the `wait` before the `receive()` that \
-                                 binds it, or bind the result where no later `wait` follows."
-                            ),
-                            "A `Fixed` list a task returns is received into the stack of the \
-                             function that received it, and no frame region holds those cells \
-                             across a `wait`. When the `wait` suspends the function its stack frame \
-                             is freed, so releasing the list afterwards would read a dead frame. \
-                             See design/concurrency.md 'UnsupportedCrossingLocalType'.",
+                             that dangling range produces zero iterations (silent wrong output).",
                         ),
                         Type::ErrorsCapable { .. } => (
                             format!(
-                                "Handle the `errors` result and unwrap the `Maybe` before the \
-                                 `wait` (for example `let value = {crossing_name}.or(none)`), and \
-                                 carry only the plain values you need after the suspension."
+                                "Write the length of the list: give the function that returns it \
+                                 a `Fixed<T, N>` return type with its length, so `{crossing_name}` \
+                                 has a known size to hold across the `wait`."
                             ),
-                            "The `Maybe` inside an `errors` result views a union slot on the \
-                             stack of the function that bound it, and no frame region holds that \
-                             slot across a `wait`. When the `wait` suspends the function its stack \
-                             frame is freed, so a read after the `wait` would see a dead slot and \
-                             quietly report `none` instead of the value. \
-                             See design/concurrency.md 'UnsupportedCrossingLocalType'.",
+                            "A `Fixed` list a task returns is held across a `wait` in a region of \
+                             the function's frame, and the region needs the list's length to be \
+                             sized. This list has no known length, so there is no region that can \
+                             hold its cells.",
                         ),
                         _ => (
                             format!(
@@ -12371,8 +12349,8 @@ fn union_coercion_for(slot_ty: &Type, value_ty: &Type) -> Option<UnionCoercion> 
 }
 
 /// The first of `candidates` (annotation, value, loop variable, in that order) whose type cannot
-/// cross a `wait`: a `dynamic` value, a stored range, a received `fixed` result, or an `errors`
-/// result holding a `maybe` of an envelope union. The ONE verdict `check_function` reports and
+/// cross a `wait`: a `dynamic` value, a stored range, or an `errors` result of a `fixed` list of no
+/// known length (no frame region can hold its cells). The ONE verdict `check_function` reports and
 /// `suspension_guards_fire_for_fn` probes. O(candidates).
 fn unsupported_crossing_type(candidates: &[&Option<Type>]) -> Option<Type> {
     candidates
@@ -12380,47 +12358,23 @@ fn unsupported_crossing_type(candidates: &[&Option<Type>]) -> Option<Type> {
         .find_map(|candidate| {
             candidate.as_ref().filter(|ty| {
                 matches!(ty, Type::Dynamic { .. } | Type::Range { .. })
-                    || is_errors_maybe_of_envelope_union(ty)
-                    || is_errors_of_fixed(ty)
+                    || is_errors_of_unsized_fixed(ty)
             })
         })
         .cloned()
 }
 
-/// Is `candidate` the result of receiving a background task that returned a `fixed` list
-/// (`fixed<T, N> errors`)? Codegen copies the cells into a block on the receiving resume
-/// function's stack, which no frame region holds across a `wait` (C1h, #433). O(1).
-fn is_errors_of_fixed(candidate: &Type) -> bool {
+/// Is `candidate` an `errors` result of a `fixed` list whose length typeck did not fix? Codegen
+/// homes the cells of a sized one in a frame region; an unsized one has no region to size. O(1).
+fn is_errors_of_unsized_fixed(candidate: &Type) -> bool {
     matches!(
         candidate,
-        Type::ErrorsCapable { inner } if matches!(inner.as_ref(), Type::BuiltinFixed { .. })
+        Type::ErrorsCapable { inner }
+            if matches!(
+                inner.as_ref(),
+                Type::BuiltinFixed { size, .. } if !matches!(size, crate::types::FixedLength::Known(_))
+            )
     )
-}
-
-/// `is_errors_of_fixed` for a list whose items own heap, which a release must free: a list of
-/// plain values has nothing to release, so a local that crosses only through its release is safe.
-fn is_errors_of_fixed_with_heap_items(candidate: &Type) -> bool {
-    match candidate {
-        Type::ErrorsCapable { inner } => match inner.as_ref() {
-            Type::BuiltinFixed { elem, .. } => crate::fixed_length_use::items_own_heap(elem),
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-/// An `errors` result whose success value is a `maybe` of an envelope union
-/// (`maybe<Thing> errors`). Its `ok` word views a slot on the stack of the function that bound it,
-/// and no frame region holds that slot across a `wait` (a `maybe<Thing>` binding is refused the
-/// same way), so such a binding cannot yet cross one.
-fn is_errors_maybe_of_envelope_union(candidate: &Type) -> bool {
-    match candidate {
-        Type::ErrorsCapable { inner } => match inner.as_ref() {
-            Type::Maybe { inner: maybe_inner } => is_envelope_union(maybe_inner),
-            _ => false,
-        },
-        _ => false,
-    }
 }
 
 /// The variant a union that is NOT an envelope union ([`is_envelope_union`]) holds as its raw

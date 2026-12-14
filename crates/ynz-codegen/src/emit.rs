@@ -2309,6 +2309,9 @@ struct CrossingUnion<'ctx> {
     variants: Vec<Type>,
     /// The local is an `errors` result: its `{err, ok}` pair keeps `ok` a view of the region.
     errors: bool,
+    /// The success value is a `maybe` of the union: the region holds the `maybe` pair first, then
+    /// the view and the slot behind it, and `ok` names that pair.
+    maybe: bool,
     /// The region inside the composed frame (`shape_frame_region_ptr`), `UnionLayout::slot_size`
     /// bytes, stable for the task's lifetime.
     region: PointerValue<'ctx>,
@@ -2561,6 +2564,9 @@ struct Cg<'ctx, 'g> {
     sm_crossing_maybe_inner: HashMap<String, Type>,
     // Crossing `fixed` list locals homed in a frame region, by name: the region and its byte size.
     sm_crossing_fixed_regions: HashMap<String, (PointerValue<'ctx>, u64)>,
+    // Crossing `errors` results of a `fixed` list, by name: the region that holds the cells and its
+    // byte size.
+    sm_crossing_errors_fixed_regions: HashMap<String, (PointerValue<'ctx>, u64)>,
     // While a binding of a region-homed `maybe` is being stored: the region (envelope) and the place
     // its shape or number payload goes (`maybe_to_owned_dest` reads them instead of allocating).
     maybe_env_dest: std::cell::Cell<Option<PointerValue<'ctx>>>,
@@ -6896,6 +6902,28 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .build_load(self.i64(), ok_ptr, &format!("{site}_ok"))
             .map_err(|err| format!("{site}: load ok: {err}"))?
             .into_int_value();
+        if crossing.maybe {
+            let succeeded = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::EQ,
+                    err,
+                    self.i64().const_zero(),
+                    &format!("{site}_flush_succeeded"),
+                )
+                .map_err(|err| format!("{site}: err compare: {err}"))?;
+            let held_ok = self.move_errors_maybe_ok_into_region(
+                succeeded,
+                ok_bits,
+                crossing.region,
+                &crossing.variants,
+                &site,
+            )?;
+            self.builder
+                .build_store(ok_ptr, held_ok)
+                .map_err(|err| format!("{site}: store ok: {err}"))?;
+            return Ok(());
+        }
         let view = self
             .builder
             .build_int_to_ptr(ok_bits, self.ptr(), &format!("{site}_ok_view"))
@@ -6945,6 +6973,136 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         )
     }
 
+    /// Persist the cells of the crossing `errors` result of a `fixed` list `name` into its frame
+    /// region and make `ok` name the region, so the cells outlive the resume stack they were
+    /// received into. `err` goes to frame slot `slot_idx`; the cells are copied only when `err`
+    /// is 0 (`ok` names no cells otherwise).
+    ///
+    /// Time: O(cells)  Space: O(1)
+    fn flush_crossing_errors_fixed(
+        &self,
+        name: &str,
+        alloca: PointerValue<'ctx>,
+        frame_ptr: PointerValue<'ctx>,
+        slot_idx: usize,
+    ) -> Result<(), String> {
+        let (region, bytes) = self.crossing_errors_fixed_region(name)?;
+        let site = format!("{name}_cross");
+        let ec_ty = errors_result_type(self.ctx);
+        let struct_ptr = self
+            .builder
+            .build_load(self.ptr(), alloca, &format!("{site}_ec_ptr"))
+            .map_err(|err| format!("{site}: load the errors pair: {err}"))?
+            .into_pointer_value();
+        let err_ptr = self
+            .builder
+            .build_struct_gep(ec_ty, struct_ptr, 0, &format!("{site}_err_gep"))
+            .map_err(|err| format!("{site}: err gep: {err}"))?;
+        let ok_ptr = self
+            .builder
+            .build_struct_gep(ec_ty, struct_ptr, 1, &format!("{site}_ok_gep"))
+            .map_err(|err| format!("{site}: ok gep: {err}"))?;
+        let err = self
+            .builder
+            .build_load(self.i64(), err_ptr, &format!("{site}_err"))
+            .map_err(|err| format!("{site}: load err: {err}"))?
+            .into_int_value();
+        state_machine::store_local_slot(self.ctx, &self.builder, frame_ptr, slot_idx, err)?;
+        let ok_bits = self
+            .builder
+            .build_load(self.i64(), ok_ptr, &format!("{site}_ok"))
+            .map_err(|err| format!("{site}: load ok: {err}"))?
+            .into_int_value();
+        let succeeded = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                err,
+                self.i64().const_zero(),
+                &format!("{site}_flush_succeeded"),
+            )
+            .map_err(|err| format!("{site}: err compare: {err}"))?;
+        let copy_bb = self.append_block(&format!("{site}_flush_cells"));
+        let done_bb = self.append_block(&format!("{site}_flush_cells_done"));
+        self.builder
+            .build_conditional_branch(succeeded, copy_bb, done_bb)
+            .map_err(|err| format!("{site}: cells branch: {err}"))?;
+        self.builder.position_at_end(copy_bb);
+        let cells = self
+            .builder
+            .build_int_to_ptr(ok_bits, self.ptr(), &format!("{site}_cells"))
+            .map_err(|err| format!("{site}: cells cast: {err}"))?;
+        self.builder
+            .build_memmove(region, 1, cells, 1, self.i64().const_int(bytes, false))
+            .map_err(|err| format!("{site}: move the cells into the region: {err}"))?;
+        self.builder
+            .build_unconditional_branch(done_bb)
+            .map_err(|err| format!("{site}: cells join: {err}"))?;
+        self.builder.position_at_end(done_bb);
+        let region_ok = self.crossing_errors_fixed_ok_word(name, err)?;
+        let new_ok = self
+            .builder
+            .build_select(succeeded, region_ok, ok_bits, &format!("{site}_new_ok"))
+            .map_err(|err| format!("{site}: select ok: {err}"))?
+            .into_int_value();
+        self.builder
+            .build_store(ok_ptr, new_ok)
+            .map_err(|err| format!("{site}: store ok: {err}"))?;
+        Ok(())
+    }
+
+    /// The frame region and byte size of the cells of the crossing `errors` result of a `fixed`
+    /// list `name`.
+    fn crossing_errors_fixed_region(
+        &self,
+        name: &str,
+    ) -> Result<(PointerValue<'ctx>, u64), String> {
+        self.sm_crossing_errors_fixed_regions
+            .get(name)
+            .copied()
+            .ok_or_else(|| {
+                format!(
+                    "codegen: crossing local `{name}` has no `fixed` result frame region; the \
+                     classification of crossing locals and the lowering disagree, a compiler bug"
+                )
+            })
+    }
+
+    /// The `ok` word of the crossing `errors` result of a `fixed` list `name` after a resume: its
+    /// frame region when `err` is 0, 0 otherwise (the standard failed pair).
+    ///
+    /// Time: O(1)  Space: O(1)
+    fn crossing_errors_fixed_ok_word(
+        &self,
+        name: &str,
+        err: inkwell::values::IntValue<'ctx>,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        let (region, _) = self.crossing_errors_fixed_region(name)?;
+        let region_bits = self
+            .builder
+            .build_ptr_to_int(region, self.i64(), &format!("{name}_reload_cells_bits"))
+            .map_err(|err| format!("{name}: region bits: {err}"))?;
+        let is_ok = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                err,
+                self.i64().const_zero(),
+                &format!("{name}_reload_cells_is_ok"),
+            )
+            .map_err(|err| format!("{name}: err compare: {err}"))?;
+        Ok(self
+            .builder
+            .build_select(
+                is_ok,
+                region_bits,
+                self.i64().const_zero(),
+                &format!("{name}_reload_cells_ok"),
+            )
+            .map_err(|err| format!("{name}: select ok: {err}"))?
+            .into_int_value())
+    }
+
     /// The `ok` word of the crossing `errors` union local `name` after a resume: a view of its
     /// frame region when `err` is 0, 0 otherwise (the standard failed pair).
     ///
@@ -6954,7 +7112,12 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         name: &str,
         err: inkwell::values::IntValue<'ctx>,
     ) -> Result<inkwell::values::IntValue<'ctx>, String> {
-        let view = self.reload_crossing_union(name)?;
+        let crossing = self.crossing_union(name)?;
+        let view = if crossing.maybe {
+            crossing.region
+        } else {
+            self.reload_crossing_union(name)?
+        };
         let view_bits = self
             .builder
             .build_ptr_to_int(view, self.i64(), &format!("{name}_reload_ok_bits"))
@@ -8568,6 +8731,7 @@ fn plain_cg<'ctx, 'g>(
         sm_crossing_maybe_regions: HashMap::new(),
         sm_crossing_maybe_inner: HashMap::new(),
         sm_crossing_fixed_regions: HashMap::new(),
+        sm_crossing_errors_fixed_regions: HashMap::new(),
         maybe_env_dest: std::cell::Cell::new(None),
         maybe_payload_dest: std::cell::Cell::new(None),
         sm_crossing_unions: HashMap::new(),
@@ -9030,6 +9194,7 @@ fn lower_function_with_waits<'ctx, 'g>(
         sm_crossing_maybe_regions: HashMap::new(),
         sm_crossing_maybe_inner: HashMap::new(),
         sm_crossing_fixed_regions: HashMap::new(),
+        sm_crossing_errors_fixed_regions: HashMap::new(),
         maybe_env_dest: std::cell::Cell::new(None),
         maybe_payload_dest: std::cell::Cell::new(None),
         sm_crossing_unions: HashMap::new(), // populated in Step 1b' below
@@ -9393,7 +9558,7 @@ fn lower_function_with_waits<'ctx, 'g>(
             let Some(ty) = crossing_frame_type(&f.body.stmts, cname, typed, shape_table) else {
                 continue;
             };
-            let Some(variants) = crossing_union_variants(&ty) else {
+            let Some((variants, maybe)) = crossing_union_variants(&ty) else {
                 continue;
             };
             let errors = matches!(ty, Type::ErrorsCapable { .. });
@@ -9424,6 +9589,7 @@ fn lower_function_with_waits<'ctx, 'g>(
                 CrossingUnion {
                     variants,
                     errors,
+                    maybe,
                     region,
                 },
             );
@@ -9507,6 +9673,35 @@ fn lower_function_with_waits<'ctx, 'g>(
             fixed_regions.insert(cname.clone(), (region, fixed_region_bytes(&elem, count)));
         }
         cg_resume.sm_crossing_fixed_regions = fixed_regions;
+    }
+
+    {
+        let mut errors_fixed_regions: HashMap<String, (PointerValue<'ctx>, u64)> = HashMap::new();
+        for (pos, cname) in crossing_names.iter().enumerate() {
+            let Some(Type::ErrorsCapable { inner }) =
+                crossing_frame_type(&f.body.stmts, cname, typed, shape_table)
+            else {
+                continue;
+            };
+            let Type::BuiltinFixed {
+                elem,
+                size: FixedLength::Known(count),
+            } = inner.as_ref()
+            else {
+                continue;
+            };
+            let region_offset = state_machine::FRAME_OFFSET_LOCALS_START
+                + ((crossing_slot_indices[pos] + 2) as u64) * state_machine::FRAME_LOCAL_SLOT_SIZE;
+            let region = state_machine::shape_frame_region_ptr(
+                ctx,
+                &cg_resume.builder,
+                frame_param,
+                region_offset,
+                &format!("{cname}_errors_fixed"),
+            )?;
+            errors_fixed_regions.insert(cname.clone(), (region, fixed_region_bytes(elem, *count)));
+        }
+        cg_resume.sm_crossing_errors_fixed_regions = errors_fixed_regions;
     }
 
     // Step 2 — Emit the switch on resume_point (still in sm_entry, after allocas).
@@ -10579,6 +10774,14 @@ fn reload_params_from_frame<'ctx>(
                             cg.builder
                                 .build_store(f1_ptr, f1_as_i64)
                                 .map_err(|e| format!("reload ec num f1 store {cname}: {e}"))?;
+                        } else if cg
+                            .sm_crossing_errors_fixed_regions
+                            .contains_key(cname.as_str())
+                        {
+                            let ok_word = cg.crossing_errors_fixed_ok_word(cname, bits)?;
+                            cg.builder.build_store(f1_ptr, ok_word).map_err(|err| {
+                                format!("reload ec fixed ok store {cname}: {err}")
+                            })?;
                         } else if cg.sm_crossing_unions.contains_key(cname.as_str()) {
                             // `errors` union result: `ok` is a view of the frame region, rebuilt
                             // here because the view pointer died with the previous resume.
@@ -11615,6 +11818,9 @@ fn flush_var_slot_to_frame<'ctx>(
     if cg.sm_crossing_unions.contains_key(name) {
         // Envelope union (or `errors` union result): its value lives in a frame region.
         return cg.flush_crossing_union(name, alloca, frame_ptr, slot_idx);
+    }
+    if cg.sm_crossing_errors_fixed_regions.contains_key(name) {
+        return cg.flush_crossing_errors_fixed(name, alloca, frame_ptr, slot_idx);
     }
     if cg.sm_crossing_maybe_regions.contains_key(name)
         || cg.sm_crossing_fixed_regions.contains_key(name)
@@ -14310,6 +14516,9 @@ fn bind_sm_result_and_flush_value<'ctx>(
             cg.set_moved_flag(cg.region_flag_of(name), 0)?;
             cg.flush_crossing_union(name, alloca, frame_ptr, slot_idx)?;
         }
+        if cg.sm_crossing_errors_fixed_regions.contains_key(name) {
+            cg.flush_crossing_errors_fixed(name, alloca, frame_ptr, slot_idx)?;
+        }
         Ok(alloca)
     } else {
         // Non-crossing: copy-on-bind for wide-EC (-> number errors) before delegating to
@@ -14593,6 +14802,7 @@ fn temporary_home(
         | FrameHome::Options
         | FrameHome::Decimal128
         | FrameHome::ErrorsDecimal128
+        | FrameHome::ErrorsFixed { .. }
         | FrameHome::ErrorsOther
         | FrameHome::Unsized
         | FrameHome::Other => TemporaryHome::Skip,
@@ -14826,15 +15036,20 @@ fn crossing_frame_type(
 
 /// The variants of the envelope union a crossing local of type `ty` holds in a frame region of
 /// its own: the local's type when it is an envelope union, or the success type of an `errors`
-/// result whose success value is one. `None` for every other crossing local.
-fn crossing_union_variants(ty: &Type) -> Option<Vec<Type>> {
-    let union = match ty {
+/// result whose success value is one, or a `maybe` of one (the flag says which). `None` for every
+/// other crossing local.
+fn crossing_union_variants(ty: &Type) -> Option<(Vec<Type>, bool)> {
+    let success = match ty {
         Type::ErrorsCapable { inner } => inner.as_ref(),
         other => other,
     };
+    let (union, maybe) = match (ty, success) {
+        (Type::ErrorsCapable { .. }, Type::Maybe { inner }) => (inner.as_ref(), true),
+        _ => (success, false),
+    };
     match union {
         Type::Union { variants } if ynz_typeck::check::is_envelope_union(union) => {
-            Some(variants.clone())
+            Some((variants.clone(), maybe))
         }
         _ => None,
     }
@@ -14961,7 +15176,18 @@ fn crossing_local_slot_count(
         FrameHome::ErrorsDecimal128 => 3,
         // An `errors` union result: {err, ok}, then the region its success slot lives in.
         FrameHome::ErrorsUnion(variants) => 2 + union_frame_slots(&variants, shape_abi_sizes),
-        FrameHome::ErrorsMaybeUnion(_) | FrameHome::ErrorsPlainWord | FrameHome::ErrorsOther => 2,
+        // An `errors` result of a `maybe` union: {err, ok}, then the `maybe` pair, view and slot.
+        FrameHome::ErrorsMaybeUnion(variants) => {
+            match maybe_region_payload_bytes(&Type::Union { variants }, shape_abi_sizes) {
+                Some(payload_bytes) => 2 + maybe_frame_slots(payload_bytes),
+                None => 2,
+            }
+        }
+        // An `errors` result of a `fixed` list: {err, ok}, then the list's cells.
+        FrameHome::ErrorsFixed { elem, count } => {
+            2 + fixed_frame_slots(fixed_region_bytes(&elem, count))
+        }
+        FrameHome::ErrorsPlainWord | FrameHome::ErrorsOther => 2,
         // Shape: frame-embed the struct bytes in ceil(N/8) consecutive slots.
         FrameHome::Shape(name) => 1 + shape_frame_slots(&name, shape_abi_sizes),
         // A `fixed` list: its moved flag, then its cells.
@@ -32584,6 +32810,55 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(())
     }
 
+    /// The `ok` word of an `errors` result whose success value is a `maybe` of an envelope union,
+    /// made to name storage `region_maybe` owns: on success the stack `maybe` pair `ok` names moves
+    /// into `region_maybe`, its union into the slot behind a view of it, and the word is the
+    /// region's pair; on failure `ok` is returned as it is.
+    ///
+    /// Time: O(v) for v shape variants  Space: O(1)
+    fn move_errors_maybe_ok_into_region(
+        &self,
+        succeeded: inkwell::values::IntValue<'ctx>,
+        ok: inkwell::values::IntValue<'ctx>,
+        region_maybe: PointerValue<'ctx>,
+        variants: &[Type],
+        site: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        let pre_bb = self
+            .builder
+            .get_insert_block()
+            .ok_or_else(|| format!("{site}: builder has no insert block"))?;
+        let held_bb = self.append_block(&format!("{site}_ec_maybe_held"));
+        let cont_bb = self.append_block(&format!("{site}_ec_maybe_cont"));
+        self.builder
+            .build_conditional_branch(succeeded, held_bb, cont_bb)
+            .map_err(|err| format!("{site}: errors maybe branch: {err}"))?;
+        self.builder.position_at_end(held_bb);
+        let source_maybe = self
+            .builder
+            .build_int_to_ptr(ok, self.ptr(), &format!("{site}_ec_maybe_src"))
+            .map_err(|err| format!("{site}: errors maybe cast: {err}"))?;
+        self.move_maybe_union_into_region(source_maybe, region_maybe, variants, site)?;
+        let region_maybe_bits = self
+            .builder
+            .build_ptr_to_int(region_maybe, self.i64(), &format!("{site}_ec_maybe_bits"))
+            .map_err(|err| format!("{site}: errors maybe pair bits: {err}"))?;
+        let held_end_bb = self
+            .builder
+            .get_insert_block()
+            .ok_or_else(|| format!("{site}: builder has no insert block"))?;
+        self.builder
+            .build_unconditional_branch(cont_bb)
+            .map_err(|err| format!("{site}: errors maybe join: {err}"))?;
+        self.builder.position_at_end(cont_bb);
+        let phi = self
+            .builder
+            .build_phi(self.i64(), &format!("{site}_ec_maybe_phi"))
+            .map_err(|err| format!("{site}: errors maybe phi: {err}"))?;
+        phi.add_incoming(&[(&region_maybe_bits, held_end_bb), (&ok, pre_bb)]);
+        Ok(phi.as_basic_value().into_int_value())
+    }
+
     fn move_maybe_union_into_region(
         &self,
         source: PointerValue<'ctx>,
@@ -32733,21 +33008,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                         &format!("{site}_ec_succeeded"),
                     )
                     .map_err(|err| format!("{site}: errors flag compare: {err}"))?;
-                let pre_bb = self
-                    .builder
-                    .get_insert_block()
-                    .ok_or_else(|| format!("{site}: builder has no insert block"))?;
-                let held_bb = self.append_block(&format!("{site}_ec_maybe_held"));
-                let cont_bb = self.append_block(&format!("{site}_ec_maybe_cont"));
-                self.builder
-                    .build_conditional_branch(succeeded, held_bb, cont_bb)
-                    .map_err(|err| format!("{site}: errors maybe branch: {err}"))?;
-                self.builder.position_at_end(held_bb);
-                let source_maybe = self
-                    .builder
-                    .build_int_to_ptr(ok, self.ptr(), &format!("{site}_ec_maybe_src"))
-                    .map_err(|err| format!("{site}: errors maybe cast: {err}"))?;
-                let (flag, bits) = self.load_errors_pair(source_maybe, &format!("{site}_maybe"))?;
                 // SAFETY: `temporary_home` reserved the pair, the `maybe` pair, the view and the slot.
                 let region_maybe = unsafe {
                     self.builder
@@ -32759,33 +33019,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                         )
                         .map_err(|err| format!("{site}: errors maybe pair gep: {err}"))?
                 };
-                let payload = self.maybe_region_payload_ptr(region_maybe, &site)?;
-                let region_bits =
-                    self.maybe_union_payload_into(flag, bits, variants, payload, false, &site)?;
-                self.store_errors_pair(region_maybe, flag, region_bits, &format!("{site}_maybe"))?;
-                let region_maybe_bits = self
-                    .builder
-                    .build_ptr_to_int(region_maybe, self.i64(), &format!("{site}_ec_maybe_bits"))
-                    .map_err(|err| format!("{site}: errors maybe pair bits: {err}"))?;
-                let held_end_bb = self
-                    .builder
-                    .get_insert_block()
-                    .ok_or_else(|| format!("{site}: builder has no insert block"))?;
-                self.builder
-                    .build_unconditional_branch(cont_bb)
-                    .map_err(|err| format!("{site}: errors maybe join: {err}"))?;
-                self.builder.position_at_end(cont_bb);
-                let phi = self
-                    .builder
-                    .build_phi(self.i64(), &format!("{site}_ec_maybe_phi"))
-                    .map_err(|err| format!("{site}: errors maybe phi: {err}"))?;
-                phi.add_incoming(&[(&region_maybe_bits, held_end_bb), (&ok, pre_bb)]);
-                self.store_errors_pair(
-                    region_ptr,
-                    err,
-                    phi.as_basic_value().into_int_value(),
+                let held_ok = self.move_errors_maybe_ok_into_region(
+                    succeeded,
+                    ok,
+                    region_maybe,
+                    variants,
                     &site,
                 )?;
+                self.store_errors_pair(region_ptr, err, held_ok, &site)?;
                 region_ptr.into()
             }
             TemporaryRegionKind::Union(variants) => {

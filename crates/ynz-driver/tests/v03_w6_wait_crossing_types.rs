@@ -44,4 +44,8 @@ wait_crossing_high_case! {
     a_shape_with_aggregate_fields_and_a_shape_parameter_cross_a_wait => "v0_3_w6_shape_fields_and_params_crossing.ynz", "square 3\nfalse\ncircle ring 2\nann@elm4\n10\nbob@oak10\ncircle wrap 1.5\nzed\n2\npine\nash\nfir\n";
     // case: every one of those types held across the join of an automatic CPU group, which promotes its host now that they cross
     values_held_across_a_cpu_group_join_read_back => "v0_3_w6_cpu_group_crossing.ynz", "46368\n75025\nin\n1\n2\nbob\n6\nY\ncircle ring\n";
+    // case: an `errors` result holding a `maybe` of a union (a hit on each variant, a miss, a failed call) bound before two `wait`s and read after
+    a_maybe_union_errors_result_held_across_a_wait_reads_back => "v0_3_w6_maybe_union_errors_crossing.ynz", "big kept 7\ntiny\nfalse\nfalse\ntrue\nend\n";
+    // case: a `fixed` list of strings and of ints a background task returned, received before a `wait` and read after it, and one never read
+    a_received_fixed_list_held_across_a_wait_reads_back => "v0_3_w6_fixed_errors_crossing.ynz", "2\nann\nbob\n30\nend\n";
 }
