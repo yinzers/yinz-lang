@@ -177,17 +177,6 @@ function entrypoint() -> Nothing {
 ", "start\nstill running\n";
 }
 
-const GIVEN_KINDS: [(&str, &str, &str); 4] = [
-    ("string", "String", "`ab`.toUpperCase()"),
-    (
-        "array",
-        "Array<String>",
-        "[`a`.toUpperCase(), `b`.toUpperCase()]",
-    ),
-    ("shape", "Tag", "{ name: `t`.toUpperCase() }"),
-    ("channel", "Channel<Int>", "Channel<Int>(2)"),
-];
-
 fn given_value_program(kind_type: &str, make: &str, variant: &str) -> String {
     let prelude = "
 shape Tag {
@@ -265,14 +254,39 @@ function entrypoint() -> Nothing {{
     format!("{prelude}{body}")
 }
 
-#[test]
-fn high_n4_failed_task_releases_each_given_kind_exactly_once() {
-    for (kind, kind_type, make) in GIVEN_KINDS {
-        for variant in ["param_cpu", "param_sm", "given_cpu", "given_sm"] {
-            let label = format!("failed_task_given_{kind}_{variant}");
-            let source = given_value_program(kind_type, make, variant);
-            assert_source_balanced_and_asan_clean(&label, &source, "still running\n");
-            assert_source_asan_and_leaks_clean(&label, &source, "still running\n");
+const STRING_KIND: (&str, &str) = ("String", "`ab`.toUpperCase()");
+const ARRAY_KIND: (&str, &str) = ("Array<String>", "[`a`.toUpperCase(), `b`.toUpperCase()]");
+const SHAPE_KIND: (&str, &str) = ("Tag", "{ name: `t`.toUpperCase() }");
+const CHANNEL_KIND: (&str, &str) = ("Channel<Int>", "Channel<Int>(2)");
+
+macro_rules! given_kind_high_case {
+    ($($case_name:ident, $kind:expr, $variant:literal;)+) => { $(
+        #[test]
+        fn $case_name() {
+            let (kind_type, make) = $kind;
+            let label = stringify!($case_name);
+            let source = given_value_program(kind_type, make, $variant);
+            assert_source_balanced_and_asan_clean(label, &source, "still running\n");
+            assert_source_asan_and_leaks_clean(label, &source, "still running\n");
         }
-    }
+    )+ };
+}
+
+given_kind_high_case! {
+    high_n4_failed_cpu_task_releases_given_string_param_once, STRING_KIND, "param_cpu";
+    high_n4_failed_state_machine_task_releases_given_string_param_once, STRING_KIND, "param_sm";
+    high_n4_failed_cpu_task_releases_string_passed_to_callee_once, STRING_KIND, "given_cpu";
+    high_n4_failed_state_machine_task_releases_string_passed_to_callee_once, STRING_KIND, "given_sm";
+    high_n4_failed_cpu_task_releases_given_array_param_once, ARRAY_KIND, "param_cpu";
+    high_n4_failed_state_machine_task_releases_given_array_param_once, ARRAY_KIND, "param_sm";
+    high_n4_failed_cpu_task_releases_array_passed_to_callee_once, ARRAY_KIND, "given_cpu";
+    high_n4_failed_state_machine_task_releases_array_passed_to_callee_once, ARRAY_KIND, "given_sm";
+    high_n4_failed_cpu_task_releases_given_shape_param_once, SHAPE_KIND, "param_cpu";
+    high_n4_failed_state_machine_task_releases_given_shape_param_once, SHAPE_KIND, "param_sm";
+    high_n4_failed_cpu_task_releases_shape_passed_to_callee_once, SHAPE_KIND, "given_cpu";
+    high_n4_failed_state_machine_task_releases_shape_passed_to_callee_once, SHAPE_KIND, "given_sm";
+    high_n4_failed_cpu_task_releases_given_channel_param_once, CHANNEL_KIND, "param_cpu";
+    high_n4_failed_state_machine_task_releases_given_channel_param_once, CHANNEL_KIND, "param_sm";
+    high_n4_failed_cpu_task_releases_channel_passed_to_callee_once, CHANNEL_KIND, "given_cpu";
+    high_n4_failed_state_machine_task_releases_channel_passed_to_callee_once, CHANNEL_KIND, "given_sm";
 }
