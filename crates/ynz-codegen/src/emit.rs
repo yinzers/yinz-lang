@@ -41,12 +41,17 @@ use ynz_typeck::{
     FixedLength, GenericFnTable, MonomorphizationTable, ShapeTable, SignatureTable, Type,
     TypedModule,
 };
+use ynz_typeck::generics::Substitution;
 
 use crate::{
     artifact::{sha256, CompiledArtifact},
     runtime_decls::RuntimeDecls,
     shape_types::{emit_shape_types, ShapeLlvmTypes, UnionLayout, UNION_NONE_TAG},
     state_machine,
+    suspending_instance::{
+        collect_suspending_callees, instance_symbol_set, signature_by_symbol, suspending_instances,
+        CalleeResolver, SuspendingInstance,
+    },
     vtable::emit_vtable_globals,
 };
 
@@ -249,12 +254,93 @@ fn is_number_errors_return(f: &FunctionDecl) -> bool {
     }
 }
 
-/// Build `FrameLayout` for every suspending function in the module.
+struct LayoutSubject<'a> {
+    key: &'a str,
+    declaration: &'a FunctionDecl,
+    record_name: &'a str,
+    typed: &'a TypedModule,
+    type_subst: &'a Substitution,
+    hosts_cpu_groups: bool,
+}
+
+struct OwnFrameShape {
+    cpu_group_slots: Vec<CpuGroupSlot>,
+    cpu_reserve: u64,
+    n_locals: usize,
+    needs_number_errors_staging: bool,
+}
+
+/// The slots one suspending function's own frame holds before its union regions and embedded
+/// children: its params, the locals that cross a suspension, the temporaries of its suspending
+/// statements, and the CPU-group handle/result reserve. The ONE derivation both the `sizes` memo
+/// (`compute_frame_size`) and the final `FrameLayout` read, so a parent embedding this function
+/// as a child can never disagree with the function's own `total_size`.
+///
+/// Time: O(AST nodes)  Space: O(locals)
+fn own_frame_shape(
+    subject: &LayoutSubject<'_>,
+    suspend_set: &SuspendSet,
+    base_suspends: &SuspendSet,
+    shape_table: &ShapeTable,
+    shape_abi_sizes: &HashMap<String, u64>,
+) -> OwnFrameShape {
+    let function = subject.declaration;
+    let typed = subject.typed;
+    let param_names: Vec<&str> = function.params.iter().map(|p| p.name.as_str()).collect();
+    let suspending_refs: HashSet<&str> = suspend_set.iter().map(|s| s.as_str()).collect();
+    let cpu_supported_owner = cpu_supported_callees(typed);
+    let cpu_supported_refs = if subject.hosts_cpu_groups {
+        spike_host_cpu_supported(
+            function,
+            typed,
+            suspend_set,
+            base_suspends,
+            &cpu_supported_owner,
+        )
+    } else {
+        HashSet::new()
+    };
+    let back_edge_yield = typed.back_edge_yield_admitted.contains(subject.record_name);
+    let crossing = crossing_local_names_with_cpu_spike(
+        &function.body.stmts,
+        &param_names,
+        &suspending_refs,
+        &cpu_supported_refs,
+        &typed.expr_types,
+        back_edge_yield,
+        &typed
+            .release_plan
+            .reads(subject.record_name, ynz_typeck::release_plan::Names::Codegen),
+    );
+    let crossing_slots =
+        crossing_local_total_slots(function, &crossing, typed, shape_table, shape_abi_sizes);
+    let (cpu_group_slots, cpu_reserve) = if subject.hosts_cpu_groups {
+        cpu_group_slots_and_reserve(function, typed, suspend_set, base_suspends)
+    } else {
+        (Vec::new(), 0)
+    };
+    let wait_temporary_slots = wait_temporary_slot_count(
+        function,
+        typed,
+        suspend_set,
+        back_edge_yield,
+        shape_abi_sizes,
+    );
+    OwnFrameShape {
+        cpu_group_slots,
+        cpu_reserve,
+        n_locals: function.params.len() + crossing_slots + wait_temporary_slots,
+        needs_number_errors_staging: is_number_errors_return(function),
+    }
+}
+
+/// Build `FrameLayout` for every suspending function in the module, and for every monomorphised
+/// instance of a suspending generic function (`instances`), keyed by the instance's symbol.
 ///
 /// # Algorithm (O(N²) where N = number of suspending fns — bounded in practice)
 ///
-/// 1. Walk each local function's AST to collect its direct suspending callees in call order
-///    (deduplicating per callee name).
+/// 1. Walk each suspending function's AST to collect its direct suspending callees in call order
+///    (deduplicating per callee symbol; a call of a generic function names its instance).
 /// 2. Pre-seed `sizes` for every imported suspending callee (in `suspend_set` but not a local
 ///    function) by calling `callee_size_resolver`. This must happen BEFORE step 3 so that
 ///    when the recursive descent encounters an imported callee, the cache entry is already
@@ -276,30 +362,15 @@ fn is_number_errors_return(f: &FunctionDecl) -> bool {
 /// stays a parameter here anyway). At this call site it is the pure pre-promotion effective
 /// suspend set — the caller passes it BEFORE unioning in the spike-host names it computes into
 /// `suspend_set`.
-pub fn build_frame_layouts_with_resolver(
-    typed: &TypedModule,
-    suspend_set: &SuspendSet,
-    base_suspends: &SuspendSet,
-    shape_abi_sizes: &HashMap<String, u64>,
-    callee_size_resolver: &dyn Fn(&str) -> Option<u64>,
-) -> HashMap<String, FrameLayout> {
-    build_frame_layouts_with_unions(
-        typed,
-        suspend_set,
-        base_suspends,
-        shape_abi_sizes,
-        &ShapeTable::default(),
-        &HashMap::new(),
-        callee_size_resolver,
-    )
-}
-
-/// `build_frame_layouts_with_resolver` for a module that may pass or return an envelope union:
-/// `union_roles` (`union_region_roles`) says which union slots each suspending function
-/// reserves in its frame, and how large they are.
 ///
-/// Time: as `build_frame_layouts_with_resolver`  Space: as there
-pub fn build_frame_layouts_with_unions(
+/// `union_roles` (`union_region_roles`) says which union slots each suspending function reserves
+/// in its frame, and how large they are.
+///
+/// Errors when a callee of a generic instance names no instance.
+///
+/// Time: O(N²) for N suspending functions and instances  Space: O(N)
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_frame_layouts_with_unions(
     typed: &TypedModule,
     suspend_set: &SuspendSet,
     base_suspends: &SuspendSet,
@@ -307,15 +378,46 @@ pub fn build_frame_layouts_with_unions(
     shape_table: &ShapeTable,
     union_roles: &HashMap<String, Vec<(UnionRegionRole, u64)>>,
     callee_size_resolver: &dyn Fn(&str) -> Option<u64>,
-) -> HashMap<String, FrameLayout> {
-    // Step 1: collect direct suspending callees for each suspending fn.
-    let mut direct_children: HashMap<String, Vec<String>> = HashMap::new();
+    instances: &[SuspendingInstance],
+) -> Result<HashMap<String, FrameLayout>, String> {
+    let plain_substitution = Substitution::new();
+    let mut subjects: Vec<LayoutSubject<'_>> = Vec::new();
     for item in &typed.module.items {
         let Item::Function(f) = item else { continue };
         if f.generics.is_empty() && suspend_set.contains(&f.name) {
-            let callees = collect_suspending_callees(&f.body, suspend_set, &typed.expr_types);
-            direct_children.insert(f.name.clone(), callees);
+            subjects.push(LayoutSubject {
+                key: &f.name,
+                declaration: f,
+                record_name: &f.name,
+                typed,
+                type_subst: &plain_substitution,
+                hosts_cpu_groups: true,
+            });
         }
+    }
+    for instance in instances {
+        subjects.push(LayoutSubject {
+            key: &instance.symbol,
+            declaration: &instance.declaration,
+            record_name: &instance.generic_name,
+            typed: &instance.typed_view,
+            type_subst: &instance.type_subst,
+            hosts_cpu_groups: false,
+        });
+    }
+
+    // Step 1: collect direct suspending callees for each suspending fn.
+    let instance_symbols = instance_symbol_set(instances);
+    let mut direct_children: HashMap<String, Vec<String>> = HashMap::new();
+    for subject in &subjects {
+        let resolver = CalleeResolver::new(subject.typed, subject.type_subst, &instance_symbols);
+        let callees = collect_suspending_callees(
+            &subject.declaration.body,
+            suspend_set,
+            &subject.typed.expr_types,
+            &resolver,
+        )?;
+        direct_children.insert(subject.key.to_string(), callees);
     }
 
     // Step 2: pre-seed imported suspending callees BEFORE compute_frame_size runs.
@@ -333,13 +435,19 @@ pub fn build_frame_layouts_with_unions(
     // real sub-frame. Falls back to FRAME_HEADER_SIZE when the resolver returns None
     // (unresolvable import; codegen is skipped on errors anyway).
     //
-    // For a LOCAL-ONLY module (no imported suspending callees), every name in suspend_set
-    // IS in direct_children, so this loop is empty and compute_frame_size behaves exactly
-    // as before — byte-identity for intra-module codegen is preserved.
-    let local_fn_names: HashSet<&str> = direct_children.keys().map(|s| s.as_str()).collect();
+    // A generic function's own name is in `suspend_set` but is no frame: its instances are.
+    let generic_names: HashSet<&str> = typed
+        .module
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Function(f) if !f.generics.is_empty() => Some(f.name.as_str()),
+            _ => None,
+        })
+        .collect();
     let mut sizes: HashMap<String, u64> = HashMap::new();
     for name in suspend_set.iter() {
-        if !local_fn_names.contains(name.as_str()) {
+        if !direct_children.contains_key(name.as_str()) && !generic_names.contains(name.as_str()) {
             let resolved =
                 callee_size_resolver(name.as_str()).unwrap_or(ynz_abi::FRAME_HEADER_SIZE);
             sizes.insert(name.clone(), resolved);
@@ -349,176 +457,113 @@ pub fn build_frame_layouts_with_unions(
     // Step 3: compute frame sizes for local fns recursively with cycle detection.
     // Imported callees are already in `sizes` (Step 2), so compute_frame_size reads
     // the resolver value from the cache on the first recursive lookup.
-    let fn_names: Vec<String> = direct_children.keys().cloned().collect();
-    for name in &fn_names {
+    let shapes: HashMap<&str, OwnFrameShape> = subjects
+        .iter()
+        .map(|subject| {
+            (
+                subject.key,
+                own_frame_shape(subject, suspend_set, base_suspends, shape_table, shape_abi_sizes),
+            )
+        })
+        .collect();
+    let sizing = FrameSizing {
+        shapes: &shapes,
+        direct_children: &direct_children,
+        union_roles,
+    };
+    for subject in &subjects {
         let mut visiting = HashSet::new();
-        compute_frame_size(
-            name,
-            &direct_children,
-            typed,
-            suspend_set,
-            base_suspends,
-            shape_abi_sizes,
-            shape_table,
-            union_roles,
-            &mut sizes,
-            &mut visiting,
-        );
+        sizing.size_of(subject.key, &mut sizes, &mut visiting);
     }
 
     // Step 4: build FrameLayout for each local fn using the fully-populated sizes map.
     let mut layouts: HashMap<String, FrameLayout> = HashMap::new();
-    for item in &typed.module.items {
-        let Item::Function(f) = item else { continue };
-        if f.generics.is_empty() && suspend_set.contains(&f.name) {
-            // Total local slots = params + crossing-local slots. Crossing locals are those
-            // declared before a suspension and read after it — they must survive across
-            // the resume boundary by living in the heap frame rather than SSA registers.
-            // decimal128 crossing locals use 2 slots (16 bytes); all others use 1.
-            let param_names_ref: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
-            let suspending_refs: HashSet<&str> = suspend_set.iter().map(|s| s.as_str()).collect();
-            // A spike host's CPU-group join is a suspension boundary: a local declared before
-            // the pair and read after the join must be frame-backed. Passing the CPU-supported
-            // set (non-empty only for a spike host) makes the collector reserve those slots so
-            // the reservation here matches what the join emission flushes/reloads.
-            let cpu_supported_owner = cpu_supported_callees(typed);
-            let cpu_supported_refs = spike_host_cpu_supported(
-                f,
-                typed,
-                suspend_set,
-                base_suspends,
-                &cpu_supported_owner,
-            );
-            let crossing = crossing_local_names_with_cpu_spike(
-                &f.body.stmts,
-                &param_names_ref,
-                &suspending_refs,
-                &cpu_supported_refs,
-                &typed.expr_types,
-                // Phase 6: frame layout must reserve slots for the SAME widened
-                // crossing set the resume fn flushes/reloads — one producer verdict.
-                typed.back_edge_yield_admitted.contains(&f.name),
-                // A scope-exit release is a read at its edge (typeck's release plan).
-                &typed
-                    .release_plan
-                    .reads(&f.name, ynz_typeck::release_plan::Names::Codegen),
-            );
-            let crossing_slots =
-                crossing_local_total_slots(f, &crossing, typed, shape_table, shape_abi_sizes);
+    for subject in &subjects {
+        let key = subject.key;
+        let shape = &shapes[key];
+        // own_base (start of own-local slots) is pushed past the CPU-slot reserve so
+        // crossing locals never alias a handle/result slot.
+        let own_base = ynz_abi::FRAME_HEADER_SIZE
+            + shape.cpu_reserve
+            + state_machine::own_locals_size(shape.n_locals);
+        let children_raw = direct_children.get(key).cloned().unwrap_or_default();
 
-            // v0.3-M3d CPU-group slots. A promoted host (admitted by spike_cpu_candidates)
-            // reserves a handle+result region immediately after the frame header, BEFORE its
-            // own-local slots. Handles come first (8 bytes each), then results (16 bytes each),
-            // matching the runtime drop-shim contract (`cleanup_spike_cpu_handles` reads handle
-            // slots at frame offsets 32/40). The offsets are computed here ONCE; the emission
-            // site reads them from `cpu_group_slots` instead of hardcoded SPIKE_*_OFFSET consts.
-            //
-            // The envelope admits exactly one group across all depths, with N ≥ 2 members; for
-            // a two-member group this produces handles @ 32/40 and results @ 48/64. The keying
-            // is (group_id, member_index), so an N-member group sizes the reserve from the
-            // member count. A param-host's params share the slot region with the handles (param
-            // slot 0 at byte 32 overlaps SPIKE_HANDLE_0); the reserve and `n_locals` below both
-            // count `f.params.len()`, so the frame is sized for params + reserve + crossings.
-            let (cpu_group_slots, cpu_reserve) =
-                cpu_group_slots_and_reserve(f, typed, suspend_set, base_suspends);
-
-            let wait_temporary_slots = wait_temporary_slot_count(
-                f,
-                typed,
-                suspend_set,
-                typed.back_edge_yield_admitted.contains(&f.name),
-                shape_abi_sizes,
-            );
-            let n_locals = f.params.len() + crossing_slots + wait_temporary_slots;
-            // own_base (start of own-local slots) is pushed past the CPU-slot reserve so
-            // crossing locals never alias a handle/result slot.
-            let own_base =
-                ynz_abi::FRAME_HEADER_SIZE + cpu_reserve + state_machine::own_locals_size(n_locals);
-            let children_raw = direct_children.get(&f.name).cloned().unwrap_or_default();
-
-            // Reserve a 16-byte staging slot after own-local slots when the function returns
-            // `-> number errors` (decimal128 EC). The slot is placed before child sub-frames
-            // so it remains part of the single composed frame allocation (alloc=1/free=1).
-            let number_errors_staging_offset = if is_number_errors_return(f) {
-                Some(own_base)
-            } else {
-                None
-            };
-            // Child sub-frames start after the optional staging slot.
-            let mut union_regions: Vec<UnionRegion> = Vec::new();
-            let mut union_cursor = own_base + number_errors_staging_offset.map_or(0, |_| 16);
-            for (role, size) in union_roles
-                .get(&f.name)
-                .map(|region_roles| region_roles.as_slice())
-                .unwrap_or(&[])
-            {
-                union_regions.push(UnionRegion {
-                    role: *role,
-                    offset: union_cursor,
-                    size: *size,
-                });
-                union_cursor += size;
-            }
-            let children_start = union_cursor;
-
-            // Build child offset list, detecting recursion edges.
-            let mut children: Vec<(String, u64)> = Vec::new();
-            let mut recursion_slot: Option<u64> = None;
-            let mut cursor = children_start;
-
-            // Detect which children are recursive (cycle in the call graph).
-            // Simple heuristic: a child is "recursive" if its name == the current fn OR
-            // if there's no size computed for it (size would be infinite if truly recursive).
-            for callee in &children_raw {
-                if callee == &f.name || !sizes.contains_key(callee.as_str()) {
-                    // Recursion edge: store an 8-byte heap-pointer slot instead of embedding.
-                    if recursion_slot.is_none() {
-                        recursion_slot = Some(cursor);
-                        cursor += 8; // one pointer slot
-                    }
-                    // Don't embed the recursive child.
-                } else {
-                    let child_size = *sizes
-                        .get(callee.as_str())
-                        .unwrap_or(&ynz_abi::FRAME_HEADER_SIZE);
-                    children.push((callee.clone(), cursor));
-                    cursor += child_size;
-                }
-            }
-
-            let total_size = cursor;
-
-            // Lock the two frame-size computations together: `total_size` here MUST equal
-            // the value `compute_frame_size` cached in `sizes` for this fn (read as
-            // `child_frame_size` when a parent embeds this fn as a composed callee). Both
-            // now route their CPU reserve through `cpu_group_slots_and_reserve`, so a spike
-            // fn's own-base — and therefore its total — agrees on both paths. If a future
-            // edit re-diverges them, this fires in debug builds before a parent can
-            // under-allocate an embedded spike child and alias its next sub-frame.
-            debug_assert_eq!(
-                sizes.get(&f.name).copied(),
-                Some(total_size),
-                "frame-size divergence for {}: build_frame_layouts={total_size}, \
-                 compute_frame_size memo={:?} — the CPU reserve must match on both paths",
-                f.name,
-                sizes.get(&f.name).copied(),
-            );
-
-            layouts.insert(
-                f.name.clone(),
-                FrameLayout {
-                    total_size,
-                    n_locals,
-                    children,
-                    recursion_slot,
-                    number_errors_staging_offset,
-                    union_regions,
-                    cpu_group_slots,
-                },
-            );
+        // Reserve a 16-byte staging slot after own-local slots when the function returns
+        // `-> number errors` (decimal128 EC). The slot is placed before child sub-frames
+        // so it remains part of the single composed frame allocation (alloc=1/free=1).
+        let number_errors_staging_offset = shape.needs_number_errors_staging.then_some(own_base);
+        // Child sub-frames start after the optional staging slot.
+        let mut union_regions: Vec<UnionRegion> = Vec::new();
+        let mut union_cursor = own_base + number_errors_staging_offset.map_or(0, |_| 16);
+        for (role, size) in union_roles
+            .get(key)
+            .map(|region_roles| region_roles.as_slice())
+            .unwrap_or(&[])
+        {
+            union_regions.push(UnionRegion {
+                role: *role,
+                offset: union_cursor,
+                size: *size,
+            });
+            union_cursor += size;
         }
+
+        // Build child offset list, detecting recursion edges.
+        let mut children: Vec<(String, u64)> = Vec::new();
+        let mut recursion_slot: Option<u64> = None;
+        let mut cursor = union_cursor;
+
+        // Detect which children are recursive (cycle in the call graph).
+        // Simple heuristic: a child is "recursive" if its name == the current fn OR
+        // if there's no size computed for it (size would be infinite if truly recursive).
+        for callee in &children_raw {
+            if callee == key || !sizes.contains_key(callee.as_str()) {
+                // Recursion edge: store an 8-byte heap-pointer slot instead of embedding.
+                if recursion_slot.is_none() {
+                    recursion_slot = Some(cursor);
+                    cursor += 8; // one pointer slot
+                }
+                // Don't embed the recursive child.
+            } else {
+                let child_size = *sizes
+                    .get(callee.as_str())
+                    .unwrap_or(&ynz_abi::FRAME_HEADER_SIZE);
+                children.push((callee.clone(), cursor));
+                cursor += child_size;
+            }
+        }
+
+        let total_size = cursor;
+
+        // Lock the two frame-size computations together: `total_size` here MUST equal
+        // the value `compute_frame_size` cached in `sizes` for this fn (read as
+        // `child_frame_size` when a parent embeds this fn as a composed callee). Both
+        // now route their own-frame slots through `own_frame_shape`, so a spike
+        // fn's own-base — and therefore its total — agrees on both paths. If a future
+        // edit re-diverges them, this fires in debug builds before a parent can
+        // under-allocate an embedded spike child and alias its next sub-frame.
+        debug_assert_eq!(
+            sizes.get(key).copied(),
+            Some(total_size),
+            "frame-size divergence for {key}: build_frame_layouts={total_size}, \
+             compute_frame_size memo={:?} — the own-frame slots must match on both paths",
+            sizes.get(key).copied(),
+        );
+
+        layouts.insert(
+            key.to_string(),
+            FrameLayout {
+                total_size,
+                n_locals: shape.n_locals,
+                children,
+                recursion_slot,
+                number_errors_staging_offset,
+                union_regions,
+                cpu_group_slots: shape.cpu_group_slots.clone(),
+            },
+        );
     }
-    layouts
+    Ok(layouts)
 }
 
 /// Minimum members in an admissible CPU group (a lone eligible call is not a group). A group
@@ -632,324 +677,79 @@ fn cpu_slot_reserve_slots(layout: &FrameLayout) -> usize {
     }
 }
 
-/// Collect the unique suspending callee names called directly in `block` (in call order).
-///
-/// Deduplicates by callee name — multiple calls to the same callee share one embedded
-/// sub-frame slot (sequential calls never overlap). This is O(N) where N = AST nodes.
-fn collect_suspending_callees(
-    block: &ynz_ast::nodes::Block,
-    suspend_set: &SuspendSet,
-    expr_types: &ynz_typeck::cpu_admission::ExprTypes,
-) -> Vec<String> {
-    let mut callees: Vec<String> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    collect_callees_in_block(block, suspend_set, expr_types, &mut callees, &mut seen);
-    callees
+struct FrameSizing<'a> {
+    shapes: &'a HashMap<&'a str, OwnFrameShape>,
+    direct_children: &'a HashMap<String, Vec<String>>,
+    union_roles: &'a HashMap<String, Vec<(UnionRegionRole, u64)>>,
 }
 
-fn collect_callees_in_block(
-    block: &ynz_ast::nodes::Block,
-    suspend_set: &SuspendSet,
-    expr_types: &ynz_typeck::cpu_admission::ExprTypes,
-    out: &mut Vec<String>,
-    seen: &mut HashSet<String>,
-) {
-    for stmt in &block.stmts {
-        collect_callees_in_stmt(stmt, suspend_set, expr_types, out, seen);
-    }
-}
+impl FrameSizing<'_> {
+    /// Recursively compute the total frame size for `fn_name`, memoizing in `sizes`.
+    ///
+    /// `visiting` tracks the ancestor path to detect recursion cycles.
+    fn size_of(
+        &self,
+        fn_name: &str,
+        sizes: &mut HashMap<String, u64>,
+        visiting: &mut HashSet<String>,
+    ) -> u64 {
+        if let Some(&cached) = sizes.get(fn_name) {
+            return cached;
+        }
+        if visiting.contains(fn_name) {
+            // Recursion — return 0 as sentinel; the caller will use a heap-pointer slot instead.
+            return 0;
+        }
+        visiting.insert(fn_name.to_string());
 
-fn collect_callees_in_stmt(
-    stmt: &Stmt,
-    suspend_set: &SuspendSet,
-    expr_types: &ynz_typeck::cpu_admission::ExprTypes,
-    out: &mut Vec<String>,
-    seen: &mut HashSet<String>,
-) {
-    match stmt {
-        Stmt::Expr(e) | Stmt::Return { value: Some(e), .. } => {
-            collect_callees_in_expr(e, suspend_set, expr_types, out, seen)
-        }
-        Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } => {
-            collect_callees_in_expr(e, suspend_set, expr_types, out, seen)
-        }
-        Stmt::FieldAssign { target, value, .. } => {
-            collect_callees_in_expr(target, suspend_set, expr_types, out, seen);
-            collect_callees_in_expr(value, suspend_set, expr_types, out, seen);
-        }
-        Stmt::IndexAssign {
-            receiver,
-            index,
-            value,
-            ..
-        } => {
-            collect_callees_in_expr(receiver, suspend_set, expr_types, out, seen);
-            collect_callees_in_expr(index, suspend_set, expr_types, out, seen);
-            collect_callees_in_expr(value, suspend_set, expr_types, out, seen);
-        }
-        Stmt::If { cond, body, .. } => {
-            collect_callees_in_expr(cond, suspend_set, expr_types, out, seen);
-            collect_callees_in_block(body, suspend_set, expr_types, out, seen);
-        }
-        Stmt::While { cond, body, .. } => {
-            collect_callees_in_expr(cond, suspend_set, expr_types, out, seen);
-            collect_callees_in_block(body, suspend_set, expr_types, out, seen);
-        }
-        Stmt::For { iter, body, .. } => {
-            collect_callees_in_expr(iter, suspend_set, expr_types, out, seen);
-            collect_callees_in_block(body, suspend_set, expr_types, out, seen);
-        }
-        Stmt::Match {
-            scrutinee,
-            arms,
-            else_arm,
-            ..
-        } => {
-            collect_callees_in_expr(scrutinee, suspend_set, expr_types, out, seen);
-            for arm in arms {
-                collect_callees_in_block(&arm.body, suspend_set, expr_types, out, seen);
-            }
-            if let Some(b) = else_arm {
-                collect_callees_in_block(b, suspend_set, expr_types, out, seen);
-            }
-        }
-        Stmt::Return { value: None, .. } => {}
-    }
-}
+        // The own-frame slots MUST match the `FrameLayout`'s own-base computation for the same
+        // fn — this `sizes` memo is read as `child_frame_size` when a parent embeds this fn as a
+        // composed callee. Both read `own_frame_shape`, so they can never diverge.
+        let (n_locals, needs_number_errors_staging, cpu_reserve) =
+            self.shapes.get(fn_name).map_or((0, false, 0), |shape| {
+                (
+                    shape.n_locals,
+                    shape.needs_number_errors_staging,
+                    shape.cpu_reserve,
+                )
+            });
 
-fn collect_callees_in_expr(
-    expr: &Expr,
-    suspend_set: &SuspendSet,
-    expr_types: &ynz_typeck::cpu_admission::ExprTypes,
-    out: &mut Vec<String>,
-    seen: &mut HashSet<String>,
-) {
-    match expr {
-        Expr::Call(c) => {
-            if let Expr::Ident(name, _) = &c.callee {
-                if is_suspending_member(suspend_set, name.as_str()) && seen.insert(name.clone()) {
-                    out.push(name.clone());
-                }
-            }
-            // Recurse into args
-            for arg in &c.args {
-                collect_callees_in_expr(arg, suspend_set, expr_types, out, seen);
-            }
-        }
-        Expr::Wait(inner, _) => collect_callees_in_expr(inner, suspend_set, expr_types, out, seen),
-        Expr::Background(inner, _) => {
-            // background calls don't embed — they get their own alloc via ynz_rt_spawn.
-            let _ = inner;
-        }
-        Expr::BinOp { lhs, rhs, .. } => {
-            collect_callees_in_expr(lhs, suspend_set, expr_types, out, seen);
-            collect_callees_in_expr(rhs, suspend_set, expr_types, out, seen);
-        }
-        Expr::UnaryOp { operand, .. } => {
-            collect_callees_in_expr(operand, suspend_set, expr_types, out, seen)
-        }
-        Expr::MethodCall {
-            receiver,
-            method,
-            args,
-            ..
-        } => {
-            // v0.3-M6 P1-1 (site 3): a UFCS suspending call embeds the resolved callee's
-            // sub-frame exactly like its Call-form twin — classified via the ONE
-            // authoritative `ufcs_method_call_suspends` arm through the shared typeck
-            // helper (never a second name-keyed derivation).
-            if ynz_typeck::expr_is_ufcs_suspending_call(expr, expr_types, &|n| {
-                suspend_set.contains(n)
-            }) && seen.insert(method.clone())
-            {
-                out.push(method.clone());
-            }
-            collect_callees_in_expr(receiver, suspend_set, expr_types, out, seen);
-            for a in args {
-                collect_callees_in_expr(a, suspend_set, expr_types, out, seen);
-            }
-        }
-        Expr::FieldAccess { receiver, .. } => {
-            collect_callees_in_expr(receiver, suspend_set, expr_types, out, seen)
-        }
-        Expr::IndexAccess {
-            receiver, index, ..
-        } => {
-            collect_callees_in_expr(receiver, suspend_set, expr_types, out, seen);
-            collect_callees_in_expr(index, suspend_set, expr_types, out, seen);
-        }
-        Expr::StructLit { fields, .. } => {
-            for f in fields {
-                collect_callees_in_expr(&f.value, suspend_set, expr_types, out, seen);
-            }
-        }
-        Expr::ArrayLit { elements, .. } => {
-            for e in elements {
-                collect_callees_in_expr(e, suspend_set, expr_types, out, seen);
-            }
-        }
-        Expr::MapLit { entries, .. } => {
-            for (k, v) in entries {
-                collect_callees_in_expr(k, suspend_set, expr_types, out, seen);
-                collect_callees_in_expr(v, suspend_set, expr_types, out, seen);
-            }
-        }
-        Expr::InterpolatedString(parts, _) => {
-            for p in parts {
-                if let ynz_ast::nodes::StringPart::Expr(e, _) = p {
-                    collect_callees_in_expr(e, suspend_set, expr_types, out, seen);
-                }
-            }
-        }
-        Expr::PostfixOp { receiver, .. } => {
-            collect_callees_in_expr(receiver, suspend_set, expr_types, out, seen)
-        }
-        Expr::Is { expr: inner, .. } => {
-            collect_callees_in_expr(inner, suspend_set, expr_types, out, seen)
-        }
-        // Leaf nodes
-        _ => {}
-    }
-}
+        let own_base =
+            ynz_abi::FRAME_HEADER_SIZE + cpu_reserve + state_machine::own_locals_size(n_locals);
+        // Include the 16-byte `number errors` staging slot in the own-locals region when needed.
+        let staging_size = if needs_number_errors_staging { 16 } else { 0 };
+        let union_bytes: u64 = self
+            .union_roles
+            .get(fn_name)
+            .map_or(0, |roles| roles.iter().map(|(_, size)| size).sum());
+        let mut total = own_base + staging_size + union_bytes;
 
-/// Recursively compute the total frame size for `fn_name`, memoizing in `sizes`.
-///
-/// `visiting` tracks the ancestor path to detect recursion cycles.
-#[allow(clippy::too_many_arguments)]
-fn compute_frame_size(
-    fn_name: &str,
-    direct_children: &HashMap<String, Vec<String>>,
-    typed: &TypedModule,
-    suspend_set: &SuspendSet,
-    base_suspends: &SuspendSet,
-    shape_abi_sizes: &HashMap<String, u64>,
-    shape_table: &ShapeTable,
-    union_roles: &HashMap<String, Vec<(UnionRegionRole, u64)>>,
-    sizes: &mut HashMap<String, u64>,
-    visiting: &mut HashSet<String>,
-) -> u64 {
-    if let Some(&cached) = sizes.get(fn_name) {
-        return cached;
-    }
-    if visiting.contains(fn_name) {
-        // Recursion — return 0 as sentinel; the caller will use a heap-pointer slot instead.
-        return 0;
-    }
-    visiting.insert(fn_name.to_string());
-
-    // Find n_locals, staging requirements, and the CPU-group reserve for this fn.
-    //
-    // The CPU reserve MUST match `build_frame_layouts_with_resolver`'s own-base computation
-    // for the same fn — this `sizes` memo is read as `child_frame_size` when a parent embeds
-    // this fn as a composed callee. A reserve omitted here under-allocates an embedded spike
-    // child by the reserve, aliasing the parent's next sub-frame (silent heap corruption).
-    // Both paths call `cpu_group_slots_and_reserve`, so they can never diverge.
-    let (n_locals, needs_number_errors_staging, cpu_reserve) = typed
-        .module
-        .items
-        .iter()
-        .find_map(|item| {
-            if let Item::Function(f) = item {
-                if f.name == fn_name {
-                    let param_names: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
-                    let suspending_refs: HashSet<&str> =
-                        suspend_set.iter().map(|s| s.as_str()).collect();
-                    // Match the spike-aware crossing set `build_frame_layouts` computes, so the
-                    // size memo this produces (read as `child_frame_size` when a parent embeds
-                    // this callee) reserves the same locals-across-the-join slots.
-                    let cpu_supported_owner = cpu_supported_callees(typed);
-                    let cpu_supported_refs = spike_host_cpu_supported(
-                        f,
-                        typed,
-                        suspend_set,
-                        base_suspends,
-                        &cpu_supported_owner,
-                    );
-                    let crossing = crossing_local_names_with_cpu_spike(
-                        &f.body.stmts,
-                        &param_names,
-                        &suspending_refs,
-                        &cpu_supported_refs,
-                        &typed.expr_types,
-                        // Phase 6: the child-frame-size memo must match the layout's
-                        // widened crossing reservation exactly — same producer verdict.
-                        typed.back_edge_yield_admitted.contains(&f.name),
-                        &typed
-                            .release_plan
-                            .reads(&f.name, ynz_typeck::release_plan::Names::Codegen),
-                    );
-                    let crossing_slots = crossing_local_total_slots(
-                        f,
-                        &crossing,
-                        typed,
-                        shape_table,
-                        shape_abi_sizes,
-                    );
-                    let (_, reserve) =
-                        cpu_group_slots_and_reserve(f, typed, suspend_set, base_suspends);
-                    let wait_temporary_slots = wait_temporary_slot_count(
-                        f,
-                        typed,
-                        suspend_set,
-                        typed.back_edge_yield_admitted.contains(&f.name),
-                        shape_abi_sizes,
-                    );
-                    return Some((
-                        f.params.len() + crossing_slots + wait_temporary_slots,
-                        is_number_errors_return(f),
-                        reserve,
-                    ));
-                }
-            }
-            None
-        })
-        .unwrap_or((0, false, 0));
-
-    let own_base =
-        ynz_abi::FRAME_HEADER_SIZE + cpu_reserve + state_machine::own_locals_size(n_locals);
-    // Include the 16-byte `number errors` staging slot in the own-locals region when needed.
-    let staging_size = if needs_number_errors_staging { 16 } else { 0 };
-    let union_bytes: u64 = union_roles
-        .get(fn_name)
-        .map_or(0, |roles| roles.iter().map(|(_, size)| size).sum());
-    let mut total = own_base + staging_size + union_bytes;
-
-    if let Some(children) = direct_children.get(fn_name) {
-        let mut seen_recursive: HashSet<String> = HashSet::new();
-        for child in children {
-            if child == fn_name || visiting.contains(child.as_str()) {
-                // Recursive edge: add 8 bytes for the heap-pointer slot (once).
-                if seen_recursive.insert(child.clone()) {
-                    total += 8;
-                }
-            } else {
-                let child_size = compute_frame_size(
-                    child,
-                    direct_children,
-                    typed,
-                    suspend_set,
-                    base_suspends,
-                    shape_abi_sizes,
-                    shape_table,
-                    union_roles,
-                    sizes,
-                    visiting,
-                );
-                if child_size == 0 {
-                    // Child had a cycle; treat as recursive pointer.
+        if let Some(children) = self.direct_children.get(fn_name) {
+            let mut seen_recursive: HashSet<String> = HashSet::new();
+            for child in children {
+                if child == fn_name || visiting.contains(child.as_str()) {
+                    // Recursive edge: add 8 bytes for the heap-pointer slot (once).
                     if seen_recursive.insert(child.clone()) {
                         total += 8;
                     }
                 } else {
-                    total += child_size;
+                    let child_size = self.size_of(child, sizes, visiting);
+                    if child_size == 0 {
+                        // Child had a cycle; treat as recursive pointer.
+                        if seen_recursive.insert(child.clone()) {
+                            total += 8;
+                        }
+                    } else {
+                        total += child_size;
+                    }
                 }
             }
         }
-    }
 
-    visiting.remove(fn_name);
-    sizes.insert(fn_name.to_string(), total);
-    total
+        visiting.remove(fn_name);
+        sizes.insert(fn_name.to_string(), total);
+        total
+    }
 }
 
 // The base suspension-source classifier (`is_base_suspension_intrinsic`) is threaded from the
@@ -1115,6 +915,7 @@ struct ModuleGlobals<'ctx> {
     panic_dec_rem: GlobalValue<'ctx>,
     /// Source file path embedded as a C string for runtime panic messages.
     source_file: GlobalValue<'ctx>,
+    instance_signatures: HashMap<String, ynz_typeck::generics::MonoSignature>,
 }
 
 /// Emit LLVM IR for one Yinz source module.
@@ -1183,6 +984,7 @@ fn build_module<'ctx, 'g>(
     }
 
     let rt = RuntimeDecls::declare(ctx, module);
+    let suspending_generic_instances = suspending_instances(typed, suspend_set, mono_table)?;
 
     // M6: collect options table for variant tag lookups during codegen.
     let mut options_diags = ynz_diagnostics::DiagnosticBucket::new();
@@ -1220,6 +1022,7 @@ fn build_module<'ctx, 'g>(
             ".panic.drem",
         ),
         source_file: build_c_string_global(ctx, module, source_path, ".source.file"),
+        instance_signatures: signature_by_symbol(mono_table),
     };
 
     // Pass 0 — emit LLVM struct types for all user-defined shapes.
@@ -1324,7 +1127,7 @@ fn build_module<'ctx, 'g>(
                 (name.clone(), bytes)
             })
             .collect();
-        sizes.extend(union_frame_sizes(typed, &shape_types));
+        sizes.extend(union_frame_sizes(typed, &suspending_generic_instances, &shape_types));
         // Compile-time link for `FRAME_SHAPE_REGION_ALIGN` (hotfix `bgarg-number`): a
         // frame-embedded shape region is rounded up to that alignment and no further,
         // so a shape struct whose measured ABI alignment exceeds it would be read
@@ -1406,6 +1209,10 @@ fn build_module<'ctx, 'g>(
                 state_machine::declare_resume_fn(ctx, module, &resume_name);
             }
         }
+    }
+    for instance in &suspending_generic_instances {
+        let resume_name = state_machine::resume_fn_name(&instance.symbol);
+        state_machine::declare_resume_fn(ctx, module, &resume_name);
     }
 
     // Pass 1 — forward-declare every non-generic function so vtables and bodies can reference them.
@@ -1621,6 +1428,36 @@ fn build_module<'ctx, 'g>(
             continue;
         };
 
+        if let Some(instance) = suspending_generic_instances
+            .iter()
+            .find(|instance| instance.symbol == mangled)
+        {
+            lower_function_with_waits(
+                ctx,
+                module,
+                &rt,
+                &globals,
+                typed,
+                &instance.declaration,
+                shape_table,
+                &shape_types,
+                &shape_abi_sizes,
+                &shape_field_abi,
+                &options_table,
+                &wait_cache,
+                suspend_set,
+                base_suspends,
+                frame_layouts,
+                imported_fns,
+                sig_table,
+                true,
+                false,
+                layout,
+                Some(instance),
+            )?;
+            continue;
+        }
+
         lower_generic_function(
             ctx,
             module,
@@ -1656,7 +1493,7 @@ fn build_module<'ctx, 'g>(
 /// delimiters `mangle_type` uses never occur in an identifier, so neither can happen.
 ///
 /// O(size of the type arguments) time and space.
-fn mangle_mono_name(fn_name: &str, type_args: &[Type]) -> String {
+pub(crate) fn mangle_mono_name(fn_name: &str, type_args: &[Type]) -> String {
     let args: Vec<String> = type_args.iter().map(mangle_type).collect();
     format!("{fn_name}<{}>", args.join(","))
 }
@@ -4998,6 +4835,28 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(envelope?.into_pointer_value())
     }
 
+    /// The symbol a call of the suspending function `name` at `call_span` runs: `name` itself for
+    /// a function of this or an imported module, else the instance of the generic function the
+    /// type checker recorded for the call. An instance nobody built is an internal error.
+    ///
+    /// Time: O(size of the type arguments)  Space: O(size of the type arguments)
+    fn suspending_callee_symbol(
+        &self,
+        name: &str,
+        call_span: &ynz_diagnostics::SourceSpan,
+    ) -> Result<String, String> {
+        if self.module.get_function(name).is_some() || self.imported_fns.contains_key(name) {
+            return Ok(name.to_string());
+        }
+        recorded_generic_instance_name(
+            &self.typed.generic_call_instances,
+            &self.type_subst,
+            name,
+            call_span,
+            |symbol| self.module.get_function(symbol).is_some(),
+        )
+    }
+
     /// The declared type of parameter `index` of `callee`, resolved. A generic function is not
     /// in the signature table, so its declaration in this module answers.
     ///
@@ -5005,6 +4864,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     fn callee_param_type(&self, callee: &str, index: usize) -> Option<Type> {
         let declared = match self.sig_table.fns.get(callee) {
             Some(sig) => sig.params.get(index).map(|(_, param_ty)| param_ty.clone()),
+            None if self.globals.instance_signatures.contains_key(callee) => self
+                .globals
+                .instance_signatures
+                .get(callee)
+                .and_then(|signature| signature.param_types.get(index).cloned()),
             None => self.typed.module.items.iter().find_map(|item| match item {
                 Item::Function(function) if function.name == callee => function
                     .params
@@ -8472,6 +8336,7 @@ fn lower_function<'ctx, 'g>(
             no_auto_parallel,
             m3d_spike,
             layout,
+            None,
         );
     }
 
@@ -8968,14 +8833,17 @@ fn lower_function_with_waits<'ctx, 'g>(
     no_auto_parallel: bool,
     m3d_spike: bool,
     layout: &'g ynz_typeck::soa::LayoutDecisions,
+    instance: Option<&SuspendingInstance>,
 ) -> Result<(), String> {
-    // Collect the names of parameters. ALL parameters are live across any wait.
+    let record_name = instance.map_or(f.name.as_str(), |instance| instance.generic_name.as_str());
+    let layout_typed: &TypedModule = instance.map_or(typed, |instance| &instance.typed_view);
+    let hosts_cpu_groups = instance.is_none();
     let param_names: Vec<String> = f.params.iter().map(|p| p.name.clone()).collect();
 
     // Cache the spike-candidacy probe once. spike_cpu_candidates walks the function body
     // to identify an adjacent pure-CPU pair; calling it three times per function would
     // triple that scan cost. The result is stable (pure read of f + typed + suspend_set).
-    let spike_candidates = if m3d_spike {
+    let spike_candidates = if m3d_spike && hosts_cpu_groups {
         spike_cpu_candidates(f, typed, suspend_set, base_suspends)
     } else {
         None
@@ -8989,7 +8857,7 @@ fn lower_function_with_waits<'ctx, 'g>(
     // `admitted_fused_group` only ever admits a group with ≥1 genuinely-suspending member, so
     // `f` is ALREADY in `suspend_set` via ordinary `may_block::analyze` transitive suspension —
     // no CPU-promotion machinery is needed to route it through this function in the first place.
-    let fused_candidates = if spike_candidates.is_none() {
+    let fused_candidates = if spike_candidates.is_none() && hosts_cpu_groups {
         fused_admitted_group(f, typed, suspend_set)
     } else {
         None
@@ -9015,17 +8883,17 @@ fn lower_function_with_waits<'ctx, 'g>(
     // (`back_edge_yield_admission`), threaded into the crossing collection, the
     // suspension-point count, and the SM-walker routing below so all three walks consume
     // the identical qualifying predicate (authoritative-derivation.md; R8).
-    let back_edge_yield = typed.back_edge_yield_admitted.contains(&f.name);
+    let back_edge_yield = typed.back_edge_yield_admitted.contains(record_name);
     let crossing_names: Vec<String> = crossing_local_names_with_cpu_spike(
         &f.body.stmts,
         &param_name_refs,
         &suspending_refs,
         &cpu_supported_refs,
-        &typed.expr_types,
+        &layout_typed.expr_types,
         back_edge_yield,
         &typed
             .release_plan
-            .reads(&f.name, ynz_typeck::release_plan::Names::Codegen),
+            .reads(record_name, ynz_typeck::release_plan::Names::Codegen),
     );
 
     // Slot index layout: params occupy slots [0..n_params), crossing locals occupy
@@ -9111,7 +8979,7 @@ fn lower_function_with_waits<'ctx, 'g>(
             cursor += crossing_local_slot_count(
                 &f.body.stmts,
                 cname.as_str(),
-                typed,
+                layout_typed,
                 shape_table,
                 shape_abi_sizes,
             );
@@ -9123,11 +8991,11 @@ fn lower_function_with_waits<'ctx, 'g>(
     // formula (FRAME_HEADER_SIZE + own_locals_size(n_locals)) produces the right total
     // without double-counting spike_extra_frame_bytes.
     let crossing_total_slots =
-        crossing_local_total_slots(f, &crossing_names, typed, shape_table, shape_abi_sizes);
+        crossing_local_total_slots(f, &crossing_names, layout_typed, shape_table, shape_abi_sizes);
     // The frame slots of the temporaries of suspending statements follow the crossing locals.
     let wait_temporary_base = crossing_slot_base + crossing_total_slots;
     let wait_temporary_slots =
-        wait_temporary_slot_count(f, typed, suspend_set, back_edge_yield, shape_abi_sizes);
+        wait_temporary_slot_count(f, layout_typed, suspend_set, back_edge_yield, shape_abi_sizes);
     let n_locals = if spike_active_here {
         n_params + spike_slot_reserve + crossing_total_slots + wait_temporary_slots
     } else {
@@ -9138,6 +9006,13 @@ fn lower_function_with_waits<'ctx, 'g>(
     // header(32) + own_locals + optional 16-byte number-errors staging slot + embedded child
     // sub-frames = ONE allocation per task tree.
     let frame_layout = frame_layouts.get(&f.name);
+    if instance.is_some() && frame_layout.is_none() {
+        return Err(format!(
+            "codegen: suspending instance `{}` has no frame layout; the layout query and the \
+             lowering disagree, a compiler bug",
+            f.name
+        ));
+    }
     // Spike frame layout (byte offsets from frame base):
     //   +0..31  : standard SM frame header (resume_point, padding/discriminator, sleep_handle, return_slot)
     //   +32..39 : spike handle slot 0 (*mut CpuJoinHandle, 8 bytes) — runtime contract, MUST stay at 32
@@ -9204,7 +9079,7 @@ fn lower_function_with_waits<'ctx, 'g>(
     // Count ALL suspension points: explicit `wait` nodes + calls to suspending callees.
     // Each suspension point needs a poll-loop continuation state.
     let n_waits_base =
-        count_suspension_points(&f.body, suspend_set, &typed.expr_types, back_edge_yield);
+        count_suspension_points(&f.body, suspend_set, &layout_typed.expr_types, back_edge_yield);
     // Spike: a CPU-parallel group occupies two states — the spawn state (state 0, which is
     // the initial dispatch state, always present) and the poll state (state 1, the extra one).
     // After emit_cpu_group_spawn_join, *current_state is advanced by 2. Any subsequent
@@ -9275,7 +9150,9 @@ fn lower_function_with_waits<'ctx, 'g>(
         shape_field_abi,
         soa_bindings: HashMap::new(),
         layout,
-        type_subst: HashMap::new(),
+        type_subst: instance
+            .map(|instance| instance.type_subst.clone())
+            .unwrap_or_default(),
         length_subst: HashMap::new(),
         instance_lengths: Vec::new(),
         options_table,
@@ -9438,7 +9315,7 @@ fn lower_function_with_waits<'ctx, 'g>(
             // function), so this is a cheap, correct no-op cross-check today — and a real,
             // still-correct substituted-vs-raw comparison the day that changes.
             let crossing_ty = {
-                let typeck_ty = find_let_typeck_type_in_stmts(&f.body.stmts, cname.as_str(), typed);
+                let typeck_ty = find_let_typeck_type_in_stmts(&f.body.stmts, cname.as_str(), layout_typed);
                 match typeck_ty {
                     Some(ty @ Type::Number { .. }) => ty,
                     _ => crossing_ty,
@@ -9656,7 +9533,7 @@ fn lower_function_with_waits<'ctx, 'g>(
         let mut crossing_unions: HashMap<String, CrossingUnion<'ctx>> = HashMap::new();
         let mut region_flags: HashMap<String, usize> = HashMap::new();
         for (pos, cname) in crossing_names.iter().enumerate() {
-            let Some(ty) = crossing_frame_type(&f.body.stmts, cname, typed, shape_table) else {
+            let Some(ty) = crossing_frame_type(&f.body.stmts, cname, layout_typed, shape_table) else {
                 continue;
             };
             let Some(variants) = crossing_union_variants(&ty) else {
@@ -9707,7 +9584,7 @@ fn lower_function_with_waits<'ctx, 'g>(
         let mut maybe_inner: HashMap<String, Type> = HashMap::new();
         for (pos, cname) in crossing_names.iter().enumerate() {
             let Some(Type::Maybe { inner }) =
-                crossing_frame_type(&f.body.stmts, cname, typed, shape_table)
+                crossing_frame_type(&f.body.stmts, cname, layout_typed, shape_table)
             else {
                 continue;
             };
@@ -9747,7 +9624,7 @@ fn lower_function_with_waits<'ctx, 'g>(
             let Some(Type::BuiltinFixed {
                 elem,
                 size: FixedLength::Known(count),
-            }) = crossing_frame_type(&f.body.stmts, cname, typed, shape_table)
+            }) = crossing_frame_type(&f.body.stmts, cname, layout_typed, shape_table)
             else {
                 continue;
             };
@@ -15461,7 +15338,7 @@ fn is_sleep_call(expr: &Expr) -> bool {
 /// block_on-fallback guard keys it on the pre-promotion `Cg::base_suspends` — so the SET each
 /// consumer passes stays the intentional difference while the FORMULA stays single-source (per
 /// `.claude/rules/authoritative-derivation.md`: thread the one predicate, never a second twin).
-fn is_suspending_member(set: &SuspendSet, name: &str) -> bool {
+pub(crate) fn is_suspending_member(set: &SuspendSet, name: &str) -> bool {
     set.contains(name) && !is_base_suspension_intrinsic(name)
 }
 
@@ -18071,6 +17948,7 @@ fn emit_suspending_call_inline_poll<'ctx, 'g>(
             return Err("emit_suspending_call_inline_poll: not a call expression".to_string());
         }
     };
+    let callee_name = cg.suspending_callee_symbol(&callee_name, call_expr.span())?;
 
     // Find the child frame offset in the parent's frame layout.
     let child_offset_opt = cg
@@ -18089,6 +17967,18 @@ fn emit_suspending_call_inline_poll<'ctx, 'g>(
     // The heap pointer is stored in the parent frame's recursion slot (if present).
     // This is the only per-call alloc/free in non-background SM code.
     if child_offset_opt.is_none() {
+        let instance_without_recursion_slot = cg.globals.instance_signatures.contains_key(&callee_name)
+            && cg
+                .frame_layouts
+                .get(&f.name)
+                .is_none_or(|layout| layout.recursion_slot.is_none());
+        if instance_without_recursion_slot {
+            return Err(format!(
+                "codegen: `{}` embeds no frame for its call of the instance `{callee_name}`; the \
+                 layout query and the lowering disagree, a compiler bug",
+                f.name
+            ));
+        }
         // Heap-box path for recursive/cyclic SM calls.
         return emit_suspending_call_heap_boxed(
             cg,
@@ -34784,7 +34674,7 @@ fn declare_sat_intrinsic<'ctx>(
 /// mistake (C1g, #424).
 ///
 /// O(size of the type arguments) time and space.
-fn recorded_generic_instance_name(
+pub(crate) fn recorded_generic_instance_name(
     instances: &ynz_typeck::GenericCallInstances,
     type_subst: &HashMap<String, Type>,
     fn_name: &str,
@@ -37869,17 +37759,18 @@ mod tests {
 /// once from the slot layouts (`ShapeLlvmTypes::union_layout`) and read by both frame-size
 /// computations, so a frame and its embedding parent agree on every byte.
 ///
-/// Generic functions are skipped: they are never suspending state machines
-/// (`build_frame_layouts_with_unions` only lays out non-generic ones).
+/// A generic function has no frame of its own: its suspending instances (`instances`) do, keyed by
+/// their symbol and sized from their concrete signature.
 ///
 /// Errors when a union's layout cannot be computed: leaving its region out would size the frame
 /// without the slot the function writes.
 ///
 /// Time: O(f * p) for f functions of p parameters  Space: O(f * p)
-pub fn union_region_roles(
+pub(crate) fn union_region_roles(
     typed: &TypedModule,
     shape_table: &ShapeTable,
     shape_types: &ShapeLlvmTypes<'_>,
+    instances: &[SuspendingInstance],
 ) -> Result<HashMap<String, Vec<(UnionRegionRole, u64)>>, String> {
     let slot_size = |ty: &Type| -> Result<Option<u64>, String> {
         let Type::Union { variants } = ty else {
@@ -37900,42 +37791,47 @@ pub fn union_region_roles(
             other => slot_size(other),
         }
     };
-    let mut roles: HashMap<String, Vec<(UnionRegionRole, u64)>> = HashMap::new();
-    for item in &typed.module.items {
-        let Item::Function(function) = item else {
-            continue;
-        };
-        if !function.generics.is_empty() {
-            continue;
-        }
-        let mut function_roles = Vec::new();
-        let returned = match &function.return_type {
-            ynz_ast::nodes::Type::ErrorCapable { inner, .. } => inner.as_ref(),
-            other => other,
-        };
-        if let Some(size) = return_slot_size(&ast_type_to_typeck_type(returned, shape_table))? {
-            function_roles.push((UnionRegionRole::Return, size));
-        }
-        // C1h (#433): a returned `fixed` list of known length rides the `Return` region as well
-        // (the cells, then the slack the region's 8-byte alignment needs).
-        // The length is the one typeck worked out for a return type written without one, else the
-        // one the signature writes.
-        let returned_list = declared_return_type(typed, shape_table, function);
-        if let Type::BuiltinFixed {
-            elem,
-            size: FixedLength::Known(count),
-        } = &returned_list
-        {
-            function_roles.push((
-                UnionRegionRole::Return,
-                fixed_region_bytes(elem, *count) + state_machine::FRAME_SHAPE_REGION_SLACK_BYTES,
-            ));
-        }
-        for (index, param) in function.params.iter().enumerate() {
-            if let Some(size) = slot_size(&ast_type_to_typeck_type(&param.ty, shape_table))? {
-                function_roles.push((UnionRegionRole::Param(index), size));
+    let function_roles_of =
+        |function: &FunctionDecl| -> Result<Vec<(UnionRegionRole, u64)>, String> {
+            let mut function_roles = Vec::new();
+            let returned = match &function.return_type {
+                ynz_ast::nodes::Type::ErrorCapable { inner, .. } => inner.as_ref(),
+                other => other,
+            };
+            if let Some(size) = return_slot_size(&ast_type_to_typeck_type(returned, shape_table))? {
+                function_roles.push((UnionRegionRole::Return, size));
             }
-        }
+            // C1h (#433): a returned `fixed` list of known length rides the `Return` region as
+            // well (the cells, then the slack the region's 8-byte alignment needs). The length is
+            // the one typeck worked out for a return type written without one, else the one the
+            // signature writes.
+            let returned_list = declared_return_type(typed, shape_table, function);
+            if let Type::BuiltinFixed {
+                elem,
+                size: FixedLength::Known(count),
+            } = &returned_list
+            {
+                function_roles.push((
+                    UnionRegionRole::Return,
+                    fixed_region_bytes(elem, *count)
+                        + state_machine::FRAME_SHAPE_REGION_SLACK_BYTES,
+                ));
+            }
+            for (index, param) in function.params.iter().enumerate() {
+                if let Some(size) = slot_size(&ast_type_to_typeck_type(&param.ty, shape_table))? {
+                    function_roles.push((UnionRegionRole::Param(index), size));
+                }
+            }
+            Ok(function_roles)
+        };
+    let mut roles: HashMap<String, Vec<(UnionRegionRole, u64)>> = HashMap::new();
+    let plain_functions = typed.module.items.iter().filter_map(|item| match item {
+        Item::Function(function) if function.generics.is_empty() => Some(function),
+        _ => None,
+    });
+    let instance_functions = instances.iter().map(|instance| &instance.declaration);
+    for function in plain_functions.chain(instance_functions) {
+        let function_roles = function_roles_of(function)?;
         if !function_roles.is_empty() {
             roles.insert(function.name.clone(), function_roles);
         }
@@ -37954,8 +37850,9 @@ pub fn union_region_roles(
 /// the missing entry (`lower_function_with_waits`).
 ///
 /// Time: O(e * v) for e expressions of v variants  Space: O(u) for u distinct unions
-pub fn union_frame_sizes(
+pub(crate) fn union_frame_sizes(
     typed: &TypedModule,
+    instances: &[SuspendingInstance],
     shape_types: &ShapeLlvmTypes<'_>,
 ) -> HashMap<String, u64> {
     fn collect(ty: &Type, out: &mut Vec<Vec<Type>>) {
@@ -37968,11 +37865,13 @@ pub fn union_frame_sizes(
         }
     }
     let mut unions: Vec<Vec<Type>> = Vec::new();
-    for ty in typed.expr_types.values() {
-        collect(ty, &mut unions);
-    }
-    for coercion in typed.union_coercions.values() {
-        collect(&coercion.slot, &mut unions);
+    for module in std::iter::once(typed).chain(instances.iter().map(|i| &i.typed_view)) {
+        for ty in module.expr_types.values() {
+            collect(ty, &mut unions);
+        }
+        for coercion in module.union_coercions.values() {
+            collect(&coercion.slot, &mut unions);
+        }
     }
     let mut sizes = HashMap::new();
     for variants in unions {
