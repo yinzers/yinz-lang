@@ -12484,6 +12484,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
         // and read after it, or read inside the body) DO get sm_entry allocas via P1.
         Stmt::For {
             var,
+            var_span,
             iter,
             body,
             span,
@@ -12494,6 +12495,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
             lower_sm_for(
                 cg,
                 var,
+                var_span,
                 iter,
                 body,
                 span.start,
@@ -12712,6 +12714,7 @@ fn suspending_loop_collection<'ctx>(
 fn lower_sm_for<'ctx, 'g>(
     cg: &mut Cg<'ctx, 'g>,
     var: &str,
+    var_span: &ynz_diagnostics::SourceSpan,
     iter: &Expr,
     body: &ynz_ast::nodes::Block,
     loop_offset: usize,
@@ -12868,6 +12871,11 @@ fn lower_sm_for<'ctx, 'g>(
         // function lowers all body statements in ONE Cg, so a binding
         // registered at Let time is visible here across state blocks).
         let soa_info = cg.soa_expr_info(iter);
+        let hands_rows_over = soa_info.is_none()
+            && cg
+                .typed
+                .loop_row_handovers
+                .is_handover_loop(var_span.start, var_span.end);
         let held_iter = hold_loop_iterable(cg, iter)?;
         let loop_slots = suspending_loop_slots(cg, loop_idx, iter, body)?;
         let walked_array = loop_iterable_pointer(cg, iter, held_iter)?;
@@ -12973,7 +12981,11 @@ fn lower_sm_for<'ctx, 'g>(
             let _flag =
                 cg.array_elem_get_into(arr_cur, idx_cur, out, "sm_a_get_call", soa_info.as_ref())?;
             let elem_val = cg.array_elem_from_out(out, &elem, "sm_a_get")?;
-            owned_elem = Some(own_loop_element(cg, iter, elem_val, &elem, "sm_a_elem")?);
+            owned_elem = Some(if hands_rows_over {
+                handed_over_row(elem_val)
+            } else {
+                own_loop_element(cg, iter, elem_val, &elem, "sm_a_elem")?
+            });
             let elem_val = owned_elem.as_ref().map_or(elem_val, |owned| owned.value);
             if body_suspends && owned_elem.as_ref().is_some_and(|owned| owned.copied) {
                 held_copy = hold_loop_copy(cg, elem_val, &elem)?;
@@ -12981,6 +12993,15 @@ fn lower_sm_for<'ctx, 'g>(
             store(cg, elem_val, &elem, var_slot)?;
             flush_for_loop_var(cg, var, var_slot, frame_ptr)?;
         }
+        let outer_row = hands_rows_over.then(|| {
+            cg.handover_rows.insert(
+                var.to_string(),
+                HandoverCell::FrameArrayRow {
+                    collection_slot: loop_slots.collection,
+                    index_slot: slot_idx,
+                },
+            )
+        });
 
         // Row-439 parity for migrated leaf wait-free loops (see sm_leaf_loop_stack_save).
         let loop_sp = sm_leaf_loop_stack_save(cg, body)?;
@@ -13057,6 +13078,7 @@ fn lower_sm_for<'ctx, 'g>(
         cg.builder.position_at_end(exit_bb);
         cg.end_loop_held(held_before)?;
         cg.locals.remove(var);
+        end_handover_row(cg, var, outer_row);
         return Ok(());
     }
 
@@ -30412,6 +30434,10 @@ enum HandoverCell<'ctx> {
     },
     /// The 8-byte cell of a `fixed` list at `cell`.
     FixedItem { cell: PointerValue<'ctx> },
+    FrameArrayRow {
+        collection_slot: usize,
+        index_slot: usize,
+    },
     MapValue {
         map: PointerValue<'ctx>,
         key: inkwell::values::BasicMetadataValueEnum<'ctx>,
@@ -31214,19 +31240,39 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// O(elem_size) time at run time, O(1) memory.
     fn blank_handover_cell(&self, cell: HandoverCell<'ctx>) -> Result<(), String> {
         match cell {
-            HandoverCell::ArrayItem { list, index } => {
-                self.builder
-                    .build_call(
-                        self.rt.ynz_array_blank_cell,
-                        &[list.into(), index.into()],
-                        "",
-                    )
-                    .map_err(|err| format!("blank a handed-over list cell: {err}"))?;
-            }
+            HandoverCell::ArrayItem { list, index } => self.blank_array_cell(list, index),
             HandoverCell::FixedItem { cell } => {
                 self.builder
                     .build_store(cell, self.i64().const_zero())
                     .map_err(|err| format!("blank a handed-over fixed cell: {err}"))?;
+                Ok(())
+            }
+            HandoverCell::FrameArrayRow {
+                collection_slot,
+                index_slot,
+            } => {
+                let frame_ptr = self.sm_frame_ptr.ok_or(
+                    "internal: a suspending loop's row is blanked outside a resume function",
+                )?;
+                let list_bits = state_machine::load_local_slot(
+                    self.ctx,
+                    &self.builder,
+                    frame_ptr,
+                    collection_slot,
+                    "handover_list_bits",
+                )?;
+                let list = self
+                    .builder
+                    .build_int_to_ptr(list_bits, self.ptr(), "handover_list")
+                    .map_err(|err| format!("handed-over list pointer: {err}"))?;
+                let index = state_machine::load_local_slot(
+                    self.ctx,
+                    &self.builder,
+                    frame_ptr,
+                    index_slot,
+                    "handover_index",
+                )?;
+                self.blank_array_cell(list, index)
             }
             HandoverCell::MapValue { map, key, kind } => {
                 let blank = match kind {
@@ -31237,8 +31283,23 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 self.builder
                     .build_call(blank, &[map.into(), key], "")
                     .map_err(|err| format!("blank a handed-over map value: {err}"))?;
+                Ok(())
             }
         }
+    }
+
+    fn blank_array_cell(
+        &self,
+        list: PointerValue<'ctx>,
+        index: inkwell::values::IntValue<'ctx>,
+    ) -> Result<(), String> {
+        self.builder
+            .build_call(
+                self.rt.ynz_array_blank_cell,
+                &[list.into(), index.into()],
+                "",
+            )
+            .map_err(|err| format!("blank a handed-over list cell: {err}"))?;
         Ok(())
     }
 
