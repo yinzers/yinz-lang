@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use ynz_runtime::runtime::{ynz_rt_init, ynz_rt_shutdown, ynz_rt_spawn_blocking};
+use ynz_runtime::{ynz_alloc_count, ynz_alloc_count_reset, ynz_free_count};
 
 // ---------------------------------------------------------------------------
 // Test serialization: these tests share the global C-ABI runtime.
@@ -83,7 +84,7 @@ fn spawn_join_main_continues_before_background() {
 // Note: We verify via Drop hook on a wrapper rather than hooking the global
 // allocator directly — the Rust test harness shares the allocator, making raw
 // alloc/free counts noisy. The Drop counter approach is exact.
-// bug: a panic in a background task escapes to the process, or leaks the heap copy of the task context (the counters prove every task ran; the leak itself is caught by the Miri and ASan leak checkers) | tier: High
+// bug: a panic in a background task escapes to the process, or leaks the heap copy of the task context (the task counters prove every task ran; the runtime alloc and free counters prove each ctx copy was freed once) | tier: High
 #[test]
 fn spawn_panic_ctx_no_leak() {
     static TASK_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -122,7 +123,9 @@ fn spawn_panic_ctx_no_leak() {
 
     const N: usize = 100;
     let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("YNZ_ALLOC_COUNTER", "1");
     ynz_rt_init();
+    ynz_alloc_count_reset();
 
     for _ in 0..N {
         let mut ctx = Ctx {
@@ -145,6 +148,8 @@ fn spawn_panic_ctx_no_leak() {
 
     let tasks_ran = TASK_COUNTER.load(Ordering::SeqCst);
     let drops_fired = DROP_COUNTER.load(Ordering::SeqCst);
+    let ctx_copies_allocated = ynz_alloc_count();
+    let ctx_copies_freed = ynz_free_count();
     assert_eq!(
         tasks_ran, N,
         "expected {N} task executions, got {tasks_ran}"
@@ -153,6 +158,11 @@ fn spawn_panic_ctx_no_leak() {
         drops_fired, N,
         "CtxDropGuard-equivalent ran {drops_fired} times but expected {N} \
          (each of {N} panicking tasks must run the drop-notification increment)"
+    );
+    assert_eq!(
+        (ctx_copies_allocated, ctx_copies_freed),
+        (N as u64, N as u64),
+        "each of {N} panicking tasks heap-copies its ctx once and must free that copy once"
     );
 }
 

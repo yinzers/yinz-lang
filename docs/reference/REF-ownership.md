@@ -181,14 +181,23 @@ For the three that hold other values inside them, it depends on what is inside:
 
 - **`Array<T>`** copies its items too, however deep they go — unless an item is something that cannot be copied at all (a `Channel`, say), and then the whole copy is refused.
 - **`Fixed<T>`** holds its items in one block with no separate piece to follow, so it copies lists of simple values and shapes, and refuses a `Fixed` of lists or maps.
-- **`Maybe<T>`** copies when what is inside is a simple value, a number, or a shape. `Maybe<Array<Int>>`, `Maybe<Map<String, Int>>`, `Maybe<Fixed<Int>>` and a `Maybe` of a `Maybe` are refused today — those are the natural things to wrap, so you will meet this. Copy the piece instead:
+- **`Maybe<T>`** copies when what is inside is a simple value, a number, a shape, an `Array<T>` or a `Map<K, V>`; the copy holds a copy of the list or map inside. `Maybe<Fixed<Int>>` and a `Maybe` of a `Maybe` are refused today. Copy a found row out of a list like this:
 
 ```ynz
-let rows: Maybe<Array<Int>> = loadRows()
-// let backup = rows.copy()          // COMPILE ERROR — see below
-let theRows: Array<Int> = rows.or([])
-let backup: Array<Int> = theRows.copy()   // copy the list itself
+let rows: Array<Array<Int>> = [[1, 2, 3]]
+let backup: Maybe<Array<Int>> = rows.get(0).copy()
 ```
+
+A function that returns a `Maybe<Array<T>>` or a `Maybe<Map<K, V>>` gives its caller a list or map of its own. A piece of a parameter the caller keeps is copied when the function returns. An element of a list or map that the function frees as it returns, and that nothing reads after the `return` (a local, a `give` parameter, a temporary), is taken out of it with no copy:
+
+```ynz
+function firstRow() -> Maybe<Array<Int>> {
+  let rows: Array<Array<Int>> = [[1, 2, 3], [4]]
+  return rows.get(0)    // taken out of `rows`, no copy
+}
+```
+
+`rows.first()`, `rows.last()`, `rows[0]`, a map's `get(key)` and `rows[0].or(fallback)` do the same, and so does `let picked = rows.get(0)` followed by `return picked`. The editor shows `// taken out of `rows`, no copy` after the read. When the compiler cannot take the element out (a `const`, a list you read again after the `let`, a loop variable), the `return` is refused and tells you to return `rows.get(0).copy()` instead.
 
 For a shape that holds arrays or maps inside it, `.copy()` copies the shape's own fields and the inner list stays shared. Write a standalone `copy()` function that copies those pieces and call it as a normal function — that keeps an expensive copy visible in your code.
 
