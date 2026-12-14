@@ -1116,15 +1116,6 @@ ships_in = "v0.2"
 design_doc = "docs/internal/scratchpad/SCRATCH-future-arena.md"
 triggers = "Writing `scratch { ... }` in Yinz source (keyword not yet reserved — no current trigger)"
 
-# --- Nested-shape crossing a wait (docs/internal/implementation/IMP-concurrency.md M3a scope) ---
-[[deferred_language_feature]]
-name = "nested-shape-crossing-wait"
-substitute = "Flatten the nested shape into primitive fields, or store the outer shape as a non-crossing local (assign it entirely after the last suspension in the function)."
-why = "The frame-embed codegen copies the outer shape's bytes into the composed heap frame at suspension time. Nested shape fields are opaque pointers — the recursive memcpy that would copy the inner shape's bytes is not yet implemented. The fix requires extending frame layout to recursively embed all nested shape bytes (1-2 sessions of work)."
-ships_in = "v0.3+"
-design_doc = "docs/internal/implementation/IMP-concurrency.md"
-triggers = "A `let` binding whose type is a shape with nested-shape fields, where that binding is read after a `wait` suspension in the same function"
-
 # --- Shadowing a crossing local — same name re-used around a suspension (docs/internal/implementation/IMP-concurrency.md M3a scope) ---
 [[deferred_language_feature]]
 name = "shadow-crossing-local-support"
@@ -1146,14 +1137,14 @@ ships_in = "v0.3+"
 design_doc = "docs/internal/implementation/IMP-concurrency.md"
 triggers = "A suspending function (one whose body contains a `wait`) whose return type is `Shape` or `Shape errors` — these trigger the WideValueSuspendingReturn compile error."
 
-# --- union/maybe/dynamic crossing locals (docs/internal/implementation/IMP-concurrency.md) ---
+# --- dynamic crossing locals (docs/internal/implementation/IMP-concurrency.md) ---
 [[deferred_language_feature]]
 name = "unsupported-crossing-local-type"
-substitute = "Extract the inner value before the `wait`, or restructure so the `union`, `Maybe`, or `dynamic` value is not needed after the suspension."
-why = "The frame-slot classifier in codegen handles Int, Boolean, Float, Number, String, Array, Map, Shape, and ErrorsCapable crossing locals. `union`, `Maybe<T>`, and `dynamic Contract` values are internally represented as pointers to {tag, payload} allocas on the resume function's stack — stack frames that are destroyed between suspension and resume. Flushing the alloca pointer to the frame and reloading it after resume produces undefined behavior (reading a dangling stack address). The UnsupportedCrossingLocalType guard in typeck/check.rs rejects these crossing locals at compile time, converting what was previously a raw LLVM ICE into a clean teaching diagnostic."
+substitute = "Extract the plain values you need from the `dynamic Contract` value before the `wait`, or restructure so it is not needed after the suspension."
+why = "A `dynamic Contract` value is a fat pointer on the resume function's stack, which is destroyed between suspension and resume; reading it after the `wait` would read a dead stack address. No frame region holds one yet. The guard in typeck/check.rs rejects the crossing local at compile time with a teaching diagnostic."
 ships_in = "v0.3+"
 design_doc = "docs/internal/implementation/IMP-concurrency.md"
-triggers = "A local binding of type `union`, `Maybe<T>`, or `dynamic Contract` that is declared before a `wait` and read after it — any of these triggers the UnsupportedCrossingLocalType compile error."
+triggers = "A local binding of type `dynamic Contract` (or a range, or an `errors` result of a `Fixed` list of unknown length) that is declared before a `wait` and read after it."
 
 # --- EC wrapper collect-on-completion — SHIPPED in v0.3-M4 Phase 2. ---
 # The deferred_language_feature entry (`ec-wrapper-collect-on-completion`) has been retired —
@@ -1257,15 +1248,6 @@ ships_in = "v0.3+"
 design_doc = "docs/internal/implementation/IMP-concurrency.md"
 triggers = "A `for` loop whose body contains a `wait` and whose iterator is an identifier with `Type::Range` — e.g. `let r = range(0,3); for (i in r) { wait sleep(1) }`"
 
-# --- Fixed<T> array iterator in a suspending for-loop (docs/internal/implementation/IMP-concurrency.md) ---
-[[deferred_language_feature]]
-name = "fixed-array-iter-with-wait"
-substitute = "Use `Array<T>` instead: `let items: Array<T> = [...]`. An `Array<T>` is heap-allocated so its pointer survives suspension."
-why = "Fixed<T> arrays are stack-allocated using LLVM allocas in the current resume-function's stack frame. When a `wait` suspends the function and the resume function returns to the scheduler, that stack frame is freed. On the next resume, the crossing-local frame slot holds the pointer to the old stack-allocated array — a dangling pointer. Reading it is undefined behavior. Two fix paths: (a) heap-allocating fixed arrays (changing their semantics), or (b) a different frame-embedding strategy (store the fixed-array bytes directly in the composed heap frame, similar to how Shape crossing locals work)."
-ships_in = "v0.3+"
-design_doc = "docs/internal/implementation/IMP-concurrency.md"
-triggers = "A `for` loop whose body contains a `wait` and whose iterator resolves to a `Fixed<T>` variable or literal — e.g. `let flags: Fixed<Boolean> = [true,false]; for (b in flags) { wait sleep(1) }`"
-
 # --- Call-expression iterator in a suspending for-loop (docs/internal/implementation/IMP-concurrency.md) ---
 [[deferred_language_feature]]
 name = "expression-iter-with-wait"
@@ -1274,15 +1256,6 @@ why = "The state-machine codegen re-evaluates `lower_expr(iter)` at each loop he
 ships_in = "v0.3+"
 design_doc = "docs/internal/implementation/IMP-concurrency.md"
 triggers = "A `for` loop whose body contains a `wait` and whose iterator is a call expression — e.g. `for (x in makeArray()) { wait sleep(1) }`"
-
-# --- Fixed<T> binding (not iter) as a crossing local across a wait (docs/internal/implementation/IMP-concurrency.md) ---
-[[deferred_language_feature]]
-name = "fixed-crossing-local-with-wait"
-substitute = "Declare the variable as `Array<T>` instead of `Fixed<T>`. An `Array<T>` is heap-allocated so its pointer survives suspension across a `wait`."
-why = "Fixed<T> values are stack-allocated allocas (LLVM build_alloca) in the resume function's stack frame. When a `wait` suspends the function and the resume function returns to the scheduler, that stack frame is freed. On the next resume call, the crossing-local frame slot holds a dangling pointer to the old stack-allocated array. Reading elements after resume is undefined behavior — silently wrong values or memory corruption. This guard catches `let arr: Fixed<T> = ...; wait ...; use(arr)` (the variable itself is the crossing local); the for-loop-iterator form is caught separately by fixed-array-iter-with-wait."
-ships_in = "v0.3+"
-design_doc = "docs/internal/implementation/IMP-concurrency.md"
-triggers = "A `Fixed<T>` binding declared before a `wait` and used after — e.g. `let arr: Fixed<Int> = [1,2,3]; wait sleep(1); for (v in arr) { print(v) }`"
 
 # --- Range binding (not iter) as a crossing local across a wait (docs/internal/implementation/IMP-concurrency.md) ---
 [[deferred_language_feature]]

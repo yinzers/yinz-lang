@@ -282,7 +282,10 @@ mod tests {
                     elem: Box::new(Type::Int),
                     size: FixedLength::Known(3),
                 }),
-                FrameHome::ErrorsOther,
+                FrameHome::ErrorsFixed {
+                    elem: Type::Int,
+                    count: 3,
+                },
                 false,
             ),
             (maybe_of(Type::String), FrameHome::Maybe(Type::String), true),

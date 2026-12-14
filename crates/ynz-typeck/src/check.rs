@@ -13911,8 +13911,7 @@ pub struct LocalCrossesWait {
 ///     can resume at its header after a yield.
 ///   - `for` over `fixed<T>` — EXCLUDED: fixed arrays are stack-allocated in the resume
 ///     function's stack frame, which dies on Pending; a yield mid-iteration would leave
-///     the header re-reading a dangling alloca (the same hazard Check 1b
-///     FixedArrayIterWithWait rejects for explicit waits).
+///     the header re-reading a dangling alloca.
 ///   - `for` over a string / shape-iterable / stored-range variable — EXCLUDED: these
 ///     forms lower through the SM walker's non-frame-backed fallback and cannot host a
 ///     suspension point. Both exclusions are named residuals in
@@ -16218,7 +16217,7 @@ pub(crate) fn suspension_guards_fire_for_fn(
         return true;
     }
 
-    // StoredRangeWithWait / FixedArrayIterWithWait / ExpressionIterWithWait — explicit-wait gated.
+    // StoredRangeWithWait / ExpressionIterWithWait — explicit-wait gated.
     if has_explicit_waits {
         if find_stored_range_wait_in_for(&f.body.stmts, expr_types).is_some() {
             return true;

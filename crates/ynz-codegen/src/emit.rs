@@ -2309,8 +2309,6 @@ struct CrossingUnion<'ctx> {
     variants: Vec<Type>,
     /// The local is an `errors` result: its `{err, ok}` pair keeps `ok` a view of the region.
     errors: bool,
-    /// The success value is a `maybe` of the union: the region holds the `maybe` pair first, then
-    /// the view and the slot behind it, and `ok` names that pair.
     maybe: bool,
     /// The region inside the composed frame (`shape_frame_region_ptr`), `UnionLayout::slot_size`
     /// bytes, stable for the task's lifetime.
@@ -2564,8 +2562,6 @@ struct Cg<'ctx, 'g> {
     sm_crossing_maybe_inner: HashMap<String, Type>,
     // Crossing `fixed` list locals homed in a frame region, by name: the region and its byte size.
     sm_crossing_fixed_regions: HashMap<String, (PointerValue<'ctx>, u64)>,
-    // Crossing `errors` results of a `fixed` list, by name: the region that holds the cells and its
-    // byte size.
     sm_crossing_errors_fixed_regions: HashMap<String, (PointerValue<'ctx>, u64)>,
     // While a binding of a region-homed `maybe` is being stored: the region (envelope) and the place
     // its shape or number payload goes (`maybe_to_owned_dest` reads them instead of allocating).
@@ -6973,12 +6969,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         )
     }
 
-    /// Persist the cells of the crossing `errors` result of a `fixed` list `name` into its frame
-    /// region and make `ok` name the region, so the cells outlive the resume stack they were
-    /// received into. `err` goes to frame slot `slot_idx`; the cells are copied only when `err`
-    /// is 0 (`ok` names no cells otherwise).
-    ///
-    /// Time: O(cells)  Space: O(1)
     fn flush_crossing_errors_fixed(
         &self,
         name: &str,
@@ -7051,8 +7041,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(())
     }
 
-    /// The frame region and byte size of the cells of the crossing `errors` result of a `fixed`
-    /// list `name`.
     fn crossing_errors_fixed_region(
         &self,
         name: &str,
@@ -7068,10 +7056,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             })
     }
 
-    /// The `ok` word of the crossing `errors` result of a `fixed` list `name` after a resume: its
-    /// frame region when `err` is 0, 0 otherwise (the standard failed pair).
-    ///
-    /// Time: O(1)  Space: O(1)
     fn crossing_errors_fixed_ok_word(
         &self,
         name: &str,
@@ -15036,8 +15020,7 @@ fn crossing_frame_type(
 
 /// The variants of the envelope union a crossing local of type `ty` holds in a frame region of
 /// its own: the local's type when it is an envelope union, or the success type of an `errors`
-/// result whose success value is one, or a `maybe` of one (the flag says which). `None` for every
-/// other crossing local.
+/// result whose success value is one. `None` for every other crossing local.
 fn crossing_union_variants(ty: &Type) -> Option<(Vec<Type>, bool)> {
     let success = match ty {
         Type::ErrorsCapable { inner } => inner.as_ref(),
@@ -15176,14 +15159,12 @@ fn crossing_local_slot_count(
         FrameHome::ErrorsDecimal128 => 3,
         // An `errors` union result: {err, ok}, then the region its success slot lives in.
         FrameHome::ErrorsUnion(variants) => 2 + union_frame_slots(&variants, shape_abi_sizes),
-        // An `errors` result of a `maybe` union: {err, ok}, then the `maybe` pair, view and slot.
         FrameHome::ErrorsMaybeUnion(variants) => {
             match maybe_region_payload_bytes(&Type::Union { variants }, shape_abi_sizes) {
                 Some(payload_bytes) => 2 + maybe_frame_slots(payload_bytes),
                 None => 2,
             }
         }
-        // An `errors` result of a `fixed` list: {err, ok}, then the list's cells.
         FrameHome::ErrorsFixed { elem, count } => {
             2 + fixed_frame_slots(fixed_region_bytes(&elem, count))
         }
@@ -32810,12 +32791,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(())
     }
 
-    /// The `ok` word of an `errors` result whose success value is a `maybe` of an envelope union,
-    /// made to name storage `region_maybe` owns: on success the stack `maybe` pair `ok` names moves
-    /// into `region_maybe`, its union into the slot behind a view of it, and the word is the
-    /// region's pair; on failure `ok` is returned as it is.
-    ///
-    /// Time: O(v) for v shape variants  Space: O(1)
     fn move_errors_maybe_ok_into_region(
         &self,
         succeeded: inkwell::values::IntValue<'ctx>,

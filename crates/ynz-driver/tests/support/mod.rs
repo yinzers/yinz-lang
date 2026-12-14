@@ -164,8 +164,6 @@ pub fn build(fixture_name: &str, no_optimize: bool) -> Built {
     build_with_environment(fixture_name, no_optimize, &[])
 }
 
-/// [`build`] with extra environment variables for `ynz build` (`YNZ_NO_AUTO_PARALLEL=1`, the
-/// environment form of `--no-auto-parallel`).
 pub fn build_with_environment(
     fixture_name: &str,
     no_optimize: bool,
