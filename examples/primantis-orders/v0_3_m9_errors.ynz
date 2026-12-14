@@ -125,3 +125,14 @@ function entrypoint() -> Nothing {
   }
   print(spent.toString())
 }
+
+// WHY: TransferNeedsCopy for a loop row — `matrix` is read again after the loop, so `row` is a
+// cell the list still owns and `send` cannot take it. Without the later read the loop hands each
+// row over and the send needs no `.copy()`.
+function sendRowsOfAListReadAgain(lend wire: Channel<Array<Int>>) -> Nothing {
+  let matrix: Array<Array<Int>> = [[1, 2], [3]]
+  for (row in matrix) {
+    wire.send(row)
+  }
+  print(matrix.count().toString())
+}
