@@ -1,11 +1,3 @@
-//! W1 (plan #18): the two #572 concurrency cases stop copying. A `for (row in list)` loop in a
-//! function that suspends (its body waits or not), and a row passed to `send`, hand the row over
-//! when the list is not read again: no `.copy()`, no row copy. The row is held across the wait and
-//! its cell blanked where it is taken, from the frame (`HandoverCell::FrameArrayRow`).
-//!
-//! Each fixture runs at both optimization levels, balanced and ASan-clean, prints what
-//! `--no-auto-parallel` prints, and its emitted IR blanks the cell with no row clone.
-
 mod support;
 
 use std::process::Command;
@@ -14,10 +6,8 @@ use support::{
     fixture_path, run_plain,
 };
 
-/// One named test per case; each case is a test the runner names.
 macro_rules! concurrency_handover_case {
     ($($case_name:ident, $fixture:literal, $stdout:literal, $row_clone:literal;)+) => { $(
-        // bug: a loop row handed over in a suspending function or to `send` is owned twice (double free), freed with its list, leaked, or copied where Rust moves it | tier: High
         #[test]
         fn $case_name() {
             assert_balanced($fixture, $stdout);
@@ -53,19 +43,13 @@ macro_rules! concurrency_handover_case {
 }
 
 concurrency_handover_case! {
-    // case: a loop in a suspending function whose body does not wait
-    suspending_function_loop, "v0_3_m9_w1_handover_suspending_loop.ynz", "2\n6\n", "@ynz_array_clone";
-    // case: a loop whose body waits, so the row is held across the wait
-    suspending_loop_body, "v0_3_m9_w1_handover_suspending_body.ynz", "2\n6\n", "@ynz_array_clone";
-    // case: a row passed to `send`
-    row_passed_to_send, "v0_3_m9_w1_handover_send.ynz", "2\n6\n", "@ynz_array_clone";
-    // case: map rows of a loop whose body waits
-    suspending_loop_map_rows, "v0_3_m9_w1_handover_suspending_map_rows.ynz", "2\n4\n", "@ynz_map_clone";
-    // case: string rows of a loop whose body waits
-    suspending_loop_string_rows, "v0_3_m9_w1_handover_suspending_string_rows.ynz", "A\nC\n2\n", "@ynz_string_clone";
+    high_row_double_freed_in_suspending_function_loop, "v0_3_m9_w1_handover_suspending_loop.ynz", "2\n6\n", "@ynz_array_clone";
+    high_row_double_freed_when_loop_body_waits, "v0_3_m9_w1_handover_suspending_body.ynz", "2\n6\n", "@ynz_array_clone";
+    high_row_double_freed_when_sent, "v0_3_m9_w1_handover_send.ynz", "2\n6\n", "@ynz_array_clone";
+    high_map_row_double_freed_when_loop_body_waits, "v0_3_m9_w1_handover_suspending_map_rows.ynz", "2\n4\n", "@ynz_map_clone";
+    high_string_row_double_freed_when_loop_body_waits, "v0_3_m9_w1_handover_suspending_string_rows.ynz", "A\nC\n2\n", "@ynz_string_clone";
 }
 
-/// Build `fixture` with `--no-auto-parallel` and run it: the output the program must match.
 fn run_without_auto_parallel(fixture: &str) -> String {
     let directory = tempfile::tempdir().expect("create temp directory");
     let source = directory.path().join("program.ynz");

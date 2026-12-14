@@ -636,8 +636,7 @@ fn v0_3_m9_gallery_fires_union_diagnostics() {
     // argument of another type than its type parameter was made to stand for, (C1e) a hidden
     // field whose default is not its declared type, (C5a) a store that hands a value over and a
     // later read of it, and (C6) a map key no slot holds (three forms) and a union given to a
-    // generic task parameter, and (C10) a loop whose body assigns the root of the list it walks, and (W1) a row of a list read
-    // again after the loop that is sent.
+    // generic task parameter, and (C10) a loop whose body assigns the root of the list it walks.
     // One trigger each; the count plus a key phrase per class keeps one
     // from regressing into a generic message.
     let (stderr, code) = compile_gallery(&gallery("v0_3_m9_errors.ynz"));

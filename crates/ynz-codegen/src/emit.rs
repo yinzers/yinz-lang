@@ -12863,7 +12863,6 @@ fn lower_sm_for<'ctx, 'g>(
         // function lowers all body statements in ONE Cg, so a binding
         // registered at Let time is visible here across state blocks).
         let soa_info = cg.soa_expr_info(iter);
-        // A struct-of-arrays list has no row cell to take (`lower_stmt_for`).
         let hands_rows_over = soa_info.is_none()
             && cg
                 .typed
@@ -22732,8 +22731,10 @@ fn own_returned_value<'ctx>(
     if matches!(cg.resolve_type(&ty), Type::Union { .. }) {
         return Ok(val);
     }
-    // A `maybe` is copied by the `return` itself too (its payload through `maybe_payload_stable_bits`).
-    if matches!(cg.resolve_type(&ty), Type::Maybe { .. }) {
+    if let Type::Maybe { inner } = cg.resolve_type(&ty) {
+        if is_container_type(&cg.resolve_type(&inner)) && val.is_pointer_value() {
+            return own_returned_container_maybe(cg, expr, val.into_pointer_value(), &inner, site);
+        }
         return Ok(val);
     }
     if !ynz_typeck::owned_copy::copied_at_return(&cg.resolve_type(&ty)) {
@@ -22746,6 +22747,54 @@ fn own_returned_value<'ctx>(
             .insert(owned.value.as_value_ref() as usize);
     }
     Ok(owned.value)
+}
+
+fn is_container_type(ty: &Type) -> bool {
+    matches!(ty, Type::BuiltinArray { .. } | Type::BuiltinMap { .. })
+}
+
+fn own_returned_container_maybe<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    expr: &Expr,
+    envelope: PointerValue<'ctx>,
+    inner: &Type,
+    site: &str,
+) -> Result<BasicValueEnum<'ctx>, String> {
+    use ynz_typeck::returned_containers::ContainerReturn;
+    let span = expr.span();
+    let hands_the_container_over = match cg
+        .typed
+        .returned_containers
+        .verdict_of(span.start, span.end)
+    {
+        Some(ContainerReturn::HandOver | ContainerReturn::MoveOut) => true,
+        Some(ContainerReturn::CopyAtReturn) => false,
+        Some(ContainerReturn::Refuse) => {
+            return Err(format!(
+                "codegen: `{site}` returns a container typeck refused; this should have been a \
+                 compile error before codegen, so this is a compiler bug"
+            ))
+        }
+        None => {
+            cg.minted_maybe_copies
+                .contains(&(envelope.as_value_ref() as usize))
+                || cg.is_user_call(expr)
+        }
+    };
+    if hands_the_container_over {
+        return Ok(envelope.into());
+    }
+    let own_envelope =
+        cg.alloca_in_entry_llvm(cg.maybe_type(), &format!("{site}_container_env"))?;
+    let envelope_bytes = cg
+        .maybe_type()
+        .size_of()
+        .ok_or_else(|| format!("{site}: maybe envelope size_of unavailable"))?;
+    cg.builder
+        .build_memcpy(own_envelope, 8, envelope, 8, envelope_bytes)
+        .map_err(|err| format!("{site}: copy the returned envelope: {err}"))?;
+    copy_maybe_container_payload(cg, Some(expr), own_envelope, inner, site)?;
+    Ok(own_envelope.into())
 }
 
 /// The value a `return` hands back for a channel or a `maybe` of one that does not move: a counted
@@ -23035,10 +23084,15 @@ fn store_binding_of_read_into<'ctx>(
         ) && val.is_pointer_value()
         {
             let envelope = val.into_pointer_value();
-            let moved = cg.is_moved_cells(envelope);
+            let moved = cg.is_moved_cells(envelope)
+                || cg
+                    .minted_maybe_copies
+                    .contains(&(envelope.as_value_ref() as usize))
+                || cg.is_user_call(expr)
+                || cg.moves_element_out(expr);
             let owned = cg.maybe_to_owned(envelope, &inner, name)?;
             if !moved {
-                copy_maybe_container_payload(cg, expr, owned, &inner, name)?;
+                copy_maybe_container_payload(cg, Some(expr), owned, &inner, name)?;
             }
             return store(cg, owned.into(), ty, slot);
         }
@@ -23067,14 +23121,13 @@ fn store_binding_of_read_into<'ctx>(
 /// O(1) time at the call site; the copy it emits is O(n) in the container's size.
 fn copy_maybe_container_payload<'ctx>(
     cg: &Cg<'ctx, '_>,
-    expr: &Expr,
+    expr: Option<&Expr>,
     envelope: PointerValue<'ctx>,
     inner: &Type,
     site: &str,
 ) -> Result<(), String> {
     replace_maybe_payload(cg, envelope, site, |payload| {
-        let (copied, _free) =
-            emit_owned_copy(cg, Some(expr), payload, inner, CopyMode::Body, site)?;
+        let (copied, _free) = emit_owned_copy(cg, expr, payload, inner, CopyMode::Body, site)?;
         Ok(copied)
     })
 }
@@ -24154,6 +24207,7 @@ fn lower_expr_node<'ctx>(
                     // v0.3-M5 P5: owned SoA lookup at the ONE array-method
                     // dispatch point — threaded into every method lowering.
                     let soa_info = cg.soa_expr_info(receiver);
+                    let takes_out = cg.moves_element_out(expr);
                     lower_array_method(
                         cg,
                         recv_val.into_pointer_value(),
@@ -24161,6 +24215,7 @@ fn lower_expr_node<'ctx>(
                         method,
                         args,
                         soa_info,
+                        takes_out,
                     )
                 }
                 Type::BuiltinFixed { elem, size } => {
@@ -24177,11 +24232,20 @@ fn lower_expr_node<'ctx>(
                 }
                 Type::Maybe { inner } => {
                     let inner = inner.as_ref().clone();
-                    lower_maybe_method(cg, recv_val.into_pointer_value(), &inner, method, args)
+                    let receiver_taken_out = cg.moves_element_out(receiver);
+                    lower_maybe_method(
+                        cg,
+                        recv_val.into_pointer_value(),
+                        &inner,
+                        method,
+                        args,
+                        receiver_taken_out,
+                    )
                 }
                 Type::BuiltinMap { key, val } => {
                     let key_ty = key.as_ref().clone();
                     let val_ty = val.as_ref().clone();
+                    let takes_out = cg.moves_element_out(expr);
                     lower_map_method(
                         cg,
                         recv_val.into_pointer_value(),
@@ -24189,6 +24253,7 @@ fn lower_expr_node<'ctx>(
                         &val_ty,
                         method,
                         args,
+                        takes_out,
                     )
                 }
                 // M6: options .toString()
@@ -24396,6 +24461,14 @@ fn lower_expr_node<'ctx>(
                     &val_ty,
                     "mi_g",
                 )?;
+                if cg.moves_element_out(expr) {
+                    let cell = HandoverCell::MapValue {
+                        map: recv_val.into_pointer_value(),
+                        key: key_operand,
+                        kind: key_kind,
+                    };
+                    cg.take_element_out(maybe_slot, cell, "mi_g")?;
+                }
                 return Ok(maybe_slot.into());
             }
 
@@ -24413,6 +24486,16 @@ fn lower_expr_node<'ctx>(
                         "arr_get",
                         soa_info.as_ref(),
                     )?;
+                    if cg.moves_element_out(expr) {
+                        cg.take_element_out(
+                            maybe_slot,
+                            HandoverCell::ArrayItem {
+                                list: recv_val.into_pointer_value(),
+                                index: idx,
+                            },
+                            "arr_get",
+                        )?;
+                    }
                     Ok(maybe_slot.into())
                 }
                 Type::BuiltinFixed { elem, size } => {
@@ -28652,6 +28735,9 @@ fn emit_owned_copy<'ctx>(
             };
             let inner = inner.as_ref().clone();
             let cell = cg.maybe_to_heap_cell(val.into_pointer_value(), &inner, site)?;
+            if is_container_type(&cg.resolve_type(&inner)) {
+                copy_maybe_container_payload(cg, receiver, cell, &inner, site)?;
+            }
             let byte_size = cg
                 .maybe_type()
                 .size_of()
@@ -29992,7 +30078,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             ReleaseStep::Shape { .. } => self
                 .release_fn(&inner, !local)?
                 .map(|glue| glue.as_global_value().as_pointer_value()),
-            ReleaseStep::Array { .. } | ReleaseStep::Map { .. } if local => self
+            ReleaseStep::Array { .. } | ReleaseStep::Map { .. } => self
                 .release_fn(&inner, false)?
                 .map(|glue| glue.as_global_value().as_pointer_value()),
             // A local `maybe` of an envelope union owns the union slot its view names (a copy
@@ -30323,12 +30409,14 @@ enum HandoverCell<'ctx> {
     },
     /// The 8-byte cell of a `fixed` list at `cell`.
     FixedItem { cell: PointerValue<'ctx> },
-    /// Item `index_slot` of the `array` held in `collection_slot`, both frame slots of a suspending
-    /// loop (`lower_sm_for`): a resume function reads the list and the index back from the frame
-    /// where it blanks, as no SSA value of the function that began the iteration reaches it.
     FrameArrayRow {
         collection_slot: usize,
         index_slot: usize,
+    },
+    MapValue {
+        map: PointerValue<'ctx>,
+        key: inkwell::values::BasicMetadataValueEnum<'ctx>,
+        kind: MapKeyKind,
     },
 }
 
@@ -31161,6 +31249,16 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 )?;
                 self.blank_array_cell(list, index)
             }
+            HandoverCell::MapValue { map, key, kind } => {
+                let blank = match kind {
+                    MapKeyKind::Int => self.rt.ynz_map_blank_value,
+                    MapKeyKind::String => self.rt.ynz_map_blank_value_str,
+                    MapKeyKind::Number => self.rt.ynz_map_blank_value_decimal,
+                };
+                self.builder
+                    .build_call(blank, &[map.into(), key], "")
+                    .map_err(|err| format!("blank a handed-over map value: {err}"))?;
+            }
         }
     }
 
@@ -31177,6 +31275,63 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             )
             .map_err(|err| format!("blank a handed-over list cell: {err}"))?;
         Ok(())
+    }
+
+    fn take_element_out(
+        &self,
+        envelope: PointerValue<'ctx>,
+        cell: HandoverCell<'ctx>,
+        site: &str,
+    ) -> Result<(), String> {
+        let flag_slot = self
+            .builder
+            .build_struct_gep(
+                self.maybe_type(),
+                envelope,
+                0,
+                &format!("{site}_taken_flag"),
+            )
+            .map_err(|err| format!("{site}: taken flag gep: {err}"))?;
+        let flag = self
+            .builder
+            .build_load(self.i64(), flag_slot, &format!("{site}_taken_set"))
+            .map_err(|err| format!("{site}: taken flag load: {err}"))?
+            .into_int_value();
+        let found = self
+            .builder
+            .build_int_compare(
+                IntPredicate::NE,
+                flag,
+                self.i64().const_zero(),
+                &format!("{site}_taken_found"),
+            )
+            .map_err(|err| format!("{site}: taken flag compare: {err}"))?;
+        let blank_bb = self.append_block(&format!("{site}_taken_blank"));
+        let cont_bb = self.append_block(&format!("{site}_taken_cont"));
+        self.builder
+            .build_conditional_branch(found, blank_bb, cont_bb)
+            .map_err(|err| format!("{site}: taken branch: {err}"))?;
+        self.builder.position_at_end(blank_bb);
+        self.blank_handover_cell(cell)?;
+        self.builder
+            .build_unconditional_branch(cont_bb)
+            .map_err(|err| format!("{site}: taken join: {err}"))?;
+        self.builder.position_at_end(cont_bb);
+        Ok(())
+    }
+
+    fn moves_element_out(&self, expr: &Expr) -> bool {
+        let span = expr.span();
+        let holds_a_container = matches!(
+            self.resolve_type(&self.expr_type(expr)),
+            Type::Maybe { inner } if is_container_type(&self.resolve_type(&inner))
+        );
+        holds_a_container
+            && self
+                .typed
+                .returned_containers
+                .verdict_of(span.start, span.end)
+                == Some(ynz_typeck::returned_containers::ContainerReturn::MoveOut)
     }
 
     /// The read of `name` at `span` is one typeck recorded as the hand-over of a loop row
@@ -34673,6 +34828,7 @@ fn lower_array_method<'ctx>(
     method: &str,
     args: &[Expr],
     soa: Option<SoaArrayInfo<'ctx>>,
+    takes_out: bool,
 ) -> Result<BasicValueEnum<'ctx>, String> {
     match method {
         // `count` reads the header len — honest for SoA too (len == cap, D3).
@@ -34695,11 +34851,31 @@ fn lower_array_method<'ctx>(
         "get" => {
             let idx = lower_expr(cg, &args[0])?.into_int_value();
             let out = cg.array_elem_get_maybe(arr, idx, elem, "arr_get_m", soa.as_ref())?;
+            if takes_out {
+                cg.take_element_out(
+                    out,
+                    HandoverCell::ArrayItem {
+                        list: arr,
+                        index: idx,
+                    },
+                    "arr_get_m",
+                )?;
+            }
             Ok(out.into())
         }
         "first" => {
             let idx = cg.i64().const_zero();
             let out = cg.array_elem_get_maybe(arr, idx, elem, "arr_first", soa.as_ref())?;
+            if takes_out {
+                cg.take_element_out(
+                    out,
+                    HandoverCell::ArrayItem {
+                        list: arr,
+                        index: idx,
+                    },
+                    "arr_first",
+                )?;
+            }
             Ok(out.into())
         }
         "last" => {
@@ -34716,6 +34892,16 @@ fn lower_array_method<'ctx>(
                 .build_int_sub(cnt, cg.i64().const_int(1, false), "last_idx")
                 .map_err(|e| format!("{e}"))?;
             let out = cg.array_elem_get_maybe(arr, idx, elem, "arr_last", soa.as_ref())?;
+            if takes_out {
+                cg.take_element_out(
+                    out,
+                    HandoverCell::ArrayItem {
+                        list: arr,
+                        index: idx,
+                    },
+                    "arr_last",
+                )?;
+            }
             Ok(out.into())
         }
         "set" => {
@@ -35017,12 +35203,58 @@ fn lower_fixed_method<'ctx>(
 
 // ── Maybe method dispatch ─────────────────────────────────────────────────────
 
+fn choose_taken_element_or_copied_default<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    found: inkwell::values::IntValue<'ctx>,
+    taken: BasicValueEnum<'ctx>,
+    default_val: BasicValueEnum<'ctx>,
+    default_expr: &Expr,
+    ty: &Type,
+) -> Result<BasicValueEnum<'ctx>, String> {
+    let found_bb = cg.append_block("or_taken");
+    let default_bb = cg.append_block("or_default_copy");
+    let join_bb = cg.append_block("or_taken_join");
+    cg.builder
+        .build_conditional_branch(found, found_bb, default_bb)
+        .map_err(|err| format!("or take-out branch: {err}"))?;
+    cg.builder.position_at_end(found_bb);
+    cg.builder
+        .build_unconditional_branch(join_bb)
+        .map_err(|err| format!("or take-out found join: {err}"))?;
+    cg.builder.position_at_end(default_bb);
+    let (copied, _free) = emit_owned_copy(
+        cg,
+        Some(default_expr),
+        default_val,
+        ty,
+        CopyMode::Body,
+        "or_default",
+    )?;
+    let default_end_bb = cg
+        .builder
+        .get_insert_block()
+        .ok_or("or take-out: no insert block")?;
+    cg.builder
+        .build_unconditional_branch(join_bb)
+        .map_err(|err| format!("or take-out default join: {err}"))?;
+    cg.builder.position_at_end(join_bb);
+    let result = cg
+        .builder
+        .build_phi(taken.get_type(), "or_taken_res")
+        .map_err(|err| format!("or take-out phi: {err}"))?;
+    result.add_incoming(&[(&taken, found_bb), (&copied, default_end_bb)]);
+    cg.moved_cell_values
+        .insert(result.as_basic_value().as_value_ref() as usize);
+    Ok(result.as_basic_value())
+}
+
 fn lower_maybe_method<'ctx>(
     cg: &mut Cg<'ctx, '_>,
     maybe_ptr: PointerValue<'ctx>,
     inner: &Type,
     method: &str,
     args: &[Expr],
+    receiver_taken_out: bool,
 ) -> Result<BasicValueEnum<'ctx>, String> {
     match method {
         "exists" => {
@@ -35067,6 +35299,16 @@ fn lower_maybe_method<'ctx>(
                 .into_int_value();
             let inner_val = cg.i64_bits_to(bits, inner)?;
             let default_val = lower_expr(cg, &args[0])?;
+            if receiver_taken_out {
+                return choose_taken_element_or_copied_default(
+                    cg,
+                    cond,
+                    inner_val,
+                    default_val,
+                    &args[0],
+                    inner,
+                );
+            }
 
             cg.builder
                 .build_select(cond, inner_val, default_val, "or_res")
@@ -35479,6 +35721,7 @@ fn lower_map_method<'ctx>(
     val_ty: &Type,
     method: &str,
     args: &[Expr],
+    takes_out: bool,
 ) -> Result<BasicValueEnum<'ctx>, String> {
     let key_kind = cg.map_key_kind(key_ty)?;
     match method {
@@ -35510,6 +35753,14 @@ fn lower_map_method<'ctx>(
             let key_expr_ty = cg.expr_type(&args[0]);
             let key_operand = cg.map_key_operand(key_val, &key_expr_ty, key_kind)?;
             let maybe_slot = cg.map_val_get_maybe(map, key_operand, key_kind, val_ty, "mg")?;
+            if takes_out {
+                let cell = HandoverCell::MapValue {
+                    map,
+                    key: key_operand,
+                    kind: key_kind,
+                };
+                cg.take_element_out(maybe_slot, cell, "mg")?;
+            }
             Ok(maybe_slot.into())
         }
         "set" => {
@@ -35766,8 +36017,7 @@ fn lower_number_to_int<'ctx>(
 }
 
 /// Copy a null-terminated string into a fresh heap string (`ynz_string_from_static` allocates
-/// and copies), so the result shares no memory with `source` (a bignum's buffer or the
-/// runtime's thread-local format buffer).
+/// and copies), so the result shares no memory with `source` (a bignum's buffer).
 ///
 /// O(n) time, O(n) memory: one strlen plus one malloc/memcpy of the string.
 fn lower_owned_string_copy<'ctx>(
@@ -36360,11 +36610,15 @@ fn lower_method_call<'ctx>(
             lower_number_to_f64(cg, recv, recv_ty).map(|float_value| float_value.into())
         }
         (Type::Number { .. }, "toString") => {
-            // `to_c_string` returns memory the result must not alias: a bignum's own buffer
-            // (N > 34), or the runtime's one thread-local format buffer (N <= 34), which the
-            // next `toString` call overwrites. Copy so the caller owns its string.
-            let text = to_c_string(cg, recv, recv_ty)?;
-            lower_owned_string_copy(cg, text).map(|copy| copy.into())
+            // The caller owns the result. A decimal128 (N <= 34) text is already a fresh heap
+            // string the caller takes as it is; a bignum's text (N > 34) is its own buffer, so
+            // the result is a copy of it.
+            let text = to_text(cg, recv, recv_ty)?;
+            if text.fresh {
+                Ok(text.ptr.into())
+            } else {
+                lower_owned_string_copy(cg, text.ptr).map(|copy| copy.into())
+            }
         }
         (Type::Bool, "toString") => to_c_string(cg, recv, &Type::Bool).map(|p| p.into()),
 
