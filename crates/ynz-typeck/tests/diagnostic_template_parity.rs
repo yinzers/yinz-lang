@@ -545,7 +545,10 @@ fn returned_piece_needs_copy_is_rendered_from_the_registry() {
             ("expr", "rows.get(0)"),
             ("fn", "fromConst"),
             ("type", "Maybe<Array<Int>>"),
-            ("reason", "an item inside `rows`, which `fromConst` frees when it returns"),
+            (
+                "reason",
+                "an item inside `rows`, which `fromConst` frees when it returns",
+            ),
             ("fix", "rows.get(0).copy()"),
         ],
     );

@@ -6611,7 +6611,10 @@ impl<'b> Checker<'b> {
                 Stmt::Return { value: Some(Expr::Ident(returned, _)), .. } if returned == name
             )
         });
-        if is_const || annotation.is_some() || !returned_next || !self.returns_a_container_maybe(value)
+        if is_const
+            || annotation.is_some()
+            || !returned_next
+            || !self.returns_a_container_maybe(value)
         {
             return false;
         }

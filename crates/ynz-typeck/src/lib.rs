@@ -99,11 +99,11 @@ pub use generics::{
 };
 pub use inlay_hint_passes::{
     array_to_fixed_promotion_hints, auto_arc_hints, background_routing_hints,
-    channel_capacity_hints, copy_point_hints, element_taken_out_hints, let_to_const_promotion_hints,
-    ownership_call_site_hints, parallel_group_hints, variable_type_hints, wait_points_hints,
-    AutoArcHint, BackgroundRoutingHint, ChannelCapacityHint, CopyHint, ElementTakenOutHint,
-    OwnershipHint,
-    ParallelGroupHint, PromotionHint, PromotionKind, TypeHint, WaitPointHint,
+    channel_capacity_hints, copy_point_hints, element_taken_out_hints,
+    let_to_const_promotion_hints, ownership_call_site_hints, parallel_group_hints,
+    variable_type_hints, wait_points_hints, AutoArcHint, BackgroundRoutingHint,
+    ChannelCapacityHint, CopyHint, ElementTakenOutHint, OwnershipHint, ParallelGroupHint,
+    PromotionHint, PromotionKind, TypeHint, WaitPointHint,
 };
 pub use intrinsics::PrimitiveIntrinsicTable;
 pub use lints::lint_diagnostic;

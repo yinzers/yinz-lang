@@ -53,9 +53,8 @@ use ynz_diagnostics::Severity;
 use ynz_typeck::queries::check_query;
 use ynz_typeck::{
     auto_arc_hints, background_routing_hints, channel_capacity_hints, copy_point_hints,
-    element_taken_out_hints,
-    ownership_call_site_hints, parallel_group_hints, variable_type_hints, wait_points_hints,
-    DEFAULT_CHANNEL_CAPACITY,
+    element_taken_out_hints, ownership_call_site_hints, parallel_group_hints, variable_type_hints,
+    wait_points_hints, DEFAULT_CHANNEL_CAPACITY,
 };
 
 use crate::{capabilities::PositionEncoding, position::LineTable, state::ServerState};
