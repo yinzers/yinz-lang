@@ -24989,7 +24989,7 @@ fn prepare_bg_arg_for_ctx<'ctx>(
             let (group, first, last) = (*group, *first, *last);
             let arc = arc_decls(cg.ctx, cg.module);
             if first {
-                let (block, size) = mint_arc_block(cg, ty, val)?;
+                let (block, size) = mint_arc_block(cg, Some(arg), ty, val)?;
                 arc_transient_set(cg, group, block, size)?;
             }
             let (transient, size) = arc_transient_get(cg, group)?;
@@ -25541,6 +25541,33 @@ struct ArcDecls<'ctx> {
     free: FunctionValue<'ctx>,
 }
 
+struct BlockContentsDecls<'ctx> {
+    array: FunctionValue<'ctx>,
+    map: FunctionValue<'ctx>,
+}
+
+fn block_contents_decls<'ctx>(
+    ctx: &'ctx Context,
+    module: &Module<'ctx>,
+) -> BlockContentsDecls<'ctx> {
+    let ptr = ctx.ptr_type(inkwell::AddressSpace::default());
+    let i32 = ctx.i32_type();
+    BlockContentsDecls {
+        array: crate::runtime_decls::declare_fn(
+            module,
+            "ynz_array_release_contents",
+            ctx.void_type()
+                .fn_type(&[ptr.into(), ptr.into(), i32.into()], false),
+        ),
+        map: crate::runtime_decls::declare_fn(
+            module,
+            "ynz_map_release_contents",
+            ctx.void_type()
+                .fn_type(&[ptr.into(), ptr.into(), ptr.into(), i32.into()], false),
+        ),
+    }
+}
+
 fn arc_decls<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) -> ArcDecls<'ctx> {
     let ptr = ctx.ptr_type(inkwell::AddressSpace::default());
     let i64 = ctx.i64_type();
@@ -25565,31 +25592,36 @@ fn arc_decls<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) -> ArcDecls<'ctx> 
 
 fn mint_arc_block<'ctx>(
     cg: &mut Cg<'ctx, '_>,
+    receiver: Option<&Expr>,
     ty: &Type,
     val: inkwell::values::BasicValueEnum<'ctx>,
 ) -> Result<(PointerValue<'ctx>, u64), String> {
     let arc = arc_decls(cg.ctx, cg.module);
-    let resolved_shape = cg.resolve_type(ty);
-    let Type::Shape { name } = &resolved_shape else {
-        return Err(format!(
-            "auto-arc: typeck admitted a non-shape argument ({}) to an Arc group",
-            ynz_typeck::types::type_name(ty)
-        ));
+    let resolved = cg.resolve_type(ty);
+    let header_bytes = match &resolved {
+        Type::Shape { name } => cg
+            .shape_abi_sizes
+            .get(name)
+            .copied()
+            .ok_or_else(|| format!("auto-arc: shape `{name}` missing from shape_abi_sizes"))?,
+        Type::BuiltinArray { .. } => ynz_abi::ARRAY_HEADER_BYTES,
+        Type::BuiltinMap { .. } => ynz_abi::MAP_HEADER_BYTES,
+        other => {
+            return Err(format!(
+                "auto-arc: typeck admitted a `{}` argument to an Arc group",
+                ynz_typeck::types::type_name(other)
+            ))
+        }
     };
-    let struct_ty = cg
-        .shape_types
-        .get(name)
-        .ok_or_else(|| format!("auto-arc: LLVM type for `{name}` not found"))?;
-    let abi_size = cg
-        .shape_abi_sizes
-        .get(name)
-        .copied()
-        .ok_or_else(|| format!("auto-arc: shape `{name}` missing from shape_abi_sizes"))?;
-    let size_val = cg.i64().const_int(abi_size, false);
-    let drop_glue = match cg.release_fn(&resolved_shape, false)? {
-        Some(release) => release.as_global_value().as_pointer_value(),
-        None => cg.ptr().const_null(),
-    };
+    let size_val = cg.i64().const_int(header_bytes, false);
+    let drop_glue = match &resolved {
+        Type::Shape { .. } => cg.release_fn(&resolved, false)?,
+        _ => cg.block_release_fn(&resolved)?,
+    }
+    .map_or_else(
+        || cg.ptr().const_null(),
+        |release| release.as_global_value().as_pointer_value(),
+    );
     let block = cg
         .builder
         .build_call(arc.new, &[size_val.into(), drop_glue.into()], "arc_new")
@@ -25598,15 +25630,34 @@ fn mint_arc_block<'ctx>(
         .basic()
         .ok_or_else(|| "auto-arc: ynz_arc_new returned void".to_string())?
         .into_pointer_value();
-    let struct_val = cg
-        .builder
-        .build_load(struct_ty, val.into_pointer_value(), "arc_src")
-        .map_err(|e| format!("auto-arc: load src: {e}"))?;
-    cg.builder
-        .build_store(block, struct_val)
-        .map_err(|e| format!("auto-arc: store to block: {e}"))?;
-    cg.deepen_shape_fields(block, name)?;
-    Ok((block, abi_size))
+    match &resolved {
+        Type::Shape { name } => {
+            let struct_ty = cg
+                .shape_types
+                .get(name)
+                .ok_or_else(|| format!("auto-arc: LLVM type for `{name}` not found"))?;
+            let struct_val = cg
+                .builder
+                .build_load(struct_ty, val.into_pointer_value(), "arc_src")
+                .map_err(|e| format!("auto-arc: load src: {e}"))?;
+            cg.builder
+                .build_store(block, struct_val)
+                .map_err(|e| format!("auto-arc: store to block: {e}"))?;
+            cg.deepen_shape_fields(block, name)?;
+        }
+        _ => {
+            let (fresh, _) =
+                emit_owned_copy(cg, receiver, val, &resolved, CopyMode::SpawnArg, "arc_mint")?;
+            let fresh = fresh.into_pointer_value();
+            cg.builder
+                .build_memcpy(block, 8, fresh, 8, size_val)
+                .map_err(|e| format!("auto-arc: header memcpy: {e}"))?;
+            cg.builder
+                .build_call(cg.rt.ynz_free, &[fresh.into(), size_val.into()], "")
+                .map_err(|e| format!("auto-arc: free copy header: {e}"))?;
+        }
+    }
+    Ok((block, header_bytes))
 }
 
 fn arc_frame_slot(cg: &Cg<'_, '_>, group: u32) -> Option<usize> {
@@ -25688,7 +25739,7 @@ fn begin_arc_loop_hoists(
             ynz_ast::nodes::Expr::Ident(hoist.binding.clone(), hoist.first_member.clone());
         let ty = cg.expr_type(&binding);
         let val = lower_expr(cg, &binding)?;
-        let (block, size) = mint_arc_block(cg, &ty, val)?;
+        let (block, size) = mint_arc_block(cg, Some(&binding), &ty, val)?;
         arc_transient_set(cg, hoist.group, block, size)?;
         groups.push(hoist.group);
     }
@@ -29602,6 +29653,7 @@ enum ReleaseForm {
     /// whose shape and number payloads sit in entry-block slots too (never a heap cell) and whose
     /// array and map payloads the binding owns; a union VIEW of a slot the binding owns.
     Local,
+    BlockContents,
 }
 
 /// Where a released value is stored: an array or map cell holds a shape's bytes inline, but a
@@ -29888,6 +29940,10 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// release call.
     ///
     /// Time: as `release_fn`  Space: O(1)
+    fn block_release_fn(&self, ty: &Type) -> Result<Option<FunctionValue<'ctx>>, String> {
+        self.release_form_fn(ty, ReleaseForm::BlockContents)
+    }
+
     fn local_release_fn(&self, ty: &Type) -> Result<Option<FunctionValue<'ctx>>, String> {
         self.release_form_fn(ty, ReleaseForm::Local)
     }
@@ -29912,6 +29968,8 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             ));
         let local = form == ReleaseForm::Local
             && matches!(step, ReleaseStep::Maybe { .. } | ReleaseStep::Union { .. });
+        let block_contents = form == ReleaseForm::BlockContents
+            && matches!(step, ReleaseStep::Array { .. } | ReleaseStep::Map { .. });
         let name = format!(
             "ynz_release_{}{}",
             mangle_type(&resolved),
@@ -29919,6 +29977,8 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 "_cell"
             } else if local {
                 "_local"
+            } else if block_contents {
+                "_block"
             } else {
                 ""
             }
@@ -29976,7 +30036,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 .map_err(|err| format!("release cell taken return {name}: {err}"))?;
             self.builder.position_at_end(release_cell);
         }
-        self.emit_release_body(release, &step, local, value, &name)?;
+        self.emit_release_body(release, &step, local, block_contents, value, &name)?;
         if owns_cell {
             let size = self.release_cell_size(&step)?;
             self.builder
@@ -30024,6 +30084,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         function: FunctionValue<'ctx>,
         step: &ReleaseStep,
         local: bool,
+        block_contents: bool,
         value: PointerValue<'ctx>,
         site: &str,
     ) -> Result<(), String> {
@@ -30036,9 +30097,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             }
             ReleaseStep::Array { elem } => {
                 let (glue, inline) = self.element_release_arguments(elem)?;
+                let release = if block_contents {
+                    block_contents_decls(self.ctx, self.module).array
+                } else {
+                    self.rt.ynz_array_release
+                };
                 self.builder
                     .build_call(
-                        self.rt.ynz_array_release,
+                        release,
                         &[
                             value.into(),
                             glue.into(),
@@ -30061,9 +30127,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                     _ => null,
                 };
                 let (value_glue, value_inline) = self.element_release_arguments(value_ty)?;
+                let release = if block_contents {
+                    block_contents_decls(self.ctx, self.module).map
+                } else {
+                    self.rt.ynz_map_release
+                };
                 self.builder
                     .build_call(
-                        self.rt.ynz_map_release,
+                        release,
                         &[
                             value.into(),
                             key_glue.into(),

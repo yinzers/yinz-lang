@@ -86,8 +86,7 @@ auto_arc_run_high_case! {
     cpu_arm_group_releases_through_the_closure_body_free, "m8_arc_cpu_arm_group.ynz", "cpu task saw 42\ncpu task saw 42\ncpu task saw 42\ncaller keeps Smithfield 6x7\n";
     // case: four tasks read one shared block under concurrent load (4 * 25 * 30*35 = 105000); a torn read or an early free changes it
     hammer_four_tasks_read_one_shared_block_under_concurrent_load, "m8_arc_hammer_shared_shape.ynz", "tasks total 105000\ncaller keeps Fort Pitt 30x35 depth 2\n";
-    // case: a shape with a `number` field is excluded from sharing (its i128 alignment differs from the block's copy layout) and runs on the copy path
-    number_field_excludes_the_shape_from_arc_sharing_and_declines_correctly, "m8_arc_number_field_declines.ynz", "tasks saw 84\ncaller keeps Three Rivers 6x7 1.5\n";
+    number_field_shape_shares_one_block_and_balances, "m8_arc_number_field_declines.ynz", "tasks saw 84\ncaller keeps Three Rivers 6x7 1.5\n";
 }
 
 fn caller_arc_free_count(ir: &str) -> usize {
@@ -155,4 +154,5 @@ auto_arc_cost_medium_case! {
     while_loop_one_site_emits_one_block_one_clone_site_and_one_free, "m8_arc_loop_while.ynz", (1, 1, 1);
     loop_with_a_wait_in_the_body_keeps_one_block_and_one_free, "m8_arc_loop_wait_inside_body.ynz", (1, 1, 1);
     loop_that_writes_its_binding_emits_no_arc_call, "m8_arc_loop_writes_binding.ynz", (0, 0, 0);
+    number_field_shape_emits_one_block_and_two_clones, "m8_arc_number_field_declines.ynz", (1, 2, 1);
 }

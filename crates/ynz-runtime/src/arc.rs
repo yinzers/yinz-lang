@@ -1,11 +1,11 @@
 //! v0.3-M4 Phase 3 — auto-Arc runtime substrate.
 //!
 //! A minimal atomically-refcounted heap allocation for cross-thread SHARED READ-ONLY
-//! state crossing a `background` boundary. Codegen wraps an Arc-eligible value (a shape
-//! whose fields are all primitives or strings — the compile-time "Arc-able floor") in one
-//! of these allocations at the spawn site; each spawned task's arg-drop ladder releases
-//! its reference with [`ynz_arc_free`]; the last release runs the block's drop glue (it
-//! releases the strings the block owns) and frees the allocation.
+//! state crossing a `background` boundary. Codegen wraps an Arc-eligible value (a
+//! shape, array or map `arc_shareable` admits) in one of these allocations at the spawn site;
+//! each spawned task's arg-drop ladder releases its reference with [`ynz_arc_free`]; the last
+//! release runs the block's drop glue (it releases the heap the block owns) and frees the
+//! allocation.
 //!
 //! # Layout
 //!
@@ -105,9 +105,8 @@ unsafe fn header<'a>(data_ptr: *mut u8) -> &'a AtomicU64 {
 /// value's bytes into the returned pointer, and passes `drop_glue` when those bytes own heap
 /// (null otherwise): the last [`ynz_arc_free`] calls it with the data pointer before freeing.
 ///
-/// Data alignment: the data starts 16 bytes into a `malloc`-aligned allocation, so it is
-/// 8-byte aligned — sufficient for the Arc-able floor (i64 / f64 / pointer fields only;
-/// the compile-time floor excludes 16-byte `number` fields precisely so this holds).
+/// Data alignment: the data starts 16 bytes into a `malloc`-aligned allocation (16-aligned), so
+/// a block can hold a 16-byte `number` field inline.
 ///
 /// # Safety
 ///
@@ -240,6 +239,18 @@ mod tests {
                 0xC10,
                 "the glue sees the live data"
             );
+        }
+    }
+
+    // bug: a block's data is not 16-aligned, so a `number` field inline in it is read misaligned and faults | tier: High
+    #[test]
+    fn high_block_data_is_sixteen_byte_aligned_for_an_inline_number_field() {
+        unsafe {
+            for size in [8usize, 16, 32, 72] {
+                let block = ynz_arc_new(size, None);
+                assert_eq!(block as usize % 16, 0, "size {size}");
+                ynz_arc_free(block, size);
+            }
         }
     }
 

@@ -216,6 +216,8 @@ pub const fn bg_arg_kind_is_releasable_payload(kind: u64) -> bool {
 /// Bytes of header in front of a string's first byte. A multiple of 8 so the string bytes stay
 /// 8-aligned after a 16-aligned `malloc`.
 pub const STRING_HEADER_BYTES: u64 = 8;
+pub const ARRAY_HEADER_BYTES: u64 = 32;
+pub const MAP_HEADER_BYTES: u64 = 72;
 
 /// Header value of static bytes (a literal, `true`/`false`, a display name, `[REDACTED]`):
 /// never freed. Any other value is the byte capacity (length + NUL, so always at least 1) of a
