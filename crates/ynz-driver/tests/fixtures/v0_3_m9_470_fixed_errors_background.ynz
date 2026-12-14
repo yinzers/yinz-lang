@@ -1,0 +1,19 @@
+// #470: a background task returns a Fixed<String> errors and the parent receives it
+// Before: the ok word of a `Fixed<T> errors` result pointed into the callee's dead stack frame, so `count()` read 0 and every item read `none`.
+// Expected output: 2 then B
+
+function build(n: Int) -> Fixed<String> errors {
+  wait sleep(1)
+  let xs: Fixed<String> = [`a`.toUpperCase(), `b`.toUpperCase()]
+  return xs
+}
+
+function entrypoint() -> Nothing {
+  let task = background build(1)
+  wait sleep(20)
+  let got = task.receive()
+  let fallback: Fixed<String> = [`x`, `y`]
+  let list = got.or(fallback)
+  print(list.count())
+  print(list[1].or(`?`))
+}

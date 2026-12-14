@@ -1,10 +1,9 @@
 // Spike nested-wait fixture (n): wait inside a nested if-block in rest_stmts.
 //
 // reload_params_from_frame is called at every suspension, including ones that
-// originate inside nested if/while/for bodies (sm_scope_depth > 0). Since
-// spike_reload_cpu_results_from_frame is now called from within
-// reload_params_from_frame's reload_crossing:true path, CPU results are
-// correctly re-planted regardless of the nesting depth at which the suspension occurs.
+// originate inside nested if/while/for bodies (sm_scope_depth > 0). A CPU result is an
+// ordinary crossing local (the join's bind flushes it to its crossing slots), so it is
+// restored regardless of the nesting depth at which the suspension occurs.
 //
 // Both default and --no-auto-parallel modes must produce the same output.
 //

@@ -1,0 +1,17 @@
+// v0.3-M6 Phase 1b (FRAGO 004): a `Fixed<Int>` passed to a suspending callee. The caller's list
+// outlives the callee's `wait` because it rides the caller's frame.
+// Correct behavior: prints `9`; alloc == free; clean under AddressSanitizer.
+// The callee deliberately does not iterate `nums` (iterating a `Fixed` parameter is a separate
+// backend limitation).
+
+function total(share nums: Fixed<Int>) -> Int {
+  wait sleep(10)
+  return 9
+}
+
+function entrypoint() -> Nothing {
+  wait sleep(1)
+  let nums: Fixed<Int> = [2, 3, 4]
+  const t = wait total(nums)
+  print(t.toString())
+}

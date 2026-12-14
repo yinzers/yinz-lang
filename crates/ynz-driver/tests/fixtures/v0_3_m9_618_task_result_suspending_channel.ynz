@@ -1,0 +1,15 @@
+// #618: a suspending function returns a Channel<Int>; before, the state-machine wrapper return had no arm for it (compiler ICE).
+// Expected output: the same lines with and without --no-auto-parallel.
+
+function slow() -> Channel<Int> {
+  wait sleep(1)
+  let ch: Channel<Int> = Channel<Int>(4)
+  ch.send(7)
+  return ch
+}
+
+function entrypoint() -> Nothing {
+  let ch = slow()
+  let got = ch.receive()
+  print(got.or(-1))
+}
