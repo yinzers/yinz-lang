@@ -1,8 +1,14 @@
 use std::collections::HashMap;
+
+use ynz_ast::nodes::Expr;
+
+use crate::types::Type;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContainerReturn {
     HandOver,
     CopyAtReturn,
+    MoveOut,
     Refuse,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,12 +21,35 @@ pub enum ReturnedSource {
     Fresh,
     OwnedLocalAtLastUse,
     Held(Vec<HolderAfterReturn>),
+    CellOfDyingOwner,
     PieceOfTemporary,
     Untraceable,
 }
+
+pub fn element_taken_from<'e>(
+    value: &'e Expr,
+    type_of: &dyn Fn(&Expr) -> Option<Type>,
+) -> Option<&'e Expr> {
+    let Expr::MethodCall {
+        receiver, method, ..
+    } = value
+    else {
+        return None;
+    };
+    let takes_one_cell = match type_of(receiver)? {
+        Type::BuiltinArray { .. } => {
+            crate::non_owned_reads::ELEMENT_READ_METHODS.contains(&method.as_str())
+        }
+        Type::BuiltinMap { .. } => method == "get",
+        _ => false,
+    };
+    takes_one_cell.then_some(receiver.as_ref())
+}
+
 pub fn returned_container_verdict(source: &ReturnedSource) -> ContainerReturn {
     match source {
         ReturnedSource::Fresh | ReturnedSource::OwnedLocalAtLastUse => ContainerReturn::HandOver,
+        ReturnedSource::CellOfDyingOwner => ContainerReturn::MoveOut,
         ReturnedSource::Held(holders)
             if !holders.is_empty()
                 && holders
@@ -82,6 +111,11 @@ mod tests {
                 "piece of two parameters",
                 ReturnedSource::Held(vec![OutlivesTheCall, OutlivesTheCall]),
                 ContainerReturn::CopyAtReturn,
+            ),
+            (
+                "element of an owner that dies with the call",
+                ReturnedSource::CellOfDyingOwner,
+                ContainerReturn::MoveOut,
             ),
             (
                 "piece of a dying local",

@@ -746,6 +746,7 @@ fn record_temporaries_of(
     imported_fns: &HashSet<String>,
     sig_table: &SignatureTable,
     generic_fn_table: &GenericFnTable,
+    returned_containers: &crate::returned_containers::ReturnedContainers,
     tables: crate::release_plan::TypeTables<'_>,
 ) -> crate::temporaries::Temporaries {
     let callable = callable_fns_of(local_fns, imported_fns);
@@ -758,6 +759,7 @@ fn record_temporaries_of(
             callable_fns: &callable,
             signatures,
             generic_signatures: &generic_fn_table.fns,
+            returned_containers,
             tables,
         },
     )
@@ -1273,6 +1275,7 @@ fn check_one_pass(
         checker.imported_fn_names,
         checker.sig_table,
         checker.generic_fn_table,
+        &checker.returned_containers,
         crate::release_plan::TypeTables {
             shapes: checker.shape_table,
             generic_shapes: checker.generic_shape_table,
@@ -1438,6 +1441,7 @@ pub fn check_with_kernel_mode(
         checker.imported_fn_names,
         checker.sig_table,
         checker.generic_fn_table,
+        &checker.returned_containers,
         crate::release_plan::TypeTables {
             shapes: checker.shape_table,
             generic_shapes: checker.generic_shape_table,
@@ -6498,6 +6502,7 @@ impl<'b> Checker<'b> {
                     .map(|(_, holder)| holder)
                     .collect(),
                 crate::returned_containers::ContainerReturn::CopyAtReturn
+                | crate::returned_containers::ContainerReturn::MoveOut
                 | crate::returned_containers::ContainerReturn::Refuse => Vec::new(),
             };
         }
@@ -6561,8 +6566,32 @@ impl<'b> Checker<'b> {
         }
     }
 
+    fn element_owner_dies_with_the_call(&self, owner: &Expr) -> bool {
+        if self.current_fn_suspends || self.possibly_cpu_promoted.contains(&self.current_fn_name) {
+            return false;
+        }
+        match owner {
+            Expr::Ident(name, _) => self.scope.lookup(name).is_some_and(|entry| {
+                !entry.is_const
+                    && entry.consumed.is_none()
+                    && origin_owns_value(&entry.origin)
+                    && self.non_give_param_in_class(entry.alias_class).is_none()
+            }),
+            _ => self.provenance_of(owner) == Provenance::Fresh,
+        }
+    }
+
     fn returned_source_of(&self, value: &Expr) -> crate::returned_containers::ReturnedSource {
         use crate::returned_containers::ReturnedSource;
+        let type_of = |expr: &Expr| {
+            let span = expr.span();
+            self.expr_types.get(&(span.start, span.end)).cloned()
+        };
+        if crate::returned_containers::element_taken_from(value, &type_of)
+            .is_some_and(|owner| self.element_owner_dies_with_the_call(owner))
+        {
+            return ReturnedSource::CellOfDyingOwner;
+        }
         match self.provenance_of(value) {
             Provenance::Fresh => ReturnedSource::Fresh,
             Provenance::Whole(_) if self.return_moves(value) => ReturnedSource::OwnedLocalAtLastUse,
@@ -6657,6 +6686,7 @@ impl<'b> Checker<'b> {
             container_verdict,
             Some(
                 crate::returned_containers::ContainerReturn::CopyAtReturn
+                    | crate::returned_containers::ContainerReturn::MoveOut
                     | crate::returned_containers::ContainerReturn::Refuse
             )
         );
