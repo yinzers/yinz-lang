@@ -1799,7 +1799,6 @@ fn llvm_type_for_ctx<'ctx>(ctx: &'ctx Context, ty: &Type) -> Option<BasicTypeEnu
         // N ≤ 34: hardware decimal128 path (i128 pair).
         // N > 34: bignum path — pointer to heap-allocated decimal string.
         Type::Number { precision } if *precision <= 34 => Some(ctx.i128_type().into()),
-        // An `options` value is its i8 tag, passed by value like any scalar.
         Type::Options { .. } => Some(ctx.i8_type().into()),
         Type::Nothing => None,
         _ => Some(ctx.ptr_type(AddressSpace::default()).into()),
@@ -1885,10 +1884,8 @@ fn lower_generic_function<'ctx>(
 
 /// Compute the LLVM parameter types for a function declaration.
 ///
-/// Primitive scalars and `options` tags pass by value. Everything else (string, number, shape,
-/// dynamic) passes as an opaque pointer — the callee accesses the actual data via loads/GEPs.
-/// The class comes from the resolved typeck type (`ast_type_to_typeck_type`), the same lookup
-/// every other site uses, so a named type can never be classified differently here.
+/// Primitive scalars pass by value. Everything else (string, number, shape, dynamic)
+/// passes as an opaque pointer — the callee accesses the actual data via loads/GEPs.
 fn llvm_param_types<'ctx>(
     ctx: &'ctx Context,
     f: &FunctionDecl,
@@ -2175,7 +2172,6 @@ fn abi_return_type<'ctx>(
         Type::Float => Some(ctx.f64_type().into()),
         Type::Bool => Some(ctx.bool_type().into()),
         Type::Number { precision } if *precision <= 34 => Some(ctx.i128_type().into()),
-        // An `options` value is its i8 tag, returned by value like any scalar.
         Type::Options { .. } => Some(ctx.i8_type().into()),
         Type::ErrorsCapable { inner } => Some(ec_result_type(ctx, shape_types, inner)?.into()),
         // A `maybe` of an envelope union comes back as the union's slot, `none` its `UNION_NONE_TAG`
@@ -19804,8 +19800,6 @@ fn ast_type_to_typeck_type(ast_ty: &ynz_ast::nodes::Type, shape_table: &ShapeTab
                 inner: Box::new(inner_ty),
             }
         }
-        // Every other name (String, union alias, shape, options, built-in shapes, Range) and every
-        // structural type resolves through the one lookup typeck uses for them.
         _ => shape_table.resolve_ast_type(ast_ty),
     }
 }
@@ -38096,9 +38090,8 @@ mod named_type_lookup_tests {
         }
     }
 
-    // bug: an `options` name resolved to `Type::Error` here while typeck resolved it, so a plain function with an `options` parameter or return failed with "cannot alloca for type Error" | tier: High
     #[test]
-    fn every_named_type_resolves_as_typeck_resolves_it() {
+    fn high_options_name_resolved_to_error_instead_of_through_shared_lookup() {
         let table = table_with_every_named_kind();
         for name in ["Status", "Point", "String", "Either", "Frame", "Range"] {
             let written = AstType::Named(name.to_string(), span());
@@ -38116,9 +38109,8 @@ mod named_type_lookup_tests {
         );
     }
 
-    // bug: an `options` parameter was declared as a `ptr` while its value is an i8 tag, so the call and the callee disagreed on the parameter's type | tier: High
     #[test]
-    fn options_parameter_is_declared_as_its_i8_tag() {
+    fn high_options_parameter_declared_as_ptr_while_value_is_i8_tag() {
         let context = Context::create();
         let table = table_with_every_named_kind();
         let declared = |name: &str| {
