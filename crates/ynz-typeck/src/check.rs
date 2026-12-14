@@ -6551,6 +6551,14 @@ impl<'b> Checker<'b> {
         self.returned_containers.verdict_of(span.start, span.end)
     }
 
+    fn reads_a_text_element(&self, value: &Expr) -> bool {
+        let type_of = |expr: &Expr| {
+            let span = expr.span();
+            self.expr_types.get(&(span.start, span.end)).cloned()
+        };
+        crate::returned_containers::is_text_element_read(value, &type_of)
+    }
+
     fn returns_a_container_maybe(&self, value: &Expr) -> bool {
         let span = value.span();
         matches!(
@@ -8277,7 +8285,15 @@ impl<'b> Checker<'b> {
     /// site that sees the read.
     fn check_transfer(&mut self, expr: &Expr, sink: &TransferSink<'_>) -> bool {
         let span = expr.span().clone();
-        match self.provenance_of(expr) {
+        let provenance = match self.provenance_of(expr) {
+            Provenance::Fresh
+                if matches!(sink, TransferSink::Give { .. }) && self.reads_a_text_element(expr) =>
+            {
+                Provenance::Reaches(Vec::new())
+            }
+            other => other,
+        };
+        match provenance {
             Provenance::Fresh => true,
             Provenance::Whole(name) => {
                 let Some(entry) = self.scope.lookup(&name) else {
