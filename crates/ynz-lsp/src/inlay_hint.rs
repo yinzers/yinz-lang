@@ -52,8 +52,8 @@ use ynz_diagnostics::Severity;
 use ynz_typeck::queries::check_query;
 use ynz_typeck::{
     auto_arc_hints, background_routing_hints, channel_capacity_hints, copy_point_hints,
-    ownership_call_site_hints, parallel_group_hints, variable_type_hints, wait_points_hints,
-    DEFAULT_CHANNEL_CAPACITY,
+    element_taken_out_hints, ownership_call_site_hints, parallel_group_hints, variable_type_hints,
+    wait_points_hints, DEFAULT_CHANNEL_CAPACITY,
 };
 
 use crate::{capabilities::PositionEncoding, position::LineTable, state::ServerState};
@@ -331,16 +331,24 @@ pub fn inlay_hint_response(
     //    never a re-derivation (authoritative-derivation.md). Normal muted style: the
     //    cautionary red tint is `auto-arc-cautionary-tint`, still deferred.
 
-    for h in auto_arc_hints(&state.db, sf) {
-        if !in_viewport(h.position, vp_start, vp_end) {
+    let comment_hints = auto_arc_hints(&state.db, sf)
+        .into_iter()
+        .map(|hint| (hint.position, hint.label, "auto_arc"))
+        .chain(
+            element_taken_out_hints(&state.db, sf)
+                .into_iter()
+                .map(|hint| (hint.position, hint.label, "element_taken_out")),
+        );
+    for (position, label, domain) in comment_hints {
+        if !in_viewport(position, vp_start, vp_end) {
             continue;
         }
-        if let Some(pos) = byte_to_position(text, h.position, table, state.encoding) {
+        if let Some(pos) = byte_to_position(text, position, table, state.encoding) {
             hints.push(make_hint(
                 pos,
-                format!("  {}", h.label),
+                format!("  {label}"),
                 InlayHintKind::PARAMETER,
-                "auto_arc",
+                domain,
             ));
         }
     }

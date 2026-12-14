@@ -1,0 +1,14 @@
+// Card #2029: the loop variable names a cell of the list the loop walks, which the list keeps, so an
+// element of it cannot be taken out; the return is refused and advises `.copy()`.
+
+function inLoop() -> Maybe<Array<Int>> {
+  let groups: Array<Array<Array<Int>>> = [[[1, 2], [3]]]
+  for (group in groups) {
+    return group.get(0)
+  }
+  return none
+}
+
+function entrypoint() -> Nothing {
+  print(inLoop().exists())
+}

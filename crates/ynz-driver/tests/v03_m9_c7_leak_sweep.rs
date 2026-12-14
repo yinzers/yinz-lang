@@ -46,17 +46,15 @@ const CONCURRENCY_KEYWORDS: [&str; 5] = ["background", "wait", "channel", "error
 /// Producer cards of the known leaks (see the ratchet in the module doc).
 const CARD_702: &str = "card #702: a number-to-string result is never released";
 const CARD_703: &str = "card #703: the key and value of a map for-loop are never released";
-const CARD_497: &str = "card #497: a maybe-array returned from a function is never released";
 
 /// The `plain`-class fixtures that leak today, each with the producer card that is not fixed. The
 /// entry leaves the list in the change that fixes it.
-const KNOWN_PLAIN_LEAKS: [(&str, &str); 7] = [
+const KNOWN_PLAIN_LEAKS: [(&str, &str); 6] = [
     ("bignum_number_conversions.ynz", CARD_702),
     ("card399_map_for_key_value.ynz", CARD_703),
     ("number_to_string_owned.ynz", CARD_702),
     ("v0_3_m7_p3_dangling_stack_return_siblings.ynz", CARD_702),
     ("v0_3_m7_p3_maybe_number_payload.ynz", CARD_702),
-    ("v0_3_m9_c1m_maybe_array_returned.ynz", CARD_497),
     ("v0_3_m9_c3a_to_string_distinct_results.ynz", CARD_702),
 ];
 

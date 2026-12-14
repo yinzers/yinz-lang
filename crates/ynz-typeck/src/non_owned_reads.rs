@@ -219,7 +219,7 @@ impl NonOwnedReads {
 }
 
 /// Built-in collection methods whose result is a read of one element of the receiver.
-const ELEMENT_READ_METHODS: &[&str] = &["get", "first", "last"];
+pub(crate) const ELEMENT_READ_METHODS: &[&str] = &["get", "first", "last"];
 
 /// True when a value of `ty` is held by a binding that a place-read `let` or reassignment may
 /// point at the place instead of copying: a shape, union, array or map, or a `maybe` of a shape
