@@ -53,7 +53,7 @@ export default defineNuxtConfig({
   // @nuxt/image: ipx provider for build-time optimization
   image: {
     provider: 'ipx',
-    formats: ['avif', 'webp'],
+    format: ['avif', 'webp'],
   },
 
     components: [

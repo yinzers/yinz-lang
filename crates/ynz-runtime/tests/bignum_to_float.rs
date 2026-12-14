@@ -1,3 +1,4 @@
+#![allow(clippy::undocumented_unsafe_blocks)]
 //! `ynz_bignum_to_float` backs `.toFloat()` / `.toInt()` on `number<N>`, N > 34.
 //! Tier: High (parser). Bugs caught: a malformed bignum string silently becoming 0 (see
 //! `unparseable_text_is_nan_not_zero`), and a well-formed one rounding to the wrong f64.

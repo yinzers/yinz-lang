@@ -49,6 +49,7 @@ pub mod exports;
 pub mod false_sharing;
 pub mod fixed_length;
 pub mod fixed_length_use;
+pub mod frame_home;
 pub mod generics;
 pub mod heap_moves;
 pub mod independence;
