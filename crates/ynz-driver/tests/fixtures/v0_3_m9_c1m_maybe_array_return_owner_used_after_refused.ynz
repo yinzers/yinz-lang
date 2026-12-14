@@ -1,0 +1,14 @@
+// Card #2029: the list is read between the `let` and the `return`, so the row cannot be taken out
+// of it; the return is refused and advises `.copy()`.
+
+function firstRow() -> Maybe<Array<Int>> {
+  let row: Array<Int> = [1, 2, 3]
+  let rows: Array<Array<Int>> = [row]
+  let picked = rows.get(0)
+  print(rows.count())
+  return picked
+}
+
+function entrypoint() -> Nothing {
+  print(firstRow().exists())
+}

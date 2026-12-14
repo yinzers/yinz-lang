@@ -73,6 +73,14 @@ fn auto_arc_labels(hints: &[InlayHint]) -> Vec<String> {
         .collect()
 }
 
+fn taken_out_labels(hints: &[InlayHint]) -> Vec<String> {
+    string_labels(hints)
+        .into_iter()
+        .filter(|label| label.contains("taken out of"))
+        .map(|label| label.trim().to_string())
+        .collect()
+}
+
 macro_rules! inlay_hint_case {
     ($name:ident, $src:expr, $range:expr, $check:expr) => {
         // bug: a firing inlay-hint domain shows a hint on the wrong construct, misses one it should show, repeats what the source already says or piles onto a compile error, or ignores the viewport | tier: Medium
@@ -447,6 +455,103 @@ function run() -> Nothing {
     full_range(),
     |hints| assert!(
         auto_arc_labels(hints).is_empty(),
+        "got {:?}",
+        string_labels(hints)
+    )
+);
+
+inlay_hint_case!(
+    a_bare_return_of_an_element_of_a_dying_local_gets_a_taken_out_hint,
+    "\
+function firstRow() -> Maybe<Array<Int>> {
+  let rows: Array<Array<Int>> = [[1, 2, 3]]
+  return rows.get(0)
+}
+",
+    full_range(),
+    |hints| assert_eq!(
+        taken_out_labels(hints),
+        vec!["// taken out of `rows`, no copy".to_string()]
+    )
+);
+
+inlay_hint_case!(
+    a_let_then_return_of_an_element_gets_a_taken_out_hint,
+    "\
+function firstRow() -> Maybe<Array<Int>> {
+  let rows: Array<Array<Int>> = [[1, 2, 3]]
+  let picked = rows.get(0)
+  return picked
+}
+",
+    full_range(),
+    |hints| assert_eq!(
+        taken_out_labels(hints),
+        vec!["// taken out of `rows`, no copy".to_string()]
+    )
+);
+
+inlay_hint_case!(
+    an_or_default_return_of_an_element_of_a_dying_local_gets_a_taken_out_hint,
+    "\
+function firstRow() -> Array<Int> {
+  let rows: Array<Array<Int>> = [[1, 2, 3]]
+  let fallback: Array<Int> = []
+  return rows[0].or(fallback)
+}
+",
+    full_range(),
+    |hints| assert_eq!(
+        taken_out_labels(hints),
+        vec!["// taken out of `rows`, no copy".to_string()]
+    )
+);
+
+inlay_hint_case!(
+    a_map_element_of_a_temporary_names_the_temporary_in_the_taken_out_hint,
+    "\
+function makeTable() -> Map<Int, Array<Int>> {
+  let table: Map<Int, Array<Int>> = {}
+  table.set(1, [1, 2])
+  return table
+}
+function pick() -> Maybe<Array<Int>> {
+  return makeTable().get(1)
+}
+",
+    full_range(),
+    |hints| assert_eq!(
+        taken_out_labels(hints),
+        vec!["// taken out of `makeTable()`, no copy".to_string()]
+    )
+);
+
+inlay_hint_case!(
+    a_piece_of_a_share_parameter_gets_no_taken_out_hint,
+    "\
+function pick(share rows: Array<Array<Int>>) -> Maybe<Array<Int>> {
+  return rows.get(0)
+}
+",
+    full_range(),
+    |hints| assert!(
+        taken_out_labels(hints).is_empty(),
+        "got {:?}",
+        string_labels(hints)
+    )
+);
+
+inlay_hint_case!(
+    a_piece_of_a_const_gets_no_taken_out_hint,
+    "\
+function pick() -> Maybe<Array<Int>> {
+  const rows: Array<Array<Int>> = [[1, 2, 3]]
+  return rows.get(0)
+}
+",
+    full_range(),
+    |hints| assert!(
+        taken_out_labels(hints).is_empty(),
         "got {:?}",
         string_labels(hints)
     )

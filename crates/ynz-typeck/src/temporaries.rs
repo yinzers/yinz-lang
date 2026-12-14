@@ -198,6 +198,7 @@ pub struct TemporaryFacts<'a> {
     /// unknown callee is assumed to take its arguments, which left a temporary passed to a
     /// generic function unreleased.
     pub generic_signatures: &'a HashMap<String, crate::generics::GenericFnSig>,
+    pub returned_containers: &'a crate::returned_containers::ReturnedContainers,
     /// The shape tables `heap_class_of` reads.
     pub tables: TypeTables<'a>,
 }
@@ -354,6 +355,15 @@ impl Walk<'_> {
     /// it) before the temporary behind the place dies. A `fixed` list is covered only for the
     /// reads the store seam copies (`store_seam_copies_fixed_read`).
     fn copy_covers(&self, expr: &Expr, ty: Option<&Type>) -> bool {
+        let span = expr.span();
+        if self
+            .facts
+            .returned_containers
+            .verdict_of(span.start, span.end)
+            == Some(crate::returned_containers::ContainerReturn::MoveOut)
+        {
+            return true;
+        }
         match ty {
             Some(Type::BuiltinFixed { .. }) => store_seam_copies_fixed_read(expr),
             Some(

@@ -532,6 +532,28 @@ fn transfer_needs_copy_is_rendered_from_the_registry() {
     );
 }
 
+#[test]
+fn returned_piece_needs_copy_is_rendered_from_the_registry() {
+    assert_rendered(
+        DiagnosticKind::ReturnedPieceNeedsCopy,
+        "function fromConst() -> Maybe<Array<Int>> {\n\
+           const rows: Array<Array<Int>> = [[1, 2, 3]]\n\
+           return rows.get(0)\n\
+         }\n\
+         function entrypoint() -> Nothing { print(fromConst().exists()) }",
+        &[
+            ("expr", "rows.get(0)"),
+            ("fn", "fromConst"),
+            ("type", "Maybe<Array<Int>>"),
+            (
+                "reason",
+                "an item inside `rows`, which `fromConst` frees when it returns",
+            ),
+            ("fix", "rows.get(0).copy()"),
+        ],
+    );
+}
+
 // bug: typeck renders HandleChannelArgNeedsBinding from a hand-written twin, or with a slot that drifted, instead of its registry template, so the user reads text the registry does not hold | tier: Low
 #[test]
 fn handle_channel_arg_needs_binding_is_rendered_from_the_registry() {

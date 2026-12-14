@@ -1,0 +1,32 @@
+// Card #2029: `let picked = rows.get(0); return picked` takes the row out of the list the way the
+// bare `return rows.get(0)` does, for a local list, a `give` parameter and a temporary.
+// Expected output: `3`, `3`, `1`.
+
+function makeRows() -> Array<Array<Int>> {
+  return [[1, 2, 3], [4]]
+}
+
+function fromLocal() -> Maybe<Array<Int>> {
+  let row: Array<Int> = [1, 2, 3]
+  let rows: Array<Array<Int>> = [row]
+  let picked = rows.get(0)
+  return picked
+}
+
+function fromGiven(give rows: Array<Array<Int>>) -> Maybe<Array<Int>> {
+  let picked = rows.get(0)
+  return picked
+}
+
+function fromTemporary() -> Maybe<Array<Int>> {
+  let picked = makeRows().get(1)
+  return picked
+}
+
+function entrypoint() -> Nothing {
+  let fallback: Array<Int> = []
+  print(fromLocal().or(fallback).count())
+  let rows: Array<Array<Int>> = [[1, 2, 3]]
+  print(fromGiven(rows).or(fallback).count())
+  print(fromTemporary().or(fallback).count())
+}

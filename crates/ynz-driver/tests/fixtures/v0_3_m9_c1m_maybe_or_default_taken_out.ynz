@@ -1,0 +1,58 @@
+// Card #2029: `return rows.get(0).or(fallback)` and `return rows[0].or(fallback)` from a local, a
+// `give` parameter and a temporary take the row out when there is one and copy the fallback when
+// there is not; a `share` parameter still copies. Maps the same.
+// Expected output: `3`, `3`, `1`, `2`, `3`, `3`, `3`, `1`, `1`.
+
+function makeRows() -> Array<Array<Int>> {
+  return [[1, 2, 3], [4]]
+}
+function getOr() -> Array<Int> {
+  let rows: Array<Array<Int>> = [[1, 2, 3]]
+  let fallback: Array<Int> = []
+  return rows.get(0).or(fallback)
+}
+function idxOr() -> Array<Int> {
+  let rows: Array<Array<Int>> = [[1, 2, 3]]
+  let fallback: Array<Int> = []
+  return rows[0].or(fallback)
+}
+function missingOr() -> Array<Int> {
+  let rows: Array<Array<Int>> = [[1, 2, 3]]
+  let fallback: Array<Int> = [7]
+  return rows[5].or(fallback)
+}
+function literalDefault() -> Array<Int> {
+  let rows: Array<Array<Int>> = [[1, 2, 3]]
+  return rows.get(9).or([8, 9])
+}
+function tempOr() -> Array<Int> {
+  let fallback: Array<Int> = [5]
+  return makeRows().get(0).or(fallback)
+}
+function givenOr(give rows: Array<Array<Int>>) -> Array<Int> {
+  let fallback: Array<Int> = []
+  return rows[0].or(fallback)
+}
+function sharedOr(share rows: Array<Array<Int>>) -> Array<Int> {
+  let fallback: Array<Int> = []
+  return rows[0].or(fallback)
+}
+function mapOr() -> Map<Int, Int> {
+  let table: Map<Int, Map<Int, Int>> = {}
+  table.set(1, { 2: 3 })
+  let fallback: Map<Int, Int> = {}
+  return table[1].or(fallback)
+}
+function entrypoint() -> Nothing {
+  print(getOr().count())
+  print(idxOr().count())
+  print(missingOr().count())
+  print(literalDefault().count())
+  print(tempOr().count())
+  let given: Array<Array<Int>> = [[1, 2, 3]]
+  print(givenOr(given).count())
+  let shared: Array<Array<Int>> = [[1, 2, 3]]
+  print(sharedOr(shared).count())
+  print(shared.count())
+  print(mapOr().count())
+}

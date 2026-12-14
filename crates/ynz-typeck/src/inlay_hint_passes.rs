@@ -1006,6 +1006,30 @@ fn auto_arc_group_labels(
         .collect()
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct ElementTakenOutHint {
+    pub position: usize,
+    pub label: String,
+}
+
+pub fn element_taken_out_hints(
+    db: &dyn SourceFileRegistry,
+    source: SourceFile,
+) -> Vec<ElementTakenOutHint> {
+    let check = check_query(db, source);
+    let mut hints: Vec<ElementTakenOutHint> = check
+        .typed_module
+        .returned_containers
+        .owners_taken_out_of()
+        .map(|(_, end, owner)| ElementTakenOutHint {
+            position: end,
+            label: format!("// taken out of `{owner}`, no copy"),
+        })
+        .collect();
+    hints.sort_by_key(|hint| hint.position);
+    hints
+}
+
 fn collect_auto_arc_hints_block(
     block: &Block,
     bg_inferred: &HashMap<(usize, usize), crate::check::BgOwnership>,
