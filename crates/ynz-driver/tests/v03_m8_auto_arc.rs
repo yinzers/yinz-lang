@@ -156,3 +156,20 @@ auto_arc_cost_medium_case! {
     loop_that_writes_its_binding_emits_no_arc_call, "m8_arc_loop_writes_binding.ynz", (0, 0, 0);
     number_field_shape_emits_one_block_and_two_clones, "m8_arc_number_field_declines.ynz", (1, 2, 1);
 }
+
+#[test]
+fn high_errors_propagation_between_group_spawns_leaks_the_arc_transient() {
+    support::at_both_optimization_levels(|no_optimize| {
+        let fixture = "m8_arc_errors_propagation_between_declines.ynz";
+        let built = build(fixture, no_optimize);
+        support::assert_built_balanced_and_asan_clean_printing_one_of(
+            fixture,
+            &built,
+            &[
+                "out -1\ntask Three Rivers 42\n",
+                "task Three Rivers 42\nout -1\n",
+            ],
+            no_optimize,
+        );
+    });
+}

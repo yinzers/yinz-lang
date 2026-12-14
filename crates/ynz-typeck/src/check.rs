@@ -27,7 +27,7 @@ use crate::{
     scope::{BranchKind, ConsumedBy, ConsumedEntry, Origin, Scope, ScopeEntry},
     shapes::ShapeTable,
     signatures::SignatureTable,
-    suspension_source::{is_base_suspension_intrinsic, CHANNEL_SUSPENDING_METHODS},
+    suspension_source::is_base_suspension_intrinsic,
     transfer_record::{Escape, RoleEvidence, ValueSpan},
     types::{
         arc_shareable, channel_elem_drop, fixed_length_fits, type_name, type_names_for_mismatch,
@@ -3518,10 +3518,7 @@ impl<'b> Checker<'b> {
     /// 1. ≥ 2 spawn STATEMENTS in this block pass `name` as a whole binding, with no group
     ///    boundary between the first and the last. A boundary is: a top-level rebinding of
     ///    `name` (`stmt_rebinds` — the group closes; the next spawn opens a new one, judged on
-    ///    its own), a statement that may suspend (the caller-side transient is a straight-line
-    ///    temporary that must never cross a frame boundary — judged CONSERVATIVELY and
-    ///    syntactically by `stmt_may_suspend_conservative`, because expression types of the
-    ///    statements ahead are not yet inferred when this runs), or a statement containing a
+    ///    its own), or a statement containing a
     ///    `return` at any depth (an early exit would skip the transient's release — the one
     ///    boundary this implementation adds beyond the signed text, recorded in the design).
     ///    "Caller + 1 task" is out by construction (one statement is not a group).
@@ -3544,6 +3541,9 @@ impl<'b> Checker<'b> {
         start: usize,
         name: &str,
     ) -> Option<ArcMoveInWindow> {
+        if self.current_fn_errors_capable {
+            return None;
+        }
         let shareable = self
             .scope
             .lookup(name)
@@ -3840,10 +3840,7 @@ impl<'b> Checker<'b> {
 
     /// Does `stmt` end an Auto-Arc spawn group for `name`? See `admit_arc_group_for` item 1.
     fn stmt_breaks_arc_group(&self, stmt: &Stmt, name: &str) -> bool {
-        stmt_rebinds(stmt, name)
-            || stmt_contains_return(stmt)
-            || (self.current_fn_errors_capable
-                && stmt_may_suspend_conservative(stmt, self.sig_table))
+        stmt_rebinds(stmt, name) || stmt_contains_return(stmt)
     }
 
     fn check_stmts(&mut self, stmts: &[Stmt]) {
@@ -14367,106 +14364,6 @@ fn stmt_contains_return(stmt: &Stmt) -> bool {
     }
 }
 
-/// May `stmt` suspend the enclosing function? CONSERVATIVE and purely syntactic — an
-/// Auto-Arc group boundary (`admit_arc_group_for` item 1), judged over statements whose
-/// expression types are not yet inferred, so it cannot use `stmt_is_conduit_suspend`'s
-/// `expr_types` view. Anything that COULD be a suspension point counts: an explicit `wait`,
-/// a call to a function the may-block fixpoint marked `suspends` or to a base suspension
-/// intrinsic, a call through a non-identifier callee, or a `send`/`receive` method call on
-/// ANY receiver (a conduit's suspending methods, by name). A `background` spawn is never a
-/// suspension of the parent. Over-approximating only declines a group to the shipped copy
-/// path; under-approximating would hand a straight-line transient across a frame boundary.
-fn stmt_may_suspend_conservative(stmt: &Stmt, sigs: &SignatureTable) -> bool {
-    let expr = |e: &Expr| expr_may_suspend_conservative(e, sigs);
-    let block = |b: &Block| {
-        b.stmts
-            .iter()
-            .any(|s| stmt_may_suspend_conservative(s, sigs))
-    };
-    match stmt {
-        Stmt::Expr(e) => expr(e),
-        Stmt::Let { value, .. } | Stmt::Assign { value, .. } => expr(value),
-        Stmt::If { cond, body, .. } => expr(cond) || block(body),
-        Stmt::Match {
-            scrutinee,
-            arms,
-            else_arm,
-            ..
-        } => {
-            expr(scrutinee)
-                || arms.iter().any(|a| block(&a.body))
-                || else_arm.as_ref().is_some_and(block)
-        }
-        Stmt::While { cond, body, .. } => expr(cond) || block(body),
-        Stmt::For { iter, body, .. } => expr(iter) || block(body),
-        Stmt::Return { value, .. } => value.as_ref().is_some_and(expr),
-        Stmt::FieldAssign { target, value, .. } => expr(target) || expr(value),
-        Stmt::IndexAssign {
-            receiver,
-            index,
-            value,
-            ..
-        } => expr(receiver) || expr(index) || expr(value),
-    }
-}
-
-fn expr_may_suspend_conservative(expr: &Expr, sigs: &SignatureTable) -> bool {
-    let r = |e: &Expr| expr_may_suspend_conservative(e, sigs);
-    let fn_suspends = |name: &str| {
-        sigs.fns.get(name).is_some_and(|s| s.suspends) || is_base_suspension_intrinsic(name)
-    };
-    match expr {
-        Expr::Wait(..) => true,
-        // A spawn is not a suspension of the parent: the spawned CALLEE's suspension belongs
-        // to the task. Its ARGUMENTS are evaluated by the parent — typeck rejects a suspending
-        // call there, but walking them anyway keeps this predicate a true over-approximation of
-        // the may-block fixpoint on EVERY input (`suspends_parity_tests`), not only on accepted
-        // programs; on an accepted program the walk returns `false` exactly as before.
-        Expr::Background(inner, _) => match inner.as_ref() {
-            Expr::Call(c) => c.args.iter().any(r),
-            Expr::MethodCall { receiver, args, .. } => r(receiver) || args.iter().any(r),
-            other => r(other),
-        },
-        Expr::Call(c) => match &c.callee {
-            Expr::Ident(name, _) => fn_suspends(name) || c.args.iter().any(r),
-            _ => true,
-        },
-        Expr::MethodCall {
-            receiver,
-            method,
-            args,
-            ..
-        } => {
-            CHANNEL_SUSPENDING_METHODS.contains(&method.as_str())
-                || fn_suspends(method)
-                || r(receiver)
-                || args.iter().any(r)
-        }
-        Expr::BinOp { lhs, rhs, .. } => r(lhs) || r(rhs),
-        Expr::UnaryOp { operand, .. } => r(operand),
-        Expr::FieldAccess { receiver, .. } | Expr::PostfixOp { receiver, .. } => r(receiver),
-        Expr::IndexAccess {
-            receiver, index, ..
-        } => r(receiver) || r(index),
-        Expr::StructLit { fields, .. } => fields.iter().any(|f| r(&f.value)),
-        Expr::ArrayLit { elements, .. } => elements.iter().any(r),
-        Expr::MapLit { entries, .. } => entries.iter().any(|(k, v)| r(k) || r(v)),
-        Expr::Is { expr: inner, .. } => r(inner),
-        Expr::InterpolatedString(parts, _) => parts.iter().any(|p| match p {
-            ynz_ast::nodes::StringPart::Expr(e, _) => r(e),
-            ynz_ast::nodes::StringPart::Lit(_, _) => false,
-        }),
-        Expr::Ident(_, _)
-        | Expr::StringLit(_, _)
-        | Expr::IntLit(_, _)
-        | Expr::NumberLit(_, _)
-        | Expr::BoolLit(_, _)
-        | Expr::SelfValue { .. }
-        | Expr::NoneLit { .. }
-        | Expr::Error(_) => false,
-    }
-}
-
 fn ident_read_in_stmt(stmt: &Stmt, name: &str) -> bool {
     let mut found = false;
     visit_ident_reads_in_stmt(stmt, name, &mut |_| found = true);
@@ -18162,110 +18059,3 @@ pub fn simple_ident_name(expr: &Expr) -> Option<&str> {
 // `root_binding_name` is THE one in `effective_ownership` (v0.3-M8 Phase 4 collapsed the
 // twin that lived here — it lacked the `IndexAccess` arm; parked item 27).
 use crate::effective_ownership::root_binding_name;
-
-/// v0.3-M8 Phase 5 (fix round 2) — the compile-time link between the may-block fixpoint and
-/// the Auto-Arc admission's conservative suspension boundary (`authoritative-derivation.md`
-/// "If two predicates genuinely must live apart, give them a compile-time link").
-///
-/// `may_block::analyze` is THE producer of "which functions suspend"; `stmt_may_suspend_
-/// conservative` is a syntactic OVER-approximation of "does this statement contain a
-/// suspension" that the admission consults before expression types exist. The one direction
-/// that matters for soundness: every function the fixpoint marks suspending must contain at
-/// least one statement the conservative predicate flags — otherwise a group could be admitted
-/// across a real suspension the boundary test did not see (R2's hazard: the caller-side
-/// transient crossing a frame). The other direction (the predicate flags a statement the
-/// fixpoint does not) is the intended over-approximation and is not asserted.
-#[cfg(test)]
-mod suspends_parity_tests {
-    use super::*;
-    use std::collections::HashSet;
-
-    /// Every single-file fixture the driver suite ships, parsed standalone. Files that do not
-    /// parse alone or import another module are skipped (their suspends set depends on a unit
-    /// this test does not assemble); the non-vacuity floor below keeps the skip honest.
-    // bug: a function the may-block fixpoint marks suspending has no statement the conservative predicate flags, so Auto-Arc admits a group across a real suspension (a transient crosses a frame) | tier: High
-    #[test]
-    fn every_suspending_fn_has_a_stmt_the_conservative_predicate_flags() {
-        let dir =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ynz-driver/tests/fixtures");
-        let mut paths: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap_or_else(|e| panic!("fixture dir {}: {e}", dir.display()))
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x == "ynz"))
-            .collect();
-        paths.sort();
-        let mut checked_fns = 0usize;
-        let mut checked_files = 0usize;
-        let mut failures: Vec<String> = Vec::new();
-        for path in &paths {
-            let src = std::fs::read_to_string(path).expect("fixture readable");
-            let db = ynz_parser::CompilerDb::default();
-            let sf = ynz_parser::SourceFile::new(
-                &db,
-                path.file_name().unwrap().to_string_lossy().into_owned(),
-                src,
-            );
-            let parsed = ynz_parser::parse_query(&db, sf);
-            if parsed.diagnostics.iter().next().is_some() {
-                continue;
-            }
-            let module = parsed.module.clone();
-            if module
-                .items
-                .iter()
-                .any(|i| matches!(i, Item::ImportDecl(_)))
-            {
-                continue;
-            }
-            let no_imports: HashSet<String> = HashSet::new();
-            let suspends = crate::may_block::analyze(&module, &no_imports, &no_imports).suspends;
-            let shape_table = crate::shapes::collect_shapes(
-                &module,
-                &Default::default(),
-                &Default::default(),
-                &mut DiagnosticBucket::new(),
-            );
-            let mut sigs = crate::signatures::collect_signatures(
-                &module,
-                &mut DiagnosticBucket::new(),
-                &shape_table,
-            );
-            // Mirror `check_query`: the fixpoint's answer is what `FunctionSig.suspends` carries.
-            for (name, sig) in sigs.fns.iter_mut() {
-                sig.suspends = sig.suspends || suspends.contains(name.as_str());
-            }
-            checked_files += 1;
-            for item in &module.items {
-                let Item::Function(f) = item else {
-                    continue;
-                };
-                if !suspends.contains(&f.name) {
-                    continue;
-                }
-                checked_fns += 1;
-                let flagged = f
-                    .body
-                    .stmts
-                    .iter()
-                    .any(|s| stmt_may_suspend_conservative(s, &sigs));
-                if !flagged {
-                    failures.push(format!(
-                        "{}::{} is in the may-block suspends set but no statement of its body \
-                         is flagged by stmt_may_suspend_conservative",
-                        path.file_name().unwrap().to_string_lossy(),
-                        f.name
-                    ));
-                }
-            }
-        }
-        assert!(
-            checked_files >= 100 && checked_fns >= 50,
-            "vacuous parity sweep: {checked_files} files / {checked_fns} suspending fns checked"
-        );
-        assert!(
-            failures.is_empty(),
-            "suspends-set / conservative-predicate parity broken:\n{}",
-            failures.join("\n")
-        );
-    }
-}
