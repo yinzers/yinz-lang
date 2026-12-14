@@ -25832,7 +25832,7 @@ fn lower_expr_background<'ctx>(
         .ok_or_else(|| "closure has no param".to_string())?
         .into_pointer_value();
 
-    let mut call_args: Vec<BasicMetadataValueEnum<'ctx>> = Vec::new();
+    let mut call_args: Vec<BasicValueEnum<'ctx>> = Vec::new();
     for (i, ty) in arg_types.iter().enumerate() {
         let slot = unsafe {
             cg.builder
@@ -25867,7 +25867,7 @@ fn lower_expr_background<'ctx>(
                 .i64_bits_to(bits, ty)
                 .map_err(|err| format!("closure i64_bits_to: {err}"))?,
         };
-        call_args.push(val.into());
+        call_args.push(val);
     }
 
     // Call the original function from within the closure.
@@ -25900,17 +25900,62 @@ fn lower_expr_background<'ctx>(
         .module
         .get_function(&effective_name)
         .ok_or_else(|| format!("background callee `{effective_name}` not in module"))?;
-    cg.builder
-        .build_call(target_fn, &call_args, "bg_call")
-        .map_err(|e| format!("closure call: {e}"))?;
-
-    // Free any heap-copied args now that the original fn has returned.
-    // Each BgArgFreeKind::HeapShape/HeapArrayPrimitive slot holds a heap pointer that was
-    // ynz_alloc'd at spawn time and must be freed exactly once here.
+    let heap_args_to_free = free_kinds
+        .iter()
+        .any(|kind| !matches!(kind, BgArgFreeKind::None));
     let arc = free_kinds
         .iter()
         .any(|k| matches!(k, BgArgFreeKind::ArcShape { .. }))
         .then(|| arc_decls(cg.ctx, cg.module));
+    if heap_args_to_free {
+        let returned = cg.ctx.append_basic_block(closure_fn, "bg_returned");
+        let unwind_pad = cg.ctx.append_basic_block(closure_fn, "bg_unwind_pad");
+        cg.builder
+            .build_invoke(target_fn, &call_args, returned, unwind_pad, "bg_call")
+            .map_err(|e| format!("closure invoke: {e}"))?;
+        cg.builder.position_at_end(unwind_pad);
+        let personality = cg.eh_personality();
+        closure_fn.set_personality_function(personality);
+        let exception_type = cg
+            .ctx
+            .struct_type(&[cg.ptr().into(), cg.i32().into()], false);
+        let exception = cg
+            .builder
+            .build_landing_pad(
+                exception_type,
+                personality,
+                &[],
+                true,
+                "bg_unwind_exception",
+            )
+            .map_err(|e| format!("closure landing pad: {e}"))?;
+        emit_bg_arg_frees(
+            &cg.builder,
+            cg.module,
+            cg.rt,
+            arc.as_ref(),
+            cg.i64(),
+            ctx_arg,
+            &free_kinds,
+        )
+        .map_err(|e| format!("bg arg free on unwind: {e}"))?;
+        cg.builder
+            .build_resume(exception)
+            .map_err(|e| format!("closure resume: {e}"))?;
+        cg.builder.position_at_end(returned);
+    } else {
+        let plain_args: Vec<BasicMetadataValueEnum<'ctx>> = call_args
+            .iter()
+            .map(|argument| (*argument).into())
+            .collect();
+        cg.builder
+            .build_call(target_fn, &plain_args, "bg_call")
+            .map_err(|e| format!("closure call: {e}"))?;
+    }
+
+    // Free any heap-copied args now that the original fn has returned.
+    // Each BgArgFreeKind::HeapShape/HeapArrayPrimitive slot holds a heap pointer that was
+    // ynz_alloc'd at spawn time and must be freed exactly once here.
     emit_bg_arg_frees(
         &cg.builder,
         cg.module,

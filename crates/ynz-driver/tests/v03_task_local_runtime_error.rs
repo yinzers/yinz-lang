@@ -168,7 +168,6 @@ function entrypoint() -> Nothing {
         .replace("SEED", error.seed)
 }
 
-
 fn for_each_plain_and_asan_run(
     label: &str,
     program: &str,
