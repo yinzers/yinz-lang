@@ -12452,7 +12452,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
                 shape_table,
                 current_state,
             )?;
-            let _ = return_val; // bare statement — discard return value
+            bind_discarded_sm_call_result(cg, inner, return_val)?;
         }
 
         // Direct call to suspending callee without explicit `wait` (transitive case).
@@ -12472,7 +12472,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
                 shape_table,
                 current_state,
             )?;
-            let _ = return_val;
+            bind_discarded_sm_call_result(cg, inner, return_val)?;
         }
 
         // `wait sleep(ms)` as a bare expression statement (non-ident call — fallback).
@@ -17263,8 +17263,11 @@ fn emit_independent_group_poll<'ctx, 'g>(
     }
 
     let mut children: Vec<Child<'ctx>> = Vec::with_capacity(stmts.len());
+    let mut opened_temporary_frames: Vec<bool> = Vec::with_capacity(stmts.len());
 
     for &stmt in stmts {
+        opened_temporary_frames
+            .push(cg.open_wait_temporaries(ynz_typeck::release_plan::stmt_span(stmt))?);
         // Extract (callee_name, call_args) from the statement.
         let (callee_name, call_args) = extract_call_and_args(stmt).ok_or_else(|| {
             "emit_independent_group_poll: stmt is not a direct ident call".to_string()
@@ -17590,6 +17593,10 @@ fn emit_independent_group_poll<'ctx, 'g>(
             }
         }
         // For Stmt::Expr, return value is discarded (the existing sequential path does the same).
+    }
+
+    for opened in opened_temporary_frames.into_iter().rev() {
+        cg.close_temporaries(opened)?;
     }
 
     Ok(())
@@ -22601,6 +22608,27 @@ fn channel_drop_glue<'ctx>(
         }
     };
     Ok(glue_fn.as_global_value().as_pointer_value())
+}
+
+fn bind_discarded_sm_call_result<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    call: &Expr,
+    return_val: inkwell::values::BasicValueEnum<'ctx>,
+) -> Result<(), String> {
+    let span = call.span();
+    if !cg.typed.temporaries.is_temporary(span.start, span.end) {
+        return Ok(());
+    }
+    let held = match return_val {
+        inkwell::values::BasicValueEnum::IntValue(bits) if bits.get_type() == cg.i64() => cg
+            .builder
+            .build_int_to_ptr(bits, cg.ptr(), "discarded_result_ptr")
+            .map_err(|err| format!("discarded suspending call result cast: {err}"))?
+            .into(),
+        other => other,
+    };
+    cg.bind_temporary(call, held)?;
+    Ok(())
 }
 
 /// Lower `expr` to its value — THE one place a plain value entering a union-typed slot is
