@@ -11122,6 +11122,50 @@ fn build_resume_ready_return<'ctx>(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum SmErrorExit {
+    NarrowedRead,
+    DiscardedResult,
+}
+
+fn emit_sm_return_error_if_failed<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    frame_ptr: PointerValue<'ctx>,
+    error_ptr_i64: inkwell::values::IntValue<'ctx>,
+    edge: &ynz_diagnostics::SourceSpan,
+    exit: SmErrorExit,
+) -> Result<(), String> {
+    let is_error = cg
+        .builder
+        .build_int_compare(
+            IntPredicate::NE,
+            error_ptr_i64,
+            cg.i64().const_int(0, false),
+            "sm_exit_is_err",
+        )
+        .map_err(|e| format!("sm error exit icmp: {e}"))?;
+    let error_bb = cg.append_block("sm_exit_error");
+    let success_bb = cg.append_block("sm_exit_success");
+    cg.builder
+        .build_conditional_branch(is_error, error_bb, success_bb)
+        .map_err(|e| format!("sm error exit branch: {e}"))?;
+    cg.builder.position_at_end(error_bb);
+    match exit {
+        SmErrorExit::NarrowedRead => cg.release_at_narrowed_error_path(edge)?,
+        SmErrorExit::DiscardedResult => cg.release_at_propagation(edge)?,
+    }
+    state_machine::store_return_value_errors(
+        cg.ctx,
+        &cg.builder,
+        frame_ptr,
+        error_ptr_i64,
+        cg.i64().const_int(0, false),
+    )?;
+    build_resume_ready_return(cg, frame_ptr, "sm error exit ret")?;
+    cg.builder.position_at_end(success_bb);
+    Ok(())
+}
+
 /// Lower the body of a state-machine function.
 ///
 /// Emits statements sequentially. When an `Expr::Wait` is encountered:
@@ -18844,6 +18888,24 @@ fn emit_conduit_stmt<'ctx, 'g>(
         current_state,
     )?;
 
+    if bind_name.is_none()
+        && f.errors_capable
+        && matches!(op, ConduitOp::ChanSend | ConduitOp::HandleSend)
+    {
+        let error_bits = cg
+            .builder
+            .build_extract_value(result.into_struct_value(), 0, "conduit_send_stmt_err")
+            .map_err(|e| format!("conduit send statement err extract: {e}"))?
+            .into_int_value();
+        emit_sm_return_error_if_failed(
+            cg,
+            frame_ptr,
+            error_bits,
+            expr.span(),
+            SmErrorExit::DiscardedResult,
+        )?;
+    }
+
     if let Some(name) = bind_name {
         let alloca = bind_sm_result_and_flush(cg, name, result, frame_ptr, method)?;
         cg.locals.insert(name.to_string(), alloca);
@@ -23689,33 +23751,14 @@ fn lower_expr_node<'ctx>(
                             .build_extract_value(result_struct, 0, "sm_nap_err")
                             .map_err(|e| format!("sm nap extract err: {e}"))?
                             .into_int_value();
-                        let is_err = cg
-                            .builder
-                            .build_int_compare(
-                                IntPredicate::NE,
-                                err_ptr_i64,
-                                cg.i64().const_int(0, false),
-                                "sm_nap_is_err",
-                            )
-                            .map_err(|e| format!("sm nap icmp: {e}"))?;
-                        let propagate_bb = cg.append_block("sm_nap_propagate");
-                        let success_bb = cg.append_block("sm_nap_success");
-                        cg.builder
-                            .build_conditional_branch(is_err, propagate_bb, success_bb)
-                            .map_err(|e| format!("sm nap branch: {e}"))?;
-                        // Error path: store {error_ptr, 0} to frame return slot, signal Ready.
-                        cg.builder.position_at_end(propagate_bb);
-                        cg.release_at_narrowed_error_path(ident_span)?;
-                        state_machine::store_return_value_errors(
-                            cg.ctx,
-                            &cg.builder,
+                        emit_sm_return_error_if_failed(
+                            cg,
                             frame_ptr,
                             err_ptr_i64,
-                            cg.i64().const_int(0, false),
+                            ident_span,
+                            SmErrorExit::NarrowedRead,
                         )?;
-                        build_resume_ready_return(cg, frame_ptr, "sm nap error ret")?;
                         // Success path: extract field1 (success bits), update slot to inner type.
-                        cg.builder.position_at_end(success_bb);
                         let success_bits = cg
                             .builder
                             .build_extract_value(result_struct, 1, "sm_nap_val")

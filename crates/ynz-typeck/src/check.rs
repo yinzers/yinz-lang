@@ -3642,6 +3642,17 @@ impl<'b> Checker<'b> {
                         }
                     }
                     self.infer_expr(expr, None);
+                    if self.current_fn_errors_capable
+                        && expr_is_conduit_send(expr, &self.expr_types)
+                    {
+                        let statement_span = expr.span();
+                        self.record_exit(
+                            EdgeKind::Propagation,
+                            statement_span,
+                            statement_span.end,
+                            Vec::new(),
+                        );
+                    }
                 }
                 Stmt::Let {
                     is_const,
@@ -13314,6 +13325,15 @@ pub fn expr_is_conduit_suspend(expr: &Expr, expr_types: &HashMap<(usize, usize),
         Some(Type::BuiltinChannel { .. } | Type::BackgroundHandle { .. })
     );
     crate::suspension_source::channel_method_suspends(receiver_is_conduit, method)
+}
+
+pub fn expr_is_conduit_send(expr: &Expr, expr_types: &HashMap<(usize, usize), Type>) -> bool {
+    let inner = match expr {
+        Expr::Wait(inner, _) => inner.as_ref(),
+        other => other,
+    };
+    matches!(inner, Expr::MethodCall { method, .. } if method.as_str() == "send")
+        && expr_is_conduit_suspend(expr, expr_types)
 }
 
 /// v0.3-M6 P1-1: true when `expr` is a UFCS suspending method call at its ROOT —
