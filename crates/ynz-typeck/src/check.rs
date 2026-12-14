@@ -1086,6 +1086,17 @@ impl TypedModule {
             inferred_return_types: self.inferred_return_types.clone(),
         })
     }
+
+    pub fn with_instance_types(&self, type_subst: &crate::generics::Substitution) -> TypedModule {
+        let mut instance = self.clone();
+        for ty in instance.expr_types.values_mut() {
+            *ty = crate::generics::apply_substitution(ty, type_subst);
+        }
+        for coercion in instance.union_coercions.values_mut() {
+            coercion.slot = crate::generics::apply_substitution(&coercion.slot, type_subst);
+        }
+        instance
+    }
 }
 
 /// Run the M5 type checker over all function bodies.
