@@ -516,11 +516,16 @@ pub fn check_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Check
             sig_output.shape_table.resolve_ast_type(t)
         });
 
+    let mut generic_fn_table = sig_output.generic_fn_table.clone();
+    for (name, generic_sig) in generic_fn_table.fns.iter_mut() {
+        generic_sig.suspends = may_block_result.suspends.contains(name.as_str());
+    }
+
     let (typed, mono_table, check_diags, referenced_names) = check(
         &parse.module,
         &merged_sig_table,
         &sig_output.shape_table,
-        &sig_output.generic_fn_table,
+        &generic_fn_table,
         &sig_output.generic_shape_table,
         &PrimitiveIntrinsicTable::m6().with_m2_internals(),
         &sig_output.imported_options,

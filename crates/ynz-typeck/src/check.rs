@@ -1086,6 +1086,17 @@ impl TypedModule {
             inferred_return_types: self.inferred_return_types.clone(),
         })
     }
+
+    pub fn with_instance_types(&self, type_subst: &crate::generics::Substitution) -> TypedModule {
+        let mut instance = self.clone();
+        for ty in instance.expr_types.values_mut() {
+            *ty = crate::generics::apply_substitution(ty, type_subst);
+        }
+        for coercion in instance.union_coercions.values_mut() {
+            coercion.slot = crate::generics::apply_substitution(&coercion.slot, type_subst);
+        }
+        instance
+    }
 }
 
 /// Run the M5 type checker over all function bodies.
@@ -2227,11 +2238,21 @@ impl<'b> Checker<'b> {
         // suspension intrinsics (`sleep` etc., via `is_base_suspension_intrinsic`) which
         // are not in sig_table.
         let suspending_fns: std::collections::HashSet<&str> = if is_suspending_fn {
-            self.sig_table
-                .fns
-                .iter()
-                .filter_map(|(n, s)| if s.suspends { Some(n.as_str()) } else { None })
-                .collect()
+            let plain = self.sig_table.fns.iter().filter_map(|(n, s)| {
+                if s.suspends {
+                    Some(n.as_str())
+                } else {
+                    None
+                }
+            });
+            let generic = self.generic_fn_table.fns.iter().filter_map(|(n, s)| {
+                if s.suspends {
+                    Some(n.as_str())
+                } else {
+                    None
+                }
+            });
+            plain.chain(generic).collect()
         } else {
             std::collections::HashSet::new()
         };
@@ -2267,52 +2288,8 @@ impl<'b> Checker<'b> {
         //
         // Scoped to RETURN TYPE only. Shapes as CROSSING LOCALS still work correctly
         // (frame-embedded via the crossing-local slot machinery, not the return-slot path).
-        if !self.kernel_mode && is_suspending_fn {
-            let is_wide_return = match &ret_ty {
-                // `-> Shape` bare: crashing staging at child-sub-frame region.
-                Type::Shape { .. } => true,
-                // `-> Shape errors` (shape pointer into stack frame, variable-size staging).
-                // `-> number errors` is explicitly NOT rejected — it has a correct implementation.
-                Type::ErrorsCapable { inner } => {
-                    matches!(inner.as_ref(), Type::Shape { .. })
-                }
-                _ => false,
-            };
-            if is_wide_return {
-                let (what_instead, type_label) = match &ret_ty {
-                    Type::Shape { .. } => {
-                        let rendered = type_name(&ret_ty);
-                        (
-                            format!(
-                                "Return the shape's fields individually as primitives, or \
-                                 bind `{rendered}` to a crossing local and return a primitive derived from it."
-                            ),
-                            format!("`{rendered}`"),
-                        )
-                    }
-                    Type::ErrorsCapable { inner } => match inner.as_ref() {
-                        Type::Shape { .. } => {
-                            let rendered = type_name(inner.as_ref());
-                            (
-                                "Return the shape's fields individually (e.g. `-> Int errors`), \
-                                 or compute a primitive result inside the function and return that."
-                                    .to_string(),
-                                format!("`{rendered} errors`"),
-                            )
-                        }
-                        _ => ("".to_string(), "this type".to_string()),
-                    },
-                    _ => ("".to_string(), "this type".to_string()),
-                };
-                self.diags.push(Diagnostic::error(
-                    f.span.clone(),
-                    format!("A suspending function cannot yet return {type_label} by value."),
-                    what_instead,
-                    "Returning a shape value from a suspended function needs a variable-size \
-                     frame staging slot entangled with the shape-return base fix — that work is \
-                     deferred. See design/concurrency.md 'WideValueSuspendingReturn'.",
-                ));
-            }
+        if is_suspending_fn {
+            self.reject_wide_suspending_return(&f.span, &ret_ty);
         }
 
         // Check 3: suspending call in a sub-expression position.
@@ -2850,6 +2827,57 @@ impl<'b> Checker<'b> {
         }
     }
 
+    fn reject_wide_suspending_return(&mut self, span: &SourceSpan, ret_ty: &Type) {
+        if self.kernel_mode {
+            return;
+        }
+        let is_wide_return = match ret_ty {
+            // `-> Shape` bare: crashing staging at child-sub-frame region.
+            Type::Shape { .. } => true,
+            // `-> Shape errors` (shape pointer into stack frame, variable-size staging).
+            // `-> number errors` is explicitly NOT rejected — it has a correct implementation.
+            Type::ErrorsCapable { inner } => {
+                matches!(inner.as_ref(), Type::Shape { .. })
+            }
+            _ => false,
+        };
+        if is_wide_return {
+            let (what_instead, type_label) = match ret_ty {
+                Type::Shape { .. } => {
+                    let rendered = type_name(ret_ty);
+                    (
+                        format!(
+                            "Return the shape's fields individually as primitives, or \
+                             bind `{rendered}` to a crossing local and return a primitive derived from it."
+                        ),
+                        format!("`{rendered}`"),
+                    )
+                }
+                Type::ErrorsCapable { inner } => match inner.as_ref() {
+                    Type::Shape { .. } => {
+                        let rendered = type_name(inner.as_ref());
+                        (
+                            "Return the shape's fields individually (e.g. `-> Int errors`), \
+                             or compute a primitive result inside the function and return that."
+                                .to_string(),
+                            format!("`{rendered} errors`"),
+                        )
+                    }
+                    _ => ("".to_string(), "this type".to_string()),
+                },
+                _ => ("".to_string(), "this type".to_string()),
+            };
+            self.diags.push(Diagnostic::error(
+                span.clone(),
+                format!("A suspending function cannot yet return {type_label} by value."),
+                what_instead,
+                "Returning a shape value from a suspended function needs a variable-size \
+                 frame staging slot entangled with the shape-return base fix — that work is \
+                 deferred. See design/concurrency.md 'WideValueSuspendingReturn'.",
+            ));
+        }
+    }
+
     /// Type-check the body of a generic function under its type-parameter scope.
     ///
     /// Generic bodies are checked with TypeParam types in scope. No return-path
@@ -2866,6 +2894,11 @@ impl<'b> Checker<'b> {
         let ret_ty = self.ast_type_to_type_in_signature(&f.return_type);
         self.current_fn_ret = ret_ty;
         self.current_fn_name = f.name.clone();
+        self.current_fn_suspends = self
+            .generic_fn_table
+            .fns
+            .get(&f.name)
+            .is_some_and(|generic_sig| generic_sig.suspends);
         self.current_shape = None;
 
         self.scope.push();
@@ -3325,7 +3358,7 @@ impl<'b> Checker<'b> {
     fn stmt_breaks_arc_group(&self, stmt: &Stmt, name: &str) -> bool {
         stmt_rebinds(stmt, name)
             || stmt_contains_return(stmt)
-            || stmt_may_suspend_conservative(stmt, self.sig_table)
+            || stmt_may_suspend_conservative(stmt, self.sig_table, self.generic_fn_table)
     }
 
     fn check_stmts(&mut self, stmts: &[Stmt]) {
@@ -9182,6 +9215,9 @@ impl<'b> Checker<'b> {
         if self.refuse_bound_union_out_of_slot_order(call, name, sig, &subst, &concrete_ret) {
             return Type::Error;
         }
+        if sig.suspends {
+            self.reject_wide_suspending_return(&call.span, &concrete_ret);
+        }
 
         // Record the instantiation.
         let concrete_type_args: Vec<Type> = sig
@@ -13808,12 +13844,16 @@ fn stmt_contains_return(stmt: &Stmt) -> bool {
 /// ANY receiver (a conduit's suspending methods, by name). A `background` spawn is never a
 /// suspension of the parent. Over-approximating only declines a group to the shipped copy
 /// path; under-approximating would hand a straight-line transient across a frame boundary.
-fn stmt_may_suspend_conservative(stmt: &Stmt, sigs: &SignatureTable) -> bool {
-    let expr = |e: &Expr| expr_may_suspend_conservative(e, sigs);
+fn stmt_may_suspend_conservative(
+    stmt: &Stmt,
+    sigs: &SignatureTable,
+    generics: &GenericFnTable,
+) -> bool {
+    let expr = |e: &Expr| expr_may_suspend_conservative(e, sigs, generics);
     let block = |b: &Block| {
         b.stmts
             .iter()
-            .any(|s| stmt_may_suspend_conservative(s, sigs))
+            .any(|s| stmt_may_suspend_conservative(s, sigs, generics))
     };
     match stmt {
         Stmt::Expr(e) => expr(e),
@@ -13842,10 +13882,16 @@ fn stmt_may_suspend_conservative(stmt: &Stmt, sigs: &SignatureTable) -> bool {
     }
 }
 
-fn expr_may_suspend_conservative(expr: &Expr, sigs: &SignatureTable) -> bool {
-    let r = |e: &Expr| expr_may_suspend_conservative(e, sigs);
+fn expr_may_suspend_conservative(
+    expr: &Expr,
+    sigs: &SignatureTable,
+    generics: &GenericFnTable,
+) -> bool {
+    let r = |e: &Expr| expr_may_suspend_conservative(e, sigs, generics);
     let fn_suspends = |name: &str| {
-        sigs.fns.get(name).is_some_and(|s| s.suspends) || is_base_suspension_intrinsic(name)
+        sigs.fns.get(name).is_some_and(|s| s.suspends)
+            || generics.fns.get(name).is_some_and(|s| s.suspends)
+            || is_base_suspension_intrinsic(name)
     };
     match expr {
         Expr::Wait(..) => true,
@@ -17510,9 +17556,17 @@ mod suspends_parity_tests {
                 &mut DiagnosticBucket::new(),
                 &shape_table,
             );
+            let mut generics = crate::signatures::collect_generic_signatures(
+                &module,
+                &mut DiagnosticBucket::new(),
+                &shape_table,
+            );
             // Mirror `check_query`: the fixpoint's answer is what `FunctionSig.suspends` carries.
             for (name, sig) in sigs.fns.iter_mut() {
                 sig.suspends = sig.suspends || suspends.contains(name.as_str());
+            }
+            for (name, sig) in generics.fns.iter_mut() {
+                sig.suspends = suspends.contains(name.as_str());
             }
             checked_files += 1;
             for item in &module.items {
@@ -17527,7 +17581,7 @@ mod suspends_parity_tests {
                     .body
                     .stmts
                     .iter()
-                    .any(|s| stmt_may_suspend_conservative(s, &sigs));
+                    .any(|s| stmt_may_suspend_conservative(s, &sigs, &generics));
                 if !flagged {
                     failures.push(format!(
                         "{}::{} is in the may-block suspends set but no statement of its body \
