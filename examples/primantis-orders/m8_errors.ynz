@@ -203,13 +203,14 @@ function m8TransferNeedsCopyField() -> Nothing {
 }
 
 // WHY: TransferNeedsCopy — a LOOP CELL (`row` is one cell of `matrix`, which the loop is
-// walking — `Cell` origin, never transferable). Refusing `matrix[0]` while admitting its
-// loop-variable twin was probe 3's hole.
+// walking and which is read again after it — `Cell` origin, never transferable). Refusing
+// `matrix[0]` while admitting its loop-variable twin was probe 3's hole.
 function m8TransferNeedsCopyLoopCell(lend wire: Channel<Array<Int>>) -> Nothing {
   let matrix: Array<Array<Int>> = [[1, 2], [3]]
   for (row in matrix) {
     wire.send(row)
   }
+  print(matrix.count().toString())
 }
 
 // WHY: TransferNeedsCopy — a CALL RESULT THAT RETURNS A PIECE of its argument (`m8Pick`

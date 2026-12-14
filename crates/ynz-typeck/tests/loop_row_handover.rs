@@ -216,8 +216,38 @@ function keep(give matrix: Fixed<Tag>) -> Array<Tag> {
   return kept
 }\n"
         => Expect::CopyRefusal("one cell of");
-    a_list_in_a_function_that_suspends_never_hands_its_rows_over:
+    a_list_in_a_function_that_suspends_hands_its_array_rows_over:
         "function keep(give matrix: Array<Array<Int>>) -> Array<Array<Int>> {
+  let kept: Array<Array<Int>> = []
+  for (row in matrix) {
+    wait sleep(1)
+    kept.add(row)
+  }
+  return kept
+}\n"
+        => Expect::Record(1, 1);
+    a_row_sent_in_a_function_that_suspends_is_handed_over:
+        "function keep(give matrix: Array<Array<Int>>, rows: Channel<Array<Int>>) -> Nothing {
+  for (row in matrix) {
+    rows.send(row)
+  }
+}\n"
+        => Expect::Record(1, 1);
+    a_shape_row_in_a_function_that_suspends_keeps_the_copy_refusal:
+        "shape Cell {
+  values: Array<Int>
+}
+function keep(give matrix: Array<Cell>) -> Array<Cell> {
+  let kept: Array<Cell> = []
+  for (row in matrix) {
+    wait sleep(1)
+    kept.add(row)
+  }
+  return kept
+}\n"
+        => Expect::CopyRefusal("one cell of");
+    a_fixed_list_in_a_function_that_suspends_keeps_the_copy_refusal:
+        "function keep(give matrix: Fixed<Array<Int>, 2>) -> Array<Array<Int>> {
   let kept: Array<Array<Int>> = []
   for (row in matrix) {
     wait sleep(1)

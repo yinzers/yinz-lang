@@ -5323,30 +5323,43 @@ impl<'b> Checker<'b> {
     /// True when the loop over `iter` hands its rows over (`crate::loop_row_handover`): `iter` is
     /// a plain binding that owns its list (`let`, or a `give` parameter; not `const`, not
     /// consumed, no non-`give` parameter in its alias class) of `array` or `fixed` items that own
-    /// heap, in a function that never suspends, and neither the binding nor any name sharing its
-    /// value is read inside the body or after the loop (`class_used_after`, the same answer the
-    /// `background` give inference reads). Everything else keeps `Origin::Cell`: a row there needs
-    /// `.copy()`.
+    /// heap, and neither the binding nor any name sharing its value is read inside the body or
+    /// after the loop (`class_used_after`, the same answer the `background` give inference
+    /// reads). In a function that may suspend the list is an `array` whose rows are `array`,
+    /// `map` or `string`. Everything else keeps `Origin::Cell`: a row there needs `.copy()`.
     ///
     /// O(size of the loop body and of what follows the loop) time.
     fn loop_hands_rows_over(&self, iter: &Expr, iter_ty: &Type, body: &Block) -> bool {
         let Expr::Ident(name, _) = iter else {
             return false;
         };
-        if self.current_fn_suspends || self.possibly_cpu_promoted.contains(&self.current_fn_name) {
-            return false;
-        }
+        let may_suspend =
+            self.current_fn_suspends || self.possibly_cpu_promoted.contains(&self.current_fn_name);
         let items = match iter_ty {
             Type::BuiltinArray { elem } => elem,
             // A `fixed` list of shapes keeps each shape in a cell of its own that a take would
-            // leak (probed: 2 allocations unfreed), so those rows keep the `.copy()` refusal.
+            // leak (probed: 2 allocations unfreed), so those rows keep the `.copy()` refusal. A
+            // loop that may suspend walks an `array` only: the suspending loop lowering re-reads
+            // the list and the index from the frame (`HandoverCell::FrameArrayItem`) and has no
+            // `fixed` cell to re-derive.
             Type::BuiltinFixed { elem, .. }
-                if !matches!(elem.as_ref(), Type::Shape { .. } | Type::Union { .. }) =>
+                if !may_suspend
+                    && !matches!(elem.as_ref(), Type::Shape { .. } | Type::Union { .. }) =>
             {
                 elem
             }
             _ => return false,
         };
+        // The suspending loop lowering embeds a shape row in the frame and has no cell to blank
+        // for a union row: those rows keep the `.copy()` refusal in a function that may suspend.
+        if may_suspend
+            && !matches!(
+                **items,
+                Type::BuiltinArray { .. } | Type::BuiltinMap { .. } | Type::String
+            )
+        {
+            return false;
+        }
         // A string row hands over through the same record (`record_string_row_handover`); any
         // other item that is bits owns nothing to hand over.
         if crate::effective_ownership::value_like(items) && !matches!(**items, Type::String) {
@@ -6535,7 +6548,12 @@ impl<'b> Checker<'b> {
     fn consume_binding(&mut self, name: &str, cause: ConsumedBy, span: &SourceSpan) {
         let declaration = self.declaration_of(name);
         let reached = self.scope.consume(name, cause.clone());
-        if let Some(declaration) = &declaration {
+        // A loop row taken out of its list moves the row's cell, not the list: the list is still
+        // released, with that cell blank, so the read is no move site of the list's founder.
+        let takes_loop_row = self
+            .loop_row_handovers
+            .is_handover_store(span.start, span.end);
+        if let (Some(declaration), false) = (&declaration, takes_loop_row) {
             self.release.note_move_site(span, declaration.clone());
         }
         if let Some(declaration) = &declaration {
@@ -8056,9 +8074,9 @@ impl<'b> Checker<'b> {
                         // The row is taken out of its list: only the loop variable is consumed
                         // (it has a class of its own), and codegen blanks the cell where this
                         // read hands the row over.
+                        self.loop_row_handovers.insert_store(span.start, span.end);
                         let cause = sink.cause(&name);
                         self.consume_binding(&name, cause, &span);
-                        self.loop_row_handovers.insert_store(span.start, span.end);
                         true
                     }
                     Origin::Cell(reason) | Origin::Reaches(reason) => {
