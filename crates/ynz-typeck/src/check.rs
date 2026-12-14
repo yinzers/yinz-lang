@@ -6634,6 +6634,27 @@ impl<'b> Checker<'b> {
         }
     }
 
+    fn record_default_read_take(&mut self, value: &Expr) {
+        let Expr::MethodCall {
+            receiver, method, ..
+        } = value
+        else {
+            return;
+        };
+        if method != "or" || !self.returns_a_container_maybe(receiver) {
+            return;
+        }
+        let type_of = |expr: &Expr| {
+            let span = expr.span();
+            self.expr_types.get(&(span.start, span.end)).cloned()
+        };
+        let dies = crate::returned_containers::element_taken_from(receiver, &type_of)
+            .is_some_and(|owner| self.element_owner_dies_with_the_call(owner));
+        if dies {
+            self.record_element_take(receiver);
+        }
+    }
+
     fn record_element_take(&mut self, value: &Expr) {
         let span = value.span();
         self.returned_containers.insert(
@@ -6753,6 +6774,7 @@ impl<'b> Checker<'b> {
     /// A `return`: every binding holding (a piece of) the returned value escapes.
     fn record_return(&mut self, value: &Expr) {
         let container_verdict = self.record_container_return(value);
+        self.record_default_read_take(value);
         let holders_escape = !matches!(
             container_verdict,
             Some(

@@ -26,6 +26,8 @@ balanced_cases! {
     a_row_taken_out_of_a_temporary_list_is_balanced => "v0_3_m9_c1m_maybe_array_temporary_moved_out.ynz", "3\n1\nfalse\n";
     a_value_taken_out_of_a_map_by_int_string_and_number_keys_is_balanced => "v0_3_m9_c1m_maybe_map_moved_out.ynz", "3\n3\n3\nfalse\ntrue\n";
     an_inner_map_taken_out_through_a_let_is_balanced => "v0_3_m9_c1m_maybe_map_let_moved_out.ynz", "true\n3\n";
+    an_or_default_of_a_taken_out_element_copies_only_the_default => "v0_3_m9_c1m_maybe_or_default_taken_out.ynz", "3\n3\n1\n2\n3\n3\n3\n1\n1\n";
+    an_index_read_returned_from_a_dying_owner_is_taken_out_and_balanced => "v0_3_m9_c1m_maybe_index_read_moved_out.ynz", "3\n3\nfalse\n";
     a_generic_function_returning_an_element_of_its_own_list_is_balanced => "v0_3_m9_c1m_maybe_generic_returned.ynz", "true\nabc\n7\nx\ntrue\n";
 }
 

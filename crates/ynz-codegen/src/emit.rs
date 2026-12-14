@@ -24210,7 +24210,15 @@ fn lower_expr_node<'ctx>(
                 }
                 Type::Maybe { inner } => {
                     let inner = inner.as_ref().clone();
-                    lower_maybe_method(cg, recv_val.into_pointer_value(), &inner, method, args)
+                    let receiver_taken_out = cg.moves_element_out(receiver);
+                    lower_maybe_method(
+                        cg,
+                        recv_val.into_pointer_value(),
+                        &inner,
+                        method,
+                        args,
+                        receiver_taken_out,
+                    )
                 }
                 Type::BuiltinMap { key, val } => {
                     let key_ty = key.as_ref().clone();
@@ -24431,6 +24439,14 @@ fn lower_expr_node<'ctx>(
                     &val_ty,
                     "mi_g",
                 )?;
+                if cg.moves_element_out(expr) {
+                    let cell = HandoverCell::MapValue {
+                        map: recv_val.into_pointer_value(),
+                        key: key_operand,
+                        kind: key_kind,
+                    };
+                    cg.take_element_out(maybe_slot, cell, "mi_g")?;
+                }
                 return Ok(maybe_slot.into());
             }
 
@@ -24448,6 +24464,16 @@ fn lower_expr_node<'ctx>(
                         "arr_get",
                         soa_info.as_ref(),
                     )?;
+                    if cg.moves_element_out(expr) {
+                        cg.take_element_out(
+                            maybe_slot,
+                            HandoverCell::ArrayItem {
+                                list: recv_val.into_pointer_value(),
+                                index: idx,
+                            },
+                            "arr_get",
+                        )?;
+                    }
                     Ok(maybe_slot.into())
                 }
                 Type::BuiltinFixed { elem, size } => {
@@ -35117,12 +35143,58 @@ fn lower_fixed_method<'ctx>(
 
 // ── Maybe method dispatch ─────────────────────────────────────────────────────
 
+fn choose_taken_element_or_copied_default<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    found: inkwell::values::IntValue<'ctx>,
+    taken: BasicValueEnum<'ctx>,
+    default_val: BasicValueEnum<'ctx>,
+    default_expr: &Expr,
+    ty: &Type,
+) -> Result<BasicValueEnum<'ctx>, String> {
+    let found_bb = cg.append_block("or_taken");
+    let default_bb = cg.append_block("or_default_copy");
+    let join_bb = cg.append_block("or_taken_join");
+    cg.builder
+        .build_conditional_branch(found, found_bb, default_bb)
+        .map_err(|err| format!("or take-out branch: {err}"))?;
+    cg.builder.position_at_end(found_bb);
+    cg.builder
+        .build_unconditional_branch(join_bb)
+        .map_err(|err| format!("or take-out found join: {err}"))?;
+    cg.builder.position_at_end(default_bb);
+    let (copied, _free) = emit_owned_copy(
+        cg,
+        Some(default_expr),
+        default_val,
+        ty,
+        CopyMode::Body,
+        "or_default",
+    )?;
+    let default_end_bb = cg
+        .builder
+        .get_insert_block()
+        .ok_or("or take-out: no insert block")?;
+    cg.builder
+        .build_unconditional_branch(join_bb)
+        .map_err(|err| format!("or take-out default join: {err}"))?;
+    cg.builder.position_at_end(join_bb);
+    let result = cg
+        .builder
+        .build_phi(taken.get_type(), "or_taken_res")
+        .map_err(|err| format!("or take-out phi: {err}"))?;
+    result.add_incoming(&[(&taken, found_bb), (&copied, default_end_bb)]);
+    cg.moved_cell_values
+        .insert(result.as_basic_value().as_value_ref() as usize);
+    Ok(result.as_basic_value())
+}
+
 fn lower_maybe_method<'ctx>(
     cg: &mut Cg<'ctx, '_>,
     maybe_ptr: PointerValue<'ctx>,
     inner: &Type,
     method: &str,
     args: &[Expr],
+    receiver_taken_out: bool,
 ) -> Result<BasicValueEnum<'ctx>, String> {
     match method {
         "exists" => {
@@ -35167,6 +35239,16 @@ fn lower_maybe_method<'ctx>(
                 .into_int_value();
             let inner_val = cg.i64_bits_to(bits, inner)?;
             let default_val = lower_expr(cg, &args[0])?;
+            if receiver_taken_out {
+                return choose_taken_element_or_copied_default(
+                    cg,
+                    cond,
+                    inner_val,
+                    default_val,
+                    &args[0],
+                    inner,
+                );
+            }
 
             cg.builder
                 .build_select(cond, inner_val, default_val, "or_res")

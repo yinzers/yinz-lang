@@ -30,20 +30,23 @@ pub fn element_taken_from<'e>(
     value: &'e Expr,
     type_of: &dyn Fn(&Expr) -> Option<Type>,
 ) -> Option<&'e Expr> {
-    let Expr::MethodCall {
-        receiver, method, ..
-    } = value
-    else {
-        return None;
+    let (receiver, reads_one_array_cell, reads_one_map_cell) = match value {
+        Expr::MethodCall {
+            receiver, method, ..
+        } => (
+            receiver.as_ref(),
+            crate::non_owned_reads::ELEMENT_READ_METHODS.contains(&method.as_str()),
+            method == "get",
+        ),
+        Expr::IndexAccess { receiver, .. } => (receiver.as_ref(), true, true),
+        _ => return None,
     };
     let takes_one_cell = match type_of(receiver)? {
-        Type::BuiltinArray { .. } => {
-            crate::non_owned_reads::ELEMENT_READ_METHODS.contains(&method.as_str())
-        }
-        Type::BuiltinMap { .. } => method == "get",
+        Type::BuiltinArray { .. } => reads_one_array_cell,
+        Type::BuiltinMap { .. } => reads_one_map_cell,
         _ => false,
     };
-    takes_one_cell.then_some(receiver.as_ref())
+    takes_one_cell.then_some(receiver)
 }
 
 pub fn returned_container_verdict(source: &ReturnedSource) -> ContainerReturn {
