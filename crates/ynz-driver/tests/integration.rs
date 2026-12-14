@@ -2993,20 +2993,13 @@ bignum_table_high_case! {
 
 // ── P7: end-to-end demo golden test ──────────────────────────────────────────
 
-// bug: the pirates-roster demo's output drifts from the committed byte-exact golden file (protected keep) | tier: Medium
+// bug: the pirates-roster demo's output, line order included, drifts from the committed byte-exact golden file (protected keep) | tier: Medium
 #[test]
 fn examples_basics_runs_end_to_end() {
     // WHY: byte-exact stdout match against the committed golden file catches any
     // regression in the language demo — wrong output in any M-section fails here.
     // If the demo changes intentionally, run expected_stdout.txt.regenerate.sh
     // and commit the new golden alongside the source change.
-    //
-    // The v0.3-M2 section launches 8 background state machines whose print order
-    // is non-deterministic (Tokio I/O pool scheduling). The golden file covers
-    // output up to and including that section's header ("scheduling 8 pirates..."),
-    // then we check PRESENCE (not order) of the 8 pirate lines, then byte-exact
-    // for the deterministic tail. Same relaxation M1 applied for "background
-    // analytics done" (m8_combo_modules_sensitive_concurrency pattern).
     let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -3025,9 +3018,7 @@ fn examples_basics_runs_end_to_end() {
     // scheduler-dependent point: under full-suite parallel load it drifts across
     // section boundaries (observed: from the inferred-wait section into the nested-SM
     // section) while every value stays identical. Check PRESENCE exactly once, then
-    // strip the line from both sides before the positional comparisons — the same
-    // relaxation the 8 pirate lines get above, applied to the one other
-    // scheduler-positioned line in the demo.
+    // strip the line from both sides before the byte-exact comparison.
     let analytics_line = "background analytics done\n";
     assert_eq!(
         stdout.matches(analytics_line).count(),
@@ -3036,50 +3027,10 @@ fn examples_basics_runs_end_to_end() {
     );
     let stdout = stdout.replace(analytics_line, "");
     let golden = golden.replace(analytics_line, "");
-    // Split at the M2 concurrent section: everything before the first pirate's
-    // ": done" line is deterministic and must byte-match the golden prefix.
-    // Everything after "all 8 pirates done" is deterministic again.
-    let m2_marker = "v0.3-M2 — wait actually suspends";
-    let tail_marker = "all 8 pirates done";
-    if let (Some(m2_start), Some(tail_start)) = (stdout.find(m2_marker), stdout.find(tail_marker)) {
-        // Byte-exact prefix (all M1 and earlier sections).
-        let stdout_prefix = &stdout[..m2_start];
-        let golden_prefix = &golden[..golden.find(m2_marker).unwrap_or(golden.len())];
-        assert_eq!(
-            stdout_prefix, golden_prefix,
-            "stdout prefix (before M2 concurrent section) must match golden"
-        );
-        // Presence check for each pirate — non-deterministic order.
-        let pirates = [
-            "Clemente: done",
-            "Stargell: done",
-            "Mazeroski: done",
-            "Bonds: done",
-            "Kiner: done",
-            "McCutchen: done",
-            "Wagner: done",
-            "Beaumont: done",
-        ];
-        for pirate in &pirates {
-            assert!(
-                stdout.contains(pirate),
-                "M2 concurrent demo must contain '{pirate}'; stdout: {stdout:?}"
-            );
-        }
-        // Byte-exact tail (deterministic M2 sections after the concurrent block).
-        let stdout_tail = &stdout[tail_start..];
-        let golden_tail = &golden[golden.find(tail_marker).unwrap_or(golden.len())..];
-        assert_eq!(
-            stdout_tail, golden_tail,
-            "stdout tail (after M2 concurrent section) must match golden"
-        );
-    } else {
-        // M2 section not present or no concurrent block — fall back to full byte-exact.
-        assert_eq!(
-            stdout, golden,
-            "stdout must match examples/pirates-roster/expected_stdout.txt"
-        );
-    }
+    assert_eq!(
+        stdout, golden,
+        "stdout must match examples/pirates-roster/expected_stdout.txt"
+    );
 }
 
 // ── P7: combined-feature integration fixtures ─────────────────────────────────
