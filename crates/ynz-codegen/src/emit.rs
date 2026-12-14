@@ -31258,6 +31258,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 self.builder
                     .build_call(blank, &[map.into(), key], "")
                     .map_err(|err| format!("blank a handed-over map value: {err}"))?;
+                Ok(())
             }
         }
     }
