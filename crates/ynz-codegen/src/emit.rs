@@ -1799,6 +1799,7 @@ fn llvm_type_for_ctx<'ctx>(ctx: &'ctx Context, ty: &Type) -> Option<BasicTypeEnu
         // N ≤ 34: hardware decimal128 path (i128 pair).
         // N > 34: bignum path — pointer to heap-allocated decimal string.
         Type::Number { precision } if *precision <= 34 => Some(ctx.i128_type().into()),
+        Type::Options { .. } => Some(ctx.i8_type().into()),
         Type::Nothing => None,
         _ => Some(ctx.ptr_type(AddressSpace::default()).into()),
     }
@@ -1893,21 +1894,15 @@ fn llvm_param_types<'ctx>(
     let ptr = ctx.ptr_type(AddressSpace::default());
     f.params
         .iter()
-        .map(|p| {
-            match &p.ty {
-                ynz_ast::nodes::Type::Int => ctx.i64_type().into(),
-                ynz_ast::nodes::Type::Float => ctx.f64_type().into(),
-                ynz_ast::nodes::Type::Bool => ctx.bool_type().into(),
-                // Named shape type or self — all shapes pass as ptr
-                ynz_ast::nodes::Type::Named(n, _) if shape_table.contains(n) || n == "self" => {
-                    ptr.into()
-                }
-                ynz_ast::nodes::Type::SelfType { .. } => ptr.into(),
-                ynz_ast::nodes::Type::Dynamic { .. } => ptr.into(),
-                // String, Number, and everything else: ptr
+        .map(
+            |param| match ast_type_to_typeck_type(&param.ty, shape_table) {
+                Type::Int => ctx.i64_type().into(),
+                Type::Float => ctx.f64_type().into(),
+                Type::Bool => ctx.bool_type().into(),
+                Type::Options { .. } => ctx.i8_type().into(),
                 _ => ptr.into(),
-            }
-        })
+            },
+        )
         .collect()
 }
 
@@ -2193,6 +2188,7 @@ fn abi_return_type<'ctx>(
         Type::Float => Some(ctx.f64_type().into()),
         Type::Bool => Some(ctx.bool_type().into()),
         Type::Number { precision } if *precision <= 34 => Some(ctx.i128_type().into()),
+        Type::Options { .. } => Some(ctx.i8_type().into()),
         Type::ErrorsCapable { inner } => Some(ec_result_type(ctx, shape_types, inner)?.into()),
         // A `maybe` of an envelope union comes back as the union's slot, `none` its `UNION_NONE_TAG`
         // (`Cg::maybe_union_variants`): a `{flag, bits}` pair's bits would point at a view in the
@@ -11402,6 +11398,50 @@ fn build_resume_ready_return<'ctx>(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum SmErrorExit {
+    NarrowedRead,
+    DiscardedResult,
+}
+
+fn emit_sm_return_error_if_failed<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    frame_ptr: PointerValue<'ctx>,
+    error_ptr_i64: inkwell::values::IntValue<'ctx>,
+    edge: &ynz_diagnostics::SourceSpan,
+    exit: SmErrorExit,
+) -> Result<(), String> {
+    let is_error = cg
+        .builder
+        .build_int_compare(
+            IntPredicate::NE,
+            error_ptr_i64,
+            cg.i64().const_int(0, false),
+            "sm_exit_is_err",
+        )
+        .map_err(|e| format!("sm error exit icmp: {e}"))?;
+    let error_bb = cg.append_block("sm_exit_error");
+    let success_bb = cg.append_block("sm_exit_success");
+    cg.builder
+        .build_conditional_branch(is_error, error_bb, success_bb)
+        .map_err(|e| format!("sm error exit branch: {e}"))?;
+    cg.builder.position_at_end(error_bb);
+    match exit {
+        SmErrorExit::NarrowedRead => cg.release_at_narrowed_error_path(edge)?,
+        SmErrorExit::DiscardedResult => cg.release_at_propagation(edge)?,
+    }
+    state_machine::store_return_value_errors(
+        cg.ctx,
+        &cg.builder,
+        frame_ptr,
+        error_ptr_i64,
+        cg.i64().const_int(0, false),
+    )?;
+    build_resume_ready_return(cg, frame_ptr, "sm error exit ret")?;
+    cg.builder.position_at_end(success_bb);
+    Ok(())
+}
+
 /// Lower the body of a state-machine function.
 ///
 /// Emits statements sequentially. When an `Expr::Wait` is encountered:
@@ -18911,6 +18951,24 @@ fn emit_conduit_stmt<'ctx, 'g>(
         current_state,
     )?;
 
+    if bind_name.is_none()
+        && f.errors_capable
+        && matches!(op, ConduitOp::ChanSend | ConduitOp::HandleSend)
+    {
+        let error_bits = cg
+            .builder
+            .build_extract_value(result.into_struct_value(), 0, "conduit_send_stmt_err")
+            .map_err(|e| format!("conduit send statement err extract: {e}"))?
+            .into_int_value();
+        emit_sm_return_error_if_failed(
+            cg,
+            frame_ptr,
+            error_bits,
+            expr.span(),
+            SmErrorExit::DiscardedResult,
+        )?;
+    }
+
     if let Some(name) = bind_name {
         let alloca = bind_sm_result_and_flush(cg, name, result, frame_ptr, method)?;
         cg.locals.insert(name.to_string(), alloca);
@@ -19836,21 +19894,6 @@ fn value_to_i64_bits<'ctx>(
 /// Map an AST type annotation to the typeck `Type` for use in codegen decisions.
 fn ast_type_to_typeck_type(ast_ty: &ynz_ast::nodes::Type, shape_table: &ShapeTable) -> Type {
     match ast_ty {
-        ynz_ast::nodes::Type::Nothing => Type::Nothing,
-        ynz_ast::nodes::Type::Int => Type::Int,
-        ynz_ast::nodes::Type::Float => Type::Float,
-        ynz_ast::nodes::Type::Bool => Type::Bool,
-        ynz_ast::nodes::Type::Named(n, _) if n == "String" => Type::String,
-        // M6: union type aliases.
-        ynz_ast::nodes::Type::Named(n, _) if shape_table.union_aliases.contains_key(n) => {
-            shape_table.union_aliases[n].clone()
-        }
-        ynz_ast::nodes::Type::Named(n, _) if shape_table.contains(n) => {
-            Type::Shape { name: n.clone() }
-        }
-        ynz_ast::nodes::Type::Dynamic { contract, .. } => Type::Dynamic {
-            contract: contract.clone(),
-        },
         // `self` parameter and SelfType: the typeck stores the concrete Shape type in
         // expr_types; for parameter materialization we just need to know it's a ptr.
         ynz_ast::nodes::Type::Named(n, _) if n == "self" => Type::Shape {
@@ -19859,10 +19902,6 @@ fn ast_type_to_typeck_type(ast_ty: &ynz_ast::nodes::Type, shape_table: &ShapeTab
         ynz_ast::nodes::Type::SelfType { .. } => Type::Shape {
             name: String::new(),
         },
-        // M5 generic types — delegate to shape_table.resolve_ast_type for proper resolution.
-        ynz_ast::nodes::Type::Generic { .. }
-        | ynz_ast::nodes::Type::Maybe { .. }
-        | ynz_ast::nodes::Type::TypeParam { .. } => shape_table.resolve_ast_type(ast_ty),
         // M6: union types in parameter position.
         ynz_ast::nodes::Type::Union { variants, .. } => {
             let resolved: Vec<Type> = variants
@@ -19886,11 +19925,7 @@ fn ast_type_to_typeck_type(ast_ty: &ynz_ast::nodes::Type, shape_table: &ShapeTab
                 inner: Box::new(inner_ty),
             }
         }
-        // M8 P6: `number<N>` with explicit precision in parameter position.
-        ynz_ast::nodes::Type::Number { precision } => Type::Number {
-            precision: *precision,
-        },
-        _ => Type::Error,
+        _ => shape_table.resolve_ast_type(ast_ty),
     }
 }
 
@@ -23713,33 +23748,14 @@ fn lower_expr_node<'ctx>(
                             .build_extract_value(result_struct, 0, "sm_nap_err")
                             .map_err(|e| format!("sm nap extract err: {e}"))?
                             .into_int_value();
-                        let is_err = cg
-                            .builder
-                            .build_int_compare(
-                                IntPredicate::NE,
-                                err_ptr_i64,
-                                cg.i64().const_int(0, false),
-                                "sm_nap_is_err",
-                            )
-                            .map_err(|e| format!("sm nap icmp: {e}"))?;
-                        let propagate_bb = cg.append_block("sm_nap_propagate");
-                        let success_bb = cg.append_block("sm_nap_success");
-                        cg.builder
-                            .build_conditional_branch(is_err, propagate_bb, success_bb)
-                            .map_err(|e| format!("sm nap branch: {e}"))?;
-                        // Error path: store {error_ptr, 0} to frame return slot, signal Ready.
-                        cg.builder.position_at_end(propagate_bb);
-                        cg.release_at_narrowed_error_path(ident_span)?;
-                        state_machine::store_return_value_errors(
-                            cg.ctx,
-                            &cg.builder,
+                        emit_sm_return_error_if_failed(
+                            cg,
                             frame_ptr,
                             err_ptr_i64,
-                            cg.i64().const_int(0, false),
+                            ident_span,
+                            SmErrorExit::NarrowedRead,
                         )?;
-                        build_resume_ready_return(cg, frame_ptr, "sm nap error ret")?;
                         // Success path: extract field1 (success bits), update slot to inner type.
-                        cg.builder.position_at_end(success_bb);
                         let success_bits = cg
                             .builder
                             .build_extract_value(result_struct, 1, "sm_nap_val")
@@ -38057,4 +38073,103 @@ mod errors_capable_release_tests {
             elem: Box::new(Type::String)
         }
     );
+}
+
+#[cfg(test)]
+mod named_type_lookup_tests {
+    use super::{ast_type_to_typeck_type, llvm_param_types};
+    use inkwell::context::Context;
+    use inkwell::types::BasicMetadataTypeEnum;
+    use ynz_ast::nodes::{Block, FunctionDecl, Param, Type as AstType};
+    use ynz_diagnostics::SourceSpan;
+    use ynz_typeck::shapes::{ShapeDef, ShapeTable};
+    use ynz_typeck::Type;
+
+    fn span() -> SourceSpan {
+        SourceSpan::new("test.ynz", 0, 1)
+    }
+
+    fn table_with_every_named_kind() -> ShapeTable {
+        let mut table = ShapeTable::empty();
+        table.options_names.insert("Status".to_string());
+        table.shapes.insert(
+            "Point".to_string(),
+            ShapeDef {
+                name: "Point".to_string(),
+                is_base: false,
+                extends: None,
+                follows: Vec::new(),
+                fields: Vec::new(),
+                contract_sigs: Vec::new(),
+                defined_at: span(),
+            },
+        );
+        table.union_aliases.insert(
+            "Either".to_string(),
+            Type::Union {
+                variants: vec![Type::Int, Type::String],
+            },
+        );
+        table
+    }
+
+    fn function_taking(parameter_type: AstType) -> FunctionDecl {
+        FunctionDecl {
+            name: "probe".to_string(),
+            generics: Vec::new(),
+            params: vec![Param {
+                name: "value".to_string(),
+                name_span: span(),
+                ownership: None,
+                ty: parameter_type,
+                ty_span: span(),
+                span: span(),
+            }],
+            return_type: AstType::Nothing,
+            body: Block {
+                stmts: Vec::new(),
+                span: span(),
+            },
+            span: span(),
+            name_span: span(),
+            errors_capable: false,
+            is_exported: false,
+            doc: None,
+        }
+    }
+
+    #[test]
+    fn high_options_name_resolved_to_error_instead_of_through_shared_lookup() {
+        let table = table_with_every_named_kind();
+        for name in ["Status", "Point", "String", "Either", "Frame", "Range"] {
+            let written = AstType::Named(name.to_string(), span());
+            assert_eq!(
+                ast_type_to_typeck_type(&written, &table),
+                table.resolve_ast_type(&written),
+                "`{name}` must resolve through the shared lookup"
+            );
+        }
+        assert_eq!(
+            ast_type_to_typeck_type(&AstType::Named("Status".to_string(), span()), &table),
+            Type::Options {
+                name: "Status".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn high_options_parameter_declared_as_ptr_while_value_is_i8_tag() {
+        let context = Context::create();
+        let table = table_with_every_named_kind();
+        let declared = |name: &str| {
+            let function = function_taking(AstType::Named(name.to_string(), span()));
+            llvm_param_types(&context, &function, &table)[0]
+        };
+        assert_eq!(
+            declared("Status"),
+            BasicMetadataTypeEnum::from(context.i8_type())
+        );
+        assert!(declared("Point").is_pointer_type());
+        assert!(declared("String").is_pointer_type());
+    }
 }
