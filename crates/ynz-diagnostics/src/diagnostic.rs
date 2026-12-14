@@ -21,13 +21,17 @@ pub enum Severity {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiagnosticKind {
     /// Type mismatch — expected a specific type.
-    TypeMismatch { expected: String },
+    TypeMismatch {
+        expected: String,
+    },
     /// Binding is `const` so the operation is rejected.
     MutationOfConst,
     /// Name is not defined in this scope.
     NotDefined,
     /// Field is missing from a shape literal.
-    MissingField { field: String },
+    MissingField {
+        field: String,
+    },
     /// Field is hidden — not accessible from outside the declaring file.
     HiddenAccess,
     /// Import was not found.
@@ -46,6 +50,7 @@ pub enum DiagnosticKind {
     /// from named values, a call result that is a piece of its argument) is given away —
     /// v0.3-M8 Phase 4.
     TransferNeedsCopy,
+    ReturnedPieceNeedsCopy,
     /// A handle-form spawn's command channel is not a named binding, so nothing outside the
     /// task could ever close it — v0.3-M8 Phase 4.
     HandleChannelArgNeedsBinding,
@@ -145,21 +150,31 @@ pub enum DiagnosticKind {
     /// Function does not return on all paths.
     MissingReturn,
     /// A banned keyword was used.
-    BannedKeyword { keyword: String },
+    BannedKeyword {
+        keyword: String,
+    },
     /// A banned jargon word was used as an identifier — the identifier name is
     /// carried so the LSP code-action handler can build a quick-fix without
     /// re-parsing the source text.
-    BannedJargon { term: String },
+    BannedJargon {
+        term: String,
+    },
     /// An old lowercase built-in type spelling (`int`) written where a type goes; the LSP
     /// quick-fix replaces it with the PascalCase name from `builtin_type_names`.
-    OldBuiltinTypeName { old_name: String },
+    OldBuiltinTypeName {
+        old_name: String,
+    },
     /// An imported name is never referenced in the file.
-    UnusedImport { name: String },
+    UnusedImport {
+        name: String,
+    },
     /// A Tier 3 lint rule fired. `rule` is the kebab-case `[[lint_rule]]` registry name
     /// (`&'static str` because it always comes from the registry's baked constants) —
     /// it becomes the LSP `Diagnostic.code` so editors can group/dismiss by rule, and
     /// `ynz_registry::lsp_lint_rule_hover_for(code)` renders the rule's teaching hover.
-    LintRule { rule: &'static str },
+    LintRule {
+        rule: &'static str,
+    },
 }
 
 impl DiagnosticKind {
@@ -180,6 +195,7 @@ impl DiagnosticKind {
             DiagnosticKind::ConsumedByStore => "ConsumedByStore",
             DiagnosticKind::ParamNeedsGive => "ParamNeedsGive",
             DiagnosticKind::TransferNeedsCopy => "TransferNeedsCopy",
+            DiagnosticKind::ReturnedPieceNeedsCopy => "ReturnedPieceNeedsCopy",
             DiagnosticKind::HandleChannelArgNeedsBinding => "HandleChannelArgNeedsBinding",
             DiagnosticKind::UnionWhereVariantExpected => "UnionWhereVariantExpected",
             DiagnosticKind::UnionVariantNotStorable => "UnionVariantNotStorable",
@@ -233,6 +249,7 @@ impl DiagnosticKind {
         "ConsumedByStore",
         "ParamNeedsGive",
         "TransferNeedsCopy",
+        "ReturnedPieceNeedsCopy",
         "HandleChannelArgNeedsBinding",
         "UnionWhereVariantExpected",
         "UnionVariantNotStorable",
@@ -277,6 +294,7 @@ impl DiagnosticKind {
             DiagnosticKind::ConsumedByStore => "handed over".to_string(),
             DiagnosticKind::ParamNeedsGive => "needs `give`".to_string(),
             DiagnosticKind::TransferNeedsCopy => "needs `.copy()`".to_string(),
+            DiagnosticKind::ReturnedPieceNeedsCopy => "return a copy".to_string(),
             DiagnosticKind::HandleChannelArgNeedsBinding => "bind the channel first".to_string(),
             // True for all three recoveries `union_where_variant_expected_diag` picks from: the caret
             // label comes from the kind alone, so it must not name an `is` check that two of them

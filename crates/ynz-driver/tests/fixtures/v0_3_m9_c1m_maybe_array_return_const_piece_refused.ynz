@@ -1,0 +1,11 @@
+// Card #2029: a `const` keeps its value for its whole life, so an element of it cannot be taken out;
+// the return is refused and advises `.copy()`.
+
+function fromConst() -> Maybe<Array<Int>> {
+  const rows: Array<Array<Int>> = [[1, 2, 3]]
+  return rows.get(0)
+}
+
+function entrypoint() -> Nothing {
+  print(fromConst().exists())
+}
