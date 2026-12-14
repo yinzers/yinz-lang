@@ -232,8 +232,9 @@ differs between runs; it is still listed by kind and seed. Adding an entry needs
 owns the finding. There is no skip and no retry.
 
 The `fuzz` job runs the fixed seed base 0 with 96 programs, so its findings are exactly the
-entries for seeds 0 to 95. The per-PR default run (24 programs, seed base 0) checks the entries for
-seeds 0 to 23.
+entries for seeds 0 to 95. The per-PR test partitions skip the fuzz test, so the entries are
+checked only by the `fuzz` job, or by a local run (the default 24 programs, seed base 0, checks
+the entries for seeds 0 to 23).
 
 ## The budget
 
