@@ -1054,7 +1054,7 @@ pub(crate) fn cpu_promotion_candidates(
 /// caller of one (`suspends_with_extra_seeds`), added to the functions that already suspend.
 /// The guard-probe rollback in `compute_cpu_promotions` only ever shrinks the candidate set, so
 /// the real promoted set and its closure lie inside this one. The checker records the release
-/// plan's suspension edges for these functions, and for no other that does not suspend.
+/// plan's statement edges for these functions, and for no other that does not suspend.
 ///
 /// O(F · N · S² + call graph) time.
 pub(crate) fn possibly_cpu_promoted(

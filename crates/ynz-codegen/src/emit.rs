@@ -10906,7 +10906,7 @@ fn innermost_statement(block: &ynz_ast::nodes::Block, offset: usize) -> Option<&
     None
 }
 
-/// The entries of a drop state's suspension edge whose binding the drop entry can read: those kept in
+/// The entries of a drop state's statement edge whose binding the drop entry can read: those kept in
 /// a frame slot (a parameter, a crossing local, a CPU-group result), which `reload_params_from_frame`
 /// restored. Any other binding lives only in a stack slot of the resume call that parked, which the
 /// drop path never writes, so reading it would free a stray pointer.
@@ -10993,8 +10993,8 @@ fn free_parked_sleep_handle<'ctx>(
 /// 2. releases the temporaries of the open statements (`release_open_temporaries`),
 /// 0. frees this frame's own `Sleep` box when the state is a `wait sleep` (`parked_in_sleep`: the
 ///    one free of that box, so no runtime ladder frees it again),
-/// 3. releases what the parked statement's suspension edge lists
-///    (`ReleasePlan::suspension_edge`: typeck's list for exactly this state, each release behind a
+/// 3. releases what the parked statement's statement edge lists
+///    (`ReleasePlan::statement_edge`: typeck's list for exactly this state, each release behind a
 ///    null check because the statement may have taken a value before it parked),
 /// 4. drops the callee frames the state awaits, each by its own resume function the same way, and
 /// 5. returns Ready.
@@ -11036,10 +11036,10 @@ fn register_drop_state<'ctx, 'g>(
     let entries = cg
         .typed
         .release_plan
-        .suspension_edge(ynz_typeck::release_plan::stmt_source_span(parked_in))
+        .statement_edge(ynz_typeck::release_plan::stmt_source_span(parked_in))
         .ok_or_else(|| {
             format!(
-                "internal: the release plan has no suspension edge for the statement of `{}` at \
+                "internal: the release plan has no statement edge for the statement of `{}` at \
                  offset {offset}",
                 f.name
             )
