@@ -44,78 +44,15 @@ use std::path::PathBuf;
 const CONCURRENCY_KEYWORDS: [&str; 5] = ["background", "wait", "channel", "errors", "fails"];
 
 /// Producer cards of the known leaks (see the ratchet in the module doc).
-const CARD_702: &str = "card #702: a number-to-string result is never released";
-const CARD_703: &str = "card #703: the key and value of a map for-loop are never released";
 const CARD_497: &str = "card #497: a maybe-array returned from a function is never released";
 
 /// The `plain`-class fixtures that leak today, each with the producer card that is not fixed. The
 /// entry leaves the list in the change that fixes it.
-const KNOWN_PLAIN_LEAKS: [(&str, &str); 7] = [
-    ("bignum_number_conversions.ynz", CARD_702),
-    ("card399_map_for_key_value.ynz", CARD_703),
-    ("number_to_string_owned.ynz", CARD_702),
-    ("v0_3_m7_p3_dangling_stack_return_siblings.ynz", CARD_702),
-    ("v0_3_m7_p3_maybe_number_payload.ynz", CARD_702),
-    ("v0_3_m9_c1m_maybe_array_returned.ynz", CARD_497),
-    ("v0_3_m9_c3a_to_string_distinct_results.ynz", CARD_702),
-];
+const KNOWN_PLAIN_LEAKS: [(&str, &str); 1] = [("v0_3_m9_c1m_maybe_array_returned.ynz", CARD_497)];
 
 /// The `state-machine`-class fixtures that leak today, each with the producer card that is not
 /// fixed. The entry leaves the list in the change that fixes it.
-const KNOWN_STATE_MACHINE_LEAKS: [(&str, &str); 31] = [
-    (
-        "v0_3_hardening_c1_number_local_blocking_channel_send.ynz",
-        CARD_702,
-    ),
-    (
-        "v0_3_m3a_p1_ec_crossing_local_propagated_number.ynz",
-        CARD_702,
-    ),
-    (
-        "v0_3_m3a_p1_number_errors_returning_suspending_fn.ynz",
-        CARD_702,
-    ),
-    (
-        "v0_3_m3a_p1_number_errors_suspending_error_path.ynz",
-        CARD_702,
-    ),
-    ("v0_3_m3a_p3_audit_array_number_no_leak.ynz", CARD_702),
-    ("v0_3_m3a_p3_audit_number_crossing.ynz", CARD_702),
-    ("v0_3_m3a_p3_for_number_loop_var.ynz", CARD_702),
-    ("v0_3_m3b_p5_parallel_number_crosses_wait.ynz", CARD_702),
-    (
-        "v0_3_m3b_p5_parallel_number_ec_inline_collect.ynz",
-        CARD_702,
-    ),
-    ("v0_3_m3e_number_crossing_local_direct", CARD_702),
-    ("v0_3_m3e_reexport_ec_number", CARD_702),
-    ("v0_3_m3f_ec_failed_then_ok.ynz", CARD_702),
-    ("v0_3_m3f_ec_same_callee_aliasing.ynz", CARD_702),
-    ("v0_3_m3f_ec_three_bindings.ynz", CARD_702),
-    ("v0_3_m3f_parallel_group_decimal128_sibling.ynz", CARD_702),
-    ("v0_3_m3f_parallel_group_ec_number_and_bool.ynz", CARD_702),
-    ("v0_3_m4_handle_collect_number.ynz", CARD_702),
-    ("v0_3_m4_r5xr8_suspend_then_collect.ynz", CARD_702),
-    (
-        "v0_3_m6_non_escaping_args_false_positive_sweep.ynz",
-        CARD_702,
-    ),
-    ("v0_3_m6_number_arg_background_cpu.ynz", CARD_702),
-    ("v0_3_m6_number_arg_background_sm.ynz", CARD_702),
-    ("v0_3_m6_number_arg_cpu_member.ynz", CARD_702),
-    ("v0_3_m6_number_arg_fused_cpu_member.ynz", CARD_702),
-    ("v0_3_m6_number_arg_fused_group.ynz", CARD_702),
-    ("v0_3_m6_number_arg_parallel_group.ynz", CARD_702),
-    ("v0_3_m6_number_arg_pure_call.ynz", CARD_702),
-    ("v0_3_m7_p3_dangling_stack_return_sm_tier.ynz", CARD_702),
-    ("v0_3_m7_p6_backedge_value_integrity.ynz", CARD_702),
-    (
-        "v0_3_m9_c1h_number_literal_arg_suspending_call.ynz",
-        CARD_702,
-    ),
-    ("v0_3_m9_slot_p26_sibling_int_then_number.ynz", CARD_702),
-    ("v0_3_m9_slot_q05_errors_value_shadow.ynz", CARD_702),
-];
+const KNOWN_STATE_MACHINE_LEAKS: [(&str, &str); 0] = [];
 
 struct Outcome {
     class: &'static str,

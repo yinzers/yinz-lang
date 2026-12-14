@@ -343,6 +343,19 @@ function entrypoint() -> Nothing {
 }
 ";
 
+const NUMBER_TO_STRING_RESULTS: &str = "
+function entrypoint() -> Nothing {
+  let narrow: Number<20> = 1.5
+  let wide: Number<40> = 2.5
+  let narrow_text: String = narrow.toString()
+  let wide_text: String = wide.toString()
+  print(narrow_text)
+  print(wide_text)
+  print(narrow.toString())
+  print(wide.toString())
+}
+";
+
 /// One named test per owner kind or exit edge of the `plain-function scope-exit release` run unit; each case runs at both optimization levels.
 macro_rules! plain_release_high_case {
     ($($case_name:ident => $case_body:block)+) => { $(
@@ -488,6 +501,24 @@ plain_release_high_case! {
                 "c7_returned_maybe",
                 A_CALL_RETURNING_A_MAYBE_NOTHING_BINDS,
                 "21\n",
+                no_optimize,
+            );
+        });
+    }
+    // case: `Number.toString()` returns a fresh heap string (decimal128) that was copied and the original dropped, leaking one string per call (cards #702, #703); a bignum's text is its own buffer and must still be copied, not freed twice
+    a_number_to_string_result_is_released_exactly_once => {
+        at_both_optimization_levels(|no_optimize| {
+            let counters = run_balanced(
+                "c7_number_to_string",
+                NUMBER_TO_STRING_RESULTS,
+                "1.5\n2.5\n1.5\n2.5\n",
+                no_optimize,
+            );
+            assert_strings_balanced("c7_number_to_string", &counters, no_optimize);
+            assert_asan_clean(
+                "c7_number_to_string",
+                NUMBER_TO_STRING_RESULTS,
+                "1.5\n2.5\n1.5\n2.5\n",
                 no_optimize,
             );
         });
