@@ -2260,13 +2260,8 @@ struct UnionPersist<'a> {
     deep: Option<bool>,
 }
 
-/// A copy a `for` loop holds for its variable while its body runs (`Cg::open_loop_copies`), and
-/// where a `return` finds it.
 enum OpenLoopCopy<'ctx> {
-    /// An SSA value of the loop body: the body does not suspend, so it is live at every `return`.
     Value(BasicValueEnum<'ctx>, Type),
-    /// A shape copy embedded in the frame: the loop variable's slot names its region, as it does at
-    /// the iteration end (`release_sm_loop_copy`).
     EmbedRegion {
         var_slot: PointerValue<'ctx>,
         ty: Type,
