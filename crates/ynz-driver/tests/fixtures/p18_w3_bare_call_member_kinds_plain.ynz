@@ -1,0 +1,72 @@
+// #624: bare-call members of a plain CPU group, one per heap result kind, release their results.
+
+function makeArray(n: Int) -> Array<Int> {
+  let total: Int = 0
+  let i: Int = 0
+  while (i < n) {
+    total = total + i
+    i = i + 1
+  }
+  return [total, n]
+}
+
+function makeNumber(n: Int) -> Number<40> {
+  let total: Number<40> = 0.0
+  let i: Int = 0
+  while (i < n) {
+    total = total + 1.5
+    i = i + 1
+  }
+  return total
+}
+
+function makeNumberErrors(n: Int) -> Number<40> errors {
+  let total: Number<40> = 0.0
+  let i: Int = 0
+  while (i < n) {
+    total = total + 2.5
+    i = i + 1
+  }
+  return total
+}
+
+function makeIntErrors(n: Int) -> Int errors {
+  let total: Int = 0
+  let i: Int = 0
+  while (i < n) {
+    total = total + i
+    i = i + 1
+  }
+  return total
+}
+
+function makeStringErrors(n: Int) -> String errors {
+  let total: Int = 0
+  let i: Int = 0
+  while (i < n) {
+    total = total + i
+    i = i + 1
+  }
+  return `ab`.toUpperCase()
+}
+
+function total(n: Int) -> Int {
+  let sum: Int = 0
+  let i: Int = 0
+  while (i < n) {
+    sum = sum + i
+    i = i + 1
+  }
+  return sum
+}
+
+function entrypoint() -> Nothing {
+  makeArray(4)
+  makeNumber(4)
+  makeNumberErrors(4)
+  makeIntErrors(4)
+  makeStringErrors(4)
+  let sum = total(10)
+  wait sleep(1)
+  print(sum)
+}
