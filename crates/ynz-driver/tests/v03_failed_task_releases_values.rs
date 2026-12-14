@@ -4,7 +4,6 @@ use support::{assert_source_asan_and_leaks_clean, assert_source_balanced_and_asa
 
 macro_rules! failed_task_high_case {
     ($($case_name:ident, $label:literal, $source:literal, $expected_stdout:literal;)+) => { $(
-        // bug: a task that fails with a runtime error leaks the heap values it holds (strings, arrays, shapes, group frames), silently at exit 0 | tier: High (data integrity)
         #[test]
         fn $case_name() {
             assert_source_balanced_and_asan_clean($label, $source, $expected_stdout);
@@ -14,8 +13,7 @@ macro_rules! failed_task_high_case {
 }
 
 failed_task_high_case! {
-    // case: a CPU task function that divides by zero holding a String, an Array<String> and a shape
-    a_cpu_task_failing_by_division_releases_its_string_array_and_shape, "failed_cpu_task_holding_values", "
+    high_n4_failed_cpu_task_division_leaks_string_array_and_shape, "failed_cpu_task_holding_values", "
 shape Tag {
   name: String
 }

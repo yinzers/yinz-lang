@@ -2317,6 +2317,8 @@ struct Cg<'ctx, 'g> {
     unwind_statements: Vec<StatementUnwind<'g>>,
     unwind_pads: HashMap<UnwindPadKey, BasicBlock<'ctx>>,
     unwinds_enabled: bool,
+    unwind_items: std::cell::RefCell<Option<Vec<UnwindRelease<'ctx>>>>,
+    unwind_helpers: std::cell::Cell<usize>,
     // C1f round 2: the heap values (a shape, union or `maybe` that may own boxes) the expression
     // that produced them says a store takes by MOVE (typeck's `TypedModule::heap_moves`), keyed by
     // the LLVM value: the pointer an identifier read loads (a fresh `load` per read), a literal's
@@ -8729,6 +8731,8 @@ fn plain_cg<'ctx, 'g>(
         loop_held: Vec::new(),
         unwind_statements: Vec::new(),
         unwind_pads: HashMap::new(),
+        unwind_items: std::cell::RefCell::new(None),
+        unwind_helpers: std::cell::Cell::new(0),
         unwinds_enabled: false,
         moved_cell_values: std::collections::HashSet::new(),
         minted_maybe_copies: std::collections::HashSet::new(),
@@ -9220,6 +9224,8 @@ fn lower_function_with_waits<'ctx, 'g>(
         loop_held: Vec::new(),
         unwind_statements: Vec::new(),
         unwind_pads: HashMap::new(),
+        unwind_items: std::cell::RefCell::new(None),
+        unwind_helpers: std::cell::Cell::new(0),
         unwinds_enabled: false,
         moved_cell_values: std::collections::HashSet::new(),
         minted_maybe_copies: std::collections::HashSet::new(),
@@ -23010,6 +23016,9 @@ fn release_owned_read<'ctx>(
     let Some(glue) = cg.release_fn(&resolved, false)? else {
         return Ok(());
     };
+    if cg.collect_unwind_release(glue, value.into_pointer_value()) {
+        return Ok(());
+    }
     cg.builder
         .build_call(glue, &[value.into_pointer_value().into()], "")
         .map_err(|err| format!("release_owned_read {site}: {err}"))?;
@@ -30420,6 +30429,11 @@ struct StatementUnwind<'g> {
     entries: &'g [ynz_typeck::release_plan::ReleaseEntry],
 }
 
+struct UnwindRelease<'ctx> {
+    glue: FunctionValue<'ctx>,
+    value: PointerValue<'ctx>,
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct UnwindPadKey {
     statement: (usize, usize),
@@ -32304,6 +32318,9 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .build_load(self.ptr(), slot, &format!("{name}_release_value"))
             .map_err(|err| format!("release load {name}: {err}"))?
             .into_pointer_value();
+        if self.collect_unwind_release(glue, value) {
+            return Ok(());
+        }
         let after = if only_if_live {
             let release_bb = self.append_block(&format!("{site}_release_{name}"));
             let after_bb = self.append_block(&format!("{site}_released_{name}"));
@@ -33258,6 +33275,20 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             return Ok(());
         };
         let taken_over = self.held_flag_load(held.taken_over)?;
+        if self.unwind_items.borrow().is_some() {
+            let collection = self.held_word(held.collection, "loop_held_collection")?;
+            let live = self
+                .builder
+                .build_select(
+                    taken_over,
+                    collection,
+                    self.ptr().const_null(),
+                    "loop_held_unwind_value",
+                )
+                .map_err(|err| format!("loop held unwind select: {err}"))?;
+            self.collect_unwind_release(glue, live.into_pointer_value());
+            return Ok(());
+        }
         let release_bb = self.append_block("loop_held_release");
         let done_bb = self.append_block("loop_held_released");
         self.builder
@@ -33562,15 +33593,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .builder
             .build_landing_pad(exception_type, personality, &[], true, "unwind_exception")
             .map_err(|err| format!("unwind landing pad: {err}"))?;
-        self.release_open_temporaries("unwind_temporary")?;
-        release_call_copies(self, copies)?;
-        self.release_open_loop_copies()?;
-        self.emit_release_edge_with(entries, "unwind", true)?;
-        if self.is_errors_capable {
-            self.builder
-                .build_call(self.rt.ynz_frame_pop, &[], "unwind_frame_pop")
-                .map_err(|err| format!("unwind frame pop: {err}"))?;
-        }
+        *self.unwind_items.borrow_mut() = Some(Vec::new());
+        let released = self.release_unwind_values(copies, entries);
+        let items = self.unwind_items.borrow_mut().take().unwrap_or_default();
+        released?;
+        self.call_unwind_release_helper(&items)?;
         self.builder
             .build_resume(exception)
             .map_err(|err| format!("unwind resume: {err}"))?;
@@ -33579,6 +33606,98 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             self.unwind_pads.insert(pad_key, pad);
         }
         Ok(Some(pad))
+    }
+
+    fn release_unwind_values(
+        &self,
+        copies: &CallCopies<'ctx>,
+        entries: &[ynz_typeck::release_plan::ReleaseEntry],
+    ) -> Result<(), String> {
+        self.release_open_temporaries("unwind_temporary")?;
+        release_call_copies(self, copies)?;
+        self.release_open_loop_copies()?;
+        self.emit_release_edge_with(entries, "unwind", true)
+    }
+
+    fn collect_unwind_release(&self, glue: FunctionValue<'ctx>, value: PointerValue<'ctx>) -> bool {
+        match self.unwind_items.borrow_mut().as_mut() {
+            Some(items) => {
+                items.push(UnwindRelease { glue, value });
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn call_unwind_release_helper(&self, items: &[UnwindRelease<'ctx>]) -> Result<(), String> {
+        let pop_frame = self.is_errors_capable;
+        if items.is_empty() && !pop_frame {
+            return Ok(());
+        }
+        let parameter_types = vec![self.ptr().into(); items.len()];
+        let index = self.unwind_helpers.get();
+        self.unwind_helpers.set(index + 1);
+        let helper = self.module.add_function(
+            &format!(
+                "{}.unwind_release.{index}",
+                self.current_fn.get_name().to_string_lossy()
+            ),
+            self.ctx.void_type().fn_type(&parameter_types, false),
+            Some(inkwell::module::Linkage::Internal),
+        );
+        for attribute in ["noinline", "cold"] {
+            helper.add_attribute(
+                inkwell::attributes::AttributeLoc::Function,
+                self.ctx.create_enum_attribute(
+                    inkwell::attributes::Attribute::get_named_enum_kind_id(attribute),
+                    0,
+                ),
+            );
+        }
+        let pad_block = self
+            .builder
+            .get_insert_block()
+            .ok_or("unwind release helper: no insert block")?;
+        let entry = self.ctx.append_basic_block(helper, "entry");
+        self.builder.position_at_end(entry);
+        for (position, item) in items.iter().enumerate() {
+            let value = helper
+                .get_nth_param(position as u32)
+                .ok_or("unwind release helper: missing parameter")?
+                .into_pointer_value();
+            let release = self.ctx.append_basic_block(helper, "release");
+            let next = self.ctx.append_basic_block(helper, "next");
+            let live = self
+                .builder
+                .build_is_not_null(value, "is_live")
+                .map_err(|err| format!("unwind helper null check: {err}"))?;
+            self.builder
+                .build_conditional_branch(live, release, next)
+                .map_err(|err| format!("unwind helper branch: {err}"))?;
+            self.builder.position_at_end(release);
+            self.builder
+                .build_call(item.glue, &[value.into()], "")
+                .map_err(|err| format!("unwind helper release: {err}"))?;
+            self.builder
+                .build_unconditional_branch(next)
+                .map_err(|err| format!("unwind helper join: {err}"))?;
+            self.builder.position_at_end(next);
+        }
+        if pop_frame {
+            self.builder
+                .build_call(self.rt.ynz_frame_pop, &[], "")
+                .map_err(|err| format!("unwind frame pop: {err}"))?;
+        }
+        self.builder
+            .build_return(None)
+            .map_err(|err| format!("unwind helper return: {err}"))?;
+        self.builder.position_at_end(pad_block);
+        let arguments: Vec<BasicMetadataValueEnum<'ctx>> =
+            items.iter().map(|item| item.value.into()).collect();
+        self.builder
+            .build_call(helper, &arguments, "")
+            .map_err(|err| format!("unwind helper call: {err}"))?;
+        Ok(())
     }
 
     fn call_that_may_raise(
