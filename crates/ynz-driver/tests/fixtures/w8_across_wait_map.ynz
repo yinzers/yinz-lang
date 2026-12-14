@@ -1,0 +1,25 @@
+function tally(scores: Map<String, Int>, results: Channel<Int>) -> Nothing {
+  wait sleep(2)
+  let total = 0
+  for ((name, score) in scores) {
+    total = total + score
+  }
+  results.send(total)
+}
+
+function entrypoint() -> Nothing {
+  let results: Channel<Int> = Channel<Int>()
+  let scores: Map<String, Int> = { `alice`: 90, `bob`: 85, `cy`: 7 }
+  background tally(scores, results)
+  wait sleep(1)
+  background tally(scores, results)
+  let total = 0
+  for (k in range(0, 2)) {
+    let got = results.receive()
+    if (got.exists()) {
+      total = total + got.value
+    }
+  }
+  print(`tasks total ${total}`)
+  print(`caller keeps ${scores.count()} scores`)
+}

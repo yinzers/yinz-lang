@@ -53,6 +53,10 @@ shared_container_high_case! {
     rows_declared_in_a_loop_body, "w8_move_in_loop_local.ynz", "inner 3\ninner 3\ninner 3\ntotal 126\n";
     rows_written_after_the_spawns, "w8_copy_in_write_after.ynz", "after 121\ntotal 42\n";
     map_written_after_the_spawns, "w8_copy_in_map_write_after.ynz", "3\n4\n";
+    rows_moved_in_across_a_wait_between_the_spawns, "w8_across_wait_rows_moves_in.ynz", "after 21\ntotal 42\n";
+    rows_copied_in_across_a_wait_between_the_spawns, "w8_across_wait_rows_copy_in.ynz", "after 121\ntotal 42\n";
+    map_across_a_wait_between_the_spawns, "w8_across_wait_map.ynz", "tasks total 364\ncaller keeps 3 scores\n";
+    shape_with_containers_across_a_wait_between_the_spawns, "w8_across_wait_shape_with_containers.ynz", "caller keeps Three Rivers Pittsburgh 3 1.5\ntasks total 618\n";
 }
 
 fn call_count(ir: &str, symbol: &str) -> usize {
@@ -94,6 +98,9 @@ one_block_case! {
     int_key_map_group_mints_one_block, "w8_arc_int_key_map_group.ynz", 2;
     shape_with_containers_mints_one_block, "w8_arc_shape_with_containers.ynz", 2;
     array_of_shapes_loop_mints_one_block, "w8_arc_array_of_shapes.ynz", 1;
+    rows_across_a_wait_mint_one_block, "w8_across_wait_rows_moves_in.ynz", 2;
+    map_across_a_wait_mints_one_block, "w8_across_wait_map.ynz", 2;
+    shape_with_containers_across_a_wait_mints_one_block, "w8_across_wait_shape_with_containers.ynz", 2;
 }
 
 fn container_copy_calls(ir: &str) -> usize {
@@ -145,12 +152,14 @@ move_in_ir_case! {
     loop_of_rows, "w8_arc_rows_loop.ynz";
     array_group, "w8_arc_array_group.ynz";
     string_key_map, "w8_arc_map_group.ynz";
+    rows_across_a_wait, "w8_across_wait_rows_moves_in.ynz";
 }
 
 move_in_ir_case! {
     keeps_the_copy:
     array_write_after, "w8_copy_in_write_after.ynz";
     map_write_after, "w8_copy_in_map_write_after.ynz";
+    rows_write_after_across_a_wait, "w8_across_wait_rows_copy_in.ynz";
 }
 
 const ALLOCATIONS_IN_ONE_COPY_OF_THE_ROWS: u64 = 8;
