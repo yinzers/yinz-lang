@@ -904,6 +904,7 @@ pub enum BgOwnership {
 pub struct ArcLoopHoist {
     pub group: u32,
     pub binding: String,
+    pub first_member: ynz_diagnostics::SourceSpan,
 }
 
 /// The type-annotated view of a module.
@@ -3616,6 +3617,7 @@ impl<'b> Checker<'b> {
         }
         let report = self.ownership;
         let mut member_keys: Vec<(usize, usize)> = Vec::new();
+        let mut first_member_span: Option<ynz_diagnostics::SourceSpan> = None;
         let mut member_statement_spans: Vec<(usize, usize)> = Vec::new();
         for stmt in spawn_statements {
             let Some((callee, args)) = self.stmt_spawn_form(stmt) else {
@@ -3638,15 +3640,16 @@ impl<'b> Checker<'b> {
                     return;
                 }
                 member_keys.push(key);
+                first_member_span.get_or_insert_with(|| span.clone());
                 let statement_span = crate::release_plan::stmt_span(stmt);
                 if !member_statement_spans.contains(&statement_span) {
                     member_statement_spans.push(statement_span);
                 }
             }
         }
-        if member_keys.is_empty() {
+        let Some(first_member) = first_member_span else {
             return;
-        }
+        };
         if classify_binding_in_stmts(
             name,
             std::slice::from_ref(loop_stmt),
@@ -3675,6 +3678,7 @@ impl<'b> Checker<'b> {
             .push(ArcLoopHoist {
                 group,
                 binding: name.to_string(),
+                first_member,
             });
         member_statement_spans.push(loop_span);
         self.release
