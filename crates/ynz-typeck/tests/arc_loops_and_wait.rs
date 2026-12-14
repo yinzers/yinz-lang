@@ -37,7 +37,9 @@ fn arc_members(output: &CheckOutput) -> Vec<(u32, bool, bool)> {
         .background_arg_inferred_ownership
         .values()
         .filter_map(|ownership| match ownership {
-            BgOwnership::Arc { group, first, last } => Some((*group, *first, *last)),
+            BgOwnership::Arc {
+                group, first, last, ..
+            } => Some((*group, *first, *last)),
             _ => None,
         })
         .collect();

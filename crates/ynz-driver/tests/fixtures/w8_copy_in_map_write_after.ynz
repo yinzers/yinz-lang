@@ -1,0 +1,20 @@
+function tally(scores: Map<String, Int>, results: Channel<Int>) -> Nothing {
+  results.send(scores.count())
+}
+
+function entrypoint() -> Nothing {
+  let results: Channel<Int> = Channel<Int>()
+  let scores: Map<String, Int> = { `alice`: 90, `bob`: 85 }
+  background tally(scores, results)
+  background tally(scores, results)
+  scores.set(`cy`, 7)
+  print(`${scores.count()}`)
+  let total = 0
+  for (k in range(0, 2)) {
+    let got = results.receive()
+    if (got.exists()) {
+      total = total + got.value
+    }
+  }
+  print(`${total}`)
+}

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ynz_ast::nodes::{
     BinOpKind, Block, CallExpr, Expr, FunctionDecl, Item, MatchArm, MatchPatternKind, Module,
@@ -897,9 +897,20 @@ pub enum BgOwnership {
     /// (`effective_ownership`), the caller proven `Reads` between the spawns, and the type
     /// `arc_shareable`. Codegen mints ONE shared block at the `first` member (held in a
     /// caller-side transient), `ynz_arc_clone`s a reference for EVERY member's task, and
-    /// releases the transient right after the `last` member's spawn. Recorded by the ONE
+    /// releases the transient right after the `last` member's spawn (`move_in`: after the binding's last read). Recorded by the ONE
     /// group admission (`admit_arc_group_for`); codegen consults no ownership fact of its own.
-    Arc { group: u32, first: bool, last: bool },
+    Arc {
+        group: u32,
+        first: bool,
+        last: bool,
+        move_in: bool,
+    },
+}
+
+struct ArcMoveInWindow {
+    name: String,
+    key: (String, usize, usize),
+    window_end: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -907,6 +918,7 @@ pub struct ArcLoopHoist {
     pub group: u32,
     pub binding: String,
     pub first_member: ynz_diagnostics::SourceSpan,
+    pub move_in: bool,
 }
 
 /// The type-annotated view of a module.
@@ -930,6 +942,7 @@ pub struct TypedModule {
     /// muted-text hint at the call site.
     pub background_arg_inferred_ownership: std::collections::HashMap<(usize, usize), BgOwnership>,
     pub arc_loop_hoists: std::collections::HashMap<(usize, usize), Vec<ArcLoopHoist>>,
+    pub arc_move_in_releases: std::collections::HashMap<(usize, usize), Vec<u32>>,
     /// v0.3-M4 Phase 4: shape types the false-sharing transform pads with 64-byte
     /// cache-line field isolation, derived by `false_sharing::finalize_false_sharing`
     /// from the `Expr::Background` boundary record. EMPTY under `--no-auto-parallel`
@@ -1075,6 +1088,7 @@ impl TypedModule {
             expr_types: self.expr_types.clone(),
             background_arg_inferred_ownership: self.background_arg_inferred_ownership.clone(),
             arc_loop_hoists: self.arc_loop_hoists.clone(),
+            arc_move_in_releases: self.arc_move_in_releases.clone(),
             background_arg_sole_holder: self.background_arg_sole_holder.clone(),
             stores_handed_over: self.stores_handed_over.clone(),
             union_coercions: self.union_coercions.clone(),
@@ -1230,6 +1244,7 @@ fn check_one_pass(
         inside_wait: false,
         inside_background: false,
         current_fn_suspends: false,
+        current_fn_reassigned_names: HashSet::new(),
         possibly_cpu_promoted: crate::queries::possibly_cpu_promoted(
             module,
             sig_table,
@@ -1237,6 +1252,8 @@ fn check_one_pass(
         ),
         bg_inferred: HashMap::new(),
         arc_loop_hoists: HashMap::new(),
+        arc_move_in_releases: HashMap::new(),
+        arc_moved_in_bindings: HashSet::new(),
         bg_sole_holder: HashMap::new(),
         stores_handed_over: HashMap::new(),
         heap_moves: crate::heap_moves::HeapMoves::default(),
@@ -1309,6 +1326,7 @@ fn check_one_pass(
         expr_types: checker.expr_types,
         background_arg_inferred_ownership: checker.bg_inferred,
         arc_loop_hoists: checker.arc_loop_hoists,
+        arc_move_in_releases: checker.arc_move_in_releases,
         background_arg_sole_holder: checker.bg_sole_holder,
         stores_handed_over: checker.stores_handed_over,
         union_coercions: checker.union_coercions,
@@ -1402,9 +1420,12 @@ pub fn check_with_kernel_mode(
         inside_wait: false,
         inside_background: false,
         current_fn_suspends: false,
+        current_fn_reassigned_names: HashSet::new(),
         possibly_cpu_promoted: HashSet::new(),
         bg_inferred: HashMap::new(),
         arc_loop_hoists: HashMap::new(),
+        arc_move_in_releases: HashMap::new(),
+        arc_moved_in_bindings: HashSet::new(),
         bg_sole_holder: HashMap::new(),
         stores_handed_over: HashMap::new(),
         heap_moves: crate::heap_moves::HeapMoves::default(),
@@ -1465,6 +1486,7 @@ pub fn check_with_kernel_mode(
         expr_types: checker.expr_types,
         background_arg_inferred_ownership: checker.bg_inferred,
         arc_loop_hoists: checker.arc_loop_hoists,
+        arc_move_in_releases: checker.arc_move_in_releases,
         background_arg_sole_holder: checker.bg_sole_holder,
         stores_handed_over: checker.stores_handed_over,
         union_coercions: checker.union_coercions,
@@ -1926,6 +1948,7 @@ struct Checker<'b> {
     /// (cross-module suspension propagation requires M8 binary package metadata and
     /// ships in M3).
     current_fn_suspends: bool,
+    current_fn_reassigned_names: HashSet<String>,
     /// The functions that may be state machines although they do not suspend: CPU-promotion
     /// candidates and their callers (`queries::possibly_cpu_promoted`). Their statements record a
     /// suspension edge too (C8 slice 6).
@@ -1941,6 +1964,8 @@ struct Checker<'b> {
     /// args are handled by the postfix-op path; explicit always wins over inferred.
     bg_inferred: HashMap<(usize, usize), BgOwnership>,
     arc_loop_hoists: HashMap<(usize, usize), Vec<ArcLoopHoist>>,
+    arc_move_in_releases: HashMap<(usize, usize), Vec<u32>>,
+    arc_moved_in_bindings: HashSet<(String, usize, usize)>,
 
     /// Spans whose spawned task is the value's SOLE holder — the record
     /// `TypedModule::background_arg_sole_holder` is moved from. Written by the ONE spawn-arg
@@ -2180,6 +2205,9 @@ impl<'b> Checker<'b> {
             .get(&f.name)
             .map(|s| s.suspends)
             .unwrap_or(false);
+
+        self.current_fn_reassigned_names.clear();
+        collect_reassigned_names(&f.body.stmts, &mut self.current_fn_reassigned_names);
 
         self.scope.push();
 
@@ -3461,9 +3489,9 @@ impl<'b> Checker<'b> {
 
     /// v0.3-M8 Phase 5: run the Auto-Arc group admission for every whole-binding ident
     /// argument of the spawn statement at `stmts[start]` that no earlier admission covered.
-    fn admit_arc_groups_from(&mut self, stmts: &[Stmt], start: usize) {
+    fn admit_arc_groups_from(&mut self, stmts: &[Stmt], start: usize) -> Vec<ArcMoveInWindow> {
         let Some((_, args)) = self.stmt_spawn_form(&stmts[start]) else {
-            return;
+            return Vec::new();
         };
         let mut names: Vec<String> = Vec::new();
         for arg in args {
@@ -3475,9 +3503,10 @@ impl<'b> Checker<'b> {
                 }
             }
         }
-        for name in names {
-            self.admit_arc_group_for(stmts, start, &name);
-        }
+        names
+            .iter()
+            .filter_map(|name| self.admit_arc_group_for(stmts, start, name))
+            .collect()
     }
 
     /// THE Auto-Arc beneficial-emission condition (`IMP-ownership.md` "The beneficial-
@@ -3509,18 +3538,23 @@ impl<'b> Checker<'b> {
     ///    `Writes` for a declared `lend`/`give` position, and the whole-binding positions
     ///    classify `Reads` from the same report the task-side proof read).
     /// 4. `arc_shareable(type)` — the compile-time floor in `types.rs`.
-    fn admit_arc_group_for(&mut self, stmts: &[Stmt], start: usize, name: &str) {
+    fn admit_arc_group_for(
+        &mut self,
+        stmts: &[Stmt],
+        start: usize,
+        name: &str,
+    ) -> Option<ArcMoveInWindow> {
         let shareable = self
             .scope
             .lookup(name)
             .is_some_and(|e| arc_shareable(&e.ty, self.shape_table));
         if !shareable {
-            return;
+            return None;
         }
         // `let v = background f(v)` — the spawn reads the OLD `v`, the statement binds a
         // new one; a later spawn would pass a different value. Not a group opener.
         if stmt_rebinds(&stmts[start], name) {
-            return;
+            return None;
         }
         // (stmt index, arg span key, callee, argument position) per member, in order.
         let mut members: Vec<(usize, (usize, usize), String, usize)> = Vec::new();
@@ -3536,7 +3570,7 @@ impl<'b> Checker<'b> {
                     if n == name {
                         // A spawn whose callee has no name cannot be proven `Reads`.
                         let Some(callee) = callee else {
-                            return;
+                            return None;
                         };
                         members.push((k, (span.start, span.end), callee.to_string(), position));
                     }
@@ -3545,12 +3579,12 @@ impl<'b> Checker<'b> {
         }
         let distinct_stmts: HashSet<usize> = members.iter().map(|m| m.0).collect();
         if distinct_stmts.len() < 2 {
-            return;
+            return None;
         }
         let report = self.ownership;
         for (_, _, callee, position) in &members {
             if report.ownership_of(callee, *position) != EffectiveOwnership::Reads {
-                return;
+                return None;
             }
         }
         let first = members[0].0;
@@ -3559,14 +3593,18 @@ impl<'b> Checker<'b> {
         if classify_binding_in_stmts(name, members_and_between, report, self.imported_fn_names)
             != EffectiveOwnership::Reads
         {
-            return;
+            return None;
         }
         let group = self.next_arc_group;
         self.next_arc_group += 1;
-        let member_statements: Vec<(usize, usize)> = distinct_stmts
+        let window = self.arc_move_in_window(stmts, name, first, last);
+        let mut member_statements: Vec<(usize, usize)> = distinct_stmts
             .iter()
             .map(|index| crate::release_plan::stmt_span(&stmts[*index]))
             .collect();
+        if let Some(window) = &window {
+            member_statements.push(self.note_arc_window_end(stmts, window, group));
+        }
         self.release
             .note_arc_transient(crate::release_plan::ArcTransient {
                 name: crate::frame_home::arc_transient_name(group),
@@ -3581,17 +3619,20 @@ impl<'b> Checker<'b> {
                     group,
                     first: i == 0,
                     last: i + 1 == n,
+                    move_in: window.is_some(),
                 },
             );
         }
+        window
     }
 
-    fn admit_arc_loop_hoists(&mut self, loop_stmt: &Stmt) {
+    fn admit_arc_loop_hoists(&mut self, stmts: &[Stmt], loop_index: usize) -> Vec<ArcMoveInWindow> {
+        let loop_stmt = &stmts[loop_index];
         let Some(body) = loop_body_of(loop_stmt) else {
-            return;
+            return Vec::new();
         };
         if self.current_fn_errors_capable || stmt_contains_return(loop_stmt) {
-            return;
+            return Vec::new();
         }
         let mut spawn_statements: Vec<&Stmt> = Vec::new();
         collect_spawn_statements(body, &mut spawn_statements);
@@ -3608,23 +3649,28 @@ impl<'b> Checker<'b> {
                 }
             }
         }
-        for name in candidates {
-            self.admit_arc_loop_hoist_for(loop_stmt, &spawn_statements, &name);
-        }
+        candidates
+            .iter()
+            .filter_map(|name| {
+                self.admit_arc_loop_hoist_for(stmts, loop_index, &spawn_statements, name)
+            })
+            .collect()
     }
 
     fn admit_arc_loop_hoist_for(
         &mut self,
-        loop_stmt: &Stmt,
+        stmts: &[Stmt],
+        loop_index: usize,
         spawn_statements: &[&Stmt],
         name: &str,
-    ) {
+    ) -> Option<ArcMoveInWindow> {
+        let loop_stmt = &stmts[loop_index];
         let shareable = self
             .scope
             .lookup(name)
             .is_some_and(|e| arc_shareable(&e.ty, self.shape_table));
         if !shareable {
-            return;
+            return None;
         }
         let report = self.ownership;
         let mut member_keys: Vec<(usize, usize)> = Vec::new();
@@ -3643,12 +3689,12 @@ impl<'b> Checker<'b> {
                 }
                 let key = (span.start, span.end);
                 let Some(callee) = callee else {
-                    return;
+                    return None;
                 };
                 if self.bg_inferred.contains_key(&key)
                     || report.ownership_of(callee, position) != EffectiveOwnership::Reads
                 {
-                    return;
+                    return None;
                 }
                 member_keys.push(key);
                 first_member_span.get_or_insert_with(|| span.clone());
@@ -3658,9 +3704,7 @@ impl<'b> Checker<'b> {
                 }
             }
         }
-        let Some(first_member) = first_member_span else {
-            return;
-        };
+        let first_member = first_member_span?;
         if classify_binding_in_stmts(
             name,
             std::slice::from_ref(loop_stmt),
@@ -3668,10 +3712,11 @@ impl<'b> Checker<'b> {
             self.imported_fn_names,
         ) != EffectiveOwnership::Reads
         {
-            return;
+            return None;
         }
         let group = self.next_arc_group;
         self.next_arc_group += 1;
+        let window = self.arc_move_in_window(stmts, name, loop_index, loop_index);
         for key in member_keys {
             self.bg_inferred.insert(
                 key,
@@ -3679,6 +3724,7 @@ impl<'b> Checker<'b> {
                     group,
                     first: false,
                     last: false,
+                    move_in: window.is_some(),
                 },
             );
         }
@@ -3690,14 +3736,117 @@ impl<'b> Checker<'b> {
                 group,
                 binding: name.to_string(),
                 first_member,
+                move_in: window.is_some(),
             });
         member_statement_spans.push(loop_span);
+        if let Some(window) = &window {
+            member_statement_spans.push(self.note_arc_window_end(stmts, window, group));
+        }
         self.release
             .note_arc_transient(crate::release_plan::ArcTransient {
                 name: crate::frame_home::arc_transient_name(group),
                 declared_before: loop_span,
                 read_after: member_statement_spans,
             });
+        window
+    }
+
+    /// Move-in (`ArcMoveInWindow`): `name`'s whole value is handed to the shared block of the
+    /// spawn group that opens at `stmts[first]` and whose last member is `stmts[last]`, and the
+    /// binding is released with the block, when ALL hold, else `None` (the block then takes the
+    /// one owned copy). The binding is last read by `stmts[window_end]`, nothing after it reads it
+    /// or a member of its alias class, and the window has no return and no write.
+    fn arc_move_in_window(
+        &mut self,
+        stmts: &[Stmt],
+        name: &str,
+        first: usize,
+        last: usize,
+    ) -> Option<ArcMoveInWindow> {
+        if self.current_fn_errors_capable {
+            return None;
+        }
+        if self.current_fn_reassigned_names.contains(name) {
+            return None;
+        }
+        let entry = self.scope.lookup(name)?;
+        let owns_whole_value = !entry.is_const
+            && !entry.is_param
+            && entry.consumed.is_none()
+            && matches!(entry.origin, Origin::Owned)
+            && self.scope.frame_of(name) == Some(self.scope.innermost_frame());
+        if !owns_whole_value {
+            return None;
+        }
+        let defined_at = entry.defined_at.clone();
+        let members = self.scope.visible_members_of(entry.alias_class);
+        if members.len() != 1 {
+            return None;
+        }
+        let window_end = (last..stmts.len())
+            .rev()
+            .find(|index| ident_read_in_stmt(&stmts[*index], name))
+            .unwrap_or(last);
+        let window = &stmts[first..=window_end];
+        if window.iter().any(stmt_contains_return)
+            || classify_binding_in_stmts(name, window, self.ownership, self.imported_fn_names)
+                != EffectiveOwnership::Reads
+            || self.class_used_after(name, &members, &[], &stmts[window_end + 1..])
+        {
+            return None;
+        }
+        let key = (name.to_string(), defined_at.start, defined_at.end);
+        self.arc_moved_in_bindings.insert(key.clone());
+        Some(ArcMoveInWindow {
+            name: name.to_string(),
+            key,
+            window_end,
+        })
+    }
+
+    fn note_arc_window_end(
+        &mut self,
+        stmts: &[Stmt],
+        window: &ArcMoveInWindow,
+        group: u32,
+    ) -> (usize, usize) {
+        let window_end_span = crate::release_plan::stmt_span(&stmts[window.window_end]);
+        self.arc_move_in_releases
+            .entry(window_end_span)
+            .or_default()
+            .push(group);
+        window_end_span
+    }
+
+    fn finish_arc_move_ins(&mut self, windows: &mut Vec<ArcMoveInWindow>, next_index: usize) {
+        let (finished, open): (Vec<_>, Vec<_>) = std::mem::take(windows)
+            .into_iter()
+            .partition(|window| window.window_end < next_index);
+        *windows = open;
+        for window in &finished {
+            self.finish_arc_move_in(window);
+        }
+    }
+
+    /// The window of `window` is over: the binding is consumed (a later edge omits its release),
+    /// and the block alone owns the value.
+    fn finish_arc_move_in(&mut self, window: &ArcMoveInWindow) {
+        self.arc_moved_in_bindings.remove(&window.key);
+        let declaration = self.declaration_of(&window.name);
+        let cause = ConsumedBy::Given {
+            callee: "the shared block".to_string(),
+            given: window.name.clone(),
+            missed_revive: None,
+        };
+        self.scope.consume(&window.name, cause);
+        if let Some(declaration) = declaration {
+            self.transfers.escape(
+                &declaration,
+                Escape::Given {
+                    callee: "the shared block".to_string(),
+                },
+            );
+        }
     }
 
     /// Does `stmt` end an Auto-Arc spawn group for `name`? See `admit_arc_group_for` item 1.
@@ -3714,9 +3863,11 @@ impl<'b> Checker<'b> {
         // `if (!m.exists()) { panic(...) }` is detected, mark `m` as non-none for all
         // subsequent statements in this block.
         let mut early_return_narrowed: Vec<String> = Vec::new();
+        let mut move_ins: Vec<ArcMoveInWindow> = Vec::new();
 
         // Indexed iteration so that `background` inference can look at stmts[i+1..].
         for (i, stmt) in stmts.iter().enumerate() {
+            self.finish_arc_move_ins(&mut move_ins, i);
             // A function that suspends may park in this statement: record what a task dropped there
             // still owns (the scope as it is before the statement runs). A function that never
             // suspends records nothing (C8 slice 6).
@@ -3746,11 +3897,11 @@ impl<'b> Checker<'b> {
                         ..
                     }
             ) {
-                self.admit_arc_groups_from(stmts, i);
+                move_ins.extend(self.admit_arc_groups_from(stmts, i));
             }
 
             if matches!(stmt, Stmt::While { .. } | Stmt::For { .. }) {
-                self.admit_arc_loop_hoists(stmt);
+                move_ins.extend(self.admit_arc_loop_hoists(stmts, i));
             }
 
             // The statements after a compound statement are read after everything inside it.
@@ -3865,6 +4016,7 @@ impl<'b> Checker<'b> {
                 self.enclosing_remaining.pop();
             }
         }
+        self.finish_arc_move_ins(&mut move_ins, stmts.len());
         // Clean up early-return narrowing facts when leaving the block.
         for name in &early_return_narrowed {
             self.maybe_non_none.remove(name.as_str());
@@ -6581,6 +6733,7 @@ impl<'b> Checker<'b> {
             }
         };
         let mut entries: Vec<RawEntry> = Vec::new();
+        let mut moved_into_arc_classes: BTreeSet<u64> = BTreeSet::new();
         for frame_index in frames {
             for (name, entry) in self.scope.frame_entries(frame_index).into_iter().rev() {
                 let heap = heap_class_of(
@@ -6593,7 +6746,16 @@ impl<'b> Checker<'b> {
                 if matches!(heap, HeapClass::NoHeap) {
                     continue;
                 }
+                let moved_into_arc = self.arc_moved_in_bindings.contains(&(
+                    name.to_string(),
+                    entry.defined_at.start,
+                    entry.defined_at.end,
+                ));
+                if moved_into_arc {
+                    moved_into_arc_classes.insert(entry.alias_class);
+                }
                 let moved = match (&entry.consumed, entry.consumed_on_every_path) {
+                    (None, _) if moved_into_arc => Moved::EveryPath,
                     (None, _) => Moved::No,
                     (Some(_), true) => Moved::EveryPath,
                     (Some(_), false) => Moved::SomePaths,
@@ -6619,7 +6781,8 @@ impl<'b> Checker<'b> {
                 });
             }
         }
-        let consumed_classes = self.scope.consumed_classes();
+        let mut consumed_classes = self.scope.consumed_classes();
+        consumed_classes.extend(moved_into_arc_classes);
         self.release.note_exit(
             kind,
             span,
@@ -14161,6 +14324,17 @@ fn stmt_is_call_statement(stmt: &Stmt) -> bool {
                 ..
             }
     )
+}
+
+fn collect_reassigned_names(stmts: &[Stmt], out: &mut HashSet<String>) {
+    for stmt in stmts {
+        if let Stmt::Assign { target, .. } = stmt {
+            out.insert(target.clone());
+        }
+        for nested in crate::release_plan::nested_blocks(stmt) {
+            collect_reassigned_names(&nested.stmts, out);
+        }
+    }
 }
 
 fn loop_body_of(stmt: &Stmt) -> Option<&Block> {

@@ -12049,7 +12049,8 @@ fn lower_sm_stmt_with_wait<'ctx, 'g>(
         shape_table,
         current_state,
     )?;
-    cg.close_temporaries(opened)
+    cg.close_temporaries(opened)?;
+    release_move_in_windows(cg, stmt)
 }
 
 /// The lowering of a statement that suspends, inside the temporary frame `lower_sm_stmt_with_wait`
@@ -20113,7 +20114,8 @@ fn lower_stmt<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), String> {
     let span = ynz_typeck::release_plan::stmt_span(stmt);
     let opened = cg.open_temporaries(span)?;
     lower_stmt_body(cg, stmt)?;
-    cg.close_temporaries(opened)
+    cg.close_temporaries(opened)?;
+    release_move_in_windows(cg, stmt)
 }
 
 fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), String> {
@@ -24981,15 +24983,24 @@ fn prepare_bg_arg_for_ctx<'ctx>(
     // not entered and the pre-existing paths below run byte-for-byte unchanged.
     {
         let s = arg.span();
-        if let Some(ynz_typeck::check::BgOwnership::Arc { group, first, last }) = cg
+        if let Some(ynz_typeck::check::BgOwnership::Arc {
+            group,
+            first,
+            last,
+            move_in,
+        }) = cg
             .typed
             .background_arg_inferred_ownership
             .get(&(s.start, s.end))
         {
-            let (group, first, last) = (*group, *first, *last);
+            let (group, first, last, move_in) = (*group, *first, *last, *move_in);
             let arc = arc_decls(cg.ctx, cg.module);
             if first {
-                let (block, size) = mint_arc_block(cg, Some(arg), ty, val)?;
+                let moved_binding = match (move_in, arg) {
+                    (true, ynz_ast::nodes::Expr::Ident(name, _)) => Some(name.as_str()),
+                    _ => None,
+                };
+                let (block, size) = mint_arc_block(cg, Some(arg), ty, val, moved_binding)?;
                 arc_transient_set(cg, group, block, size)?;
             }
             let (transient, size) = arc_transient_get(cg, group)?;
@@ -25000,7 +25011,7 @@ fn prepare_bg_arg_for_ctx<'ctx>(
                 .try_as_basic_value()
                 .basic()
                 .ok_or_else(|| "auto-arc: ynz_arc_clone returned void".to_string())?;
-            if last {
+            if last && !move_in {
                 cg.arc_transients.remove(&group);
                 cg.arc_pending_release.push((group, transient, size));
             }
@@ -25595,6 +25606,7 @@ fn mint_arc_block<'ctx>(
     receiver: Option<&Expr>,
     ty: &Type,
     val: inkwell::values::BasicValueEnum<'ctx>,
+    moved_binding: Option<&str>,
 ) -> Result<(PointerValue<'ctx>, u64), String> {
     let arc = arc_decls(cg.ctx, cg.module);
     let resolved = cg.resolve_type(ty);
@@ -25643,7 +25655,21 @@ fn mint_arc_block<'ctx>(
             cg.builder
                 .build_store(block, struct_val)
                 .map_err(|e| format!("auto-arc: store to block: {e}"))?;
-            cg.deepen_shape_fields(block, name)?;
+            if moved_binding.is_none() {
+                cg.deepen_shape_fields(block, name)?;
+            }
+        }
+        _ if moved_binding.is_some() => {
+            let header = val.into_pointer_value();
+            cg.builder
+                .build_memcpy(block, 8, header, 8, size_val)
+                .map_err(|e| format!("auto-arc: header move: {e}"))?;
+            cg.builder
+                .build_call(cg.rt.ynz_free, &[header.into(), size_val.into()], "")
+                .map_err(|e| format!("auto-arc: free moved header: {e}"))?;
+            if let Some(binding) = moved_binding {
+                rebind_moved_binding(cg, binding, block)?;
+            }
         }
         _ => {
             let (fresh, _) =
@@ -25658,6 +25684,32 @@ fn mint_arc_block<'ctx>(
         }
     }
     Ok((block, header_bytes))
+}
+
+fn rebind_moved_binding<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    binding: &str,
+    block: PointerValue<'ctx>,
+) -> Result<(), String> {
+    if cg.soa_bindings.contains_key(binding) {
+        return Err(format!(
+            "auto-arc: typeck moved the SoA binding `{binding}` into a shared block"
+        ));
+    }
+    let slot = cg
+        .release_slot(binding)
+        .ok_or_else(|| format!("auto-arc: moved binding `{binding}` has no slot"))?;
+    cg.builder
+        .build_store(slot, block)
+        .map_err(|e| format!("auto-arc: rebind moved binding: {e}"))?;
+    if let (Some(frame_slot), Some(frame_ptr)) = (cg.frame_slot_of(binding), cg.sm_frame_ptr) {
+        let bits = cg
+            .builder
+            .build_ptr_to_int(block, cg.i64(), "arc_moved_bits")
+            .map_err(|e| format!("auto-arc: moved binding bits: {e}"))?;
+        state_machine::store_local_slot(cg.ctx, &cg.builder, frame_ptr, frame_slot, bits)?;
+    }
+    Ok(())
 }
 
 fn arc_frame_slot(cg: &Cg<'_, '_>, group: u32) -> Option<usize> {
@@ -25739,11 +25791,25 @@ fn begin_arc_loop_hoists(
             ynz_ast::nodes::Expr::Ident(hoist.binding.clone(), hoist.first_member.clone());
         let ty = cg.expr_type(&binding);
         let val = lower_expr(cg, &binding)?;
-        let (block, size) = mint_arc_block(cg, Some(&binding), &ty, val)?;
+        let moved_binding = hoist.move_in.then_some(hoist.binding.as_str());
+        let (block, size) = mint_arc_block(cg, Some(&binding), &ty, val, moved_binding)?;
         arc_transient_set(cg, hoist.group, block, size)?;
-        groups.push(hoist.group);
+        if !hoist.move_in {
+            groups.push(hoist.group);
+        }
     }
     Ok(groups)
+}
+
+fn release_move_in_windows(cg: &mut Cg<'_, '_>, stmt: &Stmt) -> Result<(), String> {
+    let span = ynz_typeck::release_plan::stmt_span(stmt);
+    let groups = cg
+        .typed
+        .arc_move_in_releases
+        .get(&span)
+        .cloned()
+        .unwrap_or_default();
+    end_arc_loop_hoists(cg, &groups)
 }
 
 fn end_arc_loop_hoists(cg: &mut Cg<'_, '_>, groups: &[u32]) -> Result<(), String> {
