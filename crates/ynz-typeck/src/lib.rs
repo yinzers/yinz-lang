@@ -64,6 +64,7 @@ pub mod queries;
 pub mod release_plan;
 pub mod resolve_import;
 pub mod return_paths;
+pub mod returned_containers;
 pub mod scope;
 pub mod shapes;
 pub mod signatures;

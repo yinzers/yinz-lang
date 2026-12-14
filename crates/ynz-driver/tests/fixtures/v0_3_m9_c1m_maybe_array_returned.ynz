@@ -1,15 +1,14 @@
-// v0.3-M9 C1m: a function returns a `maybe<array<int>>` that is a row of a list of rows it owns,
-// and the caller reads it.
-// Before: 4 of 8 allocations leaked (the local list of rows and its row were never released: the
-// return marks the list `Returned`, and the caller's binding is not an owner), though the output
-// was right.
+// v0.3-M9 C1m (card #497): a function returns a copy of a row of a list of rows it owns
+// (`rows.get(0).copy()`), and the caller reads it. The copy is the caller's, so the caller frees it
+// and the function frees the list of rows: every allocation is freed.
+// Before: the same function returning `rows.get(0)` leaked 4 of 8 allocations; it is refused now
+// (`v0_3_m9_c1m_maybe_array_return_piece_refused.ynz`).
 // Expected output: `true`.
 
 function firstRow() -> Maybe<Array<Int>> {
   let row: Array<Int> = [1, 2, 3]
   let rows: Array<Array<Int>> = [row]
-  let picked = rows.get(0)
-  return picked
+  return rows.get(0).copy()
 }
 
 function entrypoint() -> Nothing {

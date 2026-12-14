@@ -25,8 +25,8 @@ union_store_refusal_high_case! {
     a_share_parameter_stored_into_a_union_local_is_refused_with_the_teaching_text, "v0_3_m9_c1l_share_into_union_local_refused.ynz", &["declared `share`", "gives it away"];
     // case: a callee that does not own a union stored its `share` parameter in a list, so the caller and the list both held one payload (`give` is the one way to store a union you were passed)
     a_share_parameter_stored_in_a_list_is_refused, "v0_3_m9_union_keep_share_refused.ynz", &["`thing` is a parameter of `keep` that is declared `share`"];
-    // case: a piece stored into a literal (`mkm()` may return a piece someone else holds, so the same memory would be freed twice)
-    a_piece_stored_into_a_literal_is_refused_with_a_why_that_names_the_holder, "v0_3_m9_c1l_piece_into_literal_refused.ynz", &["Give away a copy instead: `mkm().copy()`"];
+    // case: a piece stored into a literal (the list still owns it, so the same memory would be freed twice)
+    a_piece_stored_into_a_literal_is_refused_with_a_why_that_names_the_holder, "v0_3_m9_c1l_piece_into_literal_refused.ynz", &["Give away a copy instead: `rows.first().copy()`"];
     // case: `carry<T>(give item: T) -> nothing | T` called with a `Big | Tiny` stopped in codegen with "compiler bug"
     a_generic_union_return_with_nothing_first_is_refused, "v0_3_m9_c1n_generic_union_return_nothing_first_refused.ynz", &["Write `T` first in the return type of `carry`"];
     // case: `-> Tiny | T` called with a `Big | Tiny` printed `tiny` for a `Big` (the box keeps the tags of `Big | Tiny`)

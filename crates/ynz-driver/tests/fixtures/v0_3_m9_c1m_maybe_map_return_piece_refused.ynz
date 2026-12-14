@@ -1,0 +1,13 @@
+// Card #497: a function binds a piece of the map of maps it owns and returns it.
+
+function inner() -> Maybe<Map<Int, Int>> {
+  let table: Map<Int, Map<Int, Int>> = {}
+  table.set(1, { 2: 3 })
+  let picked = table.get(1)
+  return picked
+}
+
+function entrypoint() -> Nothing {
+  let built = inner()
+  print(built.exists())
+}
