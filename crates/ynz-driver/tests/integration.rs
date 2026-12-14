@@ -4324,7 +4324,7 @@ iter_wait_refused_table_high_case! {
     // error (FixedArrayIterWithWait), not silent wrong output or a raw ICE.
     // fixed<T> arrays are stack-allocated; after suspension the pointer is dangling.
     // The bool case additionally had a type-blind flush (i64 load of an i1 alloca) — both
-    // issues are pre-empted by the compile-time guard. Use array<boolean> as the workaround.
+    // issues are preempted by the compile-time guard. Use array<boolean> as the workaround.
     let (_, stderr, code) = ynz_run_stdout(&fixture("v0_3_m3a_p3_fixed_bool_iter_rejected.ynz"));
     assert_eq!(
         code, 1,
@@ -7713,7 +7713,6 @@ fn v03_m3g_background_fused_group_detach_no_leak_and_rate_unchanged() {
     );
 
     const RUNS: usize = 20;
-    let mut panic_count = 0usize;
     for run_idx in 0..RUNS {
         let (stdout, stderr, code) = build_to_tmpdir_and_run(&src, false);
         assert_eq!(
@@ -7748,16 +7747,11 @@ fn v03_m3g_background_fused_group_detach_no_leak_and_rate_unchanged() {
              `main-done` plus the fused group's `1229` completion marker) — anything else \
              is a real output corruption; stdout:\n{stdout}"
         );
-        if stderr.contains("panicked") {
-            panic_count += 1;
-            assert!(
-                stderr.contains("CPU child task was aborted before it could produce a result"),
-                "run {run_idx}: any observed panic noise must be the SAME pre-existing, \
-                 documented, benign shutdown-race message (.claude/todos.md) — a DIFFERENT \
-                 panic/crash message here means fusion introduced a new failure mode; \
-                 stderr:\n{stderr}"
-            );
-        }
+        assert!(
+            !stderr.contains("panicked"),
+            "run {run_idx}: shutdown must handle a cancelled CPU child without any panic; \
+             stderr:\n{stderr}"
+        );
 
         let (alloc, free) =
             ynz_run_with_alloc_counter("v0_3_m3g_background_fused_group_detach.ynz");
@@ -7769,16 +7763,6 @@ fn v03_m3g_background_fused_group_detach_no_leak_and_rate_unchanged() {
              tolerates; alloc={alloc}, free={free}"
         );
     }
-    // Rate sanity check (not a strict assertion — CI-contention-sensitive per A7's own caveat):
-    // the pre-existing pure-CPU baseline is characterized as ~5/20 in .claude/todos.md. This is
-    // NOT asserted as an exact match (timing-dependent counts don't reproduce exactly run-to-run
-    // or box-to-box) — the meaningful invariant already enforced above is that every panic, when
-    // it occurs, is the SAME benign pre-existing message, never a new one; the rate is recorded
-    // here for the audit trail rather than gated.
-    eprintln!(
-        "v03_m3g_background_fused_group_detach_no_leak_and_rate_unchanged: \
-         {panic_count}/{RUNS} runs observed the pre-existing benign shutdown-race panic"
-    );
 }
 
 // bug: a completed-and-discarded background-hosted fused group leaks its dual-kind frame (plan #18 repro, protected; distinct fixture and regime) | tier: High

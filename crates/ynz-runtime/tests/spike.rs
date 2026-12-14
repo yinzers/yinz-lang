@@ -1,3 +1,4 @@
+#![allow(clippy::undocumented_unsafe_blocks)]
 /// P1 spike — validates six C-ABI contracts for the Tokio bridge.
 ///
 /// These tests call the C-ABI directly from Rust (no codegen), simulating what
