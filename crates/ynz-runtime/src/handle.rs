@@ -415,18 +415,18 @@ pub unsafe extern "C" fn ynz_rt_spawn_handle(
         ret_kind,
         shared: Arc::clone(&shared),
     };
+    let handle_msg_chan = if msg_chan.is_null() {
+        std::ptr::null_mut()
+    } else {
+        ynz_channel_share(msg_chan)
+    };
     // On a dead runtime the future (and its outbox sender) is dropped here: the handle's
     // outbox is born closed and `.receive()` reports the typed task-finished error.
     let join = spawn_on_runtime(future, "ynz_rt_spawn_handle");
 
     let handle = Box::new(YnzTaskHandle {
         outbox_rx: Mutex::new(outbox_rx),
-        msg_chan: if msg_chan.is_null() {
-            std::ptr::null_mut()
-        } else {
-            // The handle's own conduit reference (released at ynz_handle_free).
-            ynz_channel_share(msg_chan)
-        },
+        msg_chan: handle_msg_chan,
         join: Mutex::new(join),
         // The HANDLE's own caller identity (h.send() tokens; purged by ynz_handle_free) —
         // same ONE counter, distinct stamp from the child's task_gen above.
