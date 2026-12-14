@@ -6911,7 +6911,7 @@ worth_it_table_medium_case! {
     }
 }
 
-// The `cpu_result_abi_classifies_every_return_class` test (ynz-codegen `emit.rs`) compile-forces
+// The `high_number_errors_use_after_free_one_cpu_result_abi_gate_classifies_every_return_class` test (ynz-codegen `emit.rs`) compile-forces
 // the CLASSIFICATION axis: every `ynz_typeck::types::Type` variant must be classified
 // admit/decline against `cpu_result_abi_supports`. It does NOT force the RUNTIME-CORRECTNESS axis — an
 // admitted (FIRE) class with no live `.ynz` fixture would classify fine yet never be proven to

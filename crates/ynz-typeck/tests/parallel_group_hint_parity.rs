@@ -219,9 +219,8 @@ function run() -> Nothing {
     );
 }
 
-// bug: the hint stays silent for a CPU pair the binary spawns in a function that also ends in a wait | tier: Medium
 #[test]
-fn cpu_group_with_trailing_wait_is_hinted_as_the_spawned_group() {
+fn medium_hint_silent_for_a_cpu_pair_the_binary_spawns_in_a_function_ending_in_a_wait() {
     let src = format!(
         "{FIB}\nfunction run() -> Nothing {{\n  let a = fib(10)\n  let b = fib(11)\n  wait sleep(0)\n  print(a)\n  print(b)\n}}\n\nfunction entrypoint() -> Nothing {{\n  wait run()\n}}\n"
     );
@@ -595,7 +594,6 @@ fn two_member_group_source(param_type: &str, local_binding: &str, argument: &str
 
 macro_rules! member_argument_type_case {
     ($test_name:ident, param: $param:expr, binding: $binding:expr, argument: $argument:expr, admitted: $admitted:expr) => {
-        // bug: a CPU group member whose argument type the 8-byte spawn ctx cannot carry (Float, Boolean, String, a collection, a shape, a literal typed to another param type) is admitted, so codegen hands the callee an i64 where it expects another LLVM type (a verifier crash or a wrong value), and the hint claims a separate core for it | tier: High
         #[test]
         fn $test_name() {
             let src = two_member_group_source($param, $binding, $argument);
@@ -623,15 +621,19 @@ macro_rules! member_argument_type_case {
     };
 }
 
-member_argument_type_case!(int_local_argument_is_carried, param: "Int", binding: "let v = 7", argument: "v", admitted: Some(2));
-member_argument_type_case!(int_literal_argument_is_carried, param: "Int", binding: "let v = 7", argument: "5", admitted: Some(2));
-member_argument_type_case!(number_local_argument_is_carried, param: "Number", binding: "let v: Number = 1.5", argument: "v", admitted: Some(2));
-member_argument_type_case!(float_local_argument_is_declined, param: "Float", binding: "let v: Float = 3.5.toFloat()", argument: "v", admitted: None);
-member_argument_type_case!(int_literal_to_float_param_is_declined, param: "Float", binding: "let v = 7", argument: "2", admitted: None);
-member_argument_type_case!(boolean_local_argument_is_declined, param: "Boolean", binding: "let v = true", argument: "v", admitted: None);
-member_argument_type_case!(string_local_argument_is_declined, param: "String", binding: "let v = `hello`", argument: "v", admitted: None);
-member_argument_type_case!(array_local_argument_is_declined, param: "Array<Int>", binding: "let v: Array<Int> = [1, 2, 3]", argument: "v", admitted: None);
-member_argument_type_case!(map_local_argument_is_declined, param: "Map<String, Int>", binding: "let v: Map<String, Int> = {`a`: 1}", argument: "v", admitted: None);
+mod high_cpu_member_argument_type_the_spawn_ctx_cannot_carry_is_admitted {
+    use super::*;
+
+    member_argument_type_case!(int_local_argument_is_carried, param: "Int", binding: "let v = 7", argument: "v", admitted: Some(2));
+    member_argument_type_case!(int_literal_argument_is_carried, param: "Int", binding: "let v = 7", argument: "5", admitted: Some(2));
+    member_argument_type_case!(number_local_argument_is_carried, param: "Number", binding: "let v: Number = 1.5", argument: "v", admitted: Some(2));
+    member_argument_type_case!(float_local_argument_is_declined, param: "Float", binding: "let v: Float = 3.5.toFloat()", argument: "v", admitted: None);
+    member_argument_type_case!(int_literal_to_float_param_is_declined, param: "Float", binding: "let v = 7", argument: "2", admitted: None);
+    member_argument_type_case!(boolean_local_argument_is_declined, param: "Boolean", binding: "let v = true", argument: "v", admitted: None);
+    member_argument_type_case!(string_local_argument_is_declined, param: "String", binding: "let v = `hello`", argument: "v", admitted: None);
+    member_argument_type_case!(array_local_argument_is_declined, param: "Array<Int>", binding: "let v: Array<Int> = [1, 2, 3]", argument: "v", admitted: None);
+    member_argument_type_case!(map_local_argument_is_declined, param: "Map<String, Int>", binding: "let v: Map<String, Int> = {`a`: 1}", argument: "v", admitted: None);
+}
 
 fn admitted_placement(entry_body: &str) -> Option<(usize, usize)> {
     let src = format!(
@@ -663,7 +665,6 @@ fn admitted_placement(entry_body: &str) -> Option<(usize, usize)> {
 
 macro_rules! group_placement_case {
     ($test_name:ident, body: $body:expr, admitted: $admitted:expr) => {
-        // bug: the admitted CPU group is found at the wrong depth, missed in a branch, counted twice across depths (two groups aliasing one slot region), or found in a loop body that reserves no iteration index | tier: High
         #[test]
         fn $test_name() {
             let expected: Option<(usize, usize)> = $admitted;
@@ -672,30 +673,34 @@ macro_rules! group_placement_case {
     };
 }
 
-group_placement_case!(a_single_call_is_no_group, body: "  let a = first(1)\n  print(a)\n", admitted: None);
-group_placement_case!(a_top_level_pair_is_one_group, body: "  let a = first(1)\n  let b = second(2)\n  print(a)\n  print(b)\n", admitted: Some((0, 2)));
-group_placement_case!(
-    a_pair_in_an_if_arm_is_one_group_one_level_down,
-    body: "  let v = 3\n  if (v > 1) {\n    let a = first(1)\n    let b = second(2)\n    print(a)\n    print(b)\n  }\n",
-    admitted: Some((1, 2))
-);
-group_placement_case!(
-    a_pair_in_a_match_arm_is_one_group_one_level_down,
-    body: "  let v = 3\n  if (v) {\n    3 => {\n      let a = first(1)\n      let b = second(2)\n      print(a)\n      print(b)\n    }\n    else => {\n      print(`other`)\n    }\n  }\n",
-    admitted: Some((1, 2))
-);
-group_placement_case!(
-    a_top_level_group_then_a_nested_group_declines_both,
-    body: "  let a = first(1)\n  let b = second(2)\n  print(a)\n  print(b)\n  if (a > 0) {\n    let c = first(3)\n    let d = second(4)\n    print(c)\n    print(d)\n  }\n",
-    admitted: None
-);
-group_placement_case!(
-    a_nested_group_then_a_top_level_group_declines_both,
-    body: "  let v = 3\n  if (v > 1) {\n    let c = first(3)\n    let d = second(4)\n    print(c)\n    print(d)\n  }\n  let a = first(1)\n  let b = second(2)\n  print(a)\n  print(b)\n",
-    admitted: None
-);
-group_placement_case!(
-    a_pair_in_a_for_body_is_no_group,
-    body: "  let items = [1, 2]\n  for (item in items) {\n    let a = first(item)\n    let b = second(item)\n    print(a)\n    print(b)\n  }\n",
-    admitted: None
-);
+mod high_cpu_group_found_at_the_wrong_depth_or_in_a_loop_body_or_counted_twice {
+    use super::*;
+
+    group_placement_case!(a_single_call_is_no_group, body: "  let a = first(1)\n  print(a)\n", admitted: None);
+    group_placement_case!(a_top_level_pair_is_one_group, body: "  let a = first(1)\n  let b = second(2)\n  print(a)\n  print(b)\n", admitted: Some((0, 2)));
+    group_placement_case!(
+        a_pair_in_an_if_arm_is_one_group_one_level_down,
+        body: "  let v = 3\n  if (v > 1) {\n    let a = first(1)\n    let b = second(2)\n    print(a)\n    print(b)\n  }\n",
+        admitted: Some((1, 2))
+    );
+    group_placement_case!(
+        a_pair_in_a_match_arm_is_one_group_one_level_down,
+        body: "  let v = 3\n  if (v) {\n    3 => {\n      let a = first(1)\n      let b = second(2)\n      print(a)\n      print(b)\n    }\n    else => {\n      print(`other`)\n    }\n  }\n",
+        admitted: Some((1, 2))
+    );
+    group_placement_case!(
+        a_top_level_group_then_a_nested_group_declines_both,
+        body: "  let a = first(1)\n  let b = second(2)\n  print(a)\n  print(b)\n  if (a > 0) {\n    let c = first(3)\n    let d = second(4)\n    print(c)\n    print(d)\n  }\n",
+        admitted: None
+    );
+    group_placement_case!(
+        a_nested_group_then_a_top_level_group_declines_both,
+        body: "  let v = 3\n  if (v > 1) {\n    let c = first(3)\n    let d = second(4)\n    print(c)\n    print(d)\n  }\n  let a = first(1)\n  let b = second(2)\n  print(a)\n  print(b)\n",
+        admitted: None
+    );
+    group_placement_case!(
+        a_pair_in_a_for_body_is_no_group,
+        body: "  let items = [1, 2]\n  for (item in items) {\n    let a = first(item)\n    let b = second(item)\n    print(a)\n    print(b)\n  }\n",
+        admitted: None
+    );
+}

@@ -37432,10 +37432,8 @@ mod tests {
         }
     }
 
-    // Survives as a compile-forced exhaustive classifier of every return class, which no source program sweeps.
-    // bug: a CPU-background return class is admitted or declined wrongly by the one CPU-result-ABI gate (the number-errors use-after-free class), so a call runs in parallel that cannot be carried or the other way round | tier: High
     #[test]
-    fn cpu_result_abi_classifies_every_return_class() {
+    fn high_number_errors_use_after_free_one_cpu_result_abi_gate_classifies_every_return_class() {
         use ynz_typeck::types::Type as Resolved;
 
         let all_variants: Vec<Resolved> = ynz_typeck::type_variant_sampler::all_type_variants();

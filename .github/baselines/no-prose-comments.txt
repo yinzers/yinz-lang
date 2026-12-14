@@ -3,7 +3,7 @@
 47 crates/ynz-ast/src/equality.rs
 367 crates/ynz-ast/src/nodes.rs
 18 crates/ynz-codegen/src/artifact.rs
-7626 crates/ynz-codegen/src/emit.rs
+7614 crates/ynz-codegen/src/emit.rs
 26 crates/ynz-codegen/src/lib.rs
 199 crates/ynz-codegen/src/queries.rs
 235 crates/ynz-codegen/src/runtime_decls.rs
@@ -308,7 +308,7 @@
 16 crates/ynz-typeck/tests/loop_row_handover.rs
 4 crates/ynz-typeck/tests/maps.rs
 25 crates/ynz-typeck/tests/non_owned_reads.rs
-92 crates/ynz-typeck/tests/parallel_group_hint_parity.rs
+89 crates/ynz-typeck/tests/parallel_group_hint_parity.rs
 31 crates/ynz-typeck/tests/path_traversal.rs
 47 crates/ynz-typeck/tests/registry_parity.rs
 73 crates/ynz-typeck/tests/release_plan.rs
