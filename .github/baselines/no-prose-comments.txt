@@ -69,7 +69,7 @@
 19 crates/ynz-driver/tests/v03_m6_ufcs_suspension.rs
 12 crates/ynz-driver/tests/v03_m7_backedge_preemption.rs
 13 crates/ynz-driver/tests/v03_m7_p6_backedge_value_integrity.rs
-39 crates/ynz-driver/tests/v03_m8_auto_arc.rs
+38 crates/ynz-driver/tests/v03_m8_auto_arc.rs
 44 crates/ynz-driver/tests/v03_m8_channel_close.rs
 7 crates/ynz-driver/tests/v03_m8_handle_scope_pin.rs
 12 crates/ynz-driver/tests/v03_m9_asan_harness_controls.rs
