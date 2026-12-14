@@ -30977,16 +30977,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         if let Some(index) = self.sm_param_names.iter().position(|param| param == name) {
             return Some(index);
         }
-        if let Some((_, byte_offset)) = self
-            .m3d_spike_cpu_result_names
-            .iter()
-            .find(|(result, _)| result == name)
-        {
-            return Some(
-                ((byte_offset - state_machine::FRAME_OFFSET_LOCALS_START)
-                    / state_machine::FRAME_LOCAL_SLOT_SIZE) as usize,
-            );
-        }
         let position = self
             .sm_crossing_names
             .as_ref()?
