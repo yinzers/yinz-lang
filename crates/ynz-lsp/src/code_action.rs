@@ -164,11 +164,7 @@ fn build_banned_keyword_action(
     let replacement = ynz_registry::lsp_code_action_replacement_for(kind_name, keyword)?;
     let label = ynz_registry::lsp_code_action_label_for(kind_name, keyword)?;
 
-    let diag_range = {
-        let start = table.byte_offset_to_position(text, diag.span.start, encoding);
-        let end = table.byte_offset_to_position(text, diag.span.end.min(text.len()), encoding);
-        lsp_types::Range { start, end }
-    };
+    let diag_range = table.span_to_range(text, diag.span.start, diag.span.end, encoding);
 
     let edit = TextEdit {
         range: diag_range,
@@ -205,11 +201,7 @@ fn build_old_builtin_type_name_action(
 ) -> Option<CodeAction> {
     let new_name =
         ynz_diagnostics::builtin_type_names::pascal_case_name_for_old_builtin_type(old_name)?;
-    let diag_range = {
-        let start = table.byte_offset_to_position(text, diag.span.start, encoding);
-        let end = table.byte_offset_to_position(text, diag.span.end.min(text.len()), encoding);
-        lsp_types::Range { start, end }
-    };
+    let diag_range = table.span_to_range(text, diag.span.start, diag.span.end, encoding);
     let edit = TextEdit {
         range: diag_range,
         new_text: new_name.to_string(),
@@ -246,11 +238,7 @@ fn build_banned_jargon_action(
     let replacement = ynz_registry::lsp_code_action_replacement_for("BannedJargon", term)?;
     let label = ynz_registry::lsp_code_action_label_for_jargon(term)?;
 
-    let diag_range = {
-        let start = table.byte_offset_to_position(text, diag.span.start, encoding);
-        let end = table.byte_offset_to_position(text, diag.span.end.min(text.len()), encoding);
-        lsp_types::Range { start, end }
-    };
+    let diag_range = table.span_to_range(text, diag.span.start, diag.span.end, encoding);
 
     let edit = TextEdit {
         range: diag_range,

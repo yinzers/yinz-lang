@@ -39,12 +39,8 @@ fn make_document_symbol(
     table: &LineTable,
     encoding: crate::capabilities::PositionEncoding,
 ) -> DocumentSymbol {
-    let clamp = |b: usize| b.min(text.len());
-
-    let selection_start = table.byte_offset_to_position(text, clamp(name_start), encoding);
-    let selection_end = table.byte_offset_to_position(text, clamp(name_end), encoding);
-    let outer_start_pos = table.byte_offset_to_position(text, clamp(outer_start), encoding);
-    let outer_end_pos = table.byte_offset_to_position(text, clamp(outer_end), encoding);
+    let selection_range = table.span_to_range(text, name_start, name_end, encoding);
+    let range = table.span_to_range(text, outer_start, outer_end, encoding);
 
     #[allow(deprecated)]
     DocumentSymbol {
@@ -53,14 +49,8 @@ fn make_document_symbol(
         kind,
         tags: None,
         deprecated: None,
-        range: Range {
-            start: outer_start_pos,
-            end: outer_end_pos,
-        },
-        selection_range: Range {
-            start: selection_start,
-            end: selection_end,
-        },
+        range,
+        selection_range,
         children: None,
     }
 }

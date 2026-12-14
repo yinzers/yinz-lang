@@ -1,5 +1,13 @@
 use crate::capabilities::PositionEncoding;
-use lsp_types::Position;
+use lsp_types::{Position, Range};
+
+/// Length of `slice` in the units of the negotiated encoding.
+pub fn encoded_len(slice: &str, encoding: PositionEncoding) -> u32 {
+    match encoding {
+        PositionEncoding::Utf8 => slice.len() as u32,
+        PositionEncoding::Utf16 => slice.encode_utf16().count() as u32,
+    }
+}
 
 /// Pre-computed line-start byte offsets for a source text.
 /// Built once per `didOpen` / `didChange` so N span conversions are O(log lines) each.
@@ -49,10 +57,7 @@ impl LineTable {
         let line_start = self.starts[line];
         let line_slice = &text[line_start..byte_offset.min(text.len())];
 
-        let mut character = match encoding {
-            PositionEncoding::Utf8 => line_slice.len() as u32,
-            PositionEncoding::Utf16 => line_slice.encode_utf16().count() as u32,
-        };
+        let mut character = encoded_len(line_slice, encoding);
 
         // BOM on line 0: the 3-byte BOM sequence was counted as 3 chars above;
         // per LSP spec it is 1 character. Subtract 2 (3 bytes - 1 char = 2 bytes extra).
@@ -63,6 +68,21 @@ impl LineTable {
         Position {
             line: line as u32,
             character,
+        }
+    }
+
+    /// Convert a byte range `[start_byte, end_byte)` to an LSP Range.
+    /// Offsets past the end of `text` land on its end.
+    pub fn span_to_range(
+        &self,
+        text: &str,
+        start_byte: usize,
+        end_byte: usize,
+        encoding: PositionEncoding,
+    ) -> Range {
+        Range {
+            start: self.byte_offset_to_position(text, start_byte, encoding),
+            end: self.byte_offset_to_position(text, end_byte.min(text.len()), encoding),
         }
     }
 
