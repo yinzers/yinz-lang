@@ -69,15 +69,19 @@ fn unoptimized_ir(fixture: &str) -> String {
 
 macro_rules! one_block_case {
     ($($case_name:ident, $fixture:literal, $clones:expr;)+) => { $(
-        #[test]
-        fn $case_name() {
-            let ir = unoptimized_ir($fixture);
-            assert_eq!(
-                (call_count(&ir, "ynz_arc_new"), call_count(&ir, "ynz_arc_clone")),
-                (1, $clones),
-                "{}",
-                $fixture
-            );
+        mod $case_name {
+            use super::*;
+
+            #[test]
+            fn high_shared_value_mints_more_than_one_block_or_clones_the_wrong_number_of_times() {
+                let ir = unoptimized_ir($fixture);
+                assert_eq!(
+                    (call_count(&ir, "ynz_arc_new"), call_count(&ir, "ynz_arc_clone")),
+                    (1, $clones),
+                    "{}",
+                    $fixture
+                );
+            }
         }
     )+ };
 }
@@ -98,30 +102,55 @@ fn container_copy_calls(ir: &str) -> usize {
         + ir.matches("arc_mint_deep").count()
 }
 
+fn assert_one_block_and_container_copies(fixture: &str, copies: bool) {
+    let ir = unoptimized_ir(fixture);
+    assert_eq!(
+        (
+            container_copy_calls(&ir) > 0,
+            call_count(&ir, "ynz_arc_new")
+        ),
+        (copies, 1),
+        "{fixture}"
+    );
+}
+
 macro_rules! move_in_ir_case {
-    ($($case_name:ident, $fixture:literal, $copies:expr;)+) => { $(
-        #[test]
-        fn $case_name() {
-            let ir = unoptimized_ir($fixture);
-            assert_eq!(
-                (container_copy_calls(&ir) > 0, call_count(&ir, "ynz_arc_new")),
-                ($copies, 1),
-                "{}",
-                $fixture
-            );
+    (moves_in: $($case_name:ident, $fixture:literal;)+) => { $(
+        mod $case_name {
+            use super::*;
+
+            #[test]
+            fn high_move_in_deep_copies_a_value_whose_last_reader_is_the_group() {
+                assert_one_block_and_container_copies($fixture, false);
+            }
+        }
+    )+ };
+    (keeps_the_copy: $($case_name:ident, $fixture:literal;)+) => { $(
+        mod $case_name {
+            use super::*;
+
+            #[test]
+            fn high_move_in_takes_a_value_the_caller_writes_after_the_group_without_a_copy() {
+                assert_one_block_and_container_copies($fixture, true);
+            }
         }
     )+ };
 }
 
 move_in_ir_case! {
-    read_between_and_after_moves_in_without_a_copy, "w8_move_in_read_between_and_after.ynz", false;
-    nested_block_moves_in_without_a_copy, "w8_move_in_nested_block.ynz", false;
-    loop_body_binding_moves_in_without_a_copy, "w8_move_in_loop_local.ynz", false;
-    loop_of_rows_moves_in_without_a_copy, "w8_arc_rows_loop.ynz", false;
-    array_group_moves_in_without_a_copy, "w8_arc_array_group.ynz", false;
-    string_key_map_moves_in_without_a_copy, "w8_arc_map_group.ynz", false;
-    write_after_keeps_the_one_copy_in_the_mint, "w8_copy_in_write_after.ynz", true;
-    map_write_after_keeps_the_one_copy_in_the_mint, "w8_copy_in_map_write_after.ynz", true;
+    moves_in:
+    read_between_and_after, "w8_move_in_read_between_and_after.ynz";
+    nested_block, "w8_move_in_nested_block.ynz";
+    loop_body_binding, "w8_move_in_loop_local.ynz";
+    loop_of_rows, "w8_arc_rows_loop.ynz";
+    array_group, "w8_arc_array_group.ynz";
+    string_key_map, "w8_arc_map_group.ynz";
+}
+
+move_in_ir_case! {
+    keeps_the_copy:
+    array_write_after, "w8_copy_in_write_after.ynz";
+    map_write_after, "w8_copy_in_map_write_after.ynz";
 }
 
 const ALLOCATIONS_IN_ONE_COPY_OF_THE_ROWS: u64 = 8;
