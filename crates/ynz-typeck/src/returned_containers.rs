@@ -103,7 +103,6 @@ mod tests {
 
     #[test]
     fn the_verdict_follows_who_keeps_the_container_past_the_call() {
-        // bug: a returned container that leaks, dangles or is copied for nothing | tier: High
         let rows: Vec<(&str, ReturnedSource, ContainerReturn)> = vec![
             (
                 "fresh value",
@@ -163,7 +162,6 @@ mod tests {
 
     #[test]
     fn the_record_answers_by_the_returned_expressions_span() {
-        // bug: a verdict read for the wrong return | tier: Medium
         let mut record = ReturnedContainers::default();
         record.insert(10, 20, ContainerReturn::CopyAtReturn);
         assert_eq!(

@@ -1006,8 +1006,6 @@ pub struct TypedModule {
     /// store's admitted transfer of a fresh value, of an owned binding it consumed, or a `return`
     /// of either (`crate::heap_moves`). Codegen deep-copies every other heap value it stores.
     pub heap_moves: crate::heap_moves::HeapMoves,
-    /// Card #497: what every `return` of a `maybe` of an array or a map does with its container
-    /// (`crate::returned_containers`). Codegen reads it and decides nothing.
     pub returned_containers: crate::returned_containers::ReturnedContainers,
     /// C1q: the `for` loops that hand their rows over (the iterated list is not read again) and
     /// the stores of a loop variable that take the row and blank its cell
@@ -1938,7 +1936,6 @@ struct Checker<'b> {
     stores_handed_over: HashMap<(usize, usize), String>,
     /// The record `TypedModule::heap_moves` is moved from (`record_heap_move`).
     heap_moves: crate::heap_moves::HeapMoves,
-    /// The record `TypedModule::returned_containers` is moved from (`record_container_return`).
     returned_containers: crate::returned_containers::ReturnedContainers,
     /// The record `TypedModule::loop_row_handovers` is moved from.
     loop_row_handovers: crate::loop_row_handover::LoopRowHandovers,

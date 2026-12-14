@@ -19,7 +19,6 @@
 //! | `parallel_groups` | Informational | concurrent-statement overlap comment |
 //! | `channel_capacity` | Addition | muted default capacity inside `channel<T>()` empty parens |
 //! | `auto_arc` | Informational | shared-by-reference-count comment after a group-member spawn |
-//! | `element_taken_out` | Informational | taken-out-of comment after a returned element read that moves instead of copying |
 //!
 //! Every firing hint carries a WHAT / WHAT-INSTEAD / WHY hover tooltip sourced
 //! from the registry via `ynz_registry::lsp_inlay_hint_hover_for`.  Per Golden
@@ -332,30 +331,24 @@ pub fn inlay_hint_response(
     //    never a re-derivation (authoritative-derivation.md). Normal muted style: the
     //    cautionary red tint is `auto-arc-cautionary-tint`, still deferred.
 
-    for h in auto_arc_hints(&state.db, sf) {
-        if !in_viewport(h.position, vp_start, vp_end) {
+    let comment_hints = auto_arc_hints(&state.db, sf)
+        .into_iter()
+        .map(|hint| (hint.position, hint.label, "auto_arc"))
+        .chain(
+            element_taken_out_hints(&state.db, sf)
+                .into_iter()
+                .map(|hint| (hint.position, hint.label, "element_taken_out")),
+        );
+    for (position, label, domain) in comment_hints {
+        if !in_viewport(position, vp_start, vp_end) {
             continue;
         }
-        if let Some(pos) = byte_to_position(text, h.position, table, state.encoding) {
+        if let Some(pos) = byte_to_position(text, position, table, state.encoding) {
             hints.push(make_hint(
                 pos,
-                format!("  {}", h.label),
+                format!("  {label}"),
                 InlayHintKind::PARAMETER,
-                "auto_arc",
-            ));
-        }
-    }
-
-    for h in element_taken_out_hints(&state.db, sf) {
-        if !in_viewport(h.position, vp_start, vp_end) {
-            continue;
-        }
-        if let Some(pos) = byte_to_position(text, h.position, table, state.encoding) {
-            hints.push(make_hint(
-                pos,
-                format!("  {}", h.label),
-                InlayHintKind::PARAMETER,
-                "element_taken_out",
+                domain,
             ));
         }
     }

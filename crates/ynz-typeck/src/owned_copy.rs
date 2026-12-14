@@ -507,33 +507,18 @@ pub fn copy_is_independent(ty: &Type) -> bool {
     )
 }
 
-/// What a `maybe`'s payload is, for the questions about a `maybe` that must agree: what a `return`
-/// of one hands its caller (`copied_at_return`) and what `.copy()` of one makes
-/// (`owned_copy_plan`'s `Type::Maybe` arm). ONE table, read by both, by the typeck record of
-/// returned containers (`returned_containers`) and by codegen's return seam, so a new payload
-/// kind is decided in one place (`authoritative-derivation.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaybePayload {
-    /// Bits with nothing behind them (an `int`, a `float`, a `bool`, an `options` tag).
     Plain,
-    /// A `string`: the return clones it.
     String,
-    /// A shape: the return copies its bytes into a cell and deepens the fields.
     Shape,
-    /// A `decimal128` number: the return puts it in a heap cell.
     Number,
-    /// A channel: the return takes a counted reference.
     Channel,
-    /// An envelope union: the return persists a deep copy of its slot.
     EnvelopeUnion,
-    /// An `array` or `map`: a return of a value that is not already the caller's copies the
-    /// container (`ContainerReturn::CopyAtReturn`) or hands it over (`ContainerReturn::HandOver`).
     Container,
-    /// Anything else: the return gives back what it names.
     Other,
 }
 
-/// THE classification of a `maybe`'s payload type.
 pub fn maybe_payload(inner: &Type) -> MaybePayload {
     match inner {
         Type::BuiltinChannel { .. } => MaybePayload::Channel,
@@ -558,8 +543,6 @@ pub fn maybe_payload(inner: &Type) -> MaybePayload {
 }
 
 impl MaybePayload {
-    /// True when a `return` of a `maybe` with this payload hands its caller a payload of its own
-    /// (a clone, a cell, a reference, a copy, or a container the caller takes).
     pub fn returned_owned(self) -> bool {
         match self {
             MaybePayload::String
@@ -598,7 +581,6 @@ pub fn copied_at_return(ty: &Type) -> bool {
             copied_at_return(inner) || matches!(inner.as_ref(), Type::Maybe { .. })
         }
         Type::BuiltinChannel { .. } => true,
-        // A `maybe` return hands the caller a payload of its own, by `maybe_payload`'s table.
         Type::Maybe { inner } => maybe_payload(inner).returned_owned(),
         // An envelope union is returned by value with its payload inline; its `return` persists a
         // deep copy unless the value moves, so the caller owns what it gets. Any other union is
@@ -653,7 +635,6 @@ mod tests {
         }
     }
 
-    // bug: a `maybe` payload kind that a `return` hands over owned (`copied_at_return`) has no copy plan (or the reverse), so `.copy()` is refused for a value a function may return, or a return gives the caller a payload nothing can free | tier: High
     #[test]
     fn a_maybe_payload_returned_owned_is_copyable_and_the_reverse_holds_for_containers() {
         for inner in all_type_variants() {
