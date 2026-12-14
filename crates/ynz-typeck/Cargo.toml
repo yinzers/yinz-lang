@@ -13,6 +13,7 @@ ynz-diagnostics   = { workspace = true }
 ynz-ast           = { workspace = true }
 ynz-parser        = { workspace = true }
 ynz-registry      = { workspace = true }
+ynz-abi           = { workspace = true }
 
 [dev-dependencies]
 insta = { workspace = true }

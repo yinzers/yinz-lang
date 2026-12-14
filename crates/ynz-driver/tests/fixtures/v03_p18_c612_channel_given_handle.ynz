@@ -1,0 +1,13 @@
+function drain(give lane: Channel<Int>) -> Int {
+  let value = lane.receive()
+  print(`got ${value.or(0)}`)
+  return 1
+}
+
+function entrypoint() -> Nothing {
+  let lane: Channel<Int> = Channel<Int>(4)
+  lane.send(5)
+  let handle = background drain(lane)
+  let result = handle.receive()
+  print(`done ${result.or(0)}`)
+}
