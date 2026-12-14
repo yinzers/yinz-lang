@@ -388,6 +388,45 @@ inlay_hint_case!(
     }
 );
 
+const AUTO_ARC_LOOP_SRC: &str = "\
+shape Scene {
+  name: String
+  width: Int
+}
+function render(scene: Scene) -> Nothing {
+  wait sleep(1)
+  print(scene.name)
+}
+function run() -> Nothing {
+  let scene: Scene = { name: `Three Rivers`, width: 6 }
+  for (k in range(0, 3)) {
+    background render(scene)
+  }
+  print(scene.width)
+}
+";
+
+inlay_hint_case!(
+    a_loop_member_hint_names_every_task_of_the_loop_not_a_spawn_site_count,
+    AUTO_ARC_LOOP_SRC,
+    full_range(),
+    |hints| {
+        let labels = auto_arc_labels(hints);
+        assert_eq!(labels.len(), 1, "got {:?}", string_labels(hints));
+        assert!(
+            labels[0].contains("every task this loop starts"),
+            "got {labels:?}"
+        );
+        assert!(
+            string_labels(hints)
+                .iter()
+                .all(|label| label.trim() != "copy"),
+            "got {:?}",
+            string_labels(hints)
+        );
+    }
+);
+
 inlay_hint_case!(
     a_single_background_spawn_gets_no_auto_arc_hint,
     "\

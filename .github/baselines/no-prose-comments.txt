@@ -263,7 +263,7 @@
 73 crates/ynz-typeck/src/generics.rs
 36 crates/ynz-typeck/src/heap_moves.rs
 383 crates/ynz-typeck/src/independence.rs
-678 crates/ynz-typeck/src/inlay_hint_passes.rs
+677 crates/ynz-typeck/src/inlay_hint_passes.rs
 74 crates/ynz-typeck/src/intrinsics.rs
 39 crates/ynz-typeck/src/lib.rs
 25 crates/ynz-typeck/src/lints.rs
