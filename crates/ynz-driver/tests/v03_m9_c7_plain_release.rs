@@ -505,7 +505,6 @@ plain_release_high_case! {
             );
         });
     }
-    // case: `Number.toString()` returns a fresh heap string (decimal128) that was copied and the original dropped, leaking one string per call (cards #702, #703); a bignum's text is its own buffer and must still be copied, not freed twice
     a_number_to_string_result_is_released_exactly_once => {
         at_both_optimization_levels(|no_optimize| {
             let counters = run_balanced(

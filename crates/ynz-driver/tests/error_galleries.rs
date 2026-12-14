@@ -201,10 +201,6 @@ fn m8_gallery_fires_expected_diagnostics() {
         "m8 gallery must include TransferNeedsCopy's field reason; got:\n{stderr}"
     );
     assert!(
-        stderr.contains("one cell of `matrix`"),
-        "m8 gallery must include TransferNeedsCopy's loop-cell reason; got:\n{stderr}"
-    );
-    assert!(
         stderr.contains("returns a piece of its `b` argument"),
         "m8 gallery must include TransferNeedsCopy's returns-a-piece reason; got:\n{stderr}"
     );
@@ -648,8 +644,8 @@ fn v0_3_m9_gallery_fires_union_diagnostics() {
 
     let error_count = count_errors(&stderr);
     assert_eq!(
-        error_count, 13,
-        "v0_3_m9 gallery must produce exactly 13 errors, one per trigger; got \
+        error_count, 14,
+        "v0_3_m9 gallery must produce exactly 14 errors, one per trigger; got \
          {error_count}.\nstderr:\n{stderr}"
     );
 
@@ -691,6 +687,10 @@ fn v0_3_m9_gallery_fires_union_diagnostics() {
         (
             "union given to a generic task parameter (C6)",
             "Cannot give the union `Plain | Special` to `eat`'s generic parameter `held`",
+        ),
+        (
+            "row of a list read again after the loop, sent (W1)",
+            "`row` is one cell of `matrix`, which this loop is walking",
         ),
         (
             "assignment that frees the list a loop walks (C10)",

@@ -1,0 +1,26 @@
+// Card #2029: a function returns an element of a list of rows that exists only for the return;
+// the element is taken out and the rest of the temporary is freed.
+// Expected output: `3`, `1`, `false`.
+
+function makeRows() -> Array<Array<Int>> {
+  return [[1, 2, 3], [4]]
+}
+
+function firstOfTemporary() -> Maybe<Array<Int>> {
+  return makeRows().get(0)
+}
+
+function lastOfTemporary() -> Maybe<Array<Int>> {
+  return makeRows().last()
+}
+
+function missingOfTemporary() -> Maybe<Array<Int>> {
+  return makeRows().get(9)
+}
+
+function entrypoint() -> Nothing {
+  let fallback: Array<Int> = []
+  print(firstOfTemporary().or(fallback).count())
+  print(lastOfTemporary().or(fallback).count())
+  print(missingOfTemporary().exists())
+}

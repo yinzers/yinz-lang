@@ -215,6 +215,10 @@ impl Future for HandleStateFnFuture {
         match Pin::new(&mut this.inner).poll(cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(()) => {
+                if let Some(failure) = this.inner.failure.take() {
+                    this.deliver_failure(failure);
+                    return Poll::Ready(());
+                }
                 // Completion extraction — the frame is still live (freed by `inner`'s Drop
                 // when the task retires, strictly after this returns). R8: any frame-interior
                 // ok-value is copied OUT here, before that free.
@@ -253,6 +257,26 @@ impl Future for HandleStateFnFuture {
                 Poll::Ready(())
             }
         }
+    }
+}
+
+impl HandleStateFnFuture {
+    fn deliver_failure(&mut self, failure: String) {
+        let text = format!(
+            "This task stopped with a runtime error and produced no value: {failure}. The \
+             RUNTIME ERROR text on stderr explains the cause; fix it in the task."
+        );
+        let message = crate::task_failure::interned_static_string(&text);
+        // SAFETY: `message` is a static Yinz string, the shape `ynz_error_new` stores.
+        let error = unsafe { crate::ynz_error_new(message) };
+        if let Some(tx) = self.outbox_tx.take() {
+            if let Err(undelivered) = tx.try_send((error as i64, 0)) {
+                let (error, _) = undelivered.into_inner();
+                // SAFETY: the error is this task's own, owned by nobody else.
+                unsafe { crate::ynz_error_drop(error as *mut crate::YnzError) };
+            }
+        }
+        self.shared.wake_recv_waiters();
     }
 }
 
@@ -385,10 +409,16 @@ pub unsafe extern "C" fn ynz_rt_spawn_handle(
             arg_drop_count: arg_drop_count as usize,
             // The CHILD TASK's own caller identity (frame tokens; purged by its drop ladder).
             task_gen: next_caller_generation(),
+            failure: None,
         },
         outbox_tx: Some(outbox_tx),
         ret_kind,
         shared: Arc::clone(&shared),
+    };
+    let handle_msg_chan = if msg_chan.is_null() {
+        std::ptr::null_mut()
+    } else {
+        ynz_channel_share(msg_chan)
     };
     // On a dead runtime the future (and its outbox sender) is dropped here: the handle's
     // outbox is born closed and `.receive()` reports the typed task-finished error.
@@ -396,12 +426,7 @@ pub unsafe extern "C" fn ynz_rt_spawn_handle(
 
     let handle = Box::new(YnzTaskHandle {
         outbox_rx: Mutex::new(outbox_rx),
-        msg_chan: if msg_chan.is_null() {
-            std::ptr::null_mut()
-        } else {
-            // The handle's own conduit reference (released at ynz_handle_free).
-            ynz_channel_share(msg_chan)
-        },
+        msg_chan: handle_msg_chan,
         join: Mutex::new(join),
         // The HANDLE's own caller identity (h.send() tokens; purged by ynz_handle_free) —
         // same ONE counter, distinct stamp from the child's task_gen above.
