@@ -843,7 +843,6 @@ pub fn assert_source_asan_and_leaks_clean(label: &str, source: &str, expected: &
     });
 }
 
-/// [`build`] with `--no-auto-parallel`: the sequential oracle a default build must match.
 pub fn build_sequential(fixture_name: &str, no_optimize: bool) -> Built {
     let directory = tempfile::tempdir().expect("create temp directory");
     let is_project = fixture_path(fixture_name).is_dir();
