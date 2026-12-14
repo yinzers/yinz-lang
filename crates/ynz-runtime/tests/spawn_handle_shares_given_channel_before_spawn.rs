@@ -1,8 +1,3 @@
-//! #2458: `ynz_rt_spawn_handle` takes the handle's own reference on the given channel before
-//! the task can run. No runtime is initialised in this test binary, so the spawn discards the
-//! task at once and its drop ladder releases the task's reference deterministically, exactly
-//! as a task that finishes before the spawner continues does.
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Waker};
 
@@ -25,9 +20,9 @@ unsafe extern "C-unwind" fn never_resumed(_frame: *mut u8, _waker: *mut u8) -> i
     1
 }
 
-// bug: ynz_rt_spawn_handle shares the given channel after spawning the task, so a task that finishes first frees the channel under the handle (use after free in ynz_handle_free) | tier: High
 #[test]
-fn the_handle_holds_the_given_channel_alive_through_the_tasks_early_completion() {
+fn high_use_after_free_when_task_finishes_before_handle_shares_given_channel() {
+    // SAFETY: the channel, frame and drop entries come from the runtime allocators and are used only as ynz_rt_spawn_handle documents, and the handle is freed once.
     unsafe {
         let channel = ynz_channel_create(1, count_released_buffered_value as *mut u8);
         let waker = Waker::noop();
