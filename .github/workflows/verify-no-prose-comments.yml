@@ -1,0 +1,24 @@
+name: Verify no prose comments
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  no-prose-comments:
+    name: No prose comments
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Test the ratchet scripts
+        run: script/test-ratchet.sh
+
+      - name: Count comment prose
+        run: script/check-no-prose-comments

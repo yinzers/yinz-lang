@@ -1,3 +1,4 @@
+#![allow(clippy::undocumented_unsafe_blocks)]
 /// LLVM IR emission via inkwell.
 ///
 /// # LLVM context lifetime
@@ -12851,9 +12852,6 @@ fn flush_for_loop_var<'ctx>(
     flush_var_slot_to_frame(cg, var, var_slot, frame_ptr, slot_idx)
 }
 
-/// The frame slot index of the synthetic crossing local `name` of a suspending loop.
-/// `suspending_for_slot_names` pre-allocates a slot for every one the loop uses; a missing slot
-/// is a compiler bug.
 fn sm_synthetic_slot(cg: &Cg<'_, '_>, name: &str) -> Result<usize, String> {
     let slot_pos = cg
         .sm_crossing_names
@@ -12868,10 +12866,6 @@ fn sm_synthetic_slot(cg: &Cg<'_, '_>, name: &str) -> Result<usize, String> {
     Ok(cg.sm_crossing_slot_indices[slot_pos])
 }
 
-/// The frame slots a suspending array or map loop keeps its state in besides the index: the
-/// collection it walks and its count, read once before the first pass (a plain loop's SSA values
-/// do not reach the state blocks after a `wait`), and what holds the collection when the body
-/// reassigns the iterated place (`Cg::begin_suspending_loop_held`).
 struct SuspendingLoopSlots {
     collection: usize,
     count: usize,
@@ -12909,9 +12903,6 @@ fn suspending_loop_slots(
     })
 }
 
-/// Read a suspending loop's collection once, store it and its count in the loop's frame slots
-/// and start holding it when the body reassigns the iterated place. Returns the index of
-/// `loop_held` to pass to `end_loop_held` at the loop's exit.
 fn begin_suspending_collection_loop<'ctx>(
     cg: &mut Cg<'ctx, '_>,
     slots: &SuspendingLoopSlots,
@@ -12941,7 +12932,6 @@ fn begin_suspending_collection_loop<'ctx>(
     Ok(held_before)
 }
 
-/// The collection a suspending loop walks, read back from its frame slot.
 fn suspending_loop_collection<'ctx>(
     cg: &Cg<'ctx, '_>,
     slots: &SuspendingLoopSlots,
@@ -14803,7 +14793,6 @@ fn temporary_home(
             0,
             TemporaryRegionKind::ErrorsUnion(variants.clone()),
         ),
-        // The pair, the `maybe` pair over the view (16 bytes), then the view and the slot.
         FrameHome::ErrorsMaybeUnion(variants) => union_region(
             &variants,
             16,
@@ -14812,14 +14801,11 @@ fn temporary_home(
         FrameHome::ErrorsPlainWord => {
             TemporaryHome::Region(TemporaryRegionKind::Bytes(16), maybe_frame_slots(0))
         }
-        // The union a call returned sits in a slot that dies with the resume invocation: it is
-        // moved into a slot of the region behind the envelope.
         FrameHome::MaybeUnion(variants) => union_region(
             &variants,
             0,
             TemporaryRegionKind::MaybeUnion(variants.clone()),
         ),
-        // A counted channel reference: no frame bytes.
         FrameHome::Maybe(Type::BuiltinChannel { .. }) => TemporaryHome::Skip,
         FrameHome::Maybe(_) => {
             TemporaryHome::Region(TemporaryRegionKind::Bytes(16), maybe_frame_slots(0))
@@ -14936,9 +14922,6 @@ fn wait_temporary_slot_count(
 }
 
 /// The frame slots the region of a staged argument of type `ty` takes (`Cg::stage_value_in_frame`):
-/// a shape's bytes, a decimal128 `number`'s 16, a `fixed` list's cells, a `maybe`'s 16-byte
-/// envelope and the payload region behind it (`maybe_region_payload_bytes`). Any other type stages
-/// nothing (`FrameHome::stages_an_argument`).
 ///
 /// O(1) time.
 fn staged_region_slots(ty: &Type, sizes: &HashMap<String, u64>) -> usize {
@@ -24685,6 +24668,31 @@ enum BgArgFreeKind {
     OwnedMaybeCells { payload_size: u64 },
 }
 
+fn spawn_sole_holder(
+    cg: &Cg<'_, '_>,
+    arg: &ynz_ast::nodes::Expr,
+) -> Option<ynz_typeck::check::SoleHolder> {
+    let span = arg.span();
+    cg.typed
+        .background_arg_sole_holder
+        .get(&(span.start, span.end))
+        .copied()
+}
+
+fn spawn_consumes_binding(cg: &Cg<'_, '_>, arg: &ynz_ast::nodes::Expr) -> bool {
+    matches!(
+        spawn_sole_holder(cg, arg),
+        Some(ynz_typeck::check::SoleHolder::ConsumedBinding)
+    )
+}
+
+fn lower_bg_arg_values<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    call: &ynz_ast::nodes::CallExpr,
+) -> Result<Vec<inkwell::values::BasicValueEnum<'ctx>>, String> {
+    call.args.iter().map(|arg| lower_expr(cg, arg)).collect()
+}
+
 /// Prepare one `background` argument for storage in the task ctx.
 ///
 /// Heap types whose pointer would alias the spawner's stack frame are upgraded to
@@ -24748,12 +24756,10 @@ fn prepare_bg_arg_for_ctx<'ctx>(
     // typeck's spawn-side refusal reads the same list, which is why a shipped-and-working
     // `MapEntry` spawn argument cannot be refused by a rule that only knows about copying.
     match ynz_typeck::owned_copy::spawn_rehoming(&cg.resolve_type(ty)) {
-        // v0.3-M4: a channel argument is SHARED with the task — a refcounted alias via
-        // `ynz_channel_share`. Both sides must operate on the SAME bounded buffer (that is the
-        // whole point of a channel), so neither give nor copy is correct for a conduit. The
-        // task's drop ladder releases the reference (`BgArgDropEntry` kind 2 / the closure-body
-        // free arm).
         Some(ynz_typeck::owned_copy::SpawnRehoming::ShareChannel) => {
+            if spawn_consumes_binding(cg, arg) {
+                return Ok((val, BgArgFreeKind::SharedChannel));
+            }
             let shared = cg
                 .builder
                 .build_call(cg.rt.ynz_channel_share, &[val.into()], "bg_chan_share")
@@ -24889,26 +24895,8 @@ fn prepare_bg_arg_for_ctx<'ctx>(
         }
     }
 
-    // A `string` argument: the task owns its bytes. A string nobody else holds goes over as it
-    // is: one typeck recorded as movable (`string_moves`: fresh, or the last use of its
-    // binding) or a binding this spawn consumes. Every other (a field, element, parameter or
-    // `.or()` result the spawner or a container still holds) is copied by `emit_owned_copy`.
-    // Decided here, before the generic `is_heap_arg` gate, because a borrowed string reaches
-    // that gate as "provably safe" and would otherwise be passed through uncopied.
     if is_string_like(&cg.resolve_type(ty)) {
-        let arg_span = arg.span();
-        let consumed_by_spawn = matches!(
-            cg.typed
-                .background_arg_sole_holder
-                .get(&(arg_span.start, arg_span.end)),
-            Some(ynz_typeck::check::SoleHolder::ConsumedBinding)
-        );
-        if consumed_by_spawn
-            || val.is_pointer_value()
-                && cg
-                    .owned_string_values
-                    .contains(&(val.as_value_ref() as usize))
-        {
+        if spawn_sole_holder(cg, arg).is_some() {
             return Ok((val, BgArgFreeKind::None));
         }
         let resolved = cg.resolve_type(ty);
@@ -25000,13 +24988,7 @@ fn prepare_bg_arg_for_ctx<'ctx>(
     //
     // Both true: hand the value over as it is, with the free kind that plan's own SpawnArg
     // copy would have carried, so the task's drop ladder releases it exactly once.
-    let sole_holder = {
-        let s = arg.span();
-        cg.typed
-            .background_arg_sole_holder
-            .get(&(s.start, s.end))
-            .copied()
-    };
+    let sole_holder = spawn_sole_holder(cg, arg);
 
     // ── A. A temporary nobody names: hand it over, do not copy it again ──────────────────
     //
@@ -25598,8 +25580,12 @@ fn lower_expr_background<'ctx>(
     let mut arg_vals_i64: Vec<inkwell::values::IntValue<'ctx>> = Vec::new();
     let mut arg_types: Vec<Type> = Vec::new();
     let mut free_kinds: Vec<BgArgFreeKind> = Vec::new();
-    for (arg_index, arg) in call.args.iter().enumerate() {
-        let val = lower_expr(cg, arg)?;
+    for (arg_index, (arg, val)) in call
+        .args
+        .iter()
+        .zip(lower_bg_arg_values(cg, call)?)
+        .enumerate()
+    {
         let ty = cg.expr_type(arg);
         // An envelope-union argument is the spawner's per-site view, which dies with the
         // spawner's frame: the task gets a slot of its own (`bg_union_arg_cell`), which the
@@ -25872,8 +25858,12 @@ fn lower_sm_background_spawn<'ctx>(
     // An envelope-union argument cannot be staged before the callee frame exists: it is
     // persisted into the frame's `Param` region (`stage_union_arg`) once the frame is allocated.
     let mut pending_union_args: Vec<(usize, PointerValue<'ctx>, Vec<Type>)> = Vec::new();
-    for (arg_index, arg) in call.args.iter().enumerate() {
-        let val = lower_expr(cg, arg)?;
+    for (arg_index, (arg, val)) in call
+        .args
+        .iter()
+        .zip(lower_bg_arg_values(cg, call)?)
+        .enumerate()
+    {
         let ty = cg.expr_type(arg);
         if let Some(variants) = cg
             .callee_param_type(callee_name, arg_index)
@@ -30336,38 +30326,27 @@ struct TemporaryRegion {
 /// replaces it must not release it: the loop takes it over (`Cg::hold_for_walking_loops`,
 /// `Cg::hold_for_walking_field_loops`) and releases it when it exits (`Cg::release_loop_held`).
 struct LoopHeld<'ctx> {
-    /// What holds `collection`: the iterated binding's slot, or the iterated field's cell. An
-    /// assignment to that place replaces `collection`.
     place: HeldPlace<'ctx>,
     /// The collection the loop walks (a list, map or string pointer).
     collection: HeldWord<'ctx>,
-    /// Set once an assignment left `collection` for the loop to release.
     taken_over: HeldFlag<'ctx>,
     ty: Type,
 }
 
-/// The place a held loop walks.
 enum HeldPlace<'ctx> {
-    /// `for (row in rows)`: the binding's slot.
     Binding(PointerValue<'ctx>),
-    /// `for (row in holder.rows)`: the field as `["holder", "rows"]` and the address of its cell.
     Field {
         path: Vec<String>,
         cell: HeldWord<'ctx>,
     },
 }
 
-/// A pointer a held loop reads back: an SSA value of the function that holds a plain loop, or a
-/// frame slot (the index of a synthetic crossing local) for a suspending loop, whose SSA values
-/// do not reach the state blocks after a `wait`.
 #[derive(Clone, Copy)]
 enum HeldWord<'ctx> {
     Value(PointerValue<'ctx>),
     Frame(usize),
 }
 
-/// The `taken_over` flag of a held loop: an `i1` entry-block slot of a plain loop, or a frame
-/// slot of a suspending one.
 #[derive(Clone, Copy)]
 enum HeldFlag<'ctx> {
     Entry(PointerValue<'ctx>),
@@ -30987,7 +30966,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     }
 
     /// The frame slot index that backs the binding `name` across a suspension in a resume
-    /// function: its parameter index or its crossing slot. `None` for a local that never leaves
     /// one resume invocation, and in a plain function.
     ///
     /// O(parameters + crossing locals) time.
@@ -30998,6 +30976,16 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         }
         if let Some(index) = self.sm_param_names.iter().position(|param| param == name) {
             return Some(index);
+        }
+        if let Some((_, byte_offset)) = self
+            .m3d_spike_cpu_result_names
+            .iter()
+            .find(|(result, _)| result == name)
+        {
+            return Some(
+                ((byte_offset - state_machine::FRAME_OFFSET_LOCALS_START)
+                    / state_machine::FRAME_LOCAL_SLOT_SIZE) as usize,
+            );
         }
         let position = self
             .sm_crossing_names
@@ -32318,7 +32306,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// they own are the callee's now) and the emptied cell is freed here (a call result's, or the one an explicit `.copy()`
     /// minted). A payload that sits in this resume invocation's stack is copied the same way and left
     /// alone. A payload with no bytes of
-    /// its own (`maybe_region_payload_bytes` is 0) stays as the envelope has it.
     ///
     /// Time: O(1) + one memcpy of the payload's bytes  Space: O(1)
     fn stage_maybe_payload(
@@ -32595,13 +32582,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(())
     }
 
-    /// Move the `maybe` of an envelope union that `source` is into the region at `region_ptr`: the
-    /// union its view names moves into the slot behind the region's envelope (`take`: a view into a
-    /// collection is copied as it is and its owner keeps the value), and the envelope names the
-    /// region's view of it. The ONE move behind a temporary's home (`bind_temporary`) and a staged
-    /// argument's (`stage_value_in_frame`).
-    ///
-    /// Time: O(1) to emit  Space: O(1)
     fn move_maybe_union_into_region(
         &self,
         source: PointerValue<'ctx>,
@@ -32828,12 +32808,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     }
 
     /// Start holding the collection a plain `for` loop over the binding or field `iter` walks, when
-    /// the loop body reassigns it (`assigned_walked_place`): the loop reads `collection` on every
-    /// pass, and the release an assignment makes of the value it replaces (plan #17) would free it
-    /// under the loop. Any other loop is left as it was. Call after `collection` is evaluated and
-    /// before the loop's first branch; `held_before` is `self.loop_held.len()` then, for
-    /// `end_loop_held`. A loop that suspends keeps its state in the frame
-    /// (`begin_suspending_loop_held`).
     ///
     /// O(body) time to scan, O(1) to emit.
     fn begin_loop_held(
@@ -32874,13 +32848,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(())
     }
 
-    /// `begin_loop_held` for a suspending loop, whose state is in the frame: the collection it
-    /// walks (`slots.collection`), the flag (`slots.taken`) and, for a field, its cell
-    /// (`slots.cell`) are the loop's synthetic crossing locals, so the assignment that takes the
-    /// collection over reads them in any state block. The collection is already stored in
-    /// `slots.collection`.
-    ///
-    /// O(body) time to scan, O(1) to emit.
     fn begin_suspending_loop_held(
         &mut self,
         iter: &Expr,
@@ -32942,7 +32909,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(())
     }
 
-    /// The address of the cell of the field `iter` (`holder.rows`) names.
     fn walked_field_cell(&mut self, iter: &Expr) -> Result<PointerValue<'ctx>, String> {
         let Expr::FieldAccess {
             receiver, field, ..
@@ -32953,7 +32919,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(field_gep(self, receiver, field)?.0)
     }
 
-    /// A pointer a held loop reads back, at the builder's position.
     fn held_word(&self, word: HeldWord<'ctx>, name: &str) -> Result<PointerValue<'ctx>, String> {
         match word {
             HeldWord::Value(value) => Ok(value),

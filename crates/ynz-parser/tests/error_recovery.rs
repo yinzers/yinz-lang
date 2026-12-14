@@ -66,3 +66,56 @@ terminating_parse_cases! {
     gallery_m1_errors_terminates: gallery_source("m1_errors.ynz");
     gallery_v0_2_m1_errors_terminates: gallery_source("v0_2_m1_errors.ynz");
 }
+
+/// Parse `source` on a fresh thread under `PARSE_DEADLINE` and return each diagnostic as
+/// its `(what, what_instead, why)` teaching text.
+fn parse_diagnostic_texts(source: String) -> Vec<(String, String, String)> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let db = ynz_parser::CompilerDb::default();
+        let source_file = ynz_parser::SourceFile::new(&db, "test.ynz".to_string(), source);
+        let output = ynz_parser::parse_query(&db, source_file);
+        let texts: Vec<(String, String, String)> = output
+            .diagnostics
+            .iter()
+            .map(|diagnostic| {
+                (
+                    diagnostic.what.clone(),
+                    diagnostic.what_instead.clone(),
+                    diagnostic.why.clone(),
+                )
+            })
+            .collect();
+        let _ = sender.send(texts);
+    });
+    receiver
+        .recv_timeout(PARSE_DEADLINE)
+        .expect("the parser hung: it did not finish within the deadline")
+}
+
+// bug: `{{` in an array literal made the parser re-parse one `{` until memory ran out (4.5 GB), then report nothing useful | tier: High
+#[test]
+fn doubled_open_brace_in_array_literal_gives_one_teaching_diagnostic() {
+    let diagnostics = parse_diagnostic_texts(
+        "function main() -> Nothing {\n  let players = [{{ id: 1 }}, { id: 2 }]\n}".to_string(),
+    );
+    assert_eq!(
+        diagnostics,
+        vec![(
+            "A doubled `{{` is not valid Yinz.".to_string(),
+            "Write one pair of braces around the fields: `{ id: 1 }` instead of `{{ id: 1 }}`."
+                .to_string(),
+            "A shape value is a single pair of braces around `name: value` fields. A second `{` right after the first has no field name in front of it, so it cannot be read as a value."
+                .to_string(),
+        )]
+    );
+}
+
+terminating_parse_cases! {
+    doubled_open_brace_with_unclosed_array_terminates:
+        "function main() -> Nothing {\n  let players = [{{ id: 1 }}, { id: 2 }\n}";
+    doubled_open_brace_run_terminates:
+        "function main() -> Nothing {\n  let players = [{{{{{{ id: 1 }}}}}}]\n}";
+    doubled_open_brace_as_call_argument_terminates:
+        "function main() -> Nothing {\n  show({{ id: 1 }})\n}";
+}

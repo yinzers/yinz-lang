@@ -519,14 +519,6 @@ impl Walk<'_> {
         }
     }
 
-    /// An argument of a Yinz function whose lowered value sits in this resume invocation's stack and
-    /// that no temporary covers (it is at a `give` position, or owns no heap): a value the
-    /// expression just built, a `maybe` that is not a place (`array.get`, `first`, `last`, an
-    /// index, `map.get`, `none`), or a decimal128 `number` that is not a named local. Recorded so codegen
-    /// keeps its bytes in the frame while a suspending callee runs
-    /// (`Temporaries::is_staged_argument`). THE decision for which types have a frame region is
-    /// `FrameHome::stages_an_argument`. A value that enters a union slot is staged as a union, not
-    /// as a shape.
     ///
     /// O(1) time.
     fn staged_argument(&mut self, arg: &Expr) {
@@ -545,13 +537,6 @@ impl Walk<'_> {
         self.out.staged_arguments.insert(span);
     }
 
-    /// True when `expr` is a `maybe` that is not a place (`names.get(1)`, `table.get(key)`,
-    /// `items.first()`, `items[0]`, `none`): its envelope is built in the stack and its payload, when
-    /// there is one, is a view into the collection it was read from, so nothing owns it. A named
-    /// `maybe` and a field of one have a home that outlives the statement, and a call of a Yinz
-    /// function returns a value of its own (`builds_a_value`).
-    ///
-    /// O(1) time.
     fn is_unplaced_maybe(&self, expr: &Expr) -> bool {
         !matches!(expr, Expr::Ident(..) | Expr::FieldAccess { .. })
             && !self.is_user_call(expr)

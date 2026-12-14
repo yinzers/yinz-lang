@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Fails when a committed baseline (.github/baselines/*.txt) allows more than the same baseline
+# on the base branch: a count that grew, or a path that was not there before. A baseline file
+# that does not exist on the base branch is new and passes.
+# Usage: BASE_REF=origin/main script/check-baselines-shrink
+set -euo pipefail
+repo_root="$(git rev-parse --show-toplevel)"
+cd "${repo_root}"
+# shellcheck source=script/lib-ratchet.sh
+. "${repo_root}/script/lib-ratchet.sh"
+
+base_ref="${BASE_REF:-origin/main}"
+fix_message="Do not raise a baseline: fix the code so the count stays where it was, or lower it. A baseline records debt that already existed, so a higher number hides new debt behind an edit to the file that is meant to catch it. Do not delete the baseline or loosen this check to get green."
+
+if ! git rev-parse --verify --quiet "${base_ref}^{commit}" > /dev/null; then
+  echo "::error title=baselines-only-shrink::Base ref '${base_ref}' does not exist here. Fetch the base branch first (git fetch origin <base>) and set BASE_REF, so the check never passes by comparing with nothing."
+  exit 1
+fi
+
+status=0
+base_copy="$(mktemp)"
+trap 'rm -f "${base_copy}"' EXIT
+while IFS= read -r baseline_file; do
+  if ! git cat-file -e "${base_ref}:${baseline_file}" 2>/dev/null; then
+    continue
+  fi
+  git show "${base_ref}:${baseline_file}" > "${base_copy}"
+  echo "checking ${baseline_file} against ${base_ref}"
+  ratchet_compare "baselines-only-shrink" "${base_copy}" "${baseline_file}" "${fix_message}" growth-only || status=1
+done < <(git ls-files '.github/baselines/*.txt')
+exit "${status}"
