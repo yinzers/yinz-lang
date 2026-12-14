@@ -1,0 +1,23 @@
+// Card #497: `.copy()` of a `maybe<array>` and of a `maybe<map>` as a `let`, as a `return` value
+// and as a temporary, and the `none` case. Each copy is freed once.
+// Expected output: `true`, `false`, `true`, `true`, `2`.
+
+function firstOf(share rows: Array<Array<Int>>) -> Maybe<Array<Int>> {
+  return rows.get(0).copy()
+}
+
+function entrypoint() -> Nothing {
+  let rows: Array<Array<Int>> = [[1, 2]]
+  let kept = rows.get(0).copy()
+  print(kept.exists())
+  let empty: Array<Array<Int>> = []
+  let missing = empty.get(0).copy()
+  print(missing.exists())
+  print(rows.get(0).copy().exists())
+  print(firstOf(rows).exists())
+  let table: Map<Int, Array<Int>> = {}
+  table.set(1, [7, 8])
+  let entry = table.get(1).copy()
+  let fallback: Array<Int> = []
+  print(entry.or(fallback).count())
+}

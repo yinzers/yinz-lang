@@ -1,0 +1,38 @@
+// v0.3-M9 W1: map rows of a loop whose body waits are handed over, like array rows.
+// Correct behavior: prints 2, then 4.
+
+function collect(ticks: Channel<Int>, done: Channel<Int>) -> Nothing {
+  let matrix: Array<Map<String, Int>> = [{ `a`: 1, `b`: 2 }, { `c`: 3 }, { `d`: 4, `e`: 5 }]
+  let kept: Array<Map<String, Int>> = []
+  let seen = 0
+  for (row in matrix) {
+    seen = seen + 1
+    ticks.send(seen)
+    if (seen != 2) {
+      kept.add(row)
+    }
+  }
+  let total = 0
+  for (row in kept) {
+    total = total + row.count()
+  }
+  done.send(kept.count())
+  done.send(total)
+}
+
+function entrypoint() -> Nothing {
+  let ticks: Channel<Int> = Channel<Int>(1)
+  let done: Channel<Int> = Channel<Int>(4)
+  background collect(ticks, done)
+  let drained = 0
+  while (drained < 3) {
+    let tick = ticks.receive()
+    drained = drained + 1
+  }
+  let first = done.receive()
+  let count = first.or(0)
+  let second = done.receive()
+  let total = second.or(0)
+  print(count)
+  print(total)
+}

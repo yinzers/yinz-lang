@@ -1,0 +1,30 @@
+shape Scene {
+  name: String
+  width: Int
+  height: Int
+}
+
+function mayFail(fail: Boolean) -> Int errors {
+  let v = wait __testFallibleAsync(fail)
+  return v
+}
+
+function render(scene: Scene) -> Nothing {
+  wait sleep(5)
+  print(`task ${scene.name} ${scene.width * scene.height}`)
+}
+
+function run(fail: Boolean) -> Int errors {
+  let scene: Scene = { name: `Three Rivers`, width: 6, height: 7 }
+  let first = mayFail(fail)
+  background render(scene)
+  let doubled = first + 1
+  background render(scene)
+  return doubled
+}
+
+function entrypoint() -> Nothing {
+  let out = run(true)
+  print(`out ${out.or(-1)}`)
+  wait sleep(100)
+}

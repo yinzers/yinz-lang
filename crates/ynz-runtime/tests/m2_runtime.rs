@@ -1,3 +1,4 @@
+#![allow(clippy::undocumented_unsafe_blocks)]
 /// Production runtime tests for the v0.3-M2 async state-machine shims.
 ///
 /// These tests promote the spike contracts into the permanent test suite.

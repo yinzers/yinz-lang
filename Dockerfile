@@ -1,9 +1,14 @@
 FROM ubuntu:24.04
 
+# A failing command on the left of a pipe must fail the build step, not be hidden by the
+# command on the right: `curl ... | bash` would otherwise succeed with a failed download.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
 # Toolchain-only image — no git, gh, claude, sudo, docker, vim, jq, or any
 # orchestration wrapper. Just the compiler and runtime dependencies needed to
 # build and test the Yinz compiler (Rust + LLVM 18 + Node 22 for the VSCode
 # extension build path).
+# hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     llvm-18-dev \
@@ -16,6 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Node.js 22 — nodesource setup script requires root to register the apt source.
 # Run as root here, then switch to the ubuntu user below.
+# hadolint ignore=DL3008
 RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
