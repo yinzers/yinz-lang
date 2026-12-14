@@ -1,0 +1,56 @@
+// Card #497: a function returns a piece of a parameter the caller keeps (`share`, bare or `lend`):
+// the return copies it, so the caller owns a copy and the parameter is untouched. A function with
+// several returns of mixed kinds (`none`, a piece of a parameter, a fresh call result, an owned
+// `.copy()`) and a `-> Array<Int>` function that unwraps with `.or` are unchanged.
+// Expected output: `3`, `3`, `1`, `0`, `3`, `1`, `2`, `1`.
+
+function pick(share rows: Array<Array<Int>>) -> Maybe<Array<Int>> {
+  return rows.get(0)
+}
+
+function pickFrom(share table: Map<Int, Map<Int, Int>>) -> Maybe<Map<Int, Int>> {
+  return table.get(1)
+}
+
+function passThrough(share held: Maybe<Array<Int>>) -> Maybe<Array<Int>> {
+  return held
+}
+
+function freshOne() -> Maybe<Array<Int>> {
+  let rows: Array<Array<Int>> = [[5]]
+  return rows.get(0).copy()
+}
+
+function mixed(share rows: Array<Array<Int>>, which: Int) -> Maybe<Array<Int>> {
+  if (which == 0) {
+    return none
+  }
+  if (which == 1) {
+    return rows.get(0)
+  }
+  return freshOne()
+}
+
+function firstOrEmpty(share rows: Array<Array<Int>>) -> Array<Int> {
+  let fallback: Array<Int> = []
+  return rows.get(0).or(fallback)
+}
+
+function entrypoint() -> Nothing {
+  let rows: Array<Array<Int>> = [[1, 2, 3]]
+  let fallback: Array<Int> = []
+  print(pick(rows).or(fallback).count())
+  let again = pick(rows)
+  print(again.or(fallback).count())
+  let table: Map<Int, Map<Int, Int>> = {}
+  table.set(1, { 2: 3 })
+  let found = pickFrom(table)
+  let emptyMap: Map<Int, Int> = {}
+  print(found.or(emptyMap).count())
+  print(mixed(rows, 0).or(fallback).count())
+  print(mixed(rows, 1).or(fallback).count())
+  print(mixed(rows, 2).or(fallback).count())
+  let held = passThrough(again)
+  print(held.or(fallback).count() - 1)
+  print(firstOrEmpty(rows).count() - 2)
+}

@@ -194,12 +194,14 @@ pub fn owned_copy_plan(ty: &Type) -> OwnedCopy {
 
         Type::Maybe { inner } => match owned_copy_plan(inner) {
             // The shared maybe-ownership core copies the envelope, and the payload for the
-            // inner kinds it knows how to follow. An inner whose own copy needs a fresh
-            // allocation is not one of those yet.
+            // inner kinds it knows how to follow. An array or map payload is copied by the
+            // emitter after the envelope (`MaybePayload::Container`).
             OwnedCopy::ReceiverIsCopy
             | OwnedCopy::StringClone
             | OwnedCopy::FrameLocalImmutable { .. }
-            | OwnedCopy::ShapeMemcpy => OwnedCopy::MaybeCellClone,
+            | OwnedCopy::ShapeMemcpy
+            | OwnedCopy::ArrayClone { .. }
+            | OwnedCopy::MapClone => OwnedCopy::MaybeCellClone,
             _ => OwnedCopy::Refused(items_refuse(ty, "contents", inner.as_ref())),
         },
 
@@ -424,6 +426,30 @@ pub fn spawn_arg_refusal(ty: &Type) -> Option<(SpawnRefusalCause, CopyRefusal)> 
     if spawn_rehoming(ty).is_some() {
         return None;
     }
+    if let Type::Maybe { inner } = ty {
+        if maybe_payload(inner) == MaybePayload::Container
+            && matches!(owned_copy_plan(ty), OwnedCopy::MaybeCellClone)
+        {
+            return Some((
+                SpawnRefusalCause::NoIndependentCopy,
+                CopyRefusal::new(
+                    format!(
+                        ", because a task's copy of a `Maybe` does not include the `{}` inside it",
+                        type_name(inner)
+                    ),
+                    format!(
+                        "Or give the task the `{0}` itself, copied out of the `Maybe` with a \
+                         stand-in for `none`: `let items = found.or(stand_in).copy()`, then \
+                         `background work(items)`.",
+                        type_name(inner)
+                    ),
+                    "The task would hold the `Maybe` and the original would hold it too, and \
+                     the `Maybe` points at an array or map that only one of them may free. A \
+                     task handed the array or map on its own gets a complete copy of it.",
+                ),
+            ));
+        }
+    }
     match owned_copy_plan(ty) {
         OwnedCopy::Refused(r) => Some((SpawnRefusalCause::NoIndependentCopy, r)),
         OwnedCopy::FrameLocalImmutable {
@@ -481,6 +507,55 @@ pub fn copy_is_independent(ty: &Type) -> bool {
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaybePayload {
+    Plain,
+    String,
+    Shape,
+    Number,
+    Channel,
+    EnvelopeUnion,
+    Container,
+    Other,
+}
+
+pub fn maybe_payload(inner: &Type) -> MaybePayload {
+    match inner {
+        Type::BuiltinChannel { .. } => MaybePayload::Channel,
+        Type::String => MaybePayload::String,
+        Type::Shape { name } if !name.is_empty() => MaybePayload::Shape,
+        Type::Number { precision } if *precision <= crate::types::DECIMAL128_MAX_PRECISION => {
+            MaybePayload::Number
+        }
+        union @ Type::Union { .. } if crate::check::is_envelope_union(union) => {
+            MaybePayload::EnvelopeUnion
+        }
+        Type::BuiltinArray { .. } | Type::BuiltinMap { .. } => MaybePayload::Container,
+        Type::Int
+        | Type::Float
+        | Type::Bool
+        | Type::Options { .. }
+        | Type::Number { .. }
+        | Type::Sensitive { .. }
+        | Type::Range { .. } => MaybePayload::Plain,
+        _ => MaybePayload::Other,
+    }
+}
+
+impl MaybePayload {
+    pub fn returned_owned(self) -> bool {
+        match self {
+            MaybePayload::String
+            | MaybePayload::Shape
+            | MaybePayload::Number
+            | MaybePayload::Channel
+            | MaybePayload::EnvelopeUnion
+            | MaybePayload::Container => true,
+            MaybePayload::Plain | MaybePayload::Other => false,
+        }
+    }
+}
+
 /// True when a `return` of a value of type `ty` hands its caller an OWNED value: the types a
 /// function copies at its `return` unless the value moves (a fresh one, an owned local at its last
 /// use). A call to a function whose declared return type is one of these is `Fresh`
@@ -506,17 +581,7 @@ pub fn copied_at_return(ty: &Type) -> bool {
             copied_at_return(inner) || matches!(inner.as_ref(), Type::Maybe { .. })
         }
         Type::BuiltinChannel { .. } => true,
-        // A `maybe` return copies its payload itself (the `Type::Maybe` arm of the return, `maybe_payload_stable_bits`):
-        // a string clone, a shape or number cell or a channel reference, unless the value moves. An array or map payload is the caller's copy to make.
-        Type::Maybe { inner } => match inner.as_ref() {
-            Type::BuiltinChannel { .. } | Type::String => true,
-            Type::Shape { name } => !name.is_empty(),
-            Type::Number { precision } => *precision <= crate::types::DECIMAL128_MAX_PRECISION,
-            // A `maybe` of a union with a shape variant returns the union's slot by value, its payload a
-            // deep copy unless the value moves (the `Type::Maybe` return of an envelope union).
-            union @ Type::Union { .. } => crate::check::is_envelope_union(union),
-            _ => false,
-        },
+        Type::Maybe { inner } => maybe_payload(inner).returned_owned(),
         // An envelope union is returned by value with its payload inline; its `return` persists a
         // deep copy unless the value moves, so the caller owns what it gets. Any other union is
         // its one variant's raw pointer (`raw_union_variant`) and is returned as that variant is:
@@ -566,6 +631,37 @@ mod tests {
                     "{ty:?}: handing back the receiver is only a copy for contents nothing \
                      can change — this type is not one of those"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_maybe_payload_returned_owned_is_copyable_and_the_reverse_holds_for_containers() {
+        for inner in all_type_variants() {
+            let maybe = Type::Maybe {
+                inner: Box::new(inner.clone()),
+            };
+            let payload = maybe_payload(&inner);
+            assert_eq!(
+                copied_at_return(&maybe),
+                payload.returned_owned(),
+                "{inner:?}: copied_at_return and maybe_payload disagree"
+            );
+            let copyable = matches!(owned_copy_plan(&maybe), OwnedCopy::MaybeCellClone);
+            if matches!(
+                payload,
+                MaybePayload::String
+                    | MaybePayload::Shape
+                    | MaybePayload::Number
+                    | MaybePayload::Container
+            ) {
+                assert!(
+                    copyable,
+                    "{inner:?}: a payload a return hands over owned must have a `.copy()` plan"
+                );
+            }
+            if copyable && matches!(inner, Type::BuiltinArray { .. } | Type::BuiltinMap { .. }) {
+                assert_eq!(payload, MaybePayload::Container, "{inner:?}");
             }
         }
     }

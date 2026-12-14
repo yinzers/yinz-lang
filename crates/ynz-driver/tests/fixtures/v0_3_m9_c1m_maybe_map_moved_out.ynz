@@ -1,0 +1,43 @@
+// Card #2029: a function returns the value of a map it owns, with no name in between. The value is
+// taken out of the map (its cell is blanked), for Int, String and Number keys, and a missing key
+// is `none`.
+// Expected output: `3`, `3`, `3`, `false`, `true`.
+
+function byInt() -> Maybe<Map<Int, Int>> {
+  let table: Map<Int, Map<Int, Int>> = {}
+  table.set(1, { 2: 3 })
+  return table.get(1)
+}
+
+function byString() -> Maybe<Map<Int, Int>> {
+  let table: Map<String, Map<Int, Int>> = {}
+  table.set(`one`, { 2: 3 })
+  return table.get(`one`)
+}
+
+function byNumber() -> Maybe<Map<Int, Int>> {
+  let table: Map<Number, Map<Int, Int>> = {}
+  table.set(1.5, { 2: 3 })
+  return table.get(1.5)
+}
+
+function absent() -> Maybe<Map<Int, Int>> {
+  let table: Map<Int, Map<Int, Int>> = {}
+  table.set(1, { 2: 3 })
+  return table.get(7)
+}
+
+function listOfRows() -> Maybe<Array<Int>> {
+  let table: Map<String, Array<Int>> = {}
+  table.set(`rows`, [1, 2])
+  return table.get(`rows`)
+}
+
+function entrypoint() -> Nothing {
+  let empty: Map<Int, Int> = {}
+  print(byInt().or(empty).get(2).or(0))
+  print(byString().or(empty).get(2).or(0))
+  print(byNumber().or(empty).get(2).or(0))
+  print(absent().exists())
+  print(listOfRows().exists())
+}

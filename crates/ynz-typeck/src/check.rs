@@ -746,6 +746,7 @@ fn record_temporaries_of(
     imported_fns: &HashSet<String>,
     sig_table: &SignatureTable,
     generic_fn_table: &GenericFnTable,
+    returned_containers: &crate::returned_containers::ReturnedContainers,
     tables: crate::release_plan::TypeTables<'_>,
 ) -> crate::temporaries::Temporaries {
     let callable = callable_fns_of(local_fns, imported_fns);
@@ -758,6 +759,7 @@ fn record_temporaries_of(
             callable_fns: &callable,
             signatures,
             generic_signatures: &generic_fn_table.fns,
+            returned_containers,
             tables,
         },
     )
@@ -1004,6 +1006,7 @@ pub struct TypedModule {
     /// store's admitted transfer of a fresh value, of an owned binding it consumed, or a `return`
     /// of either (`crate::heap_moves`). Codegen deep-copies every other heap value it stores.
     pub heap_moves: crate::heap_moves::HeapMoves,
+    pub returned_containers: crate::returned_containers::ReturnedContainers,
     /// C1q: the `for` loops that hand their rows over (the iterated list is not read again) and
     /// the stores of a loop variable that take the row and blank its cell
     /// (`crate::loop_row_handover`). Codegen copies every row the record does not name.
@@ -1074,6 +1077,7 @@ impl TypedModule {
             generic_call_instances: self.generic_call_instances.clone(),
             string_moves: self.string_moves.clone(),
             heap_moves: self.heap_moves.clone(),
+            returned_containers: self.returned_containers.clone(),
             loop_row_handovers: self.loop_row_handovers.clone(),
             non_owned_reads: self.non_owned_reads.clone(),
             temporaries: self.temporaries.clone(),
@@ -1226,6 +1230,7 @@ fn check_one_pass(
         bg_sole_holder: HashMap::new(),
         stores_handed_over: HashMap::new(),
         heap_moves: crate::heap_moves::HeapMoves::default(),
+        returned_containers: Default::default(),
         loop_row_handovers: Default::default(),
         handover_string_last_read: HashMap::new(),
         union_coercions: HashMap::new(),
@@ -1268,6 +1273,7 @@ fn check_one_pass(
         checker.imported_fn_names,
         checker.sig_table,
         checker.generic_fn_table,
+        &checker.returned_containers,
         crate::release_plan::TypeTables {
             shapes: checker.shape_table,
             generic_shapes: checker.generic_shape_table,
@@ -1303,6 +1309,7 @@ fn check_one_pass(
         generic_call_instances: checker.generic_call_instances,
         string_moves,
         heap_moves: checker.heap_moves,
+        returned_containers: checker.returned_containers,
         loop_row_handovers: checker.loop_row_handovers,
         non_owned_reads,
         temporaries,
@@ -1389,6 +1396,7 @@ pub fn check_with_kernel_mode(
         bg_sole_holder: HashMap::new(),
         stores_handed_over: HashMap::new(),
         heap_moves: crate::heap_moves::HeapMoves::default(),
+        returned_containers: Default::default(),
         loop_row_handovers: Default::default(),
         handover_string_last_read: HashMap::new(),
         union_coercions: HashMap::new(),
@@ -1431,6 +1439,7 @@ pub fn check_with_kernel_mode(
         checker.imported_fn_names,
         checker.sig_table,
         checker.generic_fn_table,
+        &checker.returned_containers,
         crate::release_plan::TypeTables {
             shapes: checker.shape_table,
             generic_shapes: checker.generic_shape_table,
@@ -1454,6 +1463,7 @@ pub fn check_with_kernel_mode(
         generic_call_instances: checker.generic_call_instances,
         string_moves,
         heap_moves: checker.heap_moves,
+        returned_containers: checker.returned_containers,
         loop_row_handovers: checker.loop_row_handovers,
         non_owned_reads,
         temporaries,
@@ -1926,6 +1936,7 @@ struct Checker<'b> {
     stores_handed_over: HashMap<(usize, usize), String>,
     /// The record `TypedModule::heap_moves` is moved from (`record_heap_move`).
     heap_moves: crate::heap_moves::HeapMoves,
+    returned_containers: crate::returned_containers::ReturnedContainers,
     /// The record `TypedModule::loop_row_handovers` is moved from.
     loop_row_handovers: crate::loop_row_handover::LoopRowHandovers,
     /// Per hand-over loop over `string` rows (by the span of its variable), the span of the
@@ -3872,8 +3883,16 @@ impl<'b> Checker<'b> {
         // and alias class come from the initializer's provenance — a NEW entry; a shadowed
         // outer entry keeps its own origin, class and consumed state (it still names its
         // old value). The same rule `check_assign` applies on a reassignment.
-        let event =
-            self.binding_event_origin(value, name, annotation, &format!("let {name} = {{value}}"));
+        let event = if self.let_takes_element_out(is_const, annotation, name, value, remaining) {
+            self.record_element_take(value);
+            BindingEvent {
+                origin: Origin::Owned,
+                alias_class: self.scope.new_class(),
+                joined: Vec::new(),
+            }
+        } else {
+            self.binding_event_origin(value, name, annotation, &format!("let {name} = {{value}}"))
+        };
         let declaration = decl_key(name_span, name);
         let value_span = Some((value.span().start, value.span().end));
         self.declare_binding_of(
@@ -6480,6 +6499,18 @@ impl<'b> Checker<'b> {
             .get(&(value.span().start, value.span().end))
             .cloned()
             .unwrap_or(Type::Error);
+        if let Some(verdict) = self.returned_container_verdict_of(value) {
+            return match verdict {
+                crate::returned_containers::ContainerReturn::HandOver => self
+                    .heap_holders_of(value)
+                    .into_iter()
+                    .map(|(_, holder)| holder)
+                    .collect(),
+                crate::returned_containers::ContainerReturn::CopyAtReturn
+                | crate::returned_containers::ContainerReturn::MoveOut
+                | crate::returned_containers::ContainerReturn::Refuse => Vec::new(),
+            };
+        }
         // A `maybe` copies its payload at every `return`, a moved one included (a moved shape keeps
         // only its own bytes; its strings are cloned), so no binding is left holding what it returns.
         if crate::owned_copy::copied_at_return(&ty)
@@ -6512,10 +6543,267 @@ impl<'b> Checker<'b> {
         }
     }
 
+    fn returned_container_verdict_of(
+        &self,
+        value: &Expr,
+    ) -> Option<crate::returned_containers::ContainerReturn> {
+        let span = value.span();
+        self.returned_containers.verdict_of(span.start, span.end)
+    }
+
+    fn reads_a_text_element(&self, value: &Expr) -> bool {
+        let type_of = |expr: &Expr| {
+            let span = expr.span();
+            self.expr_types.get(&(span.start, span.end)).cloned()
+        };
+        crate::returned_containers::is_text_element_read(value, &type_of)
+    }
+
+    fn returns_a_container_maybe(&self, value: &Expr) -> bool {
+        let span = value.span();
+        matches!(
+            self.expr_types.get(&(span.start, span.end)),
+            Some(Type::Maybe { inner })
+                if crate::owned_copy::maybe_payload(inner)
+                    == crate::owned_copy::MaybePayload::Container
+        )
+    }
+
+    fn returns_a_maybe_of_type_parameter(&self, value: &Expr) -> bool {
+        let span = value.span();
+        matches!(
+            self.expr_types.get(&(span.start, span.end)),
+            Some(Type::Maybe { inner }) if matches!(inner.as_ref(), Type::TypeParam { .. })
+        )
+    }
+
+    fn holder_after_return(&self, name: &str) -> crate::returned_containers::HolderAfterReturn {
+        use crate::returned_containers::HolderAfterReturn;
+        match self.scope.lookup(name) {
+            Some(entry) if self.non_give_param_in_class(entry.alias_class).is_none() => {
+                HolderAfterReturn::DiesWithTheCall
+            }
+            _ => HolderAfterReturn::OutlivesTheCall,
+        }
+    }
+
+    fn element_owner_dies_with_the_call(&self, owner: &Expr) -> bool {
+        if self.current_fn_suspends || self.possibly_cpu_promoted.contains(&self.current_fn_name) {
+            return false;
+        }
+        match owner {
+            Expr::Ident(name, _) => self.scope.lookup(name).is_some_and(|entry| {
+                !entry.is_const
+                    && entry.consumed.is_none()
+                    && origin_owns_value(&entry.origin)
+                    && self.non_give_param_in_class(entry.alias_class).is_none()
+            }),
+            _ => self.provenance_of(owner) == Provenance::Fresh,
+        }
+    }
+
+    fn let_takes_element_out(
+        &self,
+        is_const: bool,
+        annotation: Option<&AstType>,
+        name: &str,
+        value: &Expr,
+        remaining: &[Stmt],
+    ) -> bool {
+        let returned_next = remaining.iter().any(|stmt| {
+            matches!(
+                stmt,
+                Stmt::Return { value: Some(Expr::Ident(returned, _)), .. } if returned == name
+            )
+        });
+        if is_const
+            || annotation.is_some()
+            || !returned_next
+            || !self.returns_a_container_maybe(value)
+        {
+            return false;
+        }
+        let type_of = |expr: &Expr| {
+            let span = expr.span();
+            self.expr_types.get(&(span.start, span.end)).cloned()
+        };
+        let Some(owner) = crate::returned_containers::element_taken_from(value, &type_of) else {
+            return false;
+        };
+        if !self.element_owner_dies_with_the_call(owner) {
+            return false;
+        }
+        match owner {
+            Expr::Ident(owner_name, _) => self.scope.lookup(owner_name).is_some_and(|entry| {
+                let members = self.scope.visible_members_of(entry.alias_class);
+                !self.class_used_after(owner_name, &members, &[], remaining)
+            }),
+            _ => true,
+        }
+    }
+
+    fn record_default_read_take(&mut self, value: &Expr) {
+        let Expr::MethodCall {
+            receiver, method, ..
+        } = value
+        else {
+            return;
+        };
+        if method != "or" || !self.returns_a_container_maybe(receiver) {
+            return;
+        }
+        let type_of = |expr: &Expr| {
+            let span = expr.span();
+            self.expr_types.get(&(span.start, span.end)).cloned()
+        };
+        let dies = crate::returned_containers::element_taken_from(receiver, &type_of)
+            .is_some_and(|owner| self.element_owner_dies_with_the_call(owner));
+        if dies {
+            self.record_element_take(receiver);
+        }
+    }
+
+    fn record_element_take(&mut self, value: &Expr) {
+        let type_of = |expr: &Expr| {
+            let span = expr.span();
+            self.expr_types.get(&(span.start, span.end)).cloned()
+        };
+        let Some(owner) = crate::returned_containers::element_taken_from(value, &type_of) else {
+            return;
+        };
+        let owner_text = expr_source_text(owner);
+        let span = value.span();
+        self.returned_containers
+            .insert_move_out(span.start, span.end, owner_text);
+    }
+
+    fn returned_source_of(&self, value: &Expr) -> crate::returned_containers::ReturnedSource {
+        use crate::returned_containers::ReturnedSource;
+        let type_of = |expr: &Expr| {
+            let span = expr.span();
+            self.expr_types.get(&(span.start, span.end)).cloned()
+        };
+        if crate::returned_containers::element_taken_from(value, &type_of)
+            .is_some_and(|owner| self.element_owner_dies_with_the_call(owner))
+        {
+            return ReturnedSource::CellOfDyingOwner;
+        }
+        match self.provenance_of(value) {
+            Provenance::Fresh => ReturnedSource::Fresh,
+            Provenance::Whole(_) if self.return_moves(value) => ReturnedSource::OwnedLocalAtLastUse,
+            Provenance::Whole(name) => ReturnedSource::Held(vec![self.holder_after_return(&name)]),
+            Provenance::Reaches(roots) if roots.is_empty() => ReturnedSource::PieceOfTemporary,
+            Provenance::Reaches(roots) => ReturnedSource::Held(
+                roots
+                    .iter()
+                    .map(|root| self.holder_after_return(root))
+                    .collect(),
+            ),
+            Provenance::Unknown => ReturnedSource::Untraceable,
+        }
+    }
+
+    fn returned_container_reason(
+        &self,
+        value: &Expr,
+        source: &crate::returned_containers::ReturnedSource,
+    ) -> String {
+        use crate::returned_containers::ReturnedSource;
+        let fn_name = &self.current_fn_name;
+        let held = match (self.provenance_of(value), source) {
+            (Provenance::Whole(name), _) => match self.scope.lookup(&name) {
+                Some(entry) => match &entry.origin {
+                    Origin::Cell(reason) | Origin::Reaches(reason) => reason.clone(),
+                    Origin::Unknown => "a value the compiler cannot trace to one owner".to_string(),
+                    _ if entry.is_const => {
+                        format!("a `const`, which `{name}` keeps for its whole life")
+                    }
+                    _ => format!("a local of `{fn_name}`"),
+                },
+                None => "a value the compiler cannot trace to one owner".to_string(),
+            },
+            (_, ReturnedSource::PieceOfTemporary) => {
+                return format!(
+                    "a piece of a temporary value, which `{fn_name}` frees when it returns"
+                )
+            }
+            (_, ReturnedSource::Untraceable) => {
+                return "a value the compiler cannot trace to one owner".to_string()
+            }
+            _ => self.reaches_reason(value),
+        };
+        format!("{held}, which `{fn_name}` frees when it returns")
+    }
+
+    fn record_container_return(
+        &mut self,
+        value: &Expr,
+    ) -> Option<crate::returned_containers::ContainerReturn> {
+        let payload_is_a_type_parameter = self.returns_a_maybe_of_type_parameter(value);
+        if !self.returns_a_container_maybe(value) && !payload_is_a_type_parameter {
+            return None;
+        }
+        let source = self.returned_source_of(value);
+        let verdict = crate::returned_containers::returned_container_verdict(&source);
+        if payload_is_a_type_parameter
+            && !matches!(
+                verdict,
+                crate::returned_containers::ContainerReturn::MoveOut
+                    | crate::returned_containers::ContainerReturn::CopyAtReturn
+            )
+        {
+            return None;
+        }
+        let span = value.span().clone();
+        if verdict == crate::returned_containers::ContainerReturn::MoveOut {
+            self.record_element_take(value);
+        } else {
+            self.returned_containers
+                .insert(span.start, span.end, verdict);
+        }
+        let consumed_read_already_reported = matches!(
+            self.provenance_of(value),
+            Provenance::Whole(ref name)
+                if self.scope.lookup(name).is_some_and(|entry| entry.consumed.is_some())
+        );
+        if verdict == crate::returned_containers::ContainerReturn::Refuse
+            && !consumed_read_already_reported
+        {
+            let text = expr_source_text(value);
+            let type_text = self.expr_type_name(value);
+            let reason = self.returned_container_reason(value, &source);
+            let fn_name = self.current_fn_name.clone();
+            self.diags.push(registry_diag(
+                span,
+                DiagnosticKind::ReturnedPieceNeedsCopy,
+                &[
+                    ("expr", &text),
+                    ("fn", &fn_name),
+                    ("type", &type_text),
+                    ("reason", &reason),
+                    ("fix", &format!("{text}.copy()")),
+                ],
+            ));
+        }
+        Some(verdict)
+    }
+
     /// A `return`: every binding holding (a piece of) the returned value escapes.
     fn record_return(&mut self, value: &Expr) {
-        for (_, holder) in self.heap_holders_of(value) {
-            self.transfers.escape(&holder, Escape::Returned);
+        let container_verdict = self.record_container_return(value);
+        self.record_default_read_take(value);
+        let holders_escape = !matches!(
+            container_verdict,
+            Some(
+                crate::returned_containers::ContainerReturn::CopyAtReturn
+                    | crate::returned_containers::ContainerReturn::MoveOut
+                    | crate::returned_containers::ContainerReturn::Refuse
+            )
+        );
+        if holders_escape {
+            for (_, holder) in self.heap_holders_of(value) {
+                self.transfers.escape(&holder, Escape::Returned);
+            }
         }
         // A fresh value, or an owned local at its last use (nothing runs after a `return`), is
         // handed to the caller whole; a parameter, a `const`, a field or an element stays with
@@ -6524,7 +6812,9 @@ impl<'b> Checker<'b> {
             .expr_types
             .get(&(value.span().start, value.span().end))
             .is_some_and(|ty| matches!(ty, Type::Maybe { .. }));
-        if self.return_moves(value) && !returns_a_maybe {
+        let hands_a_container_over =
+            container_verdict == Some(crate::returned_containers::ContainerReturn::HandOver);
+        if self.return_moves(value) && (!returns_a_maybe || hands_a_container_over) {
             self.record_heap_move(value);
         }
     }
@@ -7995,7 +8285,15 @@ impl<'b> Checker<'b> {
     /// site that sees the read.
     fn check_transfer(&mut self, expr: &Expr, sink: &TransferSink<'_>) -> bool {
         let span = expr.span().clone();
-        match self.provenance_of(expr) {
+        let provenance = match self.provenance_of(expr) {
+            Provenance::Fresh
+                if matches!(sink, TransferSink::Give { .. }) && self.reads_a_text_element(expr) =>
+            {
+                Provenance::Reaches(Vec::new())
+            }
+            other => other,
+        };
+        match provenance {
             Provenance::Fresh => true,
             Provenance::Whole(name) => {
                 let Some(entry) = self.scope.lookup(&name) else {
