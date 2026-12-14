@@ -17123,8 +17123,11 @@ fn emit_independent_group_poll<'ctx, 'g>(
     }
 
     let mut children: Vec<Child<'ctx>> = Vec::with_capacity(stmts.len());
+    let mut opened_temporary_frames: Vec<bool> = Vec::with_capacity(stmts.len());
 
     for &stmt in stmts {
+        opened_temporary_frames
+            .push(cg.open_wait_temporaries(ynz_typeck::release_plan::stmt_span(stmt))?);
         // Extract (callee_name, call_args) from the statement.
         let (callee_name, call_args) = extract_call_and_args(stmt).ok_or_else(|| {
             "emit_independent_group_poll: stmt is not a direct ident call".to_string()
@@ -17450,6 +17453,10 @@ fn emit_independent_group_poll<'ctx, 'g>(
             }
         }
         // For Stmt::Expr, return value is discarded (the existing sequential path does the same).
+    }
+
+    for opened in opened_temporary_frames.into_iter().rev() {
+        cg.close_temporaries(opened)?;
     }
 
     Ok(())
