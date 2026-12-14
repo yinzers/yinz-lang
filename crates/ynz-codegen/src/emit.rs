@@ -22,8 +22,8 @@ use inkwell::{
     targets::FileType,
     types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum},
     values::{
-        AsValueRef, BasicMetadataValueEnum, BasicValue, BasicValueEnum, FunctionValue, GlobalValue,
-        PointerValue,
+        AsValueRef, BasicMetadataValueEnum, BasicValue, BasicValueEnum, CallSiteValue,
+        FunctionValue, GlobalValue, PointerValue,
     },
     AddressSpace, IntPredicate,
 };
@@ -2314,6 +2314,9 @@ struct Cg<'ctx, 'g> {
     /// The collections the plain `for` loops around the code being lowered walk while their own body
     /// reassigns the iterated binding, outermost first (`Cg::begin_loop_held`).
     loop_held: Vec<LoopHeld<'ctx>>,
+    unwind_statements: Vec<StatementUnwind<'g>>,
+    unwind_pads: HashMap<UnwindPadKey, BasicBlock<'ctx>>,
+    unwinds_enabled: bool,
     // C1f round 2: the heap values (a shape, union or `maybe` that may own boxes) the expression
     // that produced them says a store takes by MOVE (typeck's `TypedModule::heap_moves`), keyed by
     // the LLVM value: the pointer an identifier read loads (a fresh `load` per read), a literal's
@@ -8414,6 +8417,7 @@ fn lower_function<'ctx, 'g>(
     cg.instance_lengths = version
         .map(|version| version.lengths.clone())
         .unwrap_or_default();
+    cg.unwinds_enabled = !is_main;
 
     let entry = ctx.append_basic_block(fn_val, "entry");
     cg.builder.position_at_end(entry);
@@ -8723,6 +8727,9 @@ fn plain_cg<'ctx, 'g>(
         temporary_frames: Vec::new(),
         open_loop_copies: Vec::new(),
         loop_held: Vec::new(),
+        unwind_statements: Vec::new(),
+        unwind_pads: HashMap::new(),
+        unwinds_enabled: false,
         moved_cell_values: std::collections::HashSet::new(),
         minted_maybe_copies: std::collections::HashSet::new(),
         fresh_payload_maybes: std::collections::HashSet::new(),
@@ -9211,6 +9218,9 @@ fn lower_function_with_waits<'ctx, 'g>(
         temporary_frames: Vec::new(),
         open_loop_copies: Vec::new(),
         loop_held: Vec::new(),
+        unwind_statements: Vec::new(),
+        unwind_pads: HashMap::new(),
+        unwinds_enabled: false,
         moved_cell_values: std::collections::HashSet::new(),
         minted_maybe_copies: std::collections::HashSet::new(),
         fresh_payload_maybes: std::collections::HashSet::new(),
@@ -20142,7 +20152,9 @@ fn lower_soa_construction<'ctx>(
 fn lower_stmt<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), String> {
     let span = ynz_typeck::release_plan::stmt_span(stmt);
     let opened = cg.open_temporaries(span)?;
+    cg.enter_statement_unwind(stmt, span);
     lower_stmt_body(cg, stmt)?;
+    cg.leave_statement_unwind();
     cg.close_temporaries(opened)
 }
 
@@ -24067,7 +24079,7 @@ fn lower_expr_node<'ctx>(
                     let fn_val = cg.module.get_function(&effective_name).ok_or_else(|| {
                         format!("codegen: function `{effective_name}` not found in module")
                     })?;
-                    let mut call_args: Vec<BasicMetadataValueEnum<'ctx>> = Vec::new();
+                    let mut call_args: Vec<BasicValueEnum<'ctx>> = Vec::new();
                     let mut arg_copies: CallCopies<'ctx> = Vec::new();
                     for (arg_index, arg) in call.args.iter().enumerate() {
                         let gives = matches!(
@@ -24078,7 +24090,7 @@ fn lower_expr_node<'ctx>(
                         if gives {
                             val = own_given_maybe(cg, arg, val)?;
                         }
-                        call_args.push(val.into());
+                        call_args.push(val);
                     }
                     // Phase 6 Step 5 (R6 re-measurement): budget tick before every direct
                     // user call when the experiment toggle is on — see
@@ -24086,10 +24098,8 @@ fn lower_expr_node<'ctx>(
                     if callsite_preempt_checks_enabled() {
                         emit_loop_preempt(cg)?;
                     }
-                    let call_site = cg
-                        .builder
-                        .build_call(fn_val, &call_args, "call")
-                        .map_err(|e| format!("call {effective_name}: {e}"))?;
+                    let call_site =
+                        cg.call_that_may_raise(fn_val, &call_args, &arg_copies, "call")?;
                     release_call_copies(cg, &arg_copies)?;
 
                     // M7 P4a: if callee is errors-capable, handle the {i64, i64} result.
@@ -26765,18 +26775,13 @@ fn int_arith_overflow<'ctx>(
     let file_ptr = cg.globals.source_file.as_pointer_value();
     let offset_val = cg.i32().const_int(span_start as u64, false);
     let zero_col = cg.i32().const_int(0, false);
-    cg.builder
-        .build_call(
-            cg.rt.panic_overflow,
-            &[
-                msg_g.as_pointer_value().into(),
-                file_ptr.into(),
-                offset_val.into(),
-                zero_col.into(),
-            ],
-            "",
-        )
-        .map_err(|e| format!("{e}"))?;
+    let raise_arguments: [BasicValueEnum<'ctx>; 4] = [
+        msg_g.as_pointer_value().into(),
+        file_ptr.into(),
+        offset_val.into(),
+        zero_col.into(),
+    ];
+    cg.call_that_may_raise(cg.rt.panic_overflow, &raise_arguments, &Vec::new(), "raise")?;
     cg.builder.build_unreachable().map_err(|e| format!("{e}"))?;
 
     cg.builder.position_at_end(ok_bb);
@@ -26810,18 +26815,18 @@ fn int_divrem<'ctx>(
     let file_ptr = cg.globals.source_file.as_pointer_value();
     let offset_val = cg.i32().const_int(span_start as u64, false);
     let zero_col = cg.i32().const_int(0, false);
-    cg.builder
-        .build_call(
-            cg.rt.panic_div_by_zero,
-            &[
-                msg.as_pointer_value().into(),
-                file_ptr.into(),
-                offset_val.into(),
-                zero_col.into(),
-            ],
-            "",
-        )
-        .map_err(|e| format!("{e}"))?;
+    let raise_arguments: [BasicValueEnum<'ctx>; 4] = [
+        msg.as_pointer_value().into(),
+        file_ptr.into(),
+        offset_val.into(),
+        zero_col.into(),
+    ];
+    cg.call_that_may_raise(
+        cg.rt.panic_div_by_zero,
+        &raise_arguments,
+        &Vec::new(),
+        "raise",
+    )?;
     cg.builder.build_unreachable().map_err(|e| format!("{e}"))?;
 
     cg.builder.position_at_end(ok_bb);
@@ -26911,18 +26916,18 @@ fn decimal_div<'ctx>(
     cg.builder.position_at_end(pbb);
     let file_ptr = cg.globals.source_file.as_pointer_value();
     let zero32 = cg.i32().const_int(0, false);
-    cg.builder
-        .build_call(
-            cg.rt.panic_div_by_zero,
-            &[
-                cg.globals.panic_dec_div.as_pointer_value().into(),
-                file_ptr.into(),
-                zero32.into(),
-                zero32.into(),
-            ],
-            "",
-        )
-        .map_err(|e| format!("{e}"))?;
+    let raise_arguments: [BasicValueEnum<'ctx>; 4] = [
+        cg.globals.panic_dec_div.as_pointer_value().into(),
+        file_ptr.into(),
+        zero32.into(),
+        zero32.into(),
+    ];
+    cg.call_that_may_raise(
+        cg.rt.panic_div_by_zero,
+        &raise_arguments,
+        &Vec::new(),
+        "raise",
+    )?;
     cg.builder.build_unreachable().map_err(|e| format!("{e}"))?;
     cg.builder.position_at_end(ok_bb);
     decimal_binop(cg, lhs, rhs, cg.rt.decimal_div, "ddiv")
@@ -30410,6 +30415,19 @@ enum HandoverCell<'ctx> {
     },
 }
 
+struct StatementUnwind<'g> {
+    key: (usize, usize),
+    entries: &'g [ynz_typeck::release_plan::ReleaseEntry],
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct UnwindPadKey {
+    statement: (usize, usize),
+    temporaries: usize,
+    loop_copies: usize,
+    held_collections: usize,
+}
+
 /// One temporary of a statement: the entry-block slot that holds the value it builds (null until it
 /// is built) and the type its release is called with (`Cg::open_temporaries`).
 struct TemporarySlot<'ctx> {
@@ -33464,6 +33482,129 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             }
         }
         Ok(())
+    }
+
+    fn enter_statement_unwind(&mut self, stmt: &Stmt, key: (usize, usize)) {
+        if !self.unwinds_enabled {
+            return;
+        }
+        let Some(entries) = self
+            .typed
+            .release_plan
+            .statement_edge(ynz_typeck::release_plan::stmt_source_span(stmt))
+        else {
+            return;
+        };
+        self.unwind_statements
+            .push(StatementUnwind { key, entries });
+    }
+
+    fn leave_statement_unwind(&mut self) {
+        if self.unwinds_enabled {
+            self.unwind_statements.pop();
+        }
+    }
+
+    fn eh_personality(&self) -> FunctionValue<'ctx> {
+        self.module
+            .get_function("rust_eh_personality")
+            .unwrap_or_else(|| {
+                self.module
+                    .add_function("rust_eh_personality", self.i32().fn_type(&[], true), None)
+            })
+    }
+
+    fn unwind_pad(
+        &mut self,
+        copies: &CallCopies<'ctx>,
+    ) -> Result<Option<BasicBlock<'ctx>>, String> {
+        let Some(statement) = self.unwind_statements.last() else {
+            return Ok(None);
+        };
+        let (key, entries) = (statement.key, statement.entries);
+        let temporaries = self.temporary_frames.iter().map(Vec::len).sum::<usize>();
+        let mut releases_something = !copies.is_empty()
+            || temporaries > 0
+            || !self.open_loop_copies.is_empty()
+            || !self.loop_held.is_empty();
+        for entry in entries {
+            if releases_something {
+                break;
+            }
+            releases_something = self.plain_release_of(entry)?.is_some();
+        }
+        if !releases_something {
+            return Ok(None);
+        }
+        let pad_key = UnwindPadKey {
+            statement: key,
+            temporaries,
+            loop_copies: self.open_loop_copies.len(),
+            held_collections: self.loop_held.len(),
+        };
+        if copies.is_empty() {
+            if let Some(pad) = self.unwind_pads.get(&pad_key) {
+                return Ok(Some(*pad));
+            }
+        }
+        let resume_point = self
+            .builder
+            .get_insert_block()
+            .ok_or("unwind pad: no insert block")?;
+        let pad = self.append_block("unwind_pad");
+        self.builder.position_at_end(pad);
+        let personality = self.eh_personality();
+        self.current_fn.set_personality_function(personality);
+        let exception_type = self
+            .ctx
+            .struct_type(&[self.ptr().into(), self.i32().into()], false);
+        let exception = self
+            .builder
+            .build_landing_pad(exception_type, personality, &[], true, "unwind_exception")
+            .map_err(|err| format!("unwind landing pad: {err}"))?;
+        self.release_open_temporaries("unwind_temporary")?;
+        release_call_copies(self, copies)?;
+        self.release_open_loop_copies()?;
+        self.emit_release_edge_with(entries, "unwind", true)?;
+        if self.is_errors_capable {
+            self.builder
+                .build_call(self.rt.ynz_frame_pop, &[], "unwind_frame_pop")
+                .map_err(|err| format!("unwind frame pop: {err}"))?;
+        }
+        self.builder
+            .build_resume(exception)
+            .map_err(|err| format!("unwind resume: {err}"))?;
+        self.builder.position_at_end(resume_point);
+        if copies.is_empty() {
+            self.unwind_pads.insert(pad_key, pad);
+        }
+        Ok(Some(pad))
+    }
+
+    fn call_that_may_raise(
+        &mut self,
+        callee: FunctionValue<'ctx>,
+        arguments: &[BasicValueEnum<'ctx>],
+        copies: &CallCopies<'ctx>,
+        name: &str,
+    ) -> Result<CallSiteValue<'ctx>, String> {
+        let Some(pad) = self.unwind_pad(copies)? else {
+            let metadata_arguments: Vec<BasicMetadataValueEnum<'ctx>> = arguments
+                .iter()
+                .map(|argument| (*argument).into())
+                .collect();
+            return self
+                .builder
+                .build_call(callee, &metadata_arguments, name)
+                .map_err(|err| format!("call {name}: {err}"));
+        };
+        let continuation = self.append_block(&format!("{name}_returned"));
+        let call_site = self
+            .builder
+            .build_invoke(callee, arguments, continuation, pad, name)
+            .map_err(|err| format!("invoke {name}: {err}"))?;
+        self.builder.position_at_end(continuation);
+        Ok(call_site)
     }
 
     /// The release at the `return` whose statement span is `span`.

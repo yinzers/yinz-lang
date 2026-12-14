@@ -352,8 +352,18 @@ fn instrument_for_asan(ir: &str) -> String {
     for line in ir.lines() {
         match line.strip_suffix(" {") {
             Some(header) if line.starts_with("define ") => {
-                out.push_str(header);
-                out.push_str(" sanitize_address {");
+                match header.split_once(" personality ") {
+                    Some((before_personality, personality)) => {
+                        out.push_str(before_personality);
+                        out.push_str(" sanitize_address personality ");
+                        out.push_str(personality);
+                        out.push_str(" {");
+                    }
+                    None => {
+                        out.push_str(header);
+                        out.push_str(" sanitize_address {");
+                    }
+                }
                 instrumented_definitions += 1;
             }
             _ => out.push_str(line),
