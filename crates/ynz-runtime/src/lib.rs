@@ -1388,41 +1388,20 @@ unsafe fn blank_value_slot(map: *const YnzMap, slot: Option<usize>) {
     }
 }
 
-/// Blank the value of an i64 key: zero its cell, owning nothing afterwards (a miss does nothing).
-///
-/// The take-out of a returned element: the value's new holder took what the cell owned, so the
-/// map's own release must skip the cell. An all-zero cell is a null pointer for a string, array or
-/// map value, and every release glue skips a null (as for [`ynz_array_blank_cell`]).
-///
-/// O(1) expected time (one lookup), O(elem_size) to zero.
-///
-/// # Safety
-/// `map` must be a non-null pointer returned by `ynz_map_new` and not yet freed; the cell's old
-/// contents must already be owned elsewhere.
 #[no_mangle]
-pub unsafe extern "C" fn ynz_map_blank_value(map: *mut YnzMap, key: i64) {
+unsafe extern "C" fn ynz_map_blank_value(map: *mut YnzMap, key: i64) {
     let hash = ynz_siphash_i64(key);
     blank_value_slot(map, find_slot(map, hash, key));
 }
 
-/// [`ynz_map_blank_value`] for a string key (pointer to null-terminated bytes).
-///
-/// # Safety
-/// `map` must be a non-null pointer returned by `ynz_map_new` and not yet freed; `key` a non-null
-/// pointer to a valid null-terminated byte string.
 #[no_mangle]
-pub unsafe extern "C" fn ynz_map_blank_value_str(map: *mut YnzMap, key: *const u8) {
+unsafe extern "C" fn ynz_map_blank_value_str(map: *mut YnzMap, key: *const u8) {
     let hash = ynz_siphash_str(key);
     blank_value_slot(map, find_slot_str(map, hash, key));
 }
 
-/// [`ynz_map_blank_value`] for a decimal128 key (pointer to the number's 16 bytes).
-///
-/// # Safety
-/// `map` must be a non-null pointer returned by `ynz_map_new_decimal_keys` and not yet freed;
-/// `key` valid for 16 bytes.
 #[no_mangle]
-pub unsafe extern "C" fn ynz_map_blank_value_decimal(map: *mut YnzMap, key: *const u8) {
+unsafe extern "C" fn ynz_map_blank_value_decimal(map: *mut YnzMap, key: *const u8) {
     let hash = decimal_key_hash(decimal_key_bits(key));
     blank_value_slot(map, find_slot_decimal(map, hash, key));
 }

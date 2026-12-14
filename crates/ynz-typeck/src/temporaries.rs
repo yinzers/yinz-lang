@@ -198,8 +198,6 @@ pub struct TemporaryFacts<'a> {
     /// unknown callee is assumed to take its arguments, which left a temporary passed to a
     /// generic function unreleased.
     pub generic_signatures: &'a HashMap<String, crate::generics::GenericFnSig>,
-    /// The returned containers the checker recorded: an element read it moved out of its owner
-    /// leaves the owner's other cells behind, so a temporary owner may be released after it.
     pub returned_containers: &'a crate::returned_containers::ReturnedContainers,
     /// The shape tables `heap_class_of` reads.
     pub tables: TypeTables<'a>,

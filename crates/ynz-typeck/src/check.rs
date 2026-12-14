@@ -3886,8 +3886,16 @@ impl<'b> Checker<'b> {
         // and alias class come from the initializer's provenance — a NEW entry; a shadowed
         // outer entry keeps its own origin, class and consumed state (it still names its
         // old value). The same rule `check_assign` applies on a reassignment.
-        let event =
-            self.binding_event_origin(value, name, annotation, &format!("let {name} = {{value}}"));
+        let event = if self.let_takes_element_out(is_const, annotation, name, value, remaining) {
+            self.record_element_take(value);
+            BindingEvent {
+                origin: Origin::Owned,
+                alias_class: self.scope.new_class(),
+                joined: Vec::new(),
+            }
+        } else {
+            self.binding_event_origin(value, name, annotation, &format!("let {name} = {{value}}"))
+        };
         let declaration = decl_key(name_span, name);
         let value_span = Some((value.span().start, value.span().end));
         self.declare_binding_of(
@@ -6579,6 +6587,52 @@ impl<'b> Checker<'b> {
             }),
             _ => self.provenance_of(owner) == Provenance::Fresh,
         }
+    }
+
+    fn let_takes_element_out(
+        &self,
+        is_const: bool,
+        annotation: Option<&AstType>,
+        name: &str,
+        value: &Expr,
+        remaining: &[Stmt],
+    ) -> bool {
+        let returned_next = remaining.iter().any(|stmt| {
+            matches!(
+                stmt,
+                Stmt::Return { value: Some(Expr::Ident(returned, _)), .. } if returned == name
+            )
+        });
+        if is_const || annotation.is_some() || !returned_next || !self.returns_a_container_maybe(value)
+        {
+            return false;
+        }
+        let type_of = |expr: &Expr| {
+            let span = expr.span();
+            self.expr_types.get(&(span.start, span.end)).cloned()
+        };
+        let Some(owner) = crate::returned_containers::element_taken_from(value, &type_of) else {
+            return false;
+        };
+        if !self.element_owner_dies_with_the_call(owner) {
+            return false;
+        }
+        match owner {
+            Expr::Ident(owner_name, _) => self.scope.lookup(owner_name).is_some_and(|entry| {
+                let members = self.scope.visible_members_of(entry.alias_class);
+                !self.class_used_after(owner_name, &members, &[], remaining)
+            }),
+            _ => true,
+        }
+    }
+
+    fn record_element_take(&mut self, value: &Expr) {
+        let span = value.span();
+        self.returned_containers.insert(
+            span.start,
+            span.end,
+            crate::returned_containers::ContainerReturn::MoveOut,
+        );
     }
 
     fn returned_source_of(&self, value: &Expr) -> crate::returned_containers::ReturnedSource {

@@ -23066,7 +23066,8 @@ fn store_binding_of_read_into<'ctx>(
                 || cg
                     .minted_maybe_copies
                     .contains(&(envelope.as_value_ref() as usize))
-                || cg.is_user_call(expr);
+                || cg.is_user_call(expr)
+                || cg.moves_element_out(expr);
             let owned = cg.maybe_to_owned(envelope, &inner, name)?;
             if !moved {
                 copy_maybe_container_payload(cg, Some(expr), owned, &inner, name)?;
@@ -30360,7 +30361,6 @@ enum HandoverCell<'ctx> {
     },
     /// The 8-byte cell of a `fixed` list at `cell`.
     FixedItem { cell: PointerValue<'ctx> },
-    /// The value of `key` in the `map` at `map`.
     MapValue {
         map: PointerValue<'ctx>,
         key: inkwell::values::BasicMetadataValueEnum<'ctx>,
@@ -31191,11 +31191,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(())
     }
 
-    /// Take the element a `get`, `first` or `last` just read out of its owner: when the read found
-    /// one (`envelope` is set), blank its cell, so the owner's release skips what the returned
-    /// `maybe` now holds. An absent element has no cell to blank.
-    ///
-    /// O(1) time to emit, O(elem_size) at run time when the element exists.
     fn take_element_out(
         &self,
         envelope: PointerValue<'ctx>,
@@ -31239,8 +31234,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(())
     }
 
-    /// True when typeck recorded the `get`, `first` or `last` at `expr` as moving its element out
-    /// of an owner that dies with the call (`ContainerReturn::MoveOut`).
     fn moves_element_out(&self, expr: &Expr) -> bool {
         let span = expr.span();
         self.typed
