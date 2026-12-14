@@ -101,3 +101,32 @@ function entrypoint() -> Nothing {
         );
     });
 }
+
+fn counted_allocations_of(returned: &str, no_optimize: bool) -> (u64, u64) {
+    let source = format!(
+        "function firstRow() -> Maybe<Array<Int>> {{
+  let row: Array<Int> = [1, 2, 3]
+  let rows: Array<Array<Int>> = [row]
+  return {returned}
+}}
+function entrypoint() -> Nothing {{
+  print(firstRow().exists())
+}}
+"
+    );
+    let built = build_source(&source, "the counted return", no_optimize);
+    let (output, counters) = support::run_counted(&built);
+    assert_eq!(output.stdout, "true\n", "{returned}: wrong output");
+    (counters.alloc, counters.free)
+}
+
+#[test]
+fn a_taken_out_row_costs_the_allocations_of_a_move_and_the_copy_form_costs_three_more() {
+    support::at_both_optimization_levels(|no_optimize| {
+        assert_eq!(counted_allocations_of("rows.get(0)", no_optimize), (4, 4));
+        assert_eq!(
+            counted_allocations_of("rows.get(0).copy()", no_optimize),
+            (7, 7)
+        );
+    });
+}

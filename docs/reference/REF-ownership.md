@@ -188,7 +188,16 @@ let rows: Array<Array<Int>> = [[1, 2, 3]]
 let backup: Maybe<Array<Int>> = rows.get(0).copy()
 ```
 
-A function that returns a `Maybe<Array<T>>` or a `Maybe<Map<K, V>>` gives its caller a list or map of its own. A piece of a parameter the caller keeps is copied when the function returns. A piece of something the function frees as it returns (a local, a temporary, a `give` parameter) is refused, because nobody would free the piece. Return `rows.get(0).copy()` instead.
+A function that returns a `Maybe<Array<T>>` or a `Maybe<Map<K, V>>` gives its caller a list or map of its own. A piece of a parameter the caller keeps is copied when the function returns. An element of a list or map that the function frees as it returns, and that nothing reads after the `return` (a local, a `give` parameter, a temporary), is taken out of it with no copy:
+
+```ynz
+function firstRow() -> Maybe<Array<Int>> {
+  let rows: Array<Array<Int>> = [[1, 2, 3], [4]]
+  return rows.get(0)    // taken out of `rows`, no copy
+}
+```
+
+`rows.first()`, `rows.last()`, `rows[0]`, a map's `get(key)` and `rows[0].or(fallback)` do the same, and so does `let picked = rows.get(0)` followed by `return picked`. The editor shows `// taken out of `rows`, no copy` after the read. When the compiler cannot take the element out (a `const`, a list you read again after the `let`, a loop variable), the `return` is refused and tells you to return `rows.get(0).copy()` instead.
 
 For a shape that holds arrays or maps inside it, `.copy()` copies the shape's own fields and the inner list stays shared. Write a standalone `copy()` function that copies those pieces and call it as a normal function — that keeps an expensive copy visible in your code.
 
