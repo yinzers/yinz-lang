@@ -839,7 +839,16 @@ pub fn sweep_in_parallel<'items, Result: Send>(
 /// leak, one given back twice is a free).
 pub fn assert_asan_and_leaks_clean(label: &str, program: &str, expected: &str, no_optimize: bool) {
     let built = build_source(program, label, no_optimize);
-    let mut command = Command::new(build_asan(&built));
+    assert_built_asan_and_leaks_clean(label, &built, expected, no_optimize);
+}
+
+pub fn assert_built_asan_and_leaks_clean(
+    label: &str,
+    built: &Built,
+    expected: &str,
+    no_optimize: bool,
+) {
+    let mut command = Command::new(build_asan(built));
     command.env("ASAN_OPTIONS", "detect_leaks=1:free_fill_byte=0");
     let run = run_with_watchdog(command);
     assert!(
