@@ -87,10 +87,10 @@ function entrypoint() -> Nothing {
   let wfig: Circle = { label: `wrap`, radius: 1.5 }
   let wfigure: Figure = wfig
   let wnum: Fixed<Int> = [1, 2]
-  let whome: Address = { street: `pine`, number: 1 }
+  let wdwelling: Address = { street: `pine`, number: 1 }
   let names: Array<String> = [`zed`]
   let wname: Maybe<String> = names.get(0)
-  let wperson: Person = { name: `cy`, home: whome }
+  let wperson: Person = { name: `cy`, home: wdwelling }
   let wrapper: Wrapper = { figure: wfigure, maybeName: wname, nums: wnum, person: wperson }
   wait sleep(1)
   print(describe(wrapper.figure))
