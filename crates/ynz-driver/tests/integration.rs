@@ -4324,7 +4324,7 @@ iter_wait_refused_table_high_case! {
     // error (FixedArrayIterWithWait), not silent wrong output or a raw ICE.
     // fixed<T> arrays are stack-allocated; after suspension the pointer is dangling.
     // The bool case additionally had a type-blind flush (i64 load of an i1 alloca) — both
-    // issues are pre-empted by the compile-time guard. Use array<boolean> as the workaround.
+    // issues are preempted by the compile-time guard. Use array<boolean> as the workaround.
     let (_, stderr, code) = ynz_run_stdout(&fixture("v0_3_m3a_p3_fixed_bool_iter_rejected.ynz"));
     assert_eq!(
         code, 1,

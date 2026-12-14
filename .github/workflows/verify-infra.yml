@@ -1,0 +1,85 @@
+name: Verify infra files
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  ACTIONLINT_VERSION: "1.7.7"
+  ACTIONLINT_SHA256: 023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757
+  HADOLINT_VERSION: "2.12.0"
+  HADOLINT_SHA256: 56de6d5e5ec427e17b74fa48d51271c7fc0d61244bf5c90e828aab8362d55010
+  SHELLCHECK_VERSION: "0.10.0"
+  SHELLCHECK_SHA256: 6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87
+
+jobs:
+  infra-validators:
+    name: Infra validators (actionlint + hadolint + shellcheck)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # All three binaries are pinned by version and by sha256, so a build today equals a build
+      # tomorrow and a swapped release asset fails here instead of running. The pinned
+      # shellcheck goes first on PATH, so actionlint also runs it instead of the runner's copy.
+      - name: Install actionlint, hadolint and shellcheck
+        run: |
+          set -euo pipefail
+          mkdir -p "${HOME}/bin"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-all-errors -o actionlint.tar.gz \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  actionlint.tar.gz" | sha256sum --check
+          tar -xzf actionlint.tar.gz -C "${HOME}/bin" actionlint
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-all-errors -o "${HOME}/bin/hadolint" \
+            "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/hadolint-Linux-x86_64"
+          echo "${HADOLINT_SHA256}  ${HOME}/bin/hadolint" | sha256sum --check
+          chmod +x "${HOME}/bin/hadolint"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-all-errors -o shellcheck.tar.xz \
+            "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          echo "${SHELLCHECK_SHA256}  shellcheck.tar.xz" | sha256sum --check
+          tar -xJf shellcheck.tar.xz -C "${HOME}/bin" --strip-components=1 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
+          echo "${HOME}/bin" >> "${GITHUB_PATH}"
+
+      # actionlint reads .github/workflows only, and runs shellcheck over every `run:` block there.
+      - name: actionlint (workflows)
+        run: |
+          actionlint -color \
+            || { echo "::error::Fix the workflow at the reported line. Do not add an ignore entry or skip this job: a broken workflow fails later, on a runner, with a worse message."; exit 1; }
+
+      - name: hadolint (every Dockerfile)
+        run: |
+          set -euo pipefail
+          git ls-files -z -- 'Dockerfile' '*/Dockerfile' '*/Dockerfile.*' '*.Dockerfile' | xargs -0 -r hadolint \
+            || { echo "::error::Fix the Dockerfile instruction at the reported line. Do not add 'hadolint ignore' or lower the failure threshold to get green: each rule names a build that breaks or a layer that bloats."; exit 1; }
+
+      # awk prints only the files whose first line is a sh, bash, dash or ksh shebang, and exits 0
+      # even when a batch has none, so the pipeline never fails for lack of a match.
+      - name: shellcheck (every tracked shell script)
+        run: |
+          set -euo pipefail
+          git ls-files -z | xargs -0 -r awk 'FNR == 1 && /^#!.*[\/ ](ba|da|k)?sh( |$)/ { print FILENAME } { nextfile }' | xargs -r -d '\n' shellcheck \
+            || { echo "::error::Fix the shell script at the reported line. Do not add a 'shellcheck disable' to get green: each code names a quoting, word-splitting or exit-status bug."; exit 1; }
+
+      # actionlint skips action.yml, so each shell step of a composite action is extracted to a
+      # script file and shellchecked here. Expressions stay in `env:`, so `run:` holds plain shell.
+      - name: shellcheck (composite action steps)
+        run: |
+          set -euo pipefail
+          scratch="$(mktemp -d)"
+          while IFS= read -r -d '' action_file; do
+            step_count="$(yq '.runs.steps | length' "${action_file}")"
+            for ((step_index = 0; step_index < step_count; step_index++)); do
+              shell_name="$(yq ".runs.steps[${step_index}].shell // \"\"" "${action_file}")"
+              if [ "${shell_name}" != "bash" ]; then continue; fi
+              script_file="${scratch}/$(basename "$(dirname "${action_file}")")-step-${step_index}.sh"
+              { echo '#!/usr/bin/env bash'; yq ".runs.steps[${step_index}].run" "${action_file}"; } > "${script_file}"
+            done
+          done < <(git ls-files -z -- '.github/actions/*/action.yml' '.github/actions/*/action.yaml')
+          find "${scratch}" -name '*.sh' -print0 | xargs -0 -r shellcheck --external-sources \
+            || { echo "::error::Fix the shell step of the composite action named in the file above (<action>-step-<n>.sh is its n-th step). Do not add a 'shellcheck disable' to get green: each code names a quoting, word-splitting or exit-status bug."; exit 1; }
