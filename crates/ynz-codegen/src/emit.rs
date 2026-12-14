@@ -916,6 +916,7 @@ struct ModuleGlobals<'ctx> {
     /// Source file path embedded as a C string for runtime panic messages.
     source_file: GlobalValue<'ctx>,
     instance_signatures: HashMap<String, ynz_typeck::generics::MonoSignature>,
+    suspending_instance_ownerships: HashMap<String, Vec<Option<OwnershipModifier>>>,
 }
 
 /// Emit LLVM IR for one Yinz source module.
@@ -1023,6 +1024,20 @@ fn build_module<'ctx, 'g>(
         ),
         source_file: build_c_string_global(ctx, module, source_path, ".source.file"),
         instance_signatures: signature_by_symbol(mono_table),
+        suspending_instance_ownerships: suspending_generic_instances
+            .iter()
+            .map(|instance| {
+                (
+                    instance.symbol.clone(),
+                    instance
+                        .declaration
+                        .params
+                        .iter()
+                        .map(|param| param.ownership.clone())
+                        .collect(),
+                )
+            })
+            .collect(),
     };
 
     // Pass 0 — emit LLVM struct types for all user-defined shapes.
@@ -1269,15 +1284,21 @@ fn build_module<'ctx, 'g>(
     // Pass 1.5 — forward-declare monomorphized generic functions.
     for (key, mono_sig) in &mono_table.entries {
         let mangled = mangle_mono_name(&key.fn_name, &key.type_args);
-        let param_llvms: Vec<BasicMetadataTypeEnum<'ctx>> = mono_sig
-            .param_types
+        let suspending_instance = suspending_generic_instances
             .iter()
-            .map(|t| {
-                llvm_type_for_ctx(ctx, t)
-                    .map(BasicMetadataTypeEnum::from)
-                    .unwrap_or_else(|| ctx.i64_type().into())
-            })
-            .collect();
+            .find(|instance| instance.symbol == mangled);
+        let param_llvms: Vec<BasicMetadataTypeEnum<'ctx>> = match suspending_instance {
+            Some(instance) => llvm_param_types(ctx, &instance.declaration, shape_table),
+            None => mono_sig
+                .param_types
+                .iter()
+                .map(|t| {
+                    llvm_type_for_ctx(ctx, t)
+                        .map(BasicMetadataTypeEnum::from)
+                        .unwrap_or_else(|| ctx.i64_type().into())
+                })
+                .collect(),
+        };
         // Return ABI from the ONE authoritative mapping (`abi_return_type`) — shared
         // with `declare_function` and the imported-fn declarations (v0.3-M7 R9
         // by-value return ABI). Params keep `llvm_type_for_ctx` (unchanged ABI).
@@ -13989,6 +14010,9 @@ fn load_sm_return_value_typed<'ctx>(
 ///
 /// O(items) time.
 fn sm_callee_return_type(cg: &Cg<'_, '_>, callee_name: &str) -> Option<Type> {
+    if let Some(signature) = cg.globals.instance_signatures.get(callee_name) {
+        return Some(signature.ret_type.clone());
+    }
     cg.typed
         .module
         .items
@@ -25606,7 +25630,8 @@ fn lower_expr_background<'ctx>(
     // v0.3-M2 P7: use suspend_set (transitive) instead of wait_cache (local) for routing.
     // Any suspending fn (transitively reaches `sleep`) routes to the I/O pool via ynz_rt_spawn.
     if cg.suspend_set.contains(&callee_name) {
-        return lower_expr_background_state_machine(cg, call, &callee_name);
+        let callee_symbol = cg.suspending_callee_symbol(&callee_name, &call.span)?;
+        return lower_expr_background_state_machine(cg, call, &callee_symbol);
     }
 
     // Step 1: evaluate arguments on the calling thread.
@@ -29404,6 +29429,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     ///
     /// Time: O(f) for f items  Space: O(1)
     fn callee_takes_a_given_parameter(&self, callee: &str) -> bool {
+        if let Some(ownerships) = self.globals.suspending_instance_ownerships.get(callee) {
+            return ownerships
+                .iter()
+                .any(|ownership| matches!(ownership, Some(OwnershipModifier::Give)));
+        }
         self.typed
             .module
             .items
@@ -29432,7 +29462,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         callee: &str,
         index: usize,
     ) -> Option<Option<OwnershipModifier>> {
-        if self.suspend_set.contains(callee) {
+        if self.suspend_set.contains(callee) || self.is_suspending_instance(callee) {
             return None;
         }
         let signature = self
@@ -29457,6 +29487,9 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         callee: &str,
         index: usize,
     ) -> Option<Option<OwnershipModifier>> {
+        if let Some(ownerships) = self.globals.suspending_instance_ownerships.get(callee) {
+            return ownerships.get(index).cloned();
+        }
         if !self.suspend_set.contains(callee) {
             return None;
         }
@@ -29467,6 +29500,12 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .or_else(|| self.imported_fns.get(callee))?;
 
         signature.param_ownerships.get(index).cloned()
+    }
+
+    fn is_suspending_instance(&self, callee: &str) -> bool {
+        self.globals
+            .suspending_instance_ownerships
+            .contains_key(callee)
     }
 
     /// True when a binding of the (resolved) type `ty` is one the plain emitter releases at its

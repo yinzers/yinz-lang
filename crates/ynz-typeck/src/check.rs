@@ -2278,52 +2278,8 @@ impl<'b> Checker<'b> {
         //
         // Scoped to RETURN TYPE only. Shapes as CROSSING LOCALS still work correctly
         // (frame-embedded via the crossing-local slot machinery, not the return-slot path).
-        if !self.kernel_mode && is_suspending_fn {
-            let is_wide_return = match &ret_ty {
-                // `-> Shape` bare: crashing staging at child-sub-frame region.
-                Type::Shape { .. } => true,
-                // `-> Shape errors` (shape pointer into stack frame, variable-size staging).
-                // `-> number errors` is explicitly NOT rejected — it has a correct implementation.
-                Type::ErrorsCapable { inner } => {
-                    matches!(inner.as_ref(), Type::Shape { .. })
-                }
-                _ => false,
-            };
-            if is_wide_return {
-                let (what_instead, type_label) = match &ret_ty {
-                    Type::Shape { .. } => {
-                        let rendered = type_name(&ret_ty);
-                        (
-                            format!(
-                                "Return the shape's fields individually as primitives, or \
-                                 bind `{rendered}` to a crossing local and return a primitive derived from it."
-                            ),
-                            format!("`{rendered}`"),
-                        )
-                    }
-                    Type::ErrorsCapable { inner } => match inner.as_ref() {
-                        Type::Shape { .. } => {
-                            let rendered = type_name(inner.as_ref());
-                            (
-                                "Return the shape's fields individually (e.g. `-> Int errors`), \
-                                 or compute a primitive result inside the function and return that."
-                                    .to_string(),
-                                format!("`{rendered} errors`"),
-                            )
-                        }
-                        _ => ("".to_string(), "this type".to_string()),
-                    },
-                    _ => ("".to_string(), "this type".to_string()),
-                };
-                self.diags.push(Diagnostic::error(
-                    f.span.clone(),
-                    format!("A suspending function cannot yet return {type_label} by value."),
-                    what_instead,
-                    "Returning a shape value from a suspended function needs a variable-size \
-                     frame staging slot entangled with the shape-return base fix — that work is \
-                     deferred. See design/concurrency.md 'WideValueSuspendingReturn'.",
-                ));
-            }
+        if is_suspending_fn {
+            self.reject_wide_suspending_return(&f.span, &ret_ty);
         }
 
         // Check 3: suspending call in a sub-expression position.
@@ -3102,6 +3058,57 @@ impl<'b> Checker<'b> {
         self.scope.pop();
         for param in type_params {
             self.type_param_scope.remove(param);
+        }
+    }
+
+    fn reject_wide_suspending_return(&mut self, span: &SourceSpan, ret_ty: &Type) {
+        if self.kernel_mode {
+            return;
+        }
+        let is_wide_return = match ret_ty {
+            // `-> Shape` bare: crashing staging at child-sub-frame region.
+            Type::Shape { .. } => true,
+            // `-> Shape errors` (shape pointer into stack frame, variable-size staging).
+            // `-> number errors` is explicitly NOT rejected — it has a correct implementation.
+            Type::ErrorsCapable { inner } => {
+                matches!(inner.as_ref(), Type::Shape { .. })
+            }
+            _ => false,
+        };
+        if is_wide_return {
+            let (what_instead, type_label) = match ret_ty {
+                Type::Shape { .. } => {
+                    let rendered = type_name(ret_ty);
+                    (
+                        format!(
+                            "Return the shape's fields individually as primitives, or \
+                             bind `{rendered}` to a crossing local and return a primitive derived from it."
+                        ),
+                        format!("`{rendered}`"),
+                    )
+                }
+                Type::ErrorsCapable { inner } => match inner.as_ref() {
+                    Type::Shape { .. } => {
+                        let rendered = type_name(inner.as_ref());
+                        (
+                            "Return the shape's fields individually (e.g. `-> Int errors`), \
+                             or compute a primitive result inside the function and return that."
+                                .to_string(),
+                            format!("`{rendered} errors`"),
+                        )
+                    }
+                    _ => ("".to_string(), "this type".to_string()),
+                },
+                _ => ("".to_string(), "this type".to_string()),
+            };
+            self.diags.push(Diagnostic::error(
+                span.clone(),
+                format!("A suspending function cannot yet return {type_label} by value."),
+                what_instead,
+                "Returning a shape value from a suspended function needs a variable-size \
+                 frame staging slot entangled with the shape-return base fix — that work is \
+                 deferred. See design/concurrency.md 'WideValueSuspendingReturn'.",
+            ));
         }
     }
 
@@ -9441,6 +9448,9 @@ impl<'b> Checker<'b> {
         let concrete_ret = apply_substitution(&sig.ret, &subst);
         if self.refuse_bound_union_out_of_slot_order(call, name, sig, &subst, &concrete_ret) {
             return Type::Error;
+        }
+        if sig.suspends {
+            self.reject_wide_suspending_return(&call.span, &concrete_ret);
         }
 
         // Record the instantiation.
