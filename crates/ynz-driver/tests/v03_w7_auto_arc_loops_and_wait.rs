@@ -5,59 +5,45 @@ use support::{
     build_without_auto_parallel, run_built_with_env, run_counted, run_plain,
 };
 
-const LOOP_AND_WAIT_CASES: [(&str, &str); 7] = [
-    (
-        "m8_arc_loop_one_site.ynz",
-        "tasks total 126\ncaller keeps Mazeroski 6x7\n",
-    ),
-    (
-        "m8_arc_loop_while.ynz",
-        "tasks total 126\ncaller keeps Mazeroski 6x7\n",
-    ),
-    (
-        "m8_arc_loop_wait_inside_body.ynz",
-        "tasks total 168\ncaller keeps Mazeroski 6x7\n",
-    ),
-    (
-        "m8_arc_suspend_between_group.ynz",
-        "tasks total 84\ncaller keeps Mazeroski 6x7\n",
-    ),
-    (
-        "m8_arc_across_wait_dropped_while_parked.ynz",
-        "parent done\n",
-    ),
-    (
-        "m8_arc_loop_writes_binding.ynz",
-        "tasks total 147\ncaller keeps Mazeroski 9x7\n",
-    ),
-    (
-        "m8_arc_lone_spawn_across_wait.ynz",
-        "task saw 42\ncaller keeps Mazeroski 6x7\n",
-    ),
-];
-
-#[test]
-fn every_loop_and_across_wait_case_is_balanced_and_asan_clean_at_both_levels() {
-    for (fixture, expected) in LOOP_AND_WAIT_CASES {
-        assert_fixture_balanced_and_asan_clean(fixture, expected);
-    }
+fn assert_prints_what_the_no_auto_parallel_build_prints(fixture: &str, expected: &str) {
+    at_both_optimization_levels(|no_optimize| {
+        let shared = run_plain(fixture, no_optimize);
+        let reference = run_built_with_env(&build_without_auto_parallel(fixture, no_optimize), &[]);
+        assert_eq!(reference.exit_code, 0, "{fixture}: reference must exit 0");
+        assert_eq!(
+            shared.stdout, reference.stdout,
+            "{fixture} (no_optimize={no_optimize}): output differs from --no-auto-parallel"
+        );
+        assert_eq!(shared.stdout, expected, "{fixture}");
+    });
 }
 
-#[test]
-fn every_loop_and_across_wait_case_prints_what_the_no_auto_parallel_build_prints() {
-    for (fixture, expected) in LOOP_AND_WAIT_CASES {
-        at_both_optimization_levels(|no_optimize| {
-            let shared = run_plain(fixture, no_optimize);
-            let reference =
-                run_built_with_env(&build_without_auto_parallel(fixture, no_optimize), &[]);
-            assert_eq!(reference.exit_code, 0, "{fixture}: reference must exit 0");
-            assert_eq!(
-                shared.stdout, reference.stdout,
-                "{fixture} (no_optimize={no_optimize}): output differs from --no-auto-parallel"
-            );
-            assert_eq!(shared.stdout, expected, "{fixture}");
-        });
-    }
+macro_rules! loop_and_across_wait_high_case {
+    ($($case_name:ident, $fixture:literal, $expected_stdout:literal;)+) => { $(
+        mod $case_name {
+            use super::*;
+
+            #[test]
+            fn high_shared_block_leaks_tears_or_double_frees_and_is_not_asan_clean() {
+                assert_fixture_balanced_and_asan_clean($fixture, $expected_stdout);
+            }
+
+            #[test]
+            fn high_shared_build_prints_something_other_than_the_no_auto_parallel_build() {
+                assert_prints_what_the_no_auto_parallel_build_prints($fixture, $expected_stdout);
+            }
+        }
+    )+ };
+}
+
+loop_and_across_wait_high_case! {
+    for_loop_one_site, "m8_arc_loop_one_site.ynz", "tasks total 126\ncaller keeps Mazeroski 6x7\n";
+    while_loop_one_site, "m8_arc_loop_while.ynz", "tasks total 126\ncaller keeps Mazeroski 6x7\n";
+    wait_inside_loop_body, "m8_arc_loop_wait_inside_body.ynz", "tasks total 168\ncaller keeps Mazeroski 6x7\n";
+    group_across_a_wait, "m8_arc_suspend_between_group.ynz", "tasks total 84\ncaller keeps Mazeroski 6x7\n";
+    task_dropped_while_parked_holding_the_transient, "m8_arc_across_wait_dropped_while_parked.ynz", "parent done\n";
+    loop_writing_its_binding, "m8_arc_loop_writes_binding.ynz", "tasks total 147\ncaller keeps Mazeroski 9x7\n";
+    lone_spawn_across_a_wait, "m8_arc_lone_spawn_across_wait.ynz", "task saw 42\ncaller keeps Mazeroski 6x7\n";
 }
 
 fn frame_offsets_of(ir: &str, function: &str) -> Vec<u64> {
