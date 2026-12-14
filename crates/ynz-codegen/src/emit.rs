@@ -11348,21 +11348,13 @@ fn register_drop_state<'ctx, 'g>(
             .build_conditional_branch(is_finished, finished_bb, joined_bb)
             .map_err(|e| format!("drop cpu branch: {e}"))?;
         cg.builder.position_at_end(finished_bb);
-        let synthetic_frame = cpu_group_slot_ptr(
+        release_unclaimed_cpu_result(
             cg,
             frame_ptr,
-            cpu_member.result_offset - ynz_abi::FRAME_OFFSET_RETURN_SLOT,
+            cpu_member.result_offset,
+            &cpu_member.result,
+            "drop_cpu_number",
         )?;
-        match &cpu_member.result {
-            CpuDropResult::Value(result_type) => {
-                cg.release_returned_value(synthetic_frame, result_type)?;
-            }
-            CpuDropResult::NumberCell => {
-                let (error_bits, ok_bits) =
-                    state_machine::load_return_value_errors(ctx, &cg.builder, synthetic_frame)?;
-                cg.free_number_ok_cell_if_ok(error_bits, ok_bits, "drop_cpu_number")?;
-            }
-        }
         cg.builder
             .build_unconditional_branch(joined_bb)
             .map_err(|e| format!("drop cpu join: {e}"))?;
@@ -11390,6 +11382,7 @@ fn callee_result_type(cg: &Cg<'_, '_>, callee_name: &str) -> Option<Type> {
     // member's frame, as is a `maybe` of one. Any other `maybe` owns nothing the slot could release.
     let owns_released_heap = |ty: &Type| match ty {
         Type::String | Type::BuiltinArray { .. } | Type::BuiltinMap { .. } => true,
+        Type::Number { .. } => ynz_typeck::types::is_bignum(ty),
         Type::Maybe { inner } => {
             cg.envelope_union_variants(inner).is_some()
                 || matches!(cg.resolve_type(inner), Type::String)
@@ -11463,6 +11456,51 @@ fn cpu_group_slot_ptr<'ctx>(
     .map_err(|e| format!("cpu group slot gep: {e}"))
 }
 
+fn cpu_member_result(cg: &Cg<'_, '_>, callee: &str) -> Option<CpuDropResult> {
+    if is_number_errors_callee(cg.typed, cg.imported_fns, callee) {
+        Some(CpuDropResult::NumberCell)
+    } else {
+        callee_result_type(cg, callee).map(CpuDropResult::Value)
+    }
+}
+
+fn release_unclaimed_cpu_result<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    frame_ptr: PointerValue<'ctx>,
+    result_offset: u64,
+    result: &CpuDropResult,
+    site: &str,
+) -> Result<(), String> {
+    let synthetic_frame = cpu_group_slot_ptr(
+        cg,
+        frame_ptr,
+        result_offset - ynz_abi::FRAME_OFFSET_RETURN_SLOT,
+    )?;
+    match result {
+        CpuDropResult::Value(result_type) => {
+            cg.release_returned_value(synthetic_frame, result_type)
+        }
+        CpuDropResult::NumberCell => {
+            let (error_bits, ok_bits) =
+                state_machine::load_return_value_errors(cg.ctx, &cg.builder, synthetic_frame)?;
+            cg.free_number_ok_cell_if_ok(error_bits, ok_bits, site)
+        }
+    }
+}
+
+fn release_bare_cpu_member_result<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    frame_ptr: PointerValue<'ctx>,
+    result_offset: u64,
+    callee: &str,
+    site: &str,
+) -> Result<(), String> {
+    match cpu_member_result(cg, callee) {
+        Some(result) => release_unclaimed_cpu_result(cg, frame_ptr, result_offset, &result, site),
+        None => Ok(()),
+    }
+}
+
 /// The CPU members of a group a drop state has to look at: those whose callee hands back a heap value.
 /// `slots` are the (handle, result) offsets of the group, in member order.
 ///
@@ -11472,11 +11510,7 @@ fn cpu_drop_members(cg: &Cg<'_, '_>, callees: &[&str], slots: &[(u64, u64)]) -> 
         .iter()
         .zip(slots)
         .filter_map(|(callee, (handle_offset, result_offset))| {
-            let result = if is_number_errors_callee(cg.typed, cg.imported_fns, callee) {
-                Some(CpuDropResult::NumberCell)
-            } else {
-                callee_result_type(cg, callee).map(CpuDropResult::Value)
-            };
+            let result = cpu_member_result(cg, callee);
             result.map(|result| CpuDropMember {
                 handle_offset: *handle_offset,
                 result_offset: *result_offset,
@@ -17223,6 +17257,13 @@ fn emit_cpu_group_spawn_join<'ctx, 'g>(
 
     for (idx, child) in children.iter().enumerate() {
         let Some(bind_name) = &child.bind_name else {
+            release_bare_cpu_member_result(
+                cg,
+                frame_ptr,
+                result_offsets[idx],
+                &child.callee,
+                &format!("spike_bare_{idx}"),
+            )?;
             continue;
         };
 
@@ -18061,6 +18102,13 @@ fn emit_fused_group_spawn_poll<'ctx, 'g>(
 
     for (idx, child) in cpu_members.iter().enumerate() {
         let Some(bind_name) = &child.bind_name else {
+            release_bare_cpu_member_result(
+                cg,
+                frame_ptr,
+                result_offsets[idx],
+                &child.callee,
+                &format!("fused_cpu_bare_{idx}"),
+            )?;
             continue;
         };
         // Synthesize a frame ptr = result_slot - FRAME_OFFSET_RETURN_SLOT so
