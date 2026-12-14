@@ -128,6 +128,14 @@ impl<'ctx> ShapeLlvmTypes<'ctx> {
         self.named.get(name).copied()
     }
 
+    /// The ABI size in bytes of shape `name`, the one number every region that holds the shape's
+    /// bytes is sized by.
+    ///
+    /// Time: O(1)  Space: O(1)
+    pub fn shape_abi_size(&self, name: &str) -> Option<u64> {
+        self.abi.get(name).map(|(size, _align)| *size)
+    }
+
     /// The slot layout of the envelope union `variants` (resolved, in order): the one source
     /// for every consumer of a union slot.
     ///

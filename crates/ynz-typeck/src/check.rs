@@ -2239,81 +2239,8 @@ impl<'b> Checker<'b> {
         // `wait` inside `for`/`while`/`match` is a supported, safe position.
         // Frame-backed loop state carries the loop counter and loop-carried locals across
         // each suspension (one ynz_alloc per task tree, sequential iterations), so no
-        // positional guard is needed for loop-body waits. Only the checks below (wide-value
-        // return; array-shape-runtime-field) remain active.
-
-        // Check WideValueSuspendingReturn: a suspending function whose return type is a
-        // wide-inner value that the SM return path cannot correctly handle without a dedicated
-        // frame staging slot.
-        //
-        // Two classes remain rejected:
-        //   • `-> Shape errors`   — EC success path stores a shape pointer that points into
-        //                           the resume fn's stack frame; staging at FRAME_OFFSET_LOCALS_START
-        //                           (offset 32) clobbers child sub-frames. Needs variable-size
-        //                           staging (shape size varies) and is also entangled with the
-        //                           pre-existing non-suspending shape-return base bug.
-        //   • `-> Shape`          — Bare shape return stages bytes at FRAME_OFFSET_LOCALS_START+0
-        //                           (offset 32), which is where child sub-frames begin. Writing
-        //                           there clobbers the child frame → SIGSEGV at resume.
-        //
-        // `-> number errors` (decimal128 EC) is NOT rejected: its 16-byte staging slot is
-        // allocated at a fixed offset in the composed frame (after own-local slots, before
-        // child sub-frames) by build_frame_layouts. The slot lives inside the single composed
-        // frame allocation — alloc=1/free=1 invariant preserved.
-        //
-        // The guard must NOT reject:
-        //   `-> number errors`, `-> int errors`, `-> float`, `-> number`, `-> bool`,
-        //   `-> string`, `-> array`, `-> map` from suspending functions — all verified clean.
-        //
-        // Scoped to RETURN TYPE only. Shapes as CROSSING LOCALS still work correctly
-        // (frame-embedded via the crossing-local slot machinery, not the return-slot path).
-        if !self.kernel_mode && is_suspending_fn {
-            let is_wide_return = match &ret_ty {
-                // `-> Shape` bare: crashing staging at child-sub-frame region.
-                Type::Shape { .. } => true,
-                // `-> Shape errors` (shape pointer into stack frame, variable-size staging).
-                // `-> number errors` is explicitly NOT rejected — it has a correct implementation.
-                Type::ErrorsCapable { inner } => {
-                    matches!(inner.as_ref(), Type::Shape { .. })
-                }
-                _ => false,
-            };
-            if is_wide_return {
-                let (what_instead, type_label) = match &ret_ty {
-                    Type::Shape { .. } => {
-                        let rendered = type_name(&ret_ty);
-                        (
-                            format!(
-                                "Return the shape's fields individually as primitives, or \
-                                 bind `{rendered}` to a crossing local and return a primitive derived from it."
-                            ),
-                            format!("`{rendered}`"),
-                        )
-                    }
-                    Type::ErrorsCapable { inner } => match inner.as_ref() {
-                        Type::Shape { .. } => {
-                            let rendered = type_name(inner.as_ref());
-                            (
-                                "Return the shape's fields individually (e.g. `-> Int errors`), \
-                                 or compute a primitive result inside the function and return that."
-                                    .to_string(),
-                                format!("`{rendered} errors`"),
-                            )
-                        }
-                        _ => ("".to_string(), "this type".to_string()),
-                    },
-                    _ => ("".to_string(), "this type".to_string()),
-                };
-                self.diags.push(Diagnostic::error(
-                    f.span.clone(),
-                    format!("A suspending function cannot yet return {type_label} by value."),
-                    what_instead,
-                    "Returning a shape value from a suspended function needs a variable-size \
-                     frame staging slot entangled with the shape-return base fix — that work is \
-                     deferred. See design/concurrency.md 'WideValueSuspendingReturn'.",
-                ));
-            }
-        }
+        // positional guard is needed for loop-body waits. Only the
+        // checks below remain active.
 
         // Check 3: suspending call in a sub-expression position.
         //
@@ -16535,13 +16462,12 @@ pub(crate) fn suspension_guards_fire_for_fn(
     }
     let has_explicit_waits = block_contains_wait(&f.body);
 
-    // WideValueSuspendingReturn: a suspending fn returning a bare shape or `Shape errors`.
-    let is_wide_return = match ret_ty {
+    let returns_a_shape = match ret_ty {
         Type::Shape { .. } => true,
         Type::ErrorsCapable { inner } => matches!(inner.as_ref(), Type::Shape { .. }),
         _ => false,
     };
-    if is_wide_return {
+    if returns_a_shape {
         return true;
     }
 

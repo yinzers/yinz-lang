@@ -10552,9 +10552,31 @@ fn lower_function_with_waits<'ctx, 'g>(
                     .build_return(Some(&env))
                     .map_err(|e| format!("wrapper maybe ret: {e}"))?;
             }
-            // Shape stays in the pointer group below only nominally: typeck's
-            // WideValueSuspendingReturn rejects every `-> Shape` suspending function,
-            // so this arm is unreachable for shapes today.
+            Type::Shape { name } if !name.is_empty() => {
+                let struct_ty = shape_types.get(name).ok_or_else(|| {
+                    format!("wrapper shape return: LLVM type for `{name}` missing")
+                })?;
+                let region_bits = state_machine::load_return_value_i64(
+                    ctx,
+                    &builder,
+                    frame_ptr,
+                    "ret_shape_bits",
+                )?;
+                let region = builder
+                    .build_int_to_ptr(
+                        region_bits,
+                        ctx.ptr_type(AddressSpace::default()),
+                        "ret_shape_region",
+                    )
+                    .map_err(|err| format!("wrapper shape region cast: {err}"))?;
+                let shape_value = builder
+                    .build_load(struct_ty, region, "ret_shape_value")
+                    .map_err(|err| format!("wrapper shape load: {err}"))?;
+                state_machine::free_frame(ctx, &builder, rt, frame_ptr, frame_bytes)?;
+                builder
+                    .build_return(Some(&shape_value))
+                    .map_err(|err| format!("wrapper shape ret: {err}"))?;
+            }
             Type::String
             | Type::Number { .. }
             | Type::BuiltinChannel { .. }
@@ -14232,6 +14254,24 @@ fn load_sm_return_value_typed<'ctx>(
                 .map_err(|err| format!("sm maybe union slot copy: {err}"))?;
             let view = cg.union_slot_to_value_as(slot, &variants, true, tag)?;
             Ok(cg.maybe_pair_over_view(view, tag)?.into())
+        }
+        Some(Type::Shape { ref name }) if !name.is_empty() => {
+            let struct_ty = cg
+                .shape_types
+                .get(name)
+                .ok_or_else(|| format!("sm shape return load: LLVM type for `{name}` missing"))?;
+            let region_bits =
+                state_machine::load_return_value_i64(ctx, &cg.builder, frame_ptr, tag)?;
+            let region = cg
+                .builder
+                .build_int_to_ptr(region_bits, cg.ptr(), &format!("{tag}_shape_region"))
+                .map_err(|err| format!("sm shape region cast: {err}"))?;
+            let slot = cg.alloca_in_entry_llvm(struct_ty, &format!("{tag}_shape"))?;
+            let size = cg.shape_abi_size_const(name, "sm shape return load")?;
+            cg.builder
+                .build_memcpy(slot, 1, region, 1, size)
+                .map_err(|err| format!("sm shape copy: {err}"))?;
+            Ok(slot.into())
         }
         // C1h (#433): a callee returning a `fixed` of known length wrote its cells into the callee
         // frame's `Return` region and put the region's address in the return slot. Copy the cells
@@ -21942,7 +21982,6 @@ fn lower_stmt_return<'ctx>(
                                         // Wide inner types (Number/Shape) need heap-stable staging.
                                         // Number: write the i128 into the dedicated 16-byte staging
                                         // slot in the composed frame, then point ok at that slot.
-                                        // Shape: still rejected by WideValueSuspendingReturn at typeck.
                                         let ok_i64 = match inner.as_ref() {
                                             Type::Number { precision } if *precision <= 34 => {
                                                 // The decimal128 value is a pointer to an i128 alloca
@@ -22006,18 +22045,21 @@ fn lower_stmt_return<'ctx>(
                                                         format!("num err ok ptr_to_int: {e}")
                                                     })?
                                             }
-                                            Type::Shape { .. } => {
-                                                // WideValueSuspendingReturn at typeck rejects every
-                                                // `-> Shape errors` suspending return before codegen.
-                                                // Reaching here means the guard was bypassed — fail
-                                                // loud so the ICE is visible immediately.
-                                                return Err(
-                                                    "ICE: `Shape errors` return from a suspending \
-                                                     function reached codegen — \
-                                                     WideValueSuspendingReturn typeck guard should \
-                                                     have rejected it"
-                                                        .to_string(),
-                                                );
+                                            Type::Shape { name } if !name.is_empty() => {
+                                                let cell = cg.shape_bytes_to_heap_cell(
+                                                    ptr,
+                                                    name,
+                                                    "sm_ec_ret",
+                                                )?;
+                                                cg.builder
+                                                    .build_ptr_to_int(
+                                                        cell,
+                                                        cg.ctx.i64_type(),
+                                                        "sm_ec_shape_ok",
+                                                    )
+                                                    .map_err(|e| {
+                                                        format!("sm_ec_shape_ok p2i: {e}")
+                                                    })?
                                             }
                                             // Maybe: the envelope is a per-site STACK alloca
                                             // (`build_maybe_none` etc.) — it dies with this
@@ -22096,19 +22138,29 @@ fn lower_stmt_return<'ctx>(
                                 wide,
                             )?;
                         }
-                        // Bare `-> Shape` from a suspending function.
-                        //
-                        // WideValueSuspendingReturn at typeck rejects every such return before
-                        // codegen reaches here. Reaching this arm means the guard was bypassed —
-                        // fail loud so the ICE is visible immediately rather than producing a
-                        // silent SIGSEGV from staging at FRAME_OFFSET_LOCALS_START.
-                        Type::Shape { .. } => {
-                            return Err(
-                                "ICE: bare `Shape` return from a suspending function reached \
-                                 codegen — WideValueSuspendingReturn typeck guard should have \
-                                 rejected it"
-                                    .to_string(),
-                            );
+                        Type::Shape { name } if !name.is_empty() => {
+                            let region_offset = cg.sm_union_region(UnionRegionRole::Return)?;
+                            let region = state_machine::frame_region_ptr(
+                                cg.ctx,
+                                &cg.builder,
+                                frame_ptr,
+                                region_offset,
+                                "sm_shape_ret_region",
+                            )?;
+                            let size = cg.shape_abi_size_const(name, "sm shape return")?;
+                            cg.builder
+                                .build_memcpy(region, 1, val.into_pointer_value(), 1, size)
+                                .map_err(|err| format!("sm shape ret copy: {err}"))?;
+                            let region_bits = cg
+                                .builder
+                                .build_ptr_to_int(region, cg.ctx.i64_type(), "sm_shape_ret_bits")
+                                .map_err(|err| format!("sm shape ret ptr_to_int: {err}"))?;
+                            state_machine::store_return_value_i64(
+                                cg.ctx,
+                                &cg.builder,
+                                frame_ptr,
+                                region_bits,
+                            )?;
                         }
                         Type::Float => {
                             // Float: bitcast f64 → i64, store in the first 8 bytes of the
@@ -38108,7 +38160,7 @@ mod tests {
 }
 
 /// The union slots each function's composed frame reserves (`UnionRegion`), with their sizes:
-/// one `Return` slot when the function returns an envelope union (or an `errors` result whose
+/// one `Return` slot when the function returns an envelope union, a shape or a `fixed` list (or an `errors` result whose
 /// success value is one), and one `Param(n)` slot for every envelope-union parameter. Computed
 /// once from the slot layouts (`ShapeLlvmTypes::union_layout`) and read by both frame-size
 /// computations, so a frame and its embedding parent agree on every byte.
@@ -38159,6 +38211,18 @@ pub fn union_region_roles(
         };
         if let Some(size) = return_slot_size(&ast_type_to_typeck_type(returned, shape_table))? {
             function_roles.push((UnionRegionRole::Return, size));
+        }
+        if let Type::Shape { name } = &ast_type_to_typeck_type(returned, shape_table) {
+            let bytes = shape_types.shape_abi_size(name).ok_or_else(|| {
+                format!(
+                    "union_region_roles: shape `{name}` returned by `{}` has no ABI size",
+                    function.name
+                )
+            })?;
+            function_roles.push((
+                UnionRegionRole::Return,
+                bytes + state_machine::FRAME_SHAPE_REGION_SLACK_BYTES,
+            ));
         }
         // C1h (#433): a returned `fixed` list of known length rides the `Return` region as well
         // (the cells, then the slack the region's 8-byte alignment needs).
