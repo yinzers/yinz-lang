@@ -5,7 +5,10 @@
 
 mod support;
 
-use support::{assert_fixture_prints, build, compile, run_counted, run_plain};
+use support::{
+    assert_fixture_balanced_and_asan_clean, assert_fixture_prints, build, compile, run_counted,
+    run_plain,
+};
 
 /// Exit 0, byte-exact stdout, and `alloc == free` with a non-vacuous counter: every heap value
 /// is released by its owner exactly once (a smaller free count is a double free, a larger alloc
@@ -159,7 +162,24 @@ channel_run_high_case! {
             run.stdout
         );
     }
+    p18_w12_send_on_closed_channel_in_errors_fn_drops_the_error_int_payload => {
+        assert_fixture_balanced_and_asan_clean("v0_3_p18_w12_send_closed_errors_int.ynz", &closed_send_in_errors_fn_stdout());
+    }
+    p18_w12_send_on_closed_channel_in_errors_fn_drops_the_error_string_payload => {
+        assert_fixture_balanced_and_asan_clean("v0_3_p18_w12_send_closed_errors_string.ynz", &closed_send_in_errors_fn_stdout());
+    }
+    p18_w12_send_on_closed_channel_in_errors_fn_drops_the_error_array_payload => {
+        assert_fixture_balanced_and_asan_clean("v0_3_p18_w12_send_closed_errors_array.ynz", &closed_send_in_errors_fn_stdout());
+    }
 }
+
+fn closed_send_in_errors_fn_stdout() -> String {
+    format!(
+        "bare or: -1\nwait or: -1\nbare relayed: failed\nwait relayed: failed\n{CLOSED_SEND_MESSAGE}\nend\n"
+    )
+}
+
+const CLOSED_SEND_MESSAGE: &str = "The channel is closed — close() was called, so this value cannot be delivered. Check .failed() on the send, or send everything before close().";
 
 /// Key phrase of the same-call alias refusal: two arguments of one call share one allocation.
 const SAME_CALL_ALIAS_PHRASE: &str = "`other` was already given away and cannot be used here";
