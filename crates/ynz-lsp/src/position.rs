@@ -1,7 +1,6 @@
 use crate::capabilities::PositionEncoding;
 use lsp_types::{Position, Range};
 
-/// Length of `slice` in the units of the negotiated encoding.
 pub fn encoded_len(slice: &str, encoding: PositionEncoding) -> u32 {
     match encoding {
         PositionEncoding::Utf8 => slice.len() as u32,
@@ -71,8 +70,6 @@ impl LineTable {
         }
     }
 
-    /// Convert a byte range `[start_byte, end_byte)` to an LSP Range.
-    /// Offsets past the end of `text` land on its end.
     pub fn span_to_range(
         &self,
         text: &str,
