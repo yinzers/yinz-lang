@@ -1,0 +1,111 @@
+// v0.3-W6 (#622): a shape whose fields hold a union, a `maybe`, a `fixed` list and another shape, a
+// shape parameter of a suspending function, and a `for` loop variable that holds a nested shape each
+// cross a `wait` and read back every level.
+// Correct behavior: prints the lines below; alloc == free; clean under AddressSanitizer at both
+// optimization levels.
+
+shape Circle {
+  label: String
+  radius: Float
+}
+shape Square {
+  side: Int
+}
+shape Figure = Circle | Square
+
+shape Address {
+  street: String
+  number: Int
+}
+shape Person {
+  name: String
+  home: Address
+}
+shape Wrapper {
+  figure: Circle | Square
+  maybeName: Maybe<String>
+  nums: Fixed<Int, 2>
+  person: Person
+}
+
+function describe(share figure: Figure) -> String {
+  if (figure) {
+    is Circle => {
+      return `circle ${figure.label} ${figure.radius.toString()}`
+    }
+    is Square => {
+      return `square ${figure.side.toString()}`
+    }
+  }
+  return `none`
+}
+
+function pickFigure(share figures: Array<Figure>, index: Int) -> Maybe<Figure> {
+  return figures.get(index)
+}
+
+function describePerson(person: Person) -> String {
+  wait sleep(1)
+  return `${person.name}@${person.home.street}${person.home.number.toString()}`
+}
+
+function movePerson(person: Person) -> Int {
+  wait sleep(1)
+  person.home.number = person.home.number + 1
+  return person.home.number
+}
+
+function entrypoint() -> Nothing {
+  let figures: Array<Figure> = []
+  let circle: Circle = { label: `ring`, radius: 2.0 }
+  figures.add(circle)
+  let square: Square = { side: 3 }
+  figures.add(square)
+  let hit: Maybe<Figure> = pickFigure(figures, 1)
+  let miss: Maybe<Figure> = pickFigure(figures, 7)
+  let hit2: Maybe<Figure> = pickFigure(figures, 0)
+  wait sleep(1)
+  if (hit.exists()) {
+    print(describe(hit.value))
+  }
+  print(miss.exists().toString())
+  if (hit2.exists()) {
+    print(describe(hit2.value))
+  }
+  let home: Address = { street: `elm`, number: 4 }
+  let person: Person = { name: `ann`, home: home }
+  wait sleep(1)
+  let line = wait describePerson(person)
+  print(line)
+  let home2: Address = { street: `oak`, number: 9 }
+  let person2: Person = { name: `bob`, home: home2 }
+  let moved = wait movePerson(person2)
+  wait sleep(1)
+  print(moved)
+  let line2 = wait describePerson(person2)
+  print(line2)
+  let wfig: Circle = { label: `wrap`, radius: 1.5 }
+  let wfigure: Figure = wfig
+  let wnum: Fixed<Int> = [1, 2]
+  let whome: Address = { street: `pine`, number: 1 }
+  let names: Array<String> = [`zed`]
+  let wname: Maybe<String> = names.get(0)
+  let wperson: Person = { name: `cy`, home: whome }
+  let wrapper: Wrapper = { figure: wfigure, maybeName: wname, nums: wnum, person: wperson }
+  wait sleep(1)
+  print(describe(wrapper.figure))
+  print(wrapper.maybeName.or(`?`))
+  print(wrapper.nums[1].or(0))
+  print(wrapper.person.home.street)
+  let people: Array<Person> = []
+  let h3: Address = { street: `ash`, number: 2 }
+  let p3: Person = { name: `di`, home: h3 }
+  people.add(p3)
+  let h4: Address = { street: `fir`, number: 3 }
+  let p4: Person = { name: `ed`, home: h4 }
+  people.add(p4)
+  for (each in people) {
+    wait sleep(1)
+    print(each.home.street)
+  }
+}
