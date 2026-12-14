@@ -1,0 +1,24 @@
+// Card #2029: a generic function returns an element of a list it owns: the element type is an
+// array, a string and an int, and each call frees what it allocated.
+// Expected output: `true`, `abc`, `7`, `x`, `true`.
+
+function wrapFirst<T>(give item: T) -> Maybe<T> {
+  let rows: Array<T> = []
+  rows.add(item)
+  return rows.get(0)
+}
+
+function pickShared<T>(share rows: Array<T>) -> Maybe<T> {
+  return rows.get(0)
+}
+
+function entrypoint() -> Nothing {
+  let row: Array<Int> = [1, 2, 3]
+  print(wrapFirst(row).exists())
+  print(wrapFirst(`abc`).or(`none`))
+  print(wrapFirst(7).or(0))
+  let words: Array<String> = [`x`, `y`]
+  print(pickShared<String>(words).or(`z`))
+  let rows: Array<Array<Int>> = [[1, 2]]
+  print(pickShared<Array<Int>>(rows).exists())
+}
