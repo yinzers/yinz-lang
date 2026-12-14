@@ -1,0 +1,17 @@
+// Card #2029: `let picked = table.get(1); return picked` takes the inner map out of the map of maps
+// the way the bare form does.
+// Expected output: `true`, `3`.
+
+function inner() -> Maybe<Map<Int, Int>> {
+  let table: Map<Int, Map<Int, Int>> = {}
+  table.set(1, { 2: 3 })
+  let picked = table.get(1)
+  return picked
+}
+
+function entrypoint() -> Nothing {
+  let built = inner()
+  print(built.exists())
+  let fallback: Map<Int, Int> = {}
+  print(built.or(fallback).get(2).or(0))
+}

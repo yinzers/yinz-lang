@@ -43,12 +43,9 @@ use std::path::PathBuf;
 /// a plain program, whatever else it does.
 const CONCURRENCY_KEYWORDS: [&str; 5] = ["background", "wait", "channel", "errors", "fails"];
 
-/// Producer cards of the known leaks (see the ratchet in the module doc).
-const CARD_497: &str = "card #497: a maybe-array returned from a function is never released";
-
 /// The `plain`-class fixtures that leak today, each with the producer card that is not fixed. The
 /// entry leaves the list in the change that fixes it.
-const KNOWN_PLAIN_LEAKS: [(&str, &str); 1] = [("v0_3_m9_c1m_maybe_array_returned.ynz", CARD_497)];
+const KNOWN_PLAIN_LEAKS: [(&str, &str); 0] = [];
 
 /// The `state-machine`-class fixtures that leak today, each with the producer card that is not
 /// fixed. The entry leaves the list in the change that fixes it.

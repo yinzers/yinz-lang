@@ -1382,6 +1382,30 @@ pub unsafe extern "C" fn ynz_map_get_str(map: *const YnzMap, key: *const u8, out
     }
 }
 
+unsafe fn blank_value_slot(map: *const YnzMap, slot: Option<usize>) {
+    if let Some(slot_index) = slot {
+        std::ptr::write_bytes(val_slot(map, slot_index), 0, (*map).elem_size as usize);
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn ynz_map_blank_value(map: *mut YnzMap, key: i64) {
+    let hash = ynz_siphash_i64(key);
+    blank_value_slot(map, find_slot(map, hash, key));
+}
+
+#[no_mangle]
+unsafe extern "C" fn ynz_map_blank_value_str(map: *mut YnzMap, key: *const u8) {
+    let hash = ynz_siphash_str(key);
+    blank_value_slot(map, find_slot_str(map, hash, key));
+}
+
+#[no_mangle]
+unsafe extern "C" fn ynz_map_blank_value_decimal(map: *mut YnzMap, key: *const u8) {
+    let hash = decimal_key_hash(decimal_key_bits(key));
+    blank_value_slot(map, find_slot_decimal(map, hash, key));
+}
+
 /// Release the value a `set` is about to overwrite at slot `idx`, with the glue for the value type
 /// (none when the value owns nothing). The map owns its values, so the replaced one has no other
 /// holder.
