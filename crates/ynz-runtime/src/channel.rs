@@ -428,6 +428,7 @@ pub unsafe extern "C" fn ynz_channel_create(capacity: i64, drop_glue: *mut u8) -
         #[cfg(loom)]
         mpsc_witness: loom::sync::atomic::AtomicUsize::new(0),
     });
+    crate::channel_reference_counter_record_alloc();
     Arc::into_raw(chan) as *mut u8
 }
 
@@ -444,6 +445,7 @@ pub unsafe extern "C" fn ynz_channel_share(chan_ptr: *mut u8) -> *mut u8 {
     }
     // SAFETY: caller guarantees a live Arc-backed pointer.
     Arc::increment_strong_count(chan_ptr as *const YnzChannel);
+    crate::channel_reference_counter_record_alloc();
     chan_ptr
 }
 
@@ -850,6 +852,7 @@ pub unsafe extern "C" fn ynz_channel_free(chan_ptr: *mut u8) {
     if chan_ptr.is_null() {
         return;
     }
+    crate::channel_reference_counter_record_free();
     // SAFETY: reconstructing the Arc is the inverse of Arc::into_raw / increment_strong_count.
     drop(Arc::from_raw(chan_ptr as *const YnzChannel));
 }
@@ -1544,6 +1547,52 @@ mod tests {
         crate::ynz_alloc(16) as i64
     );
 
+    #[test]
+    #[cfg(not(miri))]
+    fn high_channel_reference_missing_from_alloc_free_counters_or_null_free_counted() {
+        if run_isolated_or_return(
+            "channel::tests::high_channel_reference_missing_from_alloc_free_counters_or_null_free_counted",
+        ) {
+            return;
+        }
+        crate::ALLOC_COUNTER_ENABLED.store(true, Ordering::Relaxed);
+        let counts = || (crate::ynz_alloc_count(), crate::ynz_free_count());
+        let (alloc_start, free_start) = counts();
+        // SAFETY: every pointer is a live reference released exactly once; null is the documented no-op.
+        unsafe {
+            let base = make_chan(4);
+            assert_eq!(
+                counts(),
+                (alloc_start + 1, free_start),
+                "create counts one alloc"
+            );
+            let shared = ynz_channel_share(base);
+            assert_eq!(
+                counts(),
+                (alloc_start + 2, free_start),
+                "share counts one alloc"
+            );
+            ynz_channel_free(shared);
+            assert_eq!(
+                counts(),
+                (alloc_start + 2, free_start + 1),
+                "free counts one free"
+            );
+            ynz_channel_free(std::ptr::null_mut());
+            assert_eq!(
+                counts(),
+                (alloc_start + 2, free_start + 1),
+                "a null free counts nothing"
+            );
+            ynz_channel_free(base);
+            assert_eq!(
+                counts(),
+                (alloc_start + 2, free_start + 2),
+                "the last free counts one free"
+            );
+        }
+    }
+
     /// P2-4 parity gate (residual suspended send): a channel dropped while a send is still
     /// parked in `pending_sends` with a heap payload must glue-free BOTH the buffered element
     /// AND the parked entry's mirrored payload — disjoint sets, each exactly once (the Drop
@@ -1936,7 +1985,15 @@ mod tests {
                 let free_at_plant = crate::ynz_free_count();
                 let (_descs, fut) = plant_ladder_of_kind(kind, bits, size);
                 drop(fut); // the ladder: frame + descriptor (2 counted frees) + its arm
-                let ladder_freed = crate::ynz_free_count() - free_at_plant - 2;
+                let channel_references_released = u64::from(kind == BG_ARG_KIND_SHARED_CHANNEL);
+                let freed_at_retire = crate::ynz_free_count() - free_at_plant;
+                assert!(
+                    freed_at_retire >= 2 + channel_references_released,
+                    "kind {kind}: the ladder retire freed {freed_at_retire} counted release(s), \
+                     fewer than its frame, descriptor and {channel_references_released} channel \
+                     reference(s)"
+                );
+                let ladder_freed = freed_at_retire - 2 - channel_references_released;
                 let releasable = bg_arg_kind_is_releasable_payload(kind);
                 assert_eq!(
                     releasable,

@@ -1,0 +1,71 @@
+// P18 W2 (P4): a `return` inside a `for` loop over shapes releases the shape the loop embedded in
+// the frame for its variable. The body writes the iterated array, so the loop variable owns a copy
+// of each shape and its `name` string. One function has no `wait` in the body, one has the `wait`
+// before the `return`, one has it in the first statement of the body.
+// Expected output: b-2, none, b-2, none, b-2, none.
+
+shape Tag {
+  name: String
+  rank: Int
+}
+
+function makeTags() -> Array<Tag> {
+  let first: Tag = { name: `a-${1}`, rank: 1 }
+  let second: Tag = { name: `b-${2}`, rank: 2 }
+  let tags: Array<Tag> = [first, second]
+  return tags
+}
+
+function waitAbove(target: Int) -> String {
+  wait sleep(1)
+  let tags = makeTags()
+  let swap: Tag = { name: `swap`, rank: 9 }
+  for (tag in tags) {
+    tags[0] = swap.copy()
+    if (tag.rank == target) {
+      return tag.name
+    }
+  }
+  return `none`
+}
+
+function waitFirstInBody(target: Int) -> String {
+  let tags = makeTags()
+  let swap: Tag = { name: `swap`, rank: 9 }
+  for (tag in tags) {
+    wait sleep(1)
+    tags[0] = swap.copy()
+    if (tag.rank == target) {
+      return tag.name
+    }
+  }
+  return `none`
+}
+
+function waitBeforeReturn(target: Int) -> String {
+  let tags = makeTags()
+  let swap: Tag = { name: `swap`, rank: 9 }
+  for (tag in tags) {
+    tags[0] = swap.copy()
+    if (tag.rank == target) {
+      wait sleep(1)
+      return tag.name
+    }
+  }
+  return `none`
+}
+
+function entrypoint() -> Nothing {
+  let above = waitAbove(2)
+  print(above)
+  let aboveMissing = waitAbove(7)
+  print(aboveMissing)
+  let first = waitFirstInBody(2)
+  print(first)
+  let firstMissing = waitFirstInBody(7)
+  print(firstMissing)
+  let before = waitBeforeReturn(2)
+  print(before)
+  let beforeMissing = waitBeforeReturn(7)
+  print(beforeMissing)
+}

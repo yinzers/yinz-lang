@@ -806,8 +806,8 @@ const CHANNEL_HANDED_BACK_PROJECT: &str = "v0_3_m9_c7_imported_channel";
 /// (`ynz_channel_share`, the count channels already have, C7 slice 3b), the caller moves the result,
 /// and the channel is freed once, after both holders are gone.
 ///
-/// The runtime is not instrumented, so ASan cannot see a second release of a channel's count; the
-/// share is pinned in the IR (one per function that returns a channel it does not move: `same` and
+/// The runtime is not instrumented, so ASan cannot see a second release of a channel's count, so the
+/// run counts channels (alloc == free, and free > alloc on a double release); the share is also pinned in the IR (one per function that returns a channel it does not move: `same` and
 /// `passOn`, at both optimization levels), and the run is ASan-clean with leak detection on (a channel nobody
 /// releases is a leak: the control program with only plain channel locals is clean the same way).
 // bug: a function that hands back its channel argument stores the argument pointer instead of a counted reference, so one reference is released twice or never (only the IR pin sees it: the runtime is not ASan-instrumented) | tier: High
@@ -829,9 +829,10 @@ fn a_channel_handed_back_by_a_function_is_held_by_a_counted_reference() {
             "no_optimize={no_optimize}: one `ynz_channel_share` for each of the two functions that \
              hand back a channel they do not move, got {shares}"
         );
-        let run = support::run_plain(CHANNEL_HANDED_BACK_PROJECT, no_optimize);
+        let (run, counters) = run_counted(&built);
         assert_eq!(run.exit_code, 0, "stderr:\n{}", run.stderr);
         assert_eq!(run.stdout, "1\n");
+        assert_heap_balanced(CHANNEL_HANDED_BACK_PROJECT, &counters, no_optimize);
         let sanitized = support::build_asan(&built);
         let checked = std::process::Command::new(&sanitized)
             .env("ASAN_OPTIONS", "detect_leaks=1:free_fill_byte=0")

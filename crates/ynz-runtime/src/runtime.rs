@@ -17,10 +17,10 @@
 ///
 /// # Panic safety
 ///
-/// Every background task body is wrapped in `std::panic::catch_unwind`. A panicking
-/// background task logs via `eprintln!` and is silently discarded; it never propagates
-/// to the spawning scope. The heap frame uses a RAII drop guard (`FrameDropGuard`) that
-/// runs on both the happy path AND on unwind, preventing frame leaks even when a task panics.
+/// Every background task body is wrapped in `std::panic::catch_unwind`. A runtime error ends only
+/// its own task: the waiter on a handle gets it from `.receive()`, and outside any task it stops
+/// the program. The heap frame uses a RAII drop guard (`FrameDropGuard`) that runs on both the
+/// happy path AND on unwind, preventing frame leaks even when a task panics.
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Mutex, OnceLock};
@@ -28,6 +28,8 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use tokio::time::Sleep;
+
+use crate::task_failure::{self, TaskFailure, TaskScope};
 
 // The runtime is stored in a process-global `Mutex<Option<Runtime>>`.
 // `Mutex` gives `ynz_rt_shutdown` the ability to `take()` the runtime for
@@ -457,18 +459,21 @@ pub unsafe extern "C" fn ynz_rt_spawn_blocking(
         let _guard = ctx_guard;
 
         let result = std::panic::catch_unwind(|| {
+            let _in_task = TaskScope::enter();
             fn_ptr(ctx_ptr_for_call);
         });
 
         if let Err(e) = result {
-            let msg = if let Some(s) = e.downcast_ref::<&str>() {
-                (*s).to_string()
-            } else if let Some(s) = e.downcast_ref::<String>() {
-                s.clone()
-            } else {
-                "<non-string panic payload>".to_string()
-            };
-            eprintln!("ynz runtime: background task panicked (ignored): {}", msg);
+            if e.downcast_ref::<TaskFailure>().is_none() {
+                let msg = if let Some(s) = e.downcast_ref::<&str>() {
+                    (*s).to_string()
+                } else if let Some(s) = e.downcast_ref::<String>() {
+                    s.clone()
+                } else {
+                    "<non-string panic payload>".to_string()
+                };
+                eprintln!("ynz runtime: background task panicked (ignored): {}", msg);
+            }
         }
     });
 }
@@ -991,6 +996,7 @@ pub(crate) struct SpawnStateFnFuture {
     /// module via a thread-local while `poll` runs (so every frame token this task mints
     /// carries it), and used by `Drop`'s kind-2 arm to purge the task's suspended sends.
     pub(crate) task_gen: u64,
+    pub(crate) failure: Option<String>,
 }
 
 impl SpawnStateFnFuture {
@@ -1018,6 +1024,7 @@ impl SpawnStateFnFuture {
             arg_drop_ptr: arg_drop_ptr as *mut BgArgDropEntry,
             arg_drop_count: arg_drop_count as usize,
             task_gen: crate::channel::next_caller_generation(),
+            failure: None,
         }
     }
 }
@@ -1297,7 +1304,7 @@ impl Drop for ReturnedOnUnwind {
 impl Future for SpawnStateFnFuture {
     type Output = ();
 
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let waker_ctx = cx as *mut Context<'_> as *mut u8;
         // Publish this task's identity for the duration of the resume-fn call: any
         // ynz_channel_send_poll the state machine reaches keys its suspended send by
@@ -1306,17 +1313,31 @@ impl Future for SpawnStateFnFuture {
         // unchanged. RAII: restores the previous value even if resume_fn unwinds; re-set
         // from the future's own fields at every poll, so work-stealing is safe.
         let _drive_guard = crate::channel::DriveGuard::enter(self.drive_identity());
-        // A resume function that unwinds leaves its frame mid-statement: the drop entry of the state it
-        // was in would release values the half-run statement already took or never built. The guard
-        // marks the frame returned on that path only (it is forgotten on every other), so the drop
-        // skips the entry and the frame leaks what it holds, which a panic already does.
-        let unwind_guard = ReturnedOnUnwind {
-            frame_ptr: self.frame_ptr,
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // A resume function that unwinds leaves its frame mid-statement: the drop entry of the state it
+            // was in would release values the half-run statement already took or never built. The guard
+            // marks the frame returned on that path only (it is forgotten on every other), so the drop
+            // skips the entry and the frame leaks what it holds, which a panic already does.
+            let unwind_guard = ReturnedOnUnwind {
+                frame_ptr: self.frame_ptr,
+            };
+            let _in_task = TaskScope::enter();
+            // SAFETY: resume_fn is a valid C-ABI function pointer (caller guarantee).
+            // frame_ptr is valid for frame_size bytes (caller guarantee).
+            let result = unsafe { (self.resume_fn)(self.frame_ptr, waker_ctx) };
+            std::mem::forget(unwind_guard);
+            result
+        }));
+        let result = match outcome {
+            Ok(result) => result,
+            Err(payload) => match payload.downcast::<TaskFailure>() {
+                Ok(failure) => {
+                    self.failure = Some(failure.message);
+                    return Poll::Ready(());
+                }
+                Err(other_panic) => std::panic::resume_unwind(other_panic),
+            },
         };
-        // SAFETY: resume_fn is a valid C-ABI function pointer (caller guarantee).
-        // frame_ptr is valid for frame_size bytes (caller guarantee).
-        let result = unsafe { (self.resume_fn)(self.frame_ptr, waker_ctx) };
-        std::mem::forget(unwind_guard);
         match result {
             // Ready — fire-and-forget; return value in frame slot 0 is intentionally ignored.
             0 => Poll::Ready(()),
@@ -1386,6 +1407,7 @@ pub unsafe extern "C" fn ynz_rt_spawn(
         arg_drop_ptr: arg_drop_ptr as *mut BgArgDropEntry,
         arg_drop_count: arg_drop_count as usize,
         task_gen: crate::channel::next_caller_generation(),
+        failure: None,
     };
     let _ = spawn_on_runtime(future, "ynz_rt_spawn");
 }
@@ -1644,7 +1666,11 @@ pub unsafe extern "C-unwind" fn ynz_rt_run_entrypoint(
     });
     match result {
         Ok(value) => value,
-        Err(e) => std::panic::resume_unwind(e),
+        Err(payload) if task_failure::inside_task() => std::panic::resume_unwind(payload),
+        Err(payload) if payload.downcast_ref::<TaskFailure>().is_some() => {
+            task_failure::stop_program()
+        }
+        Err(payload) => std::panic::resume_unwind(payload),
     }
 }
 
@@ -1882,8 +1908,10 @@ pub unsafe extern "C" fn ynz_rt_spawn_blocking_joinable(
         let ctx_for_call = ctx_guard.ptr;
         let _guard = ctx_guard; // freed on normal return and on unwind
 
-        let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fn_ptr(ctx_for_call)));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _in_task = TaskScope::enter();
+            fn_ptr(ctx_for_call)
+        }));
         match result {
             Ok(v) => v,
             Err(payload) => std::panic::resume_unwind(payload),

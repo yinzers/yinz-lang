@@ -1,0 +1,25 @@
+// P18 W2 (P4): a `return` that follows a `wait` inside the loop body, and a `return` on the loop's
+// last pass, release the copy the loop made for its variable. The body writes the iterated array,
+// so the copy is held across the `wait`.
+// Expected output: abcdef-2, xyz-3, none.
+
+function waitThenReturn(target: String) -> String {
+  let names: Array<String> = [`ab-${1}`, `abcdef-${2}`, `xyz-${3}`]
+  for (name in names) {
+    names[0] = `touched`
+    if (name == target) {
+      wait sleep(1)
+      return name
+    }
+  }
+  return `none`
+}
+
+function entrypoint() -> Nothing {
+  let middle = waitThenReturn(`abcdef-2`)
+  print(middle)
+  let last = waitThenReturn(`xyz-3`)
+  print(last)
+  let missing = waitThenReturn(`nothing`)
+  print(missing)
+}
