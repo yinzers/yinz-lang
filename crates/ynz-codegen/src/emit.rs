@@ -16181,16 +16181,9 @@ fn build_cpu_trampoline<'ctx, 'g>(
                 .build_invoke(callee_fn, &[invoke_arg], returned, unwind_pad, "spike_call")
                 .map_err(|e| format!("trampoline invoke {trampoline_name}: {e}"))?;
             tramp_builder.position_at_end(unwind_pad);
-            let exception_type = ctx.struct_type(
-                &[
-                    ctx.ptr_type(AddressSpace::default()).into(),
-                    ctx.i32_type().into(),
-                ],
-                false,
-            );
-            let exception = tramp_builder
-                .build_landing_pad(exception_type, personality, &[], true, "spike_exception")
-                .map_err(|e| format!("trampoline landing pad {trampoline_name}: {e}"))?;
+            let exception =
+                build_cleanup_landing_pad(ctx, &tramp_builder, personality, "spike_exception")
+                    .map_err(|e| format!("trampoline landing pad {trampoline_name}: {e}"))?;
             tramp_builder
                 .build_call(
                     cg.rt.ynz_free,
@@ -25376,6 +25369,19 @@ fn copy_map_entry_halves<'ctx>(
     Ok(())
 }
 
+fn build_cleanup_landing_pad<'ctx>(
+    ctx: &'ctx inkwell::context::Context,
+    builder: &inkwell::builder::Builder<'ctx>,
+    personality: FunctionValue<'ctx>,
+    name: &str,
+) -> Result<BasicValueEnum<'ctx>, String> {
+    let ptr_ty = ctx.ptr_type(inkwell::AddressSpace::default());
+    let exception_type = ctx.struct_type(&[ptr_ty.into(), ctx.i32_type().into()], false);
+    builder
+        .build_landing_pad(exception_type, personality, &[], true, name)
+        .map_err(|err| err.to_string())
+}
+
 /// Emit the free calls for heap-copied `background` args inside the closure body.
 ///
 /// After the original function call, each arg that was heap-allocated for the task must be
@@ -25916,19 +25922,9 @@ fn lower_expr_background<'ctx>(
         cg.builder.position_at_end(unwind_pad);
         let personality = cg.eh_personality();
         closure_fn.set_personality_function(personality);
-        let exception_type = cg
-            .ctx
-            .struct_type(&[cg.ptr().into(), cg.i32().into()], false);
-        let exception = cg
-            .builder
-            .build_landing_pad(
-                exception_type,
-                personality,
-                &[],
-                true,
-                "bg_unwind_exception",
-            )
-            .map_err(|e| format!("closure landing pad: {e}"))?;
+        let exception =
+            build_cleanup_landing_pad(cg.ctx, &cg.builder, personality, "bg_unwind_exception")
+                .map_err(|e| format!("closure landing pad: {e}"))?;
         emit_bg_arg_frees(
             &cg.builder,
             cg.module,
@@ -33685,13 +33681,9 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         self.builder.position_at_end(pad);
         let personality = self.eh_personality();
         self.current_fn.set_personality_function(personality);
-        let exception_type = self
-            .ctx
-            .struct_type(&[self.ptr().into(), self.i32().into()], false);
-        let exception = self
-            .builder
-            .build_landing_pad(exception_type, personality, &[], true, "unwind_exception")
-            .map_err(|err| format!("unwind landing pad: {err}"))?;
+        let exception =
+            build_cleanup_landing_pad(self.ctx, &self.builder, personality, "unwind_exception")
+                .map_err(|err| format!("unwind landing pad: {err}"))?;
         self.reload_frame_for_unwind()?;
         *self.unwind_items.borrow_mut() = Some(Vec::new());
         let released = self
