@@ -48,4 +48,20 @@ wait_crossing_high_case! {
     a_maybe_union_errors_result_held_across_a_wait_reads_back => "v0_3_w6_maybe_union_errors_crossing.ynz", "big kept 7\ntiny\nfalse\nfalse\ntrue\nend\n";
     // case: a `fixed` list of strings and of ints a background task returned, received before a `wait` and read after it, and one never read
     a_received_fixed_list_held_across_a_wait_reads_back => "v0_3_w6_fixed_errors_crossing.ynz", "2\nann\nbob\n30\nend\n";
+    // case: a `Maybe<Int>` local held across a `wait`
+    a_maybe_int_local_held_across_a_wait_reads_back => "v0_3_m3a_p1_maybe_crossing_local.ynz", "42\n";
+    // case: a union-typed local held across a `wait` and copied after it
+    a_union_local_held_across_a_wait_is_usable_after_it => "v0_3_m3a_p1_union_crossing_local.ynz", "used\n";
+    // case: a shape holding a shape, its nested field read after the `wait`
+    a_nested_shape_local_held_across_a_wait_reads_its_nested_field => "v0_3_m3a_p1_nested_shape_crossing.ynz", "42\n";
+    // case: a `Fixed<Int>` local walked after a `wait`
+    a_fixed_int_local_held_across_a_wait_is_walked_after_it => "v0_3_m3a_p3_fixed_crossing_local.ynz", "10\n20\n30\n";
+    // case: a `for` over a `Fixed<Boolean>` list whose body waits
+    a_for_over_a_fixed_boolean_list_with_a_wait_walks_every_cell => "v0_3_m3a_p3_fixed_bool_iter.ynz", "true\nfalse\ntrue\n";
+    // case: a `for` over a `Fixed<String>` list whose body waits
+    a_for_over_a_fixed_string_list_with_a_wait_walks_every_cell => "v0_3_m3a_p3_fixed_string_iter.ynz", "amy\nbob\ncarol\n";
+    // case: a `for` over an array of shapes that hold a shape, with a `wait` in the body
+    a_for_over_nested_shapes_with_a_wait_reads_the_nested_field => "v0_3_m3a_p3_for_nested_shape.ynz", "ann\n1\nbob\n3\n";
+    // case: a `Fixed<Int>` handed to a suspending callee
+    a_fixed_list_handed_to_a_suspending_callee_survives_its_wait => "v0_3_m6_fixed_arg_suspending_call.ynz", "9\n";
 }
