@@ -499,6 +499,7 @@ struct FunctionExits {
     /// Every binding the function declares (heap or not): a user name that two of them share
     /// names no single binding, so no read is fed under it (`resolve_function`).
     declared: HashSet<DeclKey>,
+    arc_transients: Vec<ArcTransient>,
 }
 
 /// The names a list is written in: what the user wrote, or the unique codegen name.
@@ -506,6 +507,13 @@ struct FunctionExits {
 pub enum Names {
     User,
     Codegen,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArcTransient {
+    pub name: String,
+    pub declared_before: Span,
+    pub read_after: Vec<Span>,
 }
 
 /// The reads the release plan adds to a function: one per owner per edge, by edge key, in ONE
@@ -519,6 +527,7 @@ pub struct ReleaseReads {
     block_end: HashMap<Span, Vec<String>>,
     return_edge: HashMap<Span, Vec<String>>,
     propagation_edge: HashMap<Span, Vec<String>>,
+    arc_transients: Vec<ArcTransient>,
 }
 
 impl ReleaseReads {
@@ -537,6 +546,10 @@ impl ReleaseReads {
             && covers_edge(&self.block_end, &earlier.block_end)
             && covers_edge(&self.return_edge, &earlier.return_edge)
             && covers_edge(&self.propagation_edge, &earlier.propagation_edge)
+            && earlier
+                .arc_transients
+                .iter()
+                .all(|transient| self.arc_transients.contains(transient))
     }
 
     /// The spans of the reads `with_reads` adds. None is the span of a source expression (a block
@@ -548,12 +561,23 @@ impl ReleaseReads {
         let block_ends = self.block_end.keys().map(|span| (span.1, span.1));
         let returns = self.return_edge.keys().copied();
         let propagations = self.propagation_edge.keys().map(|span| (span.1, span.1));
-        block_ends.chain(returns).chain(propagations).collect()
+        let arc_reads = self
+            .arc_transients
+            .iter()
+            .flat_map(|transient| transient.read_after.iter().map(|span| (span.1, span.1)));
+        block_ends
+            .chain(returns)
+            .chain(propagations)
+            .chain(arc_reads)
+            .collect()
     }
 
     /// True when no edge releases anything.
     pub fn is_empty(&self) -> bool {
-        self.block_end.is_empty() && self.return_edge.is_empty() && self.propagation_edge.is_empty()
+        self.block_end.is_empty()
+            && self.return_edge.is_empty()
+            && self.propagation_edge.is_empty()
+            && self.arc_transients.is_empty()
     }
 
     /// `body` (a function body's statements) with a read of every owner appended at each edge:
@@ -650,11 +674,33 @@ impl ReadsContext<'_> {
         ))
     }
 
+    fn declaration_of(&self, name: &str, before: Span) -> Stmt {
+        let span = SourceSpan::new(self.file, before.0, before.0);
+        Stmt::Let {
+            is_const: false,
+            name: name.to_string(),
+            name_span: span.clone(),
+            ty: None,
+            value: Expr::IntLit(0, span.clone()),
+            span,
+        }
+    }
+
     fn statements(&mut self, stmts: &[Stmt], block_span: Option<Span>) -> Vec<Stmt> {
         let mut out: Vec<Stmt> = Vec::with_capacity(stmts.len());
         for stmt in stmts {
-            out.push(self.statement(stmt));
             let this_span = stmt_span(stmt);
+            for transient in &self.reads.arc_transients {
+                if transient.declared_before == this_span {
+                    out.push(self.declaration_of(&transient.name, this_span));
+                }
+            }
+            out.push(self.statement(stmt));
+            for transient in &self.reads.arc_transients {
+                if transient.read_after.contains(&this_span) {
+                    out.push(self.read_of(&transient.name, (this_span.1, this_span.1)));
+                }
+            }
             if let Stmt::Return { .. } = stmt {
                 if let Some(names) = self.reads.return_edge.get(&this_span) {
                     for name in names {
@@ -780,6 +826,7 @@ impl ReleaseRecorder {
             reassigned: HashSet::new(),
             assigns: Vec::new(),
             declared: HashSet::new(),
+            arc_transients: Vec::new(),
         });
     }
 
@@ -843,6 +890,14 @@ impl ReleaseRecorder {
         {
             function.move_sites.push(RawMoveSite { span: key, named });
         }
+    }
+
+    pub fn note_arc_transient(&mut self, transient: ArcTransient) {
+        let Some(function) = self.current.as_mut() else {
+            self.outside_function("an Auto-Arc transient");
+            return;
+        };
+        function.arc_transients.push(transient);
     }
 
     /// The checker declared the binding `decl` (the one place a binding enters the scope).
@@ -1002,6 +1057,7 @@ fn resolve_function(
     let mut reads = ReleaseReads {
         file: function.file.clone(),
         body_span: function.body_span,
+        arc_transients: function.arc_transients.clone(),
         ..ReleaseReads::default()
     };
     for edge in &function.edges {

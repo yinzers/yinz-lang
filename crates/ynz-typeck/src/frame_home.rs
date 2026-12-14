@@ -114,6 +114,11 @@ pub const FOR_COLLECTION_SLOT_PREFIX: &str = "__ynz_for_coll_";
 pub const FOR_COUNT_SLOT_PREFIX: &str = "__ynz_for_cnt_";
 pub const FOR_TAKEN_SLOT_PREFIX: &str = "__ynz_for_taken_";
 pub const FOR_CELL_SLOT_PREFIX: &str = "__ynz_for_cell_";
+pub const ARC_TRANSIENT_SLOT_PREFIX: &str = "__ynz_arc_";
+
+pub fn arc_transient_name(group: u32) -> String {
+    format!("{ARC_TRANSIENT_SLOT_PREFIX}{group}")
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WalkedPlace {

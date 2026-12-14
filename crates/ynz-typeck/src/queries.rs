@@ -264,6 +264,7 @@ fn check_query_cycle_initial(
             expr_types: std::collections::HashMap::new(),
             back_edge_yield_admitted: std::collections::HashSet::new(),
             background_arg_inferred_ownership: std::collections::HashMap::new(),
+            arc_loop_hoists: std::collections::HashMap::new(),
             background_arg_sole_holder: std::collections::HashMap::new(),
             stores_handed_over: std::collections::HashMap::new(),
             union_coercions: std::collections::HashMap::new(),
