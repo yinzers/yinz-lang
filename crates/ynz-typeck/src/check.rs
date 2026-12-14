@@ -3496,6 +3496,9 @@ impl<'b> Checker<'b> {
     ///    classify `Reads` from the same report the task-side proof read).
     /// 4. `arc_shareable(type)` — the compile-time floor in `types.rs`.
     fn admit_arc_group_for(&mut self, stmts: &[Stmt], start: usize, name: &str) {
+        if self.current_fn_errors_capable {
+            return;
+        }
         let shareable = self
             .scope
             .lookup(name)
