@@ -161,10 +161,27 @@ fn stage_fixture(directory: &Path, fixture_name: &str) -> PathBuf {
 /// `.ynz` files): it is copied whole and built as a project, whose binary is `bin` and whose IR
 /// is `bin.ll`, one `; file: <path>` section per module.
 pub fn build(fixture_name: &str, no_optimize: bool) -> Built {
+    build_with_environment(fixture_name, no_optimize, &[])
+}
+
+/// [`build`] with extra environment variables for `ynz build` (`YNZ_NO_AUTO_PARALLEL=1`, the
+/// environment form of `--no-auto-parallel`).
+pub fn build_with_environment(
+    fixture_name: &str,
+    no_optimize: bool,
+    environment: &[(&str, &str)],
+) -> Built {
     let directory = tempfile::tempdir().expect("create temp directory");
     let is_project = fixture_path(fixture_name).is_dir();
     let source = stage_fixture(directory.path(), fixture_name);
-    build_staged(directory, source, is_project, fixture_name, no_optimize)
+    build_staged(
+        directory,
+        source,
+        is_project,
+        fixture_name,
+        no_optimize,
+        environment,
+    )
 }
 
 /// [`build`] for a program given as text: for the suites that generate a family of programs from
@@ -173,7 +190,7 @@ pub fn build_source(program: &str, label: &str, no_optimize: bool) -> Built {
     let directory = tempfile::tempdir().expect("create temp directory");
     let source = directory.path().join("program.ynz");
     std::fs::write(&source, program).expect("write generated program");
-    build_staged(directory, source, false, label, no_optimize)
+    build_staged(directory, source, false, label, no_optimize, &[])
 }
 
 fn build_staged(
@@ -182,8 +199,10 @@ fn build_staged(
     is_project: bool,
     fixture_name: &str,
     no_optimize: bool,
+    environment: &[(&str, &str)],
 ) -> Built {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ynz"));
+    command.envs(environment.iter().copied());
     command.arg("build").arg(&source).arg("--emit-ir");
     if no_optimize {
         command.arg("--no-optimize");

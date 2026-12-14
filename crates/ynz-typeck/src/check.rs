@@ -2385,27 +2385,6 @@ impl<'b> Checker<'b> {
             }
         }
 
-        // Check 1b (FixedArrayIterWithWait): `for (x in fixed<T>) { wait }`.
-        // fixed<T> arrays are stack-allocated in the current resume-function's stack frame.
-        // When a `wait` suspends and the resume function returns, the stack frame is freed.
-        // The next resume reads the array pointer from the frame slot — a dangling address.
-        // See design/concurrency.md 'FixedArrayIterWithWait' and registry/features.toml.
-        if !self.kernel_mode && has_explicit_waits {
-            if let Some(span) = find_fixed_array_iter_wait_in_for(&f.body.stmts, &self.expr_types) {
-                self.diags.push(Diagnostic::error(
-                    span,
-                    "a `Fixed<T>` array cannot be the iterator of a `for` loop that contains a \
-                     `wait`.",
-                    "Use `Array<T>` instead: `let items: Array<T> = [...]`. An `Array<T>` is \
-                     heap-allocated so its pointer survives suspension.",
-                    "The elements of `Fixed<T>` live on the current resume-function's stack. \
-                     When a `wait` suspends and the function returns to the scheduler, that stack \
-                     frame is freed. On the next resume the element pointer is stale, producing \
-                     undefined behavior. See design/concurrency.md 'FixedArrayIterWithWait'.",
-                ));
-            }
-        }
-
         // Check 1c (ExpressionIterWithWait): `for (x in makeArray()) { wait }`.
         // A call-expression iterator is re-evaluated by the SM codegen on every loop header
         // visit — once for count check, once for element load. For expressions with side
@@ -2429,13 +2408,6 @@ impl<'b> Checker<'b> {
             }
         }
 
-        // Check 2 (run after check_stmts so expr_types is populated):
-        // A crossing local whose shape has a nested-shape field cannot yet cross a `wait`.
-        // Shapes with only primitive / heap-stable fields (int, bool, float, number, string,
-        // array, map) are frame-embedded inline and work correctly. Shapes with a nested-shape
-        // field store an opaque pointer to a stack-allocated struct in their LLVM layout; that
-        // pointer becomes invalid after the resume function returns and resumes.
-        // Full recursive aggregate frame-embedding ships in a later milestone.
         // v0.3-M7 Phase 6: back-edge poll-yield admission — the ONE producer of the
         // verdict every downstream consumer (codegen routing / counting / crossing
         // collection) reads via `TypedModule::back_edge_yield_admitted`. Runs after
@@ -2448,8 +2420,6 @@ impl<'b> Checker<'b> {
             &ret_ty,
             is_suspending_fn,
             &suspending_fns,
-            self.shape_table,
-            &self.union_aliases,
             &self.expr_types,
             self.kernel_mode,
             &release_reads,
@@ -2459,163 +2429,25 @@ impl<'b> Checker<'b> {
 
         if !self.kernel_mode && (has_explicit_waits || is_suspending_fn) {
             let param_names_ref: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
-            // Provenance-aware call (v0.3-M6 Phase 1c): Check 2/2b need to know which
-            // crossing names are arg-escape-only (handled by bind-time heap-cell
-            // promotion) vs lexically crossing (read-after-wait — still rejected for
-            // maybe/union). Same ONE producer as codegen's frame layout; only the
-            // provenance is consumed in addition (authoritative-derivation.md).
             let CrossingNames {
                 names: crossings,
-                arg_escape_only,
                 release_only,
+                ..
             } = crossing_local_names_with_provenance(
                 &f.body.stmts,
                 &param_names_ref,
                 &suspending_fns,
                 &std::collections::HashSet::new(),
                 &self.expr_types,
-                // Checks 2/2b/2c grade the BASELINE crossing set (back_edge_yield =
-                // false) even for Phase-6-admitted functions — a deliberate, recorded
-                // choice: admission (back_edge_yield_admission) only ever GRANTS when
-                // the widened set adds zero guard-firing names, so the diagnostics are
-                // provably identical either way, and keeping the checks on the baseline
-                // set means an admission-logic bug can never surface as a novel
-                // user-facing compile error (it stays codegen-internal, caught by the
-                // RED fixture set instead).
                 false,
-                // A release is a read at its edge: the owners cross where it does.
                 &release_reads,
             );
             for crossing_name in &crossings {
-                if release_only.contains(crossing_name.as_str()) {
-                    continue;
-                }
-                // v0.3-M6 Phase 1c step 3c (FRAGO 014 ITEM 2): a union-ANNOTATED local
-                // whose ONLY crossing provenance is arg-escape is held in a frame region of its
-                // own (the union slot, payload inline; `crossing_local_slot_count` in codegen) —
-                // no shape is frame-embedded, so the nested-shape
-                // limitation this check guards cannot apply. Its RHS resolves to the
-                // CONCRETE variant shape (`let fig: Figure = s` types as `Square`),
-                // which is exactly why this check would otherwise fire on it.
-                // Membership is the SPAN rule (`crossing_local_names_with_provenance`):
-                // a name is `arg_escape_only` when EVERY crossing span the one lexical
-                // scan recorded for it is an argument position the arg-escape collector
-                // qualified. So a lexical crossing DOES land in `arg_escape_only` when
-                // its span is such an argument position — that is the two collectors
-                // describing one event, and it is the case bind-time promotion covers.
-                // What still disqualifies a name is a crossing read anywhere ELSE: one
-                // post-wait read at a non-argument span puts it back under this check,
-                // because promotion does not make the parent's own reload safe.
-                // Mirrored in `suspension_guards_fire_for_fn` (the M3d decline probe —
-                // both touch points or the verdicts drift).
-                // A nested-shape variant payload is safe under this flat one-level ABI-size
-                // memcpy: since v0.3-M5 P2, `store_field` (emit.rs ~20154) heap-cells EVERY
-                // shape-typed field store, so a nested-shape field is already a pointer to a
-                // counted HEAP cell (not a stack sub-struct) at construction time — there is
-                // no stack sub-struct left for the one-level promotion to miss (v0.3-M6 Phase
-                // 1c verification probe; refutes a stale pre-M5 code-review premise that
-                // assumed inline stack sub-structs).
-                if arg_escape_only.contains(crossing_name.as_str()) {
-                    let ann_is_union =
-                        find_let_annotation_type_in_stmts(&f.body.stmts, crossing_name.as_str())
-                            .and_then(|ast_ty| self.resolve_type_for_guard(&ast_ty))
-                            .is_some_and(|ty| matches!(ty, Type::Union { .. }));
-                    if ann_is_union {
-                        continue;
-                    }
-                }
-                // Look up the typeck-resolved type now that expr_types is populated.
-                // For let-defined crossing locals, find_crossing_local_typeck_type_in_map
-                // returns the RHS expression type. For for-loop vars (no Stmt::Let),
-                // it returns None — use find_for_loop_var_type_in_stmts as the fallback
-                // so the nested-shape check covers both positions.
-                let resolved_ty = find_crossing_local_typeck_type_in_map(
-                    &f.body.stmts,
-                    crossing_name.as_str(),
-                    &self.expr_types,
-                )
-                .or_else(|| {
-                    find_for_loop_var_type_in_stmts(
-                        &f.body.stmts,
-                        crossing_name.as_str(),
-                        &self.expr_types,
-                    )
-                });
-                if let Some(Type::Shape {
-                    name: ref shape_name,
-                }) = resolved_ty
-                {
-                    let has_nested_shape = self
-                        .shape_table
-                        .shapes
-                        .get(shape_name.as_str())
-                        .is_some_and(|def| {
-                            def.fields
-                                .iter()
-                                .any(|field| matches!(&field.ty, Type::Shape { .. }))
-                        });
-                    if has_nested_shape {
-                        let span = find_crossing_local_span(&f.body.stmts, crossing_name.as_str())
-                            .unwrap_or_else(|| f.span.clone());
-                        self.diags.push(Diagnostic::error(
-                            span,
-                            format!(
-                                "`{crossing_name}` is a `{shape_name}` value that crosses a \
-                                 `wait` — but `{shape_name}` has a nested-shape field, which \
-                                 cannot be frame-embedded yet."
-                            ),
-                            format!(
-                                "Restructure `{shape_name}` so all its fields are primitive \
-                                 types (int, bool, Float, Number, string), or flatten the \
-                                 nested shape's fields into `{shape_name}` directly."
-                            ),
-                            "Shapes with nested-shape fields store an internal pointer to a \
-                             stack buffer. That pointer becomes invalid after a `wait` suspends \
-                             and resumes the function. Full recursive aggregate frame-embedding \
-                             ships in a later milestone.",
-                        ));
-                    }
-                }
-            }
-
-            // Check 2b (UnsupportedCrossingLocalType): a crossing local whose type cannot
-            // yet be correctly frame-backed cannot cross a `wait`.
-            //
-            // The frame-slot classifier in codegen handles: int, bool, float, number,
-            // string, array, map, Shape, ErrorsCapable. Types not in this list either fall
-            // into the generic pointer flush/reload path (which calls `ptr_to_int` on the
-            // alloca pointer) or have no scalar frame representation at all.
-            //
-            // Blocked categories and why:
-            //   - `union` / `maybe<T>` / `dynamic Contract`: alloca points to a {tag,payload}
-            //     struct on the RESUME FUNCTION'S STACK, which is destroyed between suspension
-            //     and resume. Reloading the stored address after resume produces UB.
-            //   - `fixed<T>` (let binding): fixed arrays are stack-allocated allocas in the
-            //     resume function's stack frame. The same dangling-pointer hazard applies.
-            //     (For-loop iteration over fixed<T> is caught separately by FixedArrayIterWithWait.)
-            //   - MapEntry (for-loop var over a map): map entry vars are NOT in crossing_names
-            //     (they are rebound fresh on each body-bb entry). Accessing entry.key/entry.value
-            //     after a wait is caught separately by Check 2c (MapEntryFieldAfterWait).
-            //
-            // We check BOTH the RHS expression type (from expr_types, after check_stmts)
-            // AND the resolved annotation type (from the AST `ty` field + union-alias lookup).
-            // The annotation type catches union-alias annotations like `let fig: Figure = c`
-            // where the RHS resolves to the concrete variant type (e.g. `Circle`), not the
-            // union alias type (`Figure`). For for-loop vars (no Stmt::Let annotation), we
-            // additionally check the iterator's element type via find_for_loop_var_type_in_stmts.
-            // Any unsupported type in any source triggers the guard.
-            for crossing_name in &crossings {
-                // RHS expression type (catches let-binding inferred types).
                 let rhs_ty = find_crossing_local_typeck_type_in_map(
                     &f.body.stmts,
                     crossing_name.as_str(),
                     &self.expr_types,
                 );
-                // A local that crosses only through its release is not read after a `wait`: nothing
-                // here would be rejected for it (`CrossingNames::release_only`). The exception is a
-                // received `fixed` result whose items own heap (`is_errors_of_fixed_with_heap_items`): its release
-                // walks cells that sit in the resume function's stack, so the release itself reads a
-                // dead frame.
                 if release_only.contains(crossing_name.as_str())
                     && !rhs_ty
                         .as_ref()
@@ -2623,73 +2455,18 @@ impl<'b> Checker<'b> {
                 {
                     continue;
                 }
-                // Annotation type, resolved through union aliases (catches explicit annotations).
                 let ann_ty =
                     find_let_annotation_type_in_stmts(&f.body.stmts, crossing_name.as_str())
-                        .and_then(|ast_ty| self.resolve_type_for_guard(&ast_ty));
-                // For-loop variable type: for vars bound by `for (x in iter)`, there is no
-                // Stmt::Let so neither rhs_ty nor ann_ty is populated. Derive the element type
-                // from the iterator expression via the for-loop scanner.
+                        .and_then(|ast_ty| dynamic_annotation_type(&ast_ty));
                 let for_var_ty = find_for_loop_var_type_in_stmts(
                     &f.body.stmts,
                     crossing_name.as_str(),
                     &self.expr_types,
                 );
-                // Pick the first unsupported type from any source — prefer annotation over RHS
-                // (it encodes the programmer's intent more precisely for union-aliased vars).
-                let effective_ty = [&ann_ty, &rhs_ty, &for_var_ty]
-                    .iter()
-                    .find_map(|opt| {
-                        opt.as_ref().filter(|ty| {
-                            matches!(
-                                ty,
-                                Type::Union { .. }
-                                    | Type::Maybe { .. }
-                                    | Type::Dynamic { .. }
-                                    | Type::BuiltinFixed { .. }
-                                    | Type::Range { .. }
-                            ) || is_errors_maybe_of_envelope_union(ty)
-                                || is_errors_of_fixed(ty)
-                        })
-                    })
-                    .cloned();
-                // v0.3-M6 Phase 1c (FRAGOs 013/014): a `maybe` or `union` local whose
-                // ONLY crossing provenance is the arg-escape collector is legal — codegen
-                // promotes a `maybe` to a counted heap cell at bind time (`maybe_to_heap_cell`) and
-                // keeps a `union` in a frame region of its own (`flush_crossing_union`), so the pointer the
-                // callee holds across its own suspension targets surviving heap, not the
-                // dead resume-fn stack. Membership is the SPAN rule, not collector
-                // order (`crossing_local_names_with_provenance`): every crossing span the
-                // lexical scan recorded for the name must be an argument position the
-                // arg-escape collector qualified. A lexical crossing sitting exactly on
-                // such an argument position therefore DOES qualify — the two collectors
-                // are describing one event — while a crossing read at any other span
-                // disqualifies the name and it stays rejected here, because the promotion
-                // does not make the parent's own post-wait reload safe. The union skip keys on
-                // the ANNOTATION resolving to Union (step 3c): codegen wraps the value in the union
-                // envelope and `store_binding` promotes it, while typeck types the RHS as the
-                // concrete variant shape.
-                if arg_escape_only.contains(crossing_name.as_str())
-                    && (matches!(effective_ty, Some(Type::Maybe { .. }))
-                        || matches!(ann_ty, Some(Type::Union { .. })))
-                {
-                    continue;
-                }
+                let effective_ty = unsupported_crossing_type(&[&ann_ty, &rhs_ty, &for_var_ty]);
                 if let Some(ty) = effective_ty {
                     let ty_display = type_name(&ty);
                     let (what_instead, why) = match &ty {
-                        Type::BuiltinFixed { .. } => (
-                            format!(
-                                "Declare `{crossing_name}` as `Array<T>` instead of `Fixed<T>`. \
-                                 An `Array<T>` is heap-allocated so its pointer survives suspension."
-                            ),
-                            "Fixed<T> arrays are stack-allocated in the resume function's stack \
-                             frame. When a `wait` suspends the function and the resume function \
-                             returns to the scheduler, that stack frame is freed. On the next \
-                             resume, the crossing-local frame slot holds a dangling pointer to the \
-                             old stack-allocated array — reading it is undefined behavior. \
-                             See design/concurrency.md 'UnsupportedCrossingLocalType'.",
-                        ),
                         Type::Range { .. } => (
                             format!(
                                 "Inline the range directly in the `for` loop: \
@@ -2734,13 +2511,14 @@ impl<'b> Checker<'b> {
                         ),
                         _ => (
                             format!(
-                                "Extract the inner value before the `wait`, or restructure so \
-                                 `{crossing_name}` is not needed after the suspension."
+                                "Extract the plain values you need from `{crossing_name}` \
+                                 before the `wait`, or restructure so `{crossing_name}` is not \
+                                 needed after the suspension."
                             ),
-                            "The frame-slot save/restore for `union`, `Maybe`, and `dynamic` \
-                             values is not yet implemented — without it the value would be read \
-                             from a stack address that no longer exists after the function resumes. \
-                             See design/concurrency.md 'UnsupportedCrossingLocalType'.",
+                            "A `dynamic` value is held through a pointer to the stack of the \
+                             function that bound it. When a `wait` suspends the function its \
+                             stack frame is freed, so reading the value afterwards would read \
+                             memory that no longer exists.",
                         ),
                     };
                     let span = find_crossing_local_span(&f.body.stmts, crossing_name.as_str())
@@ -12148,16 +11926,6 @@ impl<'b> Checker<'b> {
     /// Typecheck an `OptionName` arm in a multi-case `if`.
     ///
     /// Validates: scrutinee is an options type; variant name is valid for that type.
-    /// Resolve an AST type annotation to a typeck `Type` for the crossing-local guard.
-    ///
-    /// Handles union aliases, maybe, dynamic, and inline union types. Returns `None` for
-    /// types that cannot be classified without mutating the checker (e.g., unknown type names
-    /// that would push an error). Callers use the result only for the
-    /// UnsupportedCrossingLocalType guard; unresolved annotations are silently skipped.
-    fn resolve_type_for_guard(&self, ast_ty: &AstType) -> Option<Type> {
-        resolve_type_for_guard_free(ast_ty, &self.union_aliases)
-    }
-
     fn check_option_name_arm(
         &mut self,
         scrutinee_ty: &Type,
@@ -12600,6 +12368,23 @@ fn union_coercion_for(slot_ty: &Type, value_ty: &Type) -> Option<UnionCoercion> 
         slot: slot_ty.clone(),
         tag,
     })
+}
+
+/// The first of `candidates` (annotation, value, loop variable, in that order) whose type cannot
+/// cross a `wait`: a `dynamic` value, a stored range, a received `fixed` result, or an `errors`
+/// result holding a `maybe` of an envelope union. The ONE verdict `check_function` reports and
+/// `suspension_guards_fire_for_fn` probes. O(candidates).
+fn unsupported_crossing_type(candidates: &[&Option<Type>]) -> Option<Type> {
+    candidates
+        .iter()
+        .find_map(|candidate| {
+            candidate.as_ref().filter(|ty| {
+                matches!(ty, Type::Dynamic { .. } | Type::Range { .. })
+                    || is_errors_maybe_of_envelope_union(ty)
+                    || is_errors_of_fixed(ty)
+            })
+        })
+        .cloned()
 }
 
 /// Is `candidate` the result of receiving a background task that returned a `fixed` list
@@ -14389,8 +14174,6 @@ pub(crate) fn back_edge_yield_admission(
     ret_ty: &Type,
     is_sm: bool,
     suspending_fns: &std::collections::HashSet<&str>,
-    shape_table: &ShapeTable,
-    union_aliases: &HashMap<String, Type>,
     expr_types: &HashMap<(usize, usize), Type>,
     kernel_mode: bool,
     release_reads: &ReleaseReads,
@@ -14413,8 +14196,6 @@ pub(crate) fn back_edge_yield_admission(
         f,
         ret_ty,
         suspending_fns,
-        shape_table,
-        union_aliases,
         expr_types,
         kernel_mode,
         true, // back_edge_yield: probe the WIDENED crossing set
@@ -15140,69 +14921,6 @@ fn collect_for_loop_synthetic_crossings_inner(
             _ => {}
         }
     }
-}
-
-/// Scan `stmts` for `for` loops whose body contains an explicit `wait` AND whose
-/// iterator resolves to a `fixed<T>` array (an `Expr::Ident` with `Type::BuiltinFixed`).
-///
-/// `fixed<T>` arrays are stack-allocated in the resume function's stack frame. After
-/// suspension the stack frame is freed; the pointer stored in the crossing-local frame
-/// slot becomes dangling. Returns the span of the first such `for`, or `None`.
-pub(crate) fn find_fixed_array_iter_wait_in_for(
-    stmts: &[Stmt],
-    expr_types: &std::collections::HashMap<(usize, usize), Type>,
-) -> Option<SourceSpan> {
-    for stmt in stmts {
-        match stmt {
-            Stmt::For {
-                iter, body, span, ..
-            } if block_contains_wait(body) => {
-                // A fixed-array iterator is an identifier whose expr_types entry is BuiltinFixed.
-                if let Expr::Ident(_, ident_span) = iter {
-                    let key = (ident_span.start, ident_span.end);
-                    if matches!(expr_types.get(&key), Some(Type::BuiltinFixed { .. })) {
-                        return Some(span.clone());
-                    }
-                }
-                // An inline literal `[...]` annotated as fixed<T> is also a BuiltinFixed.
-                // Check the array literal's own span.
-                if let Expr::ArrayLit { span: lit_span, .. } = iter {
-                    let key = (lit_span.start, lit_span.end);
-                    if matches!(expr_types.get(&key), Some(Type::BuiltinFixed { .. })) {
-                        return Some(span.clone());
-                    }
-                }
-                if let Some(s) = find_fixed_array_iter_wait_in_for(&body.stmts, expr_types) {
-                    return Some(s);
-                }
-            }
-            Stmt::If { body, .. } => {
-                if let Some(s) = find_fixed_array_iter_wait_in_for(&body.stmts, expr_types) {
-                    return Some(s);
-                }
-            }
-            Stmt::While { body, .. } | Stmt::For { body, .. } => {
-                if let Some(s) = find_fixed_array_iter_wait_in_for(&body.stmts, expr_types) {
-                    return Some(s);
-                }
-            }
-            Stmt::Match { arms, else_arm, .. } => {
-                for arm in arms {
-                    if let Some(s) = find_fixed_array_iter_wait_in_for(&arm.body.stmts, expr_types)
-                    {
-                        return Some(s);
-                    }
-                }
-                if let Some(eb) = else_arm {
-                    if let Some(s) = find_fixed_array_iter_wait_in_for(&eb.stmts, expr_types) {
-                        return Some(s);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 /// Scan `stmts` for `for` loops whose body contains an explicit `wait` AND whose
@@ -16501,7 +16219,7 @@ pub(crate) fn suspending_calls_in_subexpr_position(
 ///
 /// It REUSES the exact guard predicates the diagnostic-emitting `check_function`
 /// path runs (`suspending_calls_in_subexpr_position`, `crossing_local_names`,
-/// `find_stored_range_wait_in_for`, `find_fixed_array_iter_wait_in_for`,
+/// `find_stored_range_wait_in_for`,
 /// `find_expr_iter_wait_in_for`, `find_map_entry_field_after_wait`,
 /// the wide-return classifier, the
 /// nested-shape / unsupported-crossing-type / shadow checks). The gating mirrors
@@ -16521,8 +16239,6 @@ pub(crate) fn suspension_guards_fire_for_fn(
     f: &ynz_ast::nodes::FunctionDecl,
     ret_ty: &Type,
     suspending_fns: &std::collections::HashSet<&str>,
-    shape_table: &ShapeTable,
-    union_aliases: &HashMap<String, Type>,
     expr_types: &HashMap<(usize, usize), Type>,
     kernel_mode: bool,
     back_edge_yield: bool,
@@ -16553,80 +16269,29 @@ pub(crate) fn suspension_guards_fire_for_fn(
         if find_stored_range_wait_in_for(&f.body.stmts, expr_types).is_some() {
             return true;
         }
-        if find_fixed_array_iter_wait_in_for(&f.body.stmts, expr_types).is_some() {
-            return true;
-        }
         if find_expr_iter_wait_in_for(&f.body.stmts).is_some() {
             return true;
         }
     }
 
-    // Crossing-local guards (nested-shape, UnsupportedCrossingLocalType, shadow).
-    // Provenance-aware (v0.3-M6 Phase 1c): the probe must mirror Check 2's
-    // arg-escape-only union skip AND Check 2b's arg-escape-only maybe/union skips
-    // below, or it would decline CPU promotion for hosts the real checker accepts —
-    // the silent-envelope-narrowing drift class. Same ONE producer as
-    // `check_function` (authoritative-derivation.md).
     let param_names_ref: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
     let CrossingNames {
         names: crossings,
-        arg_escape_only,
         release_only,
+        ..
     } = crossing_local_names_with_provenance(
         &f.body.stmts,
         &param_names_ref,
         suspending_fns,
         &std::collections::HashSet::new(),
         expr_types,
-        // `back_edge_yield = true` ONLY when probing for Phase 6 admission
-        // (back_edge_yield_admission): the probe then evaluates the guards over the
-        // WIDENED crossing set, so a function whose loop yields would force an
-        // un-frame-backable type to cross is DECLINED rather than miscompiled. Every
-        // other caller (the M3d decline probe) passes false — baseline behavior.
         back_edge_yield,
         release_reads,
     );
 
     for crossing_name in &crossings {
-        // Annotation type, resolved through union aliases — computed up front because
-        // BOTH guards below consume it: the nested-shape guard's union skip and the
-        // UnsupportedCrossingLocalType guard's [ann, rhs, for_var] preference order.
         let ann_ty = find_let_annotation_type_in_stmts(&f.body.stmts, crossing_name.as_str())
-            .and_then(|ast_ty| resolve_type_for_guard_free(&ast_ty, union_aliases));
-        // Arg-escape-only union: its frame region (`flush_crossing_union`) handles the
-        // crossing — mirrors Check 2's AND Check 2b's union skips exactly (step 3c).
-        let arg_escape_union_ok = arg_escape_only.contains(crossing_name.as_str())
-            && matches!(ann_ty, Some(Type::Union { .. }));
-
-        // Nested-shape crossing (skipped for the arg-escape-only union case, exactly
-        // as Check 2 skips it: nothing is frame-embedded for a promoted union, and the
-        // RHS of a union-annotated let types as the concrete variant shape).
-        let resolved_ty = find_crossing_local_typeck_type_in_map(
-            &f.body.stmts,
-            crossing_name.as_str(),
-            expr_types,
-        )
-        .or_else(|| {
-            find_for_loop_var_type_in_stmts(&f.body.stmts, crossing_name.as_str(), expr_types)
-        });
-        if let Some(Type::Shape { name: shape_name }) = &resolved_ty {
-            let has_nested_shape = shape_table
-                .shapes
-                .get(shape_name.as_str())
-                .is_some_and(|def| {
-                    def.fields
-                        .iter()
-                        .any(|field| matches!(&field.ty, Type::Shape { .. }))
-                });
-            if has_nested_shape
-                && !arg_escape_union_ok
-                && !release_only.contains(crossing_name.as_str())
-            {
-                return true;
-            }
-        }
-
-        // UnsupportedCrossingLocalType: union/maybe/dynamic/fixed/range crossing.
+            .and_then(|ast_ty| dynamic_annotation_type(&ast_ty));
         let rhs_ty = find_crossing_local_typeck_type_in_map(
             &f.body.stmts,
             crossing_name.as_str(),
@@ -16634,26 +16299,7 @@ pub(crate) fn suspension_guards_fire_for_fn(
         );
         let for_var_ty =
             find_for_loop_var_type_in_stmts(&f.body.stmts, crossing_name.as_str(), expr_types);
-        // Same first-match preference order ([ann, rhs, for_var]) and the same
-        // arg-escape-only `maybe`/`union` skips as Check 2b — the two verdicts must
-        // agree exactly (see the provenance comment above the crossing collection).
-        let effective_ty = [&ann_ty, &rhs_ty, &for_var_ty].iter().find_map(|opt| {
-            opt.as_ref().filter(|ty| {
-                matches!(
-                    ty,
-                    Type::Union { .. }
-                        | Type::Maybe { .. }
-                        | Type::Dynamic { .. }
-                        | Type::BuiltinFixed { .. }
-                        | Type::Range { .. }
-                )
-            })
-        });
-        let arg_escape_maybe_ok = arg_escape_only.contains(crossing_name.as_str())
-            && matches!(effective_ty, Some(Type::Maybe { .. }));
-        if effective_ty.is_some()
-            && !arg_escape_maybe_ok
-            && !arg_escape_union_ok
+        if unsupported_crossing_type(&[&ann_ty, &rhs_ty, &for_var_ty]).is_some()
             && !release_only.contains(crossing_name.as_str())
         {
             return true;
@@ -16714,23 +16360,11 @@ pub(crate) fn suspension_guards_fire_for_fn(
     false
 }
 
-/// Free-function form of `Checker::resolve_type_for_guard` — resolves a crossing
-/// local's annotation type for the UnsupportedCrossingLocalType probe. Reuses the
-/// same union-alias map the checker uses; no other checker state is consulted.
-fn resolve_type_for_guard_free(
-    ast_ty: &ynz_ast::nodes::Type,
-    union_aliases: &HashMap<String, Type>,
-) -> Option<Type> {
-    use ynz_ast::nodes::Type as AstType;
+/// The `dynamic` type a crossing local is annotated with, the one annotation a crossing local
+/// carries that its value's type does not. O(1).
+fn dynamic_annotation_type(ast_ty: &ynz_ast::nodes::Type) -> Option<Type> {
     match ast_ty {
-        AstType::Named(n, _) if union_aliases.contains_key(n) => Some(union_aliases[n].clone()),
-        AstType::Union { variants, .. } if variants.len() >= 2 => Some(Type::Union {
-            variants: vec![Type::Int; variants.len()],
-        }),
-        AstType::Maybe { .. } => Some(Type::Maybe {
-            inner: Box::new(Type::Int),
-        }),
-        AstType::Dynamic { contract, .. } => Some(Type::Dynamic {
+        ynz_ast::nodes::Type::Dynamic { contract, .. } => Some(Type::Dynamic {
             contract: contract.clone(),
         }),
         _ => None,
