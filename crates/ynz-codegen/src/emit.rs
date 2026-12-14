@@ -31236,10 +31236,16 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
 
     fn moves_element_out(&self, expr: &Expr) -> bool {
         let span = expr.span();
-        self.typed
-            .returned_containers
-            .verdict_of(span.start, span.end)
-            == Some(ynz_typeck::returned_containers::ContainerReturn::MoveOut)
+        let holds_a_container = matches!(
+            self.resolve_type(&self.expr_type(expr)),
+            Type::Maybe { inner } if is_container_type(&self.resolve_type(&inner))
+        );
+        holds_a_container
+            && self
+                .typed
+                .returned_containers
+                .verdict_of(span.start, span.end)
+                == Some(ynz_typeck::returned_containers::ContainerReturn::MoveOut)
     }
 
     /// The read of `name` at `span` is one typeck recorded as the hand-over of a loop row

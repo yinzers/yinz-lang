@@ -6564,6 +6564,14 @@ impl<'b> Checker<'b> {
         )
     }
 
+    fn returns_a_maybe_of_type_parameter(&self, value: &Expr) -> bool {
+        let span = value.span();
+        matches!(
+            self.expr_types.get(&(span.start, span.end)),
+            Some(Type::Maybe { inner }) if matches!(inner.as_ref(), Type::TypeParam { .. })
+        )
+    }
+
     fn holder_after_return(&self, name: &str) -> crate::returned_containers::HolderAfterReturn {
         use crate::returned_containers::HolderAfterReturn;
         match self.scope.lookup(name) {
@@ -6697,11 +6705,21 @@ impl<'b> Checker<'b> {
         &mut self,
         value: &Expr,
     ) -> Option<crate::returned_containers::ContainerReturn> {
-        if !self.returns_a_container_maybe(value) {
+        let payload_is_a_type_parameter = self.returns_a_maybe_of_type_parameter(value);
+        if !self.returns_a_container_maybe(value) && !payload_is_a_type_parameter {
             return None;
         }
         let source = self.returned_source_of(value);
         let verdict = crate::returned_containers::returned_container_verdict(&source);
+        if payload_is_a_type_parameter
+            && !matches!(
+                verdict,
+                crate::returned_containers::ContainerReturn::MoveOut
+                    | crate::returned_containers::ContainerReturn::CopyAtReturn
+            )
+        {
+            return None;
+        }
         let span = value.span().clone();
         self.returned_containers
             .insert(span.start, span.end, verdict);
@@ -6717,13 +6735,12 @@ impl<'b> Checker<'b> {
             let type_text = self.expr_type_name(value);
             let reason = self.returned_container_reason(value, &source);
             let fn_name = self.current_fn_name.clone();
-            let act = format!("returned from `{fn_name}`");
             self.diags.push(registry_diag(
                 span,
-                DiagnosticKind::TransferNeedsCopy,
+                DiagnosticKind::ReturnedPieceNeedsCopy,
                 &[
                     ("expr", &text),
-                    ("act", &act),
+                    ("fn", &fn_name),
                     ("type", &type_text),
                     ("reason", &reason),
                     ("fix", &format!("{text}.copy()")),

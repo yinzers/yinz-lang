@@ -46,6 +46,7 @@ pub enum DiagnosticKind {
     /// from named values, a call result that is a piece of its argument) is given away —
     /// v0.3-M8 Phase 4.
     TransferNeedsCopy,
+    ReturnedPieceNeedsCopy,
     /// A handle-form spawn's command channel is not a named binding, so nothing outside the
     /// task could ever close it — v0.3-M8 Phase 4.
     HandleChannelArgNeedsBinding,
@@ -180,6 +181,7 @@ impl DiagnosticKind {
             DiagnosticKind::ConsumedByStore => "ConsumedByStore",
             DiagnosticKind::ParamNeedsGive => "ParamNeedsGive",
             DiagnosticKind::TransferNeedsCopy => "TransferNeedsCopy",
+            DiagnosticKind::ReturnedPieceNeedsCopy => "ReturnedPieceNeedsCopy",
             DiagnosticKind::HandleChannelArgNeedsBinding => "HandleChannelArgNeedsBinding",
             DiagnosticKind::UnionWhereVariantExpected => "UnionWhereVariantExpected",
             DiagnosticKind::UnionVariantNotStorable => "UnionVariantNotStorable",
@@ -233,6 +235,7 @@ impl DiagnosticKind {
         "ConsumedByStore",
         "ParamNeedsGive",
         "TransferNeedsCopy",
+        "ReturnedPieceNeedsCopy",
         "HandleChannelArgNeedsBinding",
         "UnionWhereVariantExpected",
         "UnionVariantNotStorable",
@@ -277,6 +280,7 @@ impl DiagnosticKind {
             DiagnosticKind::ConsumedByStore => "handed over".to_string(),
             DiagnosticKind::ParamNeedsGive => "needs `give`".to_string(),
             DiagnosticKind::TransferNeedsCopy => "needs `.copy()`".to_string(),
+            DiagnosticKind::ReturnedPieceNeedsCopy => "return a copy".to_string(),
             DiagnosticKind::HandleChannelArgNeedsBinding => "bind the channel first".to_string(),
             // True for all three recoveries `union_where_variant_expected_diag` picks from: the caret
             // label comes from the kind alone, so it must not name an `is` check that two of them
