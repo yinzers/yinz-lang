@@ -17,11 +17,10 @@
 ///
 /// # Panic safety
 ///
-/// Every background task body is wrapped in `std::panic::catch_unwind`. A runtime error
-/// (divide by zero, overflow) ends only the task it happens in: the failing site prints the
-/// `RUNTIME ERROR` text, a task with a handle delivers the failure to its `.receive()`, and the
-/// spawning scope carries on. Outside any task the same error flushes stdout and stops the program. The heap frame uses a RAII drop guard (`FrameDropGuard`) that
-/// runs on both the happy path AND on unwind, preventing frame leaks even when a task panics.
+/// Every background task body is wrapped in `std::panic::catch_unwind`. A runtime error ends only
+/// its own task: the waiter on a handle gets it from `.receive()`, and outside any task it stops
+/// the program. The heap frame uses a RAII drop guard (`FrameDropGuard`) that runs on both the
+/// happy path AND on unwind, preventing frame leaks even when a task panics.
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Mutex, OnceLock};
@@ -997,8 +996,6 @@ pub(crate) struct SpawnStateFnFuture {
     /// module via a thread-local while `poll` runs (so every frame token this task mints
     /// carries it), and used by `Drop`'s kind-2 arm to purge the task's suspended sends.
     pub(crate) task_gen: u64,
-    /// Set when the resume function stopped with a runtime error (the message the failing site
-    /// raised): the task is over, its frame holds no result, and the first poll after that never runs.
     pub(crate) failure: Option<String>,
 }
 

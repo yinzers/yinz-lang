@@ -261,8 +261,6 @@ impl Future for HandleStateFnFuture {
 }
 
 impl HandleStateFnFuture {
-    /// The task stopped with a runtime error: deliver it to the waiter as the completion's error
-    /// arm, `(error, no value)`, and wake the receivers. The frame holds no result to extract.
     fn deliver_failure(&mut self, failure: String) {
         let text = format!(
             "This task stopped with a runtime error and produced no value: {failure}. The \

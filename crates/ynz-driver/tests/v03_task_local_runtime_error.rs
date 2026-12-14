@@ -1,20 +1,13 @@
-//! A runtime error (division by zero, overflow) inside a `background` task or a CPU group member
-//! ends only that task: the other task finishes, the waiter sees the failure, and stdout is
-//! flushed. Outside any task the program still stops with the `RUNTIME ERROR` text, after
-//! flushing what it printed.
-
 mod support;
 
 use support::{
     at_both_optimization_levels, build_asan, build_source, run_asan_binary_detecting_leaks,
-    run_built,
+    run_built, RunOutput,
 };
 
 const CARD_630: &str =
     "card #630: a pure-CPU group inside a failed task never frees its other members' join handles";
 
-/// The two runtime errors, each as the expression that raises it from `total` (4950 at that
-/// point) and `seed` (the argument the program passes in).
 struct RuntimeError {
     name: &'static str,
     raising_expression: &'static str,
@@ -178,14 +171,10 @@ function entrypoint() -> Nothing {
         .replace("SEED", error.seed)
 }
 
-/// The exit code AddressSanitizer forces when LeakSanitizer reports a leak at exit.
 const LEAK_REPORT_EXIT_CODE: i32 = 1;
 
-/// The frames every allocation passes through before it reaches the code that asked for it.
 const ALLOCATOR_FRAMES: [&str; 3] = ["in malloc", "alloc::alloc::alloc", "alloc_impl_runtime"];
 
-/// The report blocks of a LeakSanitizer report that are direct leaks: the leaked roots.
-/// Indirect leaks are memory only a direct leak still points to, so they are judged through it.
 fn direct_leak_blocks(stderr: &str) -> Vec<&str> {
     stderr
         .split("\n\n")
@@ -193,9 +182,6 @@ fn direct_leak_blocks(stderr: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Whether a direct leak is exactly card #630's: one or more 16-byte `CpuJoinHandle` boxes made
-/// by the failing task's own state machine. The Tokio task state of those members hangs off
-/// them as indirect leaks.
 fn is_card_630_join_handle_leak(block: &str) -> bool {
     let header = block.lines().next().unwrap_or_default();
     let objects_are_join_handle_boxes = header
@@ -215,7 +201,6 @@ fn is_card_630_join_handle_leak(block: &str) -> bool {
         && first_code_frame.is_some_and(|frame| frame.contains("in ynz_sm_failingTask_resume "))
 }
 
-/// The leaks of `run` that card #630 does not account for, one report block each.
 fn leaks_outside_card_630(run_stderr: &str) -> Vec<String> {
     if !run_stderr.contains("LeakSanitizer") {
         return Vec::new();
@@ -233,16 +218,10 @@ fn leaks_outside_card_630(run_stderr: &str) -> Vec<String> {
         .collect()
 }
 
-/// The waiter sees the failure, the sibling task still finishes, and the program exits 0. Under
-/// LeakSanitizer the run is clean, except that a case with a `known_leak` (the producer card of a
-/// leak that is still open) tolerates exactly that card's leak and no other. It never requires
-/// the leak: the leak depends on which thread frees the handle first, so it occurs on some runs
-/// only. When the card fixes it, the card makes its cases strict by removing `known_leak`.
-fn assert_task_fails_alone(
+fn for_each_plain_and_asan_run(
     label: &str,
     program: &str,
-    error: &RuntimeError,
-    known_leak: Option<&str>,
+    check: impl Fn(&str, &str, RunOutput) + Sync,
 ) {
     at_both_optimization_levels(|no_optimize| {
         let built = build_source(program, label, no_optimize);
@@ -255,119 +234,102 @@ fn assert_task_fails_alone(
         ];
         for (how, run) in runs {
             let context = format!("{label} ({how}, no_optimize={no_optimize})");
-            let tolerated_leak = known_leak.is_some() && how == "asan with leaks";
-            let unaccounted_leaks = if tolerated_leak {
-                leaks_outside_card_630(&run.stderr)
-            } else if run.stderr.contains("LeakSanitizer") {
-                vec![run.stderr.clone()]
-            } else {
-                Vec::new()
-            };
-            assert!(
-                unaccounted_leaks.is_empty(),
-                "{context}: leak not accounted for by {}:\n{}",
-                known_leak.unwrap_or("any card"),
-                unaccounted_leaks.join("\n\n")
-            );
-            let reported_known_leak = run.stderr.contains("LeakSanitizer");
-            let expected_exit_code = if reported_known_leak {
-                LEAK_REPORT_EXIT_CODE
-            } else {
-                0
-            };
-            assert_eq!(
-                run.exit_code, expected_exit_code,
-                "{context}: stderr:\n{}",
-                run.stderr
-            );
-            assert!(
-                run.stderr.starts_with(&format!(
-                    "RUNTIME ERROR: {}",
-                    error.message_start.trim_end_matches(" at ")
-                )),
-                "{context}: the failing site prints the RUNTIME ERROR text; stderr:\n{}",
-                run.stderr
-            );
-            assert!(
-                !run.stderr.contains("ERROR: AddressSanitizer"),
-                "{context}: sanitizer report:\n{}",
-                run.stderr
-            );
-            let lines: Vec<&str> = run.stdout.lines().collect();
-            assert_eq!(lines.len(), 5, "{context}: stdout:\n{}", run.stdout);
-            assert_eq!(lines[0], "start", "{context}");
-            assert_eq!(lines[1], "failed: true", "{context}");
-            let expected_message = format!(
-                "message: This task stopped with a runtime error and produced no value: {}",
-                error.message_start
-            );
-            assert!(
-                lines[2].starts_with(&expected_message),
-                "{context}: the waiter's error carries the cause; got {:?}",
-                lines[2]
-            );
-            assert_eq!(lines[3], "sibling finished", "{context}");
-            assert_eq!(lines[4], "sibling result: 1", "{context}");
+            check(how, &context, run);
         }
     });
 }
 
-/// A task nobody holds a handle for fails alone: its `RUNTIME ERROR` text is on stderr, the
-/// entrypoint carries on past it, the program exits 0 with its stdout written out, and nothing
-/// leaks. No case waits on the clock: the state-machine program's entrypoint receives from a
-/// channel the failing task sends on just before it fails, so the failing poll has begun and
-/// shutdown joins it; the pure-CPU task runs on the blocking pool, which shutdown drains. If the
-/// failing task has not run, the stderr check fails the case.
+fn assert_runtime_error_text_first(context: &str, run: &RunOutput, error: &RuntimeError) {
+    let expected_start = format!(
+        "RUNTIME ERROR: {}",
+        error.message_start.trim_end_matches(" at ")
+    );
+    assert!(
+        run.stderr.starts_with(&expected_start),
+        "{context}: the failing site prints the RUNTIME ERROR text; stderr:\n{}",
+        run.stderr
+    );
+}
+
+fn assert_task_fails_alone(
+    label: &str,
+    program: &str,
+    error: &RuntimeError,
+    known_leak: Option<&str>,
+) {
+    for_each_plain_and_asan_run(label, program, |how, context, run| {
+        let tolerated_leak = known_leak.is_some() && how == "asan with leaks";
+        let unaccounted_leaks = if tolerated_leak {
+            leaks_outside_card_630(&run.stderr)
+        } else if run.stderr.contains("LeakSanitizer") {
+            vec![run.stderr.clone()]
+        } else {
+            Vec::new()
+        };
+        assert!(
+            unaccounted_leaks.is_empty(),
+            "{context}: leak not accounted for by {}:\n{}",
+            known_leak.unwrap_or("any card"),
+            unaccounted_leaks.join("\n\n")
+        );
+        let reported_known_leak = run.stderr.contains("LeakSanitizer");
+        let expected_exit_code = if reported_known_leak {
+            LEAK_REPORT_EXIT_CODE
+        } else {
+            0
+        };
+        assert_eq!(
+            run.exit_code, expected_exit_code,
+            "{context}: stderr:\n{}",
+            run.stderr
+        );
+        assert_runtime_error_text_first(context, &run, error);
+        assert!(
+            !run.stderr.contains("ERROR: AddressSanitizer"),
+            "{context}: sanitizer report:\n{}",
+            run.stderr
+        );
+        let lines: Vec<&str> = run.stdout.lines().collect();
+        assert_eq!(lines.len(), 5, "{context}: stdout:\n{}", run.stdout);
+        assert_eq!(lines[0], "start", "{context}");
+        assert_eq!(lines[1], "failed: true", "{context}");
+        let expected_message = format!(
+            "message: This task stopped with a runtime error and produced no value: {}",
+            error.message_start
+        );
+        assert!(
+            lines[2].starts_with(&expected_message),
+            "{context}: the waiter's error carries the cause; got {:?}",
+            lines[2]
+        );
+        assert_eq!(lines[3], "sibling finished", "{context}");
+        assert_eq!(lines[4], "sibling result: 1", "{context}");
+    });
+}
+
 fn assert_fire_and_forget_task_fails_alone(label: &str, program: &str, error: &RuntimeError) {
-    at_both_optimization_levels(|no_optimize| {
-        let built = build_source(program, label, no_optimize);
-        let runs = [
-            ("plain", run_built(&built)),
-            (
-                "asan with leaks",
-                run_asan_binary_detecting_leaks(&build_asan(&built)),
-            ),
-        ];
-        for (how, run) in runs {
-            let context = format!("{label} ({how}, no_optimize={no_optimize})");
-            assert_eq!(run.exit_code, 0, "{context}: stderr:\n{}", run.stderr);
-            assert!(
-                run.stderr.starts_with(&format!(
-                    "RUNTIME ERROR: {}",
-                    error.message_start.trim_end_matches(" at ")
-                )),
-                "{context}: the failing site prints the RUNTIME ERROR text; stderr:\n{}",
-                run.stderr
-            );
-            assert!(
-                !run.stderr.contains("Sanitizer"),
-                "{context}: sanitizer report:\n{}",
-                run.stderr
-            );
-            assert_eq!(
-                run.stdout, "start\nstill running\n",
-                "{context}: the entrypoint carries on and its stdout is written out"
-            );
-        }
+    for_each_plain_and_asan_run(label, program, |_, context, run| {
+        assert_eq!(run.exit_code, 0, "{context}: stderr:\n{}", run.stderr);
+        assert_runtime_error_text_first(context, &run, error);
+        assert!(
+            !run.stderr.contains("Sanitizer"),
+            "{context}: sanitizer report:\n{}",
+            run.stderr
+        );
+        assert_eq!(
+            run.stdout, "start\nstill running\n",
+            "{context}: the entrypoint carries on and its stdout is written out"
+        );
     });
 }
 
-/// Outside any task: stops with the `RUNTIME ERROR` text, non-zero, with what was printed before
-/// it written out.
 fn assert_program_stops(label: &str, program: &str, error: &RuntimeError) {
     at_both_optimization_levels(|no_optimize| {
         let built = build_source(program, label, no_optimize);
         let run = run_built(&built);
         let context = format!("{label} (no_optimize={no_optimize})");
         assert_ne!(run.exit_code, 0, "{context}: must stop the program");
-        assert!(
-            run.stderr.starts_with(&format!(
-                "RUNTIME ERROR: {}",
-                error.message_start.trim_end_matches(" at ")
-            )),
-            "{context}: stderr:\n{}",
-            run.stderr
-        );
+        assert_runtime_error_text_first(&context, &run, error);
         assert_eq!(
             run.stdout, "before\n",
             "{context}: stdout is flushed before the program stops"
@@ -377,15 +339,13 @@ fn assert_program_stops(label: &str, program: &str, error: &RuntimeError) {
 
 macro_rules! runtime_error_table_high_case {
     ($($case_name:ident => $case_body:block)+) => { $(
-        // bug: a runtime error kills the whole program from inside a task, or is swallowed so the waiter sees a value, or loses buffered stdout | tier: High
         #[test]
         fn $case_name() $case_body
     )+ };
 }
 
 runtime_error_table_high_case! {
-    // case: a division by zero in a background task stops the program or hides from the waiter
-    background_task_division_by_zero_fails_only_that_task => {
+    high_background_task_division_by_zero_fails_only_that_task => {
         assert_task_fails_alone(
             DIVISION_BY_ZERO.name,
             &background_task_program(&DIVISION_BY_ZERO),
@@ -393,8 +353,7 @@ runtime_error_table_high_case! {
             None,
         );
     }
-    // case: an overflow in a background task stops the program or hides from the waiter
-    background_task_overflow_fails_only_that_task => {
+    high_background_task_overflow_fails_only_that_task => {
         assert_task_fails_alone(
             OVERFLOW.name,
             &background_task_program(&OVERFLOW),
@@ -402,8 +361,7 @@ runtime_error_table_high_case! {
             None,
         );
     }
-    // case: a division by zero in a CPU group member stops the program or hides from the waiter
-    cpu_group_member_division_by_zero_fails_only_that_task => {
+    high_cpu_group_member_division_by_zero_fails_only_that_task => {
         assert_task_fails_alone(
             DIVISION_BY_ZERO.name,
             &cpu_group_member_program(&DIVISION_BY_ZERO),
@@ -411,8 +369,7 @@ runtime_error_table_high_case! {
             Some(CARD_630),
         );
     }
-    // case: an overflow in a CPU group member stops the program or hides from the waiter
-    cpu_group_member_overflow_fails_only_that_task => {
+    high_cpu_group_member_overflow_fails_only_that_task => {
         assert_task_fails_alone(
             OVERFLOW.name,
             &cpu_group_member_program(&OVERFLOW),
@@ -420,44 +377,38 @@ runtime_error_table_high_case! {
             Some(CARD_630),
         );
     }
-    // case: a division by zero in a handle-less state-machine background task stops the program
-    fire_and_forget_state_machine_task_division_by_zero_fails_only_that_task => {
+    high_fire_and_forget_state_machine_task_division_by_zero_fails_only_that_task => {
         assert_fire_and_forget_task_fails_alone(
             DIVISION_BY_ZERO.name,
             &fire_and_forget_state_machine_program(&DIVISION_BY_ZERO),
             &DIVISION_BY_ZERO,
         );
     }
-    // case: an overflow in a handle-less pure-CPU background task stops the program
-    fire_and_forget_cpu_task_overflow_fails_only_that_task => {
+    high_fire_and_forget_cpu_task_overflow_fails_only_that_task => {
         assert_fire_and_forget_task_fails_alone(
             OVERFLOW.name,
             &fire_and_forget_cpu_program(&OVERFLOW),
             &OVERFLOW,
         );
     }
-    // case: a division by zero in main's own chain loses buffered stdout or stops without the message
-    main_chain_division_by_zero_stops_program_after_flush => {
+    high_main_chain_division_by_zero_stops_program_after_flush => {
         assert_program_stops(
             DIVISION_BY_ZERO.name,
             &main_chain_program(&DIVISION_BY_ZERO),
             &DIVISION_BY_ZERO,
         );
     }
-    // case: an overflow in main's own chain loses buffered stdout or stops without the message
-    main_chain_overflow_stops_program_after_flush => {
+    high_main_chain_overflow_stops_program_after_flush => {
         assert_program_stops(OVERFLOW.name, &main_chain_program(&OVERFLOW), &OVERFLOW);
     }
-    // case: a CPU group member's division by zero re-raised into main loses stdout or the message
-    main_cpu_group_division_by_zero_stops_program_after_flush => {
+    high_main_cpu_group_division_by_zero_stops_program_after_flush => {
         assert_program_stops(
             DIVISION_BY_ZERO.name,
             &main_cpu_group_program(&DIVISION_BY_ZERO),
             &DIVISION_BY_ZERO,
         );
     }
-    // case: a CPU group member's overflow re-raised into main loses stdout or the message
-    main_cpu_group_overflow_stops_program_after_flush => {
+    high_main_cpu_group_overflow_stops_program_after_flush => {
         assert_program_stops(OVERFLOW.name, &main_cpu_group_program(&OVERFLOW), &OVERFLOW);
     }
 }
