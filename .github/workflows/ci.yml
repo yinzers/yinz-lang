@@ -309,8 +309,9 @@ jobs:
     continue-on-error: true
     # Hard wall-clock ceiling on the whole job — the "never open-ended, never AFL-style
     # continuous fuzzing" requirement, enforced by the runner rather than trusted to the corpus
-    # size. Measured: 96 programs (each built and run 5 times) = 460 s with the process limited to
-    # 4 CPUs; the corpus size below is fixed at 96 and the rest of this budget is build time.
+    # size. Measured: 96 programs (each built and run 5 times) = 83 s to 96 s with the process
+    # limited to 4 CPUs; the corpus size below is fixed at 96 and the rest of this budget is build
+    # time.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -334,13 +335,15 @@ jobs:
         run: cargo build -p ynz-runtime
 
       # BOUNDED BY CONSTRUCTION: a fixed corpus of 96 generated programs, each run across the
-      # 2×2 compilation-mode matrix and once more under the alloc counters, with a per-invocation liveness kill in the harness
-      # (FUZZ_RUN_BUDGET, 90s) and the job-level timeout-minutes above. Nothing here is
-      # open-ended.
+      # 2×2 compilation-mode matrix and once more under the alloc counters, with a per-invocation
+      # liveness kill in the harness (FUZZ_RUN_BUDGET, 90s) and the job-level timeout-minutes
+      # above. Nothing here is open-ended.
       #
-      # The seed base is the run id, so every CI run explores a DIFFERENT, fully reproducible
-      # slice: the harness prints the seed base, and each generated file carries its own seed in
-      # its name and its header comment. Replay locally with
+      # The seed base is fixed at 0, so this job always generates the same 96 programs and the
+      # findings in `fuzz_grammar/known_findings.rs` (each owned by a board card) can be exact:
+      # a new finding fails the job, and so does a listed finding that stopped reproducing. The
+      # harness prints the seed base, and each generated file carries its own seed in its name and
+      # its header comment. Replay locally with
       #   YNZ_FUZZ_SEED=<seed> cargo test -p ynz-driver --test cross_impl_consistency \
       #     print_generated_program -- --ignored --nocapture
       #
@@ -349,14 +352,14 @@ jobs:
       #
       # The four greps are the VACUITY GUARD. A lane that generated zero programs, compiled
       # zero of them, matched zero tests, or formed no CPU or fused group must FAIL, not pass
-      # quietly — that is the exact green-rot shape the Loom step's own grep exists to catch. (`continue-on-error` above
-      # means a failure is reported, not fatal — that is the non-blocking policy, not an excuse
-      # to skip the guard.)
+      # quietly — that is the exact green-rot shape the Loom step's own grep exists to catch.
+      # (`continue-on-error` above means a failure is reported, not fatal — that is the
+      # non-blocking policy, not an excuse to skip the guard.)
       - name: Structured fuzzing (96 generated programs × 4 compilation modes + alloc counters)
         shell: bash
         env:
           YNZ_FUZZ_PROGRAMS: "96"
-          YNZ_FUZZ_SEED: ${{ github.run_id }}
+          YNZ_FUZZ_SEED: "0"
         run: |
           set -euo pipefail
           cargo test -p ynz-driver --test cross_impl_consistency \

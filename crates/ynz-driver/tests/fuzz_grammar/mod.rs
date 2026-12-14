@@ -17,8 +17,8 @@
 use std::collections::BTreeSet;
 
 pub mod findings;
-pub mod known_findings;
 mod groups;
+pub mod known_findings;
 
 use groups::{GroupFn, HostFn};
 pub use groups::{GroupKind, GroupScope, PlantedGroup};
@@ -1313,9 +1313,8 @@ mod generator_contract {
         );
     }
 
-    // bug: the generator stops planting CPU or fused groups (or one kind or scope dies) and the fuzz lane tests no group machinery while every other floor stays green | tier: Medium
     #[test]
-    fn planted_groups_cover_every_kind_and_scope() {
+    fn medium_planted_groups_cover_every_kind_and_scope() {
         let programs = 256u64;
         let planted: Vec<PlantedGroup> = (0..programs)
             .filter_map(|seed| generate(seed).planted_group)

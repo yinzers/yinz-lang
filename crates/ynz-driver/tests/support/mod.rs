@@ -316,9 +316,6 @@ pub fn run_counted_with_drain_budget(
     (output, counters)
 }
 
-/// The `key=` line of a runtime counter file, matched on the whole `key=` prefix so `free` never
-/// matches `handle_free`. An absent or non-numeric key is an `Err`: a silent `0` would turn "the
-/// counter did not report" into "the program balanced".
 pub fn read_counter(file_text: &str, key: &str) -> Result<u64, String> {
     let prefix = format!("{key}=");
     file_text

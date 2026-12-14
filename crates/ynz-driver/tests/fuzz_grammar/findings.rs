@@ -91,7 +91,12 @@ pub fn gate_known_findings<'findings>(
     let stale = known_findings
         .iter()
         .filter(|group| !group.nondeterministic)
-        .flat_map(|group| group.seeds.iter().map(move |seed| StaleEntry { seed: *seed, group }))
+        .flat_map(|group| {
+            group
+                .seeds
+                .iter()
+                .map(move |seed| StaleEntry { seed: *seed, group })
+        })
         .filter(|entry| seeds.contains(&entry.seed))
         .filter(|entry| {
             !findings
@@ -158,9 +163,8 @@ mod contract {
 
     const BALANCED: &str = "alloc=9\nfree=9\nhandle_alloc=4\nhandle_free=4\nstring_alloc=13\nstring_free=13\nstring_alloc_bytes=53\nstring_free_bytes=53\n";
 
-    // bug: a leaking generated program reports as balanced because the counter parse drops a pair, so the alloc-counter mode passes vacuously | tier: High
     #[test]
-    fn each_counter_pair_is_reported_when_it_differs() {
+    fn high_each_counter_pair_is_reported_when_it_differs() {
         let leaking = BALANCED
             .replace("free=9", "free=8")
             .replace("handle_free=4", "handle_free=3")
@@ -171,9 +175,8 @@ mod contract {
         assert!(balanced.imbalances().is_empty());
     }
 
-    // bug: a heap or join-handle leak is classed with the known string-only leak and so reported under the wrong card | tier: High
     #[test]
-    fn only_the_string_pair_counts_as_string_only() {
+    fn high_only_the_string_pair_counts_as_string_only() {
         let string_only =
             AllocCounters::parse(&BALANCED.replace("string_free=13", "string_free=12"))
                 .expect("parse");
@@ -207,9 +210,8 @@ mod contract {
         Finding::new(seed, kind, String::new())
     }
 
-    // bug: a new finding, or a listed finding that stopped reproducing, passes the gate, so the known list grows silently or never shrinks | tier: High
     #[test]
-    fn the_gate_fails_a_new_finding_and_a_listed_finding_that_stopped_reproducing() {
+    fn high_gate_fails_a_new_finding_and_a_stale_entry() {
         let findings = [
             finding(3, FindingKind::NumberStringLeak),
             finding(9, FindingKind::NumberStringLeak),
@@ -230,18 +232,16 @@ mod contract {
         assert_eq!(stale, [4]);
     }
 
-    // bug: a nondeterministic listed finding that happens not to appear in one run fails the gate, or a listed entry outside the run's seed range is called stale | tier: High
     #[test]
-    fn a_nondeterministic_entry_may_be_absent_and_entries_outside_the_range_are_not_stale() {
+    fn high_nondeterministic_entry_may_be_absent_and_out_of_range_entries_are_not_stale() {
         let findings = [finding(3, FindingKind::NumberStringLeak)];
         let gated = gate_known_findings(&findings, 0..4, &GROUPS);
         assert!(gated.stale.is_empty());
         assert!(gated.unknown.is_empty());
     }
 
-    // bug: a program that wrote no counters is read as balanced, so a crash before exit hides a leak | tier: High
     #[test]
-    fn a_missing_counter_key_is_an_error_not_zero() {
+    fn high_a_missing_counter_key_is_an_error_not_zero() {
         let error = AllocCounters::parse("alloc=1\nfree=1\n").expect_err("missing keys");
         assert!(error.contains("handle_alloc"), "{error}");
     }

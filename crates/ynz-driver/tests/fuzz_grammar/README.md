@@ -223,11 +223,17 @@ Each finding is reported by program and seed, never as one "sweep failed" (`fuzz
 | `ALLOC != FREE` | the alloc-counter run saw an unbalanced heap, handle or string pair |
 | `ALLOC != FREE (string pair only, program calls Number)` | only the string pair differs and the program calls `Number`: card #702 (number-to-string result never released; the same class as `KNOWN_PLAIN_LEAKS` in `v03_m9_c7_leak_sweep.rs`) |
 
-`KNOWN_FINDINGS` in `findings.rs` lists `(seed, kind, card)`. A listed finding is printed as
-`KNOWN ...` and does not fail the test; every other finding fails it. A listed finding that no
-longer reproduces prints `KNOWN FINDING NOT REPRODUCED`: delete the entry when its card is fixed.
-Entries are keyed by the seed the default 24-program run covers, because that run is in every
-per-PR test partition. There is no skip and no retry.
+`KNOWN_FINDINGS` in `known_findings.rs` lists groups of seeds, one group per finding kind and
+owning board card. A listed finding is printed as `KNOWN ...` and does not fail the test. The gate
+is a ratchet, like the leak sweep's `KNOWN_PLAIN_LEAKS`: a new finding fails, and so does a listed
+finding that no longer reproduces (delete the entry when its card is fixed), so the list only
+shrinks. A group marked `nondeterministic` may be absent in a run, because the program's output
+differs between runs; it is still listed by kind and seed. Adding an entry needs a board card that
+owns the finding. There is no skip and no retry.
+
+The `fuzz` job runs the fixed seed base 0 with 96 programs, so its findings are exactly the
+entries for seeds 0 to 95. The per-PR default run (24 programs, seed base 0) checks the entries for
+seeds 0 to 23.
 
 ## The budget
 
@@ -241,8 +247,8 @@ Bounded three ways, none of them open-ended:
 | Whole `fuzz` job wall clock | 30 min | `timeout-minutes` of the `fuzz` job |
 
 Each program is compiled and run five times (four modes plus the alloc-counter run, which builds
-once more to keep the IR). Measured: 96 programs with the process limited to 4 CPUs =
-**460 s** for the test; 256 programs on a 16-core dev container = **351 s to 454 s**. The 90s per-invocation
+once more to keep the IR). Measured with the process limited to 4 CPUs: 96 programs = **83 s to
+96 s**; 256 programs = **230 s**. The 90s per-invocation
 bound is a liveness timeout, per `~/.claude/rules/testing.md` — it exists to catch a hang, never to
 assert performance.
 
