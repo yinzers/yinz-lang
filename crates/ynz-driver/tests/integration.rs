@@ -7765,16 +7765,8 @@ fn v03_m3g_background_fused_group_detach_no_leak_and_rate_unchanged() {
     }
 }
 
-// bug: a completed-and-discarded background-hosted fused group leaks its dual-kind frame (plan #18 repro, protected; distinct fixture and regime) | tier: High
 #[test]
-fn v03_m3g_background_fused_group_detach_completes_before_exit_no_leak() {
-    // WHY: the sibling test above (`..._no_leak_and_rate_unchanged`) lands almost entirely in the
-    // "task gets ABORTED at shutdown" regime — its 5ms I/O member races an immediate main-thread
-    // exit. It does NOT positively prove the complementary "task completes normally, result
-    // discarded because nothing ever joins it" regime. This fixture's `entrypoint` receives a
-    // message the fused group sends after its print, so the background-hosted fused group is
-    // FINISHED before the process exits whatever the machine load — proving cleanup after a
-    // COMPLETED-and-discarded fused group works identically to the aborted-and-discarded case.
+fn high_v03_m3g_completed_and_discarded_background_fused_group_leaks_its_dual_kind_frame() {
     let src = fixture("v0_3_m3g_background_fused_group_detach_completes.ynz");
 
     let ir = build_to_tmpdir_emit_ir(&src);
