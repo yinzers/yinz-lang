@@ -164,7 +164,14 @@ pub fn build(fixture_name: &str, no_optimize: bool) -> Built {
     let directory = tempfile::tempdir().expect("create temp directory");
     let is_project = fixture_path(fixture_name).is_dir();
     let source = stage_fixture(directory.path(), fixture_name);
-    build_staged(directory, source, is_project, fixture_name, no_optimize, false)
+    build_staged(
+        directory,
+        source,
+        is_project,
+        fixture_name,
+        no_optimize,
+        false,
+    )
 }
 
 /// [`build`] for a program given as text: for the suites that generate a family of programs from
@@ -841,5 +848,12 @@ pub fn build_sequential(fixture_name: &str, no_optimize: bool) -> Built {
     let directory = tempfile::tempdir().expect("create temp directory");
     let is_project = fixture_path(fixture_name).is_dir();
     let source = stage_fixture(directory.path(), fixture_name);
-    build_staged(directory, source, is_project, fixture_name, no_optimize, true)
+    build_staged(
+        directory,
+        source,
+        is_project,
+        fixture_name,
+        no_optimize,
+        true,
+    )
 }
