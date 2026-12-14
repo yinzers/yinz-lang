@@ -160,10 +160,9 @@ fn ast_type_of(ty: &Type, span: &SourceSpan) -> Result<ast::Type, String> {
             variants: variants.iter().map(one).collect::<Result<_, _>>()?,
             span: span.clone(),
         },
-        Type::Generic { name, args } => generic(
-            name,
-            args.iter().map(one).collect::<Result<Vec<_>, _>>()?,
-        ),
+        Type::Generic { name, args } => {
+            generic(name, args.iter().map(one).collect::<Result<Vec<_>, _>>()?)
+        }
         unsupported => {
             return Err(format!(
                 "a suspending generic function cannot be instantiated with {unsupported:?}"
@@ -342,11 +341,10 @@ impl CalleeCollector<'_> {
                 span,
                 ..
             } => {
-                let suspends = ynz_typeck::expr_is_ufcs_suspending_call(
-                    expr,
-                    self.expr_types,
-                    &|name| self.suspend_set.contains(name),
-                );
+                let suspends =
+                    ynz_typeck::expr_is_ufcs_suspending_call(expr, self.expr_types, &|name| {
+                        self.suspend_set.contains(name)
+                    });
                 if suspends {
                     self.note_callee(method, span)?;
                 }

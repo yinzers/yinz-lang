@@ -1,0 +1,44 @@
+// P18 W5 (#500): a generic function that moves a `give` parameter into a local, holds that local and a
+// string across a `wait`, and calls a suspending function; two calls reuse one instance. A `give`
+// parameter that is never used is released by its instance. Each returned or released value is
+// freed exactly once for Int, String and Array<String> type arguments.
+// Expected output: one-x, 7, two-x, str-2, three-x, a-1, b-2, four-x, 8, 5, 5.
+
+function ticks() -> Int {
+  wait sleep(1)
+  return 3
+}
+
+function keep<T>(give item: T, extra: String) -> T {
+  let held = item
+  let note = `${extra}-x`
+  wait sleep(1)
+  let more = ticks()
+  print(note)
+  return held
+}
+
+function takeIt<T>(give item: T) -> Int {
+  wait sleep(1)
+  return 5
+}
+
+function entrypoint() -> Nothing {
+  let a = keep(7, `one`)
+  print(`${a}`)
+  let b = keep(`str-${2}`, `two`)
+  print(b)
+  let rows: Array<String> = [`a-${1}`, `b-${2}`]
+  let c: Array<String> = keep(rows, `three`)
+  for (row in c) {
+    print(row)
+  }
+  let d = keep(8, `four`)
+  print(`${d}`)
+  let word = `give-${1}`
+  let e = takeIt(word)
+  print(`${e}`)
+  let more: Array<String> = [`g-${1}`]
+  let f = takeIt(more)
+  print(`${f}`)
+}

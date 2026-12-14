@@ -31,6 +31,7 @@ use ynz_ast::nodes::{
     BinOpKind, Expr, FunctionDecl, Item, MatchPatternKind, OwnershipModifier, Stmt, UnaryOpKind,
 };
 use ynz_numerics; // parse(s: &str) -> Option<u128>
+use ynz_typeck::generics::Substitution;
 use ynz_typeck::{
     build_effective_suspend_set, crossing_local_names_with_cpu_spike,
     find_let_annotation_type_in_stmts,
@@ -41,7 +42,6 @@ use ynz_typeck::{
     FixedLength, GenericFnTable, MonomorphizationTable, ShapeTable, SignatureTable, Type,
     TypedModule,
 };
-use ynz_typeck::generics::Substitution;
 
 use crate::{
     artifact::{sha256, CompiledArtifact},
@@ -308,9 +308,10 @@ fn own_frame_shape(
         &cpu_supported_refs,
         &typed.expr_types,
         back_edge_yield,
-        &typed
-            .release_plan
-            .reads(subject.record_name, ynz_typeck::release_plan::Names::Codegen),
+        &typed.release_plan.reads(
+            subject.record_name,
+            ynz_typeck::release_plan::Names::Codegen,
+        ),
     );
     let crossing_slots =
         crossing_local_total_slots(function, &crossing, typed, shape_table, shape_abi_sizes);
@@ -462,7 +463,13 @@ pub(crate) fn build_frame_layouts_with_unions(
         .map(|subject| {
             (
                 subject.key,
-                own_frame_shape(subject, suspend_set, base_suspends, shape_table, shape_abi_sizes),
+                own_frame_shape(
+                    subject,
+                    suspend_set,
+                    base_suspends,
+                    shape_table,
+                    shape_abi_sizes,
+                ),
             )
         })
         .collect();
@@ -1142,7 +1149,11 @@ fn build_module<'ctx, 'g>(
                 (name.clone(), bytes)
             })
             .collect();
-        sizes.extend(union_frame_sizes(typed, &suspending_generic_instances, &shape_types));
+        sizes.extend(union_frame_sizes(
+            typed,
+            &suspending_generic_instances,
+            &shape_types,
+        ));
         // Compile-time link for `FRAME_SHAPE_REGION_ALIGN` (hotfix `bgarg-number`): a
         // frame-embedded shape region is rounded up to that alignment and no further,
         // so a shape struct whose measured ABI alignment exceeds it would be read
@@ -9011,12 +9022,22 @@ fn lower_function_with_waits<'ctx, 'g>(
     // For spike functions, the CPU-slot reserve is included so the fallback frame-size
     // formula (FRAME_HEADER_SIZE + own_locals_size(n_locals)) produces the right total
     // without double-counting spike_extra_frame_bytes.
-    let crossing_total_slots =
-        crossing_local_total_slots(f, &crossing_names, layout_typed, shape_table, shape_abi_sizes);
+    let crossing_total_slots = crossing_local_total_slots(
+        f,
+        &crossing_names,
+        layout_typed,
+        shape_table,
+        shape_abi_sizes,
+    );
     // The frame slots of the temporaries of suspending statements follow the crossing locals.
     let wait_temporary_base = crossing_slot_base + crossing_total_slots;
-    let wait_temporary_slots =
-        wait_temporary_slot_count(f, layout_typed, suspend_set, back_edge_yield, shape_abi_sizes);
+    let wait_temporary_slots = wait_temporary_slot_count(
+        f,
+        layout_typed,
+        suspend_set,
+        back_edge_yield,
+        shape_abi_sizes,
+    );
     let n_locals = if spike_active_here {
         n_params + spike_slot_reserve + crossing_total_slots + wait_temporary_slots
     } else {
@@ -9099,8 +9120,12 @@ fn lower_function_with_waits<'ctx, 'g>(
     // Pre-create state blocks.
     // Count ALL suspension points: explicit `wait` nodes + calls to suspending callees.
     // Each suspension point needs a poll-loop continuation state.
-    let n_waits_base =
-        count_suspension_points(&f.body, suspend_set, &layout_typed.expr_types, back_edge_yield);
+    let n_waits_base = count_suspension_points(
+        &f.body,
+        suspend_set,
+        &layout_typed.expr_types,
+        back_edge_yield,
+    );
     // Spike: a CPU-parallel group occupies two states — the spawn state (state 0, which is
     // the initial dispatch state, always present) and the poll state (state 1, the extra one).
     // After emit_cpu_group_spawn_join, *current_state is advanced by 2. Any subsequent
@@ -9336,7 +9361,8 @@ fn lower_function_with_waits<'ctx, 'g>(
             // function), so this is a cheap, correct no-op cross-check today — and a real,
             // still-correct substituted-vs-raw comparison the day that changes.
             let crossing_ty = {
-                let typeck_ty = find_let_typeck_type_in_stmts(&f.body.stmts, cname.as_str(), layout_typed);
+                let typeck_ty =
+                    find_let_typeck_type_in_stmts(&f.body.stmts, cname.as_str(), layout_typed);
                 match typeck_ty {
                     Some(ty @ Type::Number { .. }) => ty,
                     _ => crossing_ty,
@@ -9554,7 +9580,8 @@ fn lower_function_with_waits<'ctx, 'g>(
         let mut crossing_unions: HashMap<String, CrossingUnion<'ctx>> = HashMap::new();
         let mut region_flags: HashMap<String, usize> = HashMap::new();
         for (pos, cname) in crossing_names.iter().enumerate() {
-            let Some(ty) = crossing_frame_type(&f.body.stmts, cname, layout_typed, shape_table) else {
+            let Some(ty) = crossing_frame_type(&f.body.stmts, cname, layout_typed, shape_table)
+            else {
                 continue;
             };
             let Some(variants) = crossing_union_variants(&ty) else {
@@ -17991,11 +18018,12 @@ fn emit_suspending_call_inline_poll<'ctx, 'g>(
     // The heap pointer is stored in the parent frame's recursion slot (if present).
     // This is the only per-call alloc/free in non-background SM code.
     if child_offset_opt.is_none() {
-        let instance_without_recursion_slot = cg.globals.instance_signatures.contains_key(&callee_name)
-            && cg
-                .frame_layouts
-                .get(&f.name)
-                .is_none_or(|layout| layout.recursion_slot.is_none());
+        let instance_without_recursion_slot =
+            cg.globals.instance_signatures.contains_key(&callee_name)
+                && cg
+                    .frame_layouts
+                    .get(&f.name)
+                    .is_none_or(|layout| layout.recursion_slot.is_none());
         if instance_without_recursion_slot {
             return Err(format!(
                 "codegen: `{}` embeds no frame for its call of the instance `{callee_name}`; the \
@@ -30519,13 +30547,17 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         // (`ReleaseKind::has_frame_backing`), the kinds the crossing set reads: a string, array,
         // map, channel and handle are a pointer in a frame slot, a shape, nested shape, union,
         // `maybe` and `fixed` list live in a frame region, and an errors-capable local keeps its two words
-        // in frame slots. A type-parameter value never reaches a resume function: a generic function
-        // is never a state machine.
-        if self.sm_frame_ptr.is_some() && !kind.has_frame_backing() {
+        // in frame slots. A type-parameter value reaches a resume function as the instance's
+        // concrete type, so it has frame backing when that type owns heap.
+        let owns_heap = release_step(&self.resolve_type(held)) != ReleaseStep::Nothing;
+        let is_type_parameter = kind == ynz_typeck::release_plan::ReleaseKind::TypeParameter;
+        if self.sm_frame_ptr.is_some()
+            && !kind.has_frame_backing()
+            && !(is_type_parameter && owns_heap)
+        {
             return false;
         }
-        kind != ynz_typeck::release_plan::ReleaseKind::TypeParameter
-            || release_step(&self.resolve_type(held)) != ReleaseStep::Nothing
+        !is_type_parameter || owns_heap
     }
 
     /// The slots of the founders a read at `span` takes a value out of for `cause`, in a plain
