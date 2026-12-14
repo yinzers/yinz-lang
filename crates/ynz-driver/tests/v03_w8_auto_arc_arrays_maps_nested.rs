@@ -69,7 +69,6 @@ fn unoptimized_ir(fixture: &str) -> String {
 
 macro_rules! one_block_case {
     ($($case_name:ident, $fixture:literal, $clones:expr;)+) => { $(
-        // bug: a group of spawns of one read-only container does not share one block, so each spawn copies it | tier: Medium
         #[test]
         fn $case_name() {
             let ir = unoptimized_ir($fixture);
@@ -101,7 +100,6 @@ fn container_copy_calls(ir: &str) -> usize {
 
 macro_rules! move_in_ir_case {
     ($($case_name:ident, $fixture:literal, $copies:expr;)+) => { $(
-        // bug: a shared container that nothing writes afterwards is still deep-copied into its block | tier: Medium
         #[test]
         fn $case_name() {
             let ir = unoptimized_ir($fixture);
@@ -176,7 +174,6 @@ fn counted_rows_allocations(trips: u32, spawned_argument: &str, no_optimize: boo
     counters.alloc
 }
 
-// bug: a background loop over an array of arrays still allocates a deep copy per trip instead of sharing one block | tier: Medium
 #[test]
 fn allocations_per_extra_trip_exclude_the_deep_copy_of_the_rows_at_both_levels() {
     at_both_optimization_levels(|no_optimize| {

@@ -897,7 +897,7 @@ pub enum BgOwnership {
     /// (`effective_ownership`), the caller proven `Reads` between the spawns, and the type
     /// `arc_shareable`. Codegen mints ONE shared block at the `first` member (held in a
     /// caller-side transient), `ynz_arc_clone`s a reference for EVERY member's task, and
-    /// releases the transient right after the `last` member's spawn (`move_in`: after the binding's last read). Recorded by the ONE
+    /// releases the transient right after the `last` member's spawn. Recorded by the ONE
     /// group admission (`admit_arc_group_for`); codegen consults no ownership fact of its own.
     Arc {
         group: u32,
@@ -3569,9 +3569,7 @@ impl<'b> Checker<'b> {
                 if let Expr::Ident(n, span) = arg {
                     if n == name {
                         // A spawn whose callee has no name cannot be proven `Reads`.
-                        let Some(callee) = callee else {
-                            return None;
-                        };
+                        let callee = callee?;
                         members.push((k, (span.start, span.end), callee.to_string(), position));
                     }
                 }
@@ -3688,9 +3686,7 @@ impl<'b> Checker<'b> {
                     continue;
                 }
                 let key = (span.start, span.end);
-                let Some(callee) = callee else {
-                    return None;
-                };
+                let callee = callee?;
                 if self.bg_inferred.contains_key(&key)
                     || report.ownership_of(callee, position) != EffectiveOwnership::Reads
                 {
@@ -3751,11 +3747,6 @@ impl<'b> Checker<'b> {
         window
     }
 
-    /// Move-in (`ArcMoveInWindow`): `name`'s whole value is handed to the shared block of the
-    /// spawn group that opens at `stmts[first]` and whose last member is `stmts[last]`, and the
-    /// binding is released with the block, when ALL hold, else `None` (the block then takes the
-    /// one owned copy). The binding is last read by `stmts[window_end]`, nothing after it reads it
-    /// or a member of its alias class, and the window has no return and no write.
     fn arc_move_in_window(
         &mut self,
         stmts: &[Stmt],
@@ -3828,8 +3819,6 @@ impl<'b> Checker<'b> {
         }
     }
 
-    /// The window of `window` is over: the binding is consumed (a later edge omits its release),
-    /// and the block alone owns the value.
     fn finish_arc_move_in(&mut self, window: &ArcMoveInWindow) {
         self.arc_moved_in_bindings.remove(&window.key);
         let declaration = self.declaration_of(&window.name);
