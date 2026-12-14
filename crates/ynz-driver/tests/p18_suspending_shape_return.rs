@@ -280,4 +280,116 @@ function entrypoint() -> Nothing {
   print(`done`)
 }
 ";
+    high_an_unreceived_successful_background_shape_errors_task_leaks_the_shape_s_cell_and_strings, "done\n", "
+shape Person {
+  name: String
+  nicknames: Array<String>
+}
+
+function makePerson() -> Person errors {
+  wait sleep(1)
+  let nicknames: Array<String> = [`a`.toUpperCase()]
+  let person: Person = { name: `ada`.toUpperCase().toLowerCase(), nicknames: nicknames }
+  return person
+}
+
+function entrypoint() -> Nothing {
+  let task = background makePerson()
+  wait sleep(20)
+  print(`done`)
+}
+";
+    high_two_independent_suspending_shape_calls_leak_or_misread_a_returned_shape, "ada 36 grace 41\n", "
+shape Person {
+  name: String
+  age: Int
+}
+
+function makeAda() -> Person {
+  wait sleep(2)
+  let person: Person = { name: `ada`.toUpperCase().toLowerCase(), age: 36 }
+  return person
+}
+
+function makeGrace() -> Person {
+  wait sleep(1)
+  let person: Person = { name: `grace`.toUpperCase().toLowerCase(), age: 41 }
+  return person
+}
+
+function entrypoint() -> Nothing {
+  let first = makeAda()
+  let second = makeGrace()
+  print(`${first.name} ${first.age} ${second.name} ${second.age}`)
+}
+";
+    high_a_discarded_suspending_shape_call_beside_a_used_one_leaks_the_discarded_shape, "ada 36\n", "
+shape Person {
+  name: String
+  nicknames: Array<String>
+}
+
+function makePerson() -> Person {
+  wait sleep(1)
+  let nicknames: Array<String> = [`a`.toUpperCase()]
+  let person: Person = { name: `ada`.toUpperCase().toLowerCase(), nicknames: nicknames }
+  return person
+}
+
+function entrypoint() -> Nothing {
+  makePerson()
+  let kept = makePerson()
+  print(`${kept.name} ${kept.nicknames.count() + 35}`)
+}
+";
+    high_a_returned_shape_with_heap_fields_held_across_a_later_wait_is_lost_or_leaked, "ada 2 grace 1\n", "
+shape Person {
+  name: String
+  nicknames: Array<String>
+}
+
+function makePerson(label: String) -> Person {
+  wait sleep(1)
+  let nicknames: Array<String> = [label.toUpperCase()]
+  let person: Person = { name: label.toUpperCase().toLowerCase(), nicknames: nicknames }
+  return person
+}
+
+function entrypoint() -> Nothing {
+  let first = makePerson(`ada`.toUpperCase().toLowerCase())
+  let second = makePerson(`grace`.toUpperCase().toLowerCase())
+  wait sleep(1)
+  print(`${first.name} ${first.nicknames.count() + 1} ${second.name} ${second.nicknames.count()}`)
+}
+";
+    high_a_finished_group_member_returning_a_shape_leaks_it_when_the_task_is_dropped_before_the_group_joins, "parent\n", "
+shape Person {
+  name: String
+  nicknames: Array<String>
+}
+
+function quick() -> Person {
+  wait sleep(1)
+  let nicknames: Array<String> = [`a`.toUpperCase()]
+  let person: Person = { name: `ada`.toUpperCase().toLowerCase(), nicknames: nicknames }
+  return person
+}
+
+function slow() -> Int {
+  wait sleep(500)
+  return 1
+}
+
+function worker() -> Nothing {
+  let a = quick()
+  let b = slow()
+  print(`${b}`)
+}
+
+function entrypoint() -> Nothing {
+  background worker()
+  wait sleep(100)
+  print(`parent`)
+}
+";
 }

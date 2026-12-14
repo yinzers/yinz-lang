@@ -11482,7 +11482,7 @@ fn register_drop_state<'ctx, 'g>(
 
 /// The type of the heap value the suspending callee `callee_name` hands back through its return
 /// slot, when the group's drop state must release it (`DropMember::returned_value`): a string,
-/// array or map; a `maybe` of a string, flat shape, decimal or envelope union; an envelope union; or
+/// array, map or shape; a `maybe` of a string, flat shape, decimal or envelope union; an envelope union; or
 /// an errors-capable result of one of those, of a plain value or of a bignum. `None` for a result
 /// that owns no heap, and for a kind with no release of this shape yet (a channel, a handle).
 ///
@@ -11493,7 +11493,9 @@ fn callee_result_type(cg: &Cg<'_, '_>, callee_name: &str) -> Option<Type> {
     // decimal is its `{flag, bits}` pair. An envelope union is the address of its slot in the
     // member's frame, as is a `maybe` of one. Any other `maybe` owns nothing the slot could release.
     let owns_released_heap = |ty: &Type| match ty {
-        Type::String | Type::BuiltinArray { .. } | Type::BuiltinMap { .. } => true,
+        Type::String | Type::BuiltinArray { .. } | Type::BuiltinMap { .. } | Type::Shape { .. } => {
+            true
+        }
         Type::Maybe { inner } => {
             cg.envelope_union_variants(inner).is_some()
                 || matches!(cg.resolve_type(inner), Type::String)
@@ -14700,12 +14702,11 @@ fn bind_sm_result_and_flush_value<'ctx>(
                     .build_store(alloca, struct_ptr)
                     .map_err(|e| format!("bind_sm_result ec ptr init {name}: {e}"))?;
             }
-            // Shape crossing local: the callee stored the struct pointer as i64 bits in the
-            // return slot (lower_stmt_return: `ptr_to_int → store_return_value_i64`). The
-            // alloca is a ptr alloca pre-wired to the composed frame's slot region (Step 1b).
-            // Convert the i64 bits back to a pointer, then memcpy the struct bytes into the
-            // frame region — the frame IS the persistent storage for the shape.
-            inkwell::values::BasicValueEnum::IntValue(bits_iv)
+            // Shape crossing local: `load_sm_return_value_typed` copied the callee's `Return`
+            // region into a caller slot and returned its address. The alloca is a ptr alloca
+            // pre-wired to the composed frame's slot region (Step 1b); copy the struct bytes into
+            // that region: the frame IS the persistent storage for the shape.
+            inkwell::values::BasicValueEnum::PointerValue(src_ptr)
                 if cg.sm_crossing_shape_embed_set.contains(name) =>
             {
                 let shape_name = cg
@@ -14715,20 +14716,7 @@ fn bind_sm_result_and_flush_value<'ctx>(
                         format!("bind_sm_result_and_flush: shape name for `{name}` missing")
                     })?
                     .clone();
-                // Copy size from the ONE authoritative shape-size source
-                // (`shape_abi_sizes` via `shape_abi_size_const`) — the FRAGO 010
-                // size-derivation twin (`struct_ty.size_of()` + zext) is unified
-                // away (P3 step 5(c), authoritative-derivation §1).
                 let size_i64 = cg.shape_abi_size_const(&shape_name, "bind_sm_result_and_flush")?;
-                // Reconstruct the pointer from the i64 bits (reverses lower_stmt_return's ptr_to_int).
-                let src_ptr = cg
-                    .builder
-                    .build_int_to_ptr(
-                        bits_iv,
-                        cg.ctx.ptr_type(inkwell::AddressSpace::default()),
-                        &format!("{name}_bind_i2p"),
-                    )
-                    .map_err(|e| format!("bind_sm_result shape int_to_ptr {name}: {e}"))?;
                 // Load the frame region ptr from the ptr alloca (pre-wired to frame slot region).
                 let dest_ptr = cg.embed_dest(name, alloca)?;
                 cg.builder
@@ -19072,6 +19060,7 @@ fn lower_let_background_handle<'ctx>(
         // A `fixed` list rides the same moved cell: its cells live in the task's frame, which dies
         // right after the completion is read.
         ret if cg.fixed_list_result(ret).is_some() => ynz_abi::HANDLE_RET_KIND_UNION,
+        ret if cg.shape_result_name(ret).is_some() => ynz_abi::HANDLE_RET_KIND_UNION,
         Type::ErrorsCapable { inner } => match inner.as_ref() {
             Type::Number { precision } if *precision <= 34 => ynz_abi::HANDLE_RET_KIND_EC_NUMBER,
             t if is_heap_ptr(t) => ynz_abi::HANDLE_RET_KIND_EC_HEAP_PTR,
@@ -32027,10 +32016,25 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         }
     }
 
-    /// The bytes of the cell a background task's union or `fixed` result is moved into. O(v).
+    /// The shape's name when `ret` is a bare shape (not an `errors` result: that one rides its ok
+    /// word as a counted heap cell already). A background task's such result rides the moved cell
+    /// a union result rides (`HANDLE_RET_KIND_UNION`). O(1).
+    fn shape_result_name(&self, ret: &Type) -> Option<String> {
+        match self.resolve_type(ret) {
+            Type::Shape { name } => Some(name),
+            _ => None,
+        }
+    }
+
+    /// The bytes of the cell a background task's union, `fixed` or shape result is moved into. O(v).
     fn handle_cell_bytes(&self, ret: &Type) -> Result<u64, String> {
         if let Some((elem, count)) = self.fixed_list_result(ret) {
             return Ok(count as u64 * self.fixed_cell_bytes(&elem));
+        }
+        if let Some(name) = self.shape_result_name(ret) {
+            return self.shape_abi_sizes.get(&name).copied().ok_or_else(|| {
+                format!("handle_cell_bytes: shape `{name}` missing from shape_abi_sizes")
+            });
         }
         let (variants, _) = self.handle_union_variants(ret).ok_or(
             "internal: a handle cell for a result that is neither a union nor a fixed list",
@@ -32370,14 +32374,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         };
         let (value_type, owns_cell) = match &resolved {
             ty if plain_word(ty) => (resolved.clone(), false),
-            Type::Maybe { .. } => (resolved.clone(), true),
+            Type::Maybe { .. } | Type::Shape { .. } => (resolved.clone(), true),
             // The ok word of an errors result is the payload as a stored value: a string, array or
             // map word, a `maybe`'s counted cell, or a bignum's text. A result that is or holds an
             // envelope union never reaches this match: `handle_union_variants` took it above.
             Type::ErrorsCapable { inner }
                 if plain_word(inner)
                     || matches!(&**inner, Type::Number { precision } if *precision > 34)
-                    || matches!(&**inner, Type::Maybe { .. }) =>
+                    || matches!(&**inner, Type::Maybe { .. } | Type::Shape { .. }) =>
             {
                 (resolved.clone(), false)
             }
@@ -32582,8 +32586,9 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             self.builder
                 .build_store(holder, pointer)
                 .map_err(|e| format!("returned value holder: {e}"))?;
-            // An envelope union's slot is the member's own frame region: release the slot, not a view.
-            if matches!(resolved, Type::Union { .. }) {
+            // An envelope union's and a shape's value is the member's own frame region: release the
+            // slot, not a view.
+            if matches!(resolved, Type::Union { .. } | Type::Shape { .. }) {
                 form = ReleaseForm::Value;
             }
         }
