@@ -1547,6 +1547,58 @@ mod tests {
         crate::ynz_alloc(16) as i64
     );
 
+    // bug: a channel reference (create, share or free) is missing from the runtime alloc/free counters, or a null free is counted, so a leaked or doubly released channel shows as balanced | tier: High
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "process re-exec isolation unsupported under Miri (posix_spawn); see \
+                  run_isolated_or_return's doc comment — behavior is still covered by \
+                  cargo test/nextest"
+    )]
+    fn channel_references_are_counted_per_create_share_free() {
+        if run_isolated_or_return(
+            "channel::tests::channel_references_are_counted_per_create_share_free",
+        ) {
+            return;
+        }
+        crate::ALLOC_COUNTER_ENABLED.store(true, Ordering::Relaxed);
+        let counts = || (crate::ynz_alloc_count(), crate::ynz_free_count());
+        let (alloc_start, free_start) = counts();
+        // SAFETY: every pointer is a live reference released exactly once; null is the documented no-op.
+        unsafe {
+            let base = make_chan(4);
+            assert_eq!(
+                counts(),
+                (alloc_start + 1, free_start),
+                "create counts one alloc"
+            );
+            let shared = ynz_channel_share(base);
+            assert_eq!(
+                counts(),
+                (alloc_start + 2, free_start),
+                "share counts one alloc"
+            );
+            ynz_channel_free(shared);
+            assert_eq!(
+                counts(),
+                (alloc_start + 2, free_start + 1),
+                "free counts one free"
+            );
+            ynz_channel_free(std::ptr::null_mut());
+            assert_eq!(
+                counts(),
+                (alloc_start + 2, free_start + 1),
+                "a null free counts nothing"
+            );
+            ynz_channel_free(base);
+            assert_eq!(
+                counts(),
+                (alloc_start + 2, free_start + 2),
+                "the last free counts one free"
+            );
+        }
+    }
+
     /// P2-4 parity gate (residual suspended send): a channel dropped while a send is still
     /// parked in `pending_sends` with a heap payload must glue-free BOTH the buffered element
     /// AND the parked entry's mirrored payload — disjoint sets, each exactly once (the Drop
