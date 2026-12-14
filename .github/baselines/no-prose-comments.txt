@@ -63,15 +63,13 @@
 26 crates/ynz-driver/tests/post_suspension_local_not_crossing.rs
 17 crates/ynz-driver/tests/run_cli.rs
 153 crates/ynz-driver/tests/support/mod.rs
-153 crates/ynz-driver/tests/support/mod.rs
-153 crates/ynz-driver/tests/support/mod.rs
 57 crates/ynz-driver/tests/v03_m6_number_spawn_boundary.rs
 33 crates/ynz-driver/tests/v03_m6_recursive_spike_cancel.rs
 23 crates/ynz-driver/tests/v03_m6_shape_arg_frame_backing.rs
 19 crates/ynz-driver/tests/v03_m6_ufcs_suspension.rs
 12 crates/ynz-driver/tests/v03_m7_backedge_preemption.rs
 13 crates/ynz-driver/tests/v03_m7_p6_backedge_value_integrity.rs
-37 crates/ynz-driver/tests/v03_m8_auto_arc.rs
+34 crates/ynz-driver/tests/v03_m8_auto_arc.rs
 44 crates/ynz-driver/tests/v03_m8_channel_close.rs
 7 crates/ynz-driver/tests/v03_m8_handle_scope_pin.rs
 12 crates/ynz-driver/tests/v03_m9_asan_harness_controls.rs
@@ -253,8 +251,6 @@
 15 crates/ynz-typeck/src/ast_offset.rs
 84 crates/ynz-typeck/src/binding_names.rs
 102 crates/ynz-typeck/src/builtins.rs
-4094 crates/ynz-typeck/src/check.rs
-4094 crates/ynz-typeck/src/check.rs
 4094 crates/ynz-typeck/src/check.rs
 58 crates/ynz-typeck/src/check/fixed_lengths.rs
 284 crates/ynz-typeck/src/cpu_admission.rs
