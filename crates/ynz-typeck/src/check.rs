@@ -3121,6 +3121,11 @@ impl<'b> Checker<'b> {
         let ret_ty = self.ast_type_to_type_in_signature(&f.return_type);
         self.current_fn_ret = ret_ty;
         self.current_fn_name = f.name.clone();
+        self.current_fn_suspends = self
+            .generic_fn_table
+            .fns
+            .get(&f.name)
+            .is_some_and(|generic_sig| generic_sig.suspends);
         self.current_shape = None;
 
         self.scope.push();
