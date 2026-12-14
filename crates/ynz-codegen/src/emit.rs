@@ -17143,9 +17143,11 @@ fn emit_independent_group_poll<'ctx, 'g>(
 
     for &stmt in stmts {
         // Extract (callee_name, call_args) from the statement.
-        let (callee_name, call_args) = extract_call_and_args(stmt).ok_or_else(|| {
-            "emit_independent_group_poll: stmt is not a direct ident call".to_string()
-        })?;
+        let (written_callee, call_args, call_span) =
+            extract_call_and_args(stmt).ok_or_else(|| {
+                "emit_independent_group_poll: stmt is not a direct ident call".to_string()
+            })?;
+        let callee_name = cg.suspending_callee_symbol(&written_callee, call_span)?;
 
         // Find the child frame offset, resolve the resume fn, init the child header, and write
         // call args — delegates to the shared `emit_io_member_init` (shared with
@@ -17476,7 +17478,7 @@ fn emit_independent_group_poll<'ctx, 'g>(
 ///
 /// Handles `let _ = calleeF(args)` and `calleeF(args)` (bare expression).
 /// Returns `None` for anything else.
-fn extract_call_and_args(stmt: &Stmt) -> Option<(String, &[Expr])> {
+fn extract_call_and_args(stmt: &Stmt) -> Option<(String, &[Expr], &ynz_diagnostics::SourceSpan)> {
     match stmt {
         Stmt::Let {
             value: Expr::Call(c),
@@ -17484,7 +17486,7 @@ fn extract_call_and_args(stmt: &Stmt) -> Option<(String, &[Expr])> {
         }
         | Stmt::Expr(Expr::Call(c)) => {
             if let Expr::Ident(name, _) = &c.callee {
-                return Some((name.clone(), &c.args));
+                return Some((name.clone(), &c.args, &c.span));
             }
             None
         }
@@ -17580,9 +17582,15 @@ fn emit_fused_group_spawn_poll<'ctx, 'g>(
             Stmt::Let { name, .. } => Some(name.clone()),
             _ => None,
         };
-        let (callee, args) = extract_call_and_args(stmt)
-            .map(|(callee, args)| (callee, args.to_vec()))
+        let (written_callee, args, call_span) = extract_call_and_args(stmt)
             .ok_or_else(|| "fused group: stmt is not a direct ident call".to_string())?;
+        let args = args.to_vec();
+        let callee = match class {
+            FusedMemberClass::Cpu => written_callee,
+            FusedMemberClass::Suspending => {
+                cg.suspending_callee_symbol(&written_callee, call_span)?
+            }
+        };
         match class {
             FusedMemberClass::Cpu => cpu_members.push(CpuMember {
                 bind_name,

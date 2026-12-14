@@ -68,6 +68,7 @@ generic_wait_high_case! {
     bug_500_high_generic_function_with_a_wait_returns_its_argument_for_int_float_bool_number_string_and_array_type_arguments, "p18_w5_generic_wait_returns_value.ynz", ["7\n2.5\ntrue\n1.5\nhello-1\na-1\nb-2\n"];
     bug_500_high_generic_function_keeps_a_string_local_across_a_wait_for_int_string_array_and_shape_type_arguments, "p18_w5_generic_wait_holds_locals.ynz", ["tag-1-5\ntag-2-5\ntag-3-5\ntag-4-5\n"];
     bug_500_high_generic_function_releases_a_given_parameter_and_a_local_of_type_parameter_type_across_a_wait, "p18_w5_generic_wait_give_and_local.ynz", ["one-x\n7\ntwo-x\nstr-2\nthree-x\na-1\nb-2\nfour-x\n8\n5\n5\n"];
+    bug_500_high_generic_function_with_a_wait_joins_an_independent_group_beside_a_plain_suspending_call, "p18_w5_generic_wait_independent_group.ynz", ["5\n6\n2.5\n"];
     bug_704_high_background_of_a_generic_function_with_a_wait_runs_the_instance_of_each_type_argument, "p18_w5_generic_wait_background.ynz", BACKGROUND_ORDERS;
 }
 
