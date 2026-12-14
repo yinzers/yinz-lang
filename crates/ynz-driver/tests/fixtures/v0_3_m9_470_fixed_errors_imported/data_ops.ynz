@@ -1,0 +1,11 @@
+// #470: exported `Fixed<Int, 3> errors` functions, one sync and one suspending.
+export function fetchInts(n: Int) -> Fixed<Int, 3> errors {
+  let xs: Fixed<Int> = [10, 20, 30]
+  return xs
+}
+
+export function fetchIntsSlowly(n: Int) -> Fixed<Int, 3> errors {
+  wait sleep(1)
+  let xs: Fixed<Int> = [40, 50, 60]
+  return xs
+}

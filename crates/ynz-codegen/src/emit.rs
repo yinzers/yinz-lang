@@ -31500,6 +31500,10 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         if let Some(existing) = self.module.get_function(&name) {
             return Ok(existing);
         }
+        let peeled = match &resolved {
+            Type::ErrorsCapable { inner } => self.resolve_type(inner),
+            other => other.clone(),
+        };
         let release = self.module.add_function(
             &name,
             self.ctx
@@ -31507,16 +31511,46 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 .fn_type(&[self.i64().into(), self.i64().into()], false),
             Some(inkwell::module::Linkage::Internal),
         );
-        let items = self.release_fn(&resolved, false)?;
+        let items = self.release_fn(&peeled, false)?;
         let saved_block = self.builder.get_insert_block();
         let entry = self.ctx.append_basic_block(release, "entry");
+        let failed_bb = self.ctx.append_basic_block(release, "failed");
+        let ok_bb = self.ctx.append_basic_block(release, "ok");
         let release_bb = self.ctx.append_basic_block(release, "release");
         let done_bb = self.ctx.append_basic_block(release, "done");
         self.builder.position_at_end(entry);
+        let error_bits = release
+            .get_nth_param(0)
+            .ok_or("handle fixed release: missing err")?
+            .into_int_value();
         let ok_bits = release
             .get_nth_param(1)
             .ok_or("handle fixed release: missing ok")?
             .into_int_value();
+        let failed = self
+            .builder
+            .build_int_compare(
+                IntPredicate::NE,
+                error_bits,
+                self.i64().const_zero(),
+                "completion_failed",
+            )
+            .map_err(|err| format!("handle fixed release failed cmp: {err}"))?;
+        self.builder
+            .build_conditional_branch(failed, failed_bb, ok_bb)
+            .map_err(|err| format!("handle fixed release failed branch: {err}"))?;
+        self.builder.position_at_end(failed_bb);
+        let error_object = self
+            .builder
+            .build_int_to_ptr(error_bits, self.ptr(), "completion_error")
+            .map_err(|err| format!("handle fixed release error: {err}"))?;
+        self.builder
+            .build_call(self.rt.ynz_error_drop, &[error_object.into()], "")
+            .map_err(|err| format!("handle fixed release error drop: {err}"))?;
+        self.builder
+            .build_unconditional_branch(done_bb)
+            .map_err(|err| format!("handle fixed release failed join: {err}"))?;
+        self.builder.position_at_end(ok_bb);
         let present = self
             .builder
             .build_int_compare(
@@ -31911,20 +31945,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 state_machine::load_return_value_errors(self.ctx, &self.builder, child_frame)?;
             let companion =
                 self.alloca_in_entry_llvm(errors_result_type(self.ctx), "returned_result")?;
-            let union_variants = match &resolved {
-                Type::ErrorsCapable { inner } => self.ec_success_union(inner),
+            let slot = match &resolved {
+                Type::ErrorsCapable { inner } => self.ec_success_slot(inner),
                 _ => None,
             };
-            let result = if let Some((variants, maybe)) = union_variants {
+            let result = if let Some(slot) = slot {
                 // The ok word is the address of the member frame's `Return` region; the release
                 // reads the standard pair over a copy of the slot, as a caller binding would.
-                self.ec_region_to_standard(
-                    error_bits,
-                    ok_bits,
-                    &variants,
-                    maybe,
-                    "returned_union_result",
-                )?
+                self.ec_slot_region_to_standard(error_bits, ok_bits, &slot, "returned_slot_result")?
             } else {
                 let mut pair = errors_result_type(self.ctx).const_zero();
                 pair = self
@@ -35118,7 +35146,7 @@ fn lower_ec_auto_propagate<'ctx>(
     inner_ty: &Type,
     edge: &ynz_diagnostics::SourceSpan,
 ) -> Result<BasicValueEnum<'ctx>, String> {
-    let result_ty = errors_result_type(cg.ctx);
+    let result_ty = cg.ec_result_llvm()?;
 
     let err_ptr_i64 = cg
         .builder
@@ -35153,11 +35181,6 @@ fn lower_ec_auto_propagate<'ctx>(
         .builder
         .build_insert_value(prop_result, err_ptr_i64, 0, "prop_err")
         .map_err(|e| format!("prop ins err: {e}"))?
-        .into_struct_value();
-    prop_result = cg
-        .builder
-        .build_insert_value(prop_result, cg.i64().const_int(0, false), 1, "prop_val")
-        .map_err(|e| format!("prop ins val: {e}"))?
         .into_struct_value();
     cg.builder
         .build_return(Some(&prop_result))
