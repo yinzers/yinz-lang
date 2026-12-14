@@ -376,14 +376,8 @@ fn build_remove_import_action(
         .map(|n| import_decl.span.end + n + 1)
         .unwrap_or_else(|| import_decl.span.end.min(text.len()));
 
-    let start_pos = table.byte_offset_to_position(text, line_start, state.encoding);
-    let end_pos = table.byte_offset_to_position(text, line_end, state.encoding);
-
     let edit = TextEdit {
-        range: Range {
-            start: start_pos,
-            end: end_pos,
-        },
+        range: table.span_to_range(text, line_start, line_end, state.encoding),
         new_text: String::new(),
     };
 

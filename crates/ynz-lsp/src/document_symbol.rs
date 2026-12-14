@@ -6,7 +6,7 @@
 //! `workspaceSymbol` iterates every registered source file, collects top-level
 //! items, filters by a case-insensitive substring query, and returns a flat list.
 
-use lsp_types::{DocumentSymbol, Location, Range, SymbolInformation, SymbolKind};
+use lsp_types::{DocumentSymbol, Location, SymbolInformation, SymbolKind};
 use ynz_ast::nodes::Item;
 use ynz_parser::SourceFileRegistry as _;
 
@@ -275,10 +275,7 @@ pub fn workspace_symbol_response(state: &ServerState, query: &str) -> Vec<Symbol
                 continue;
             }
 
-            let clamp = |b: usize| b.min(file_text.len());
-            let start =
-                table.byte_offset_to_position(&file_text, clamp(name_start), state.encoding);
-            let end = table.byte_offset_to_position(&file_text, clamp(name_end), state.encoding);
+            let range = table.span_to_range(&file_text, name_start, name_end, state.encoding);
 
             #[allow(deprecated)]
             results.push(SymbolInformation {
@@ -288,7 +285,7 @@ pub fn workspace_symbol_response(state: &ServerState, query: &str) -> Vec<Symbol
                 deprecated: None,
                 location: Location {
                     uri: uri.clone(),
-                    range: Range { start, end },
+                    range,
                 },
                 container_name: None,
             });
