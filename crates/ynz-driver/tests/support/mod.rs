@@ -161,6 +161,10 @@ fn stage_fixture(directory: &Path, fixture_name: &str) -> PathBuf {
 /// `.ynz` files): it is copied whole and built as a project, whose binary is `bin` and whose IR
 /// is `bin.ll`, one `; file: <path>` section per module.
 pub fn build(fixture_name: &str, no_optimize: bool) -> Built {
+    build_fixture(fixture_name, no_optimize, false)
+}
+
+fn build_fixture(fixture_name: &str, no_optimize: bool, sequential: bool) -> Built {
     let directory = tempfile::tempdir().expect("create temp directory");
     let is_project = fixture_path(fixture_name).is_dir();
     let source = stage_fixture(directory.path(), fixture_name);
@@ -170,7 +174,7 @@ pub fn build(fixture_name: &str, no_optimize: bool) -> Built {
         is_project,
         fixture_name,
         no_optimize,
-        false,
+        sequential,
     )
 }
 
@@ -844,15 +848,5 @@ pub fn assert_source_asan_and_leaks_clean(label: &str, source: &str, expected: &
 }
 
 pub fn build_sequential(fixture_name: &str, no_optimize: bool) -> Built {
-    let directory = tempfile::tempdir().expect("create temp directory");
-    let is_project = fixture_path(fixture_name).is_dir();
-    let source = stage_fixture(directory.path(), fixture_name);
-    build_staged(
-        directory,
-        source,
-        is_project,
-        fixture_name,
-        no_optimize,
-        true,
-    )
+    build_fixture(fixture_name, no_optimize, true)
 }
