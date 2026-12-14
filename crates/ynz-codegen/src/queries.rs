@@ -138,7 +138,6 @@ pub fn frame_layouts_query(
     for name in &spike_hosts {
         effective_suspend_set.insert(name.clone());
     }
-    // The error is reported by `emit_artifact`, which builds the same instances first.
     let Ok(suspending_generic_instances) =
         suspending_instances(&codegen_typed, &effective_suspend_set, &check.mono_table)
     else {

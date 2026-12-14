@@ -258,20 +258,13 @@ impl CalleeCollector<'_> {
             }
             | Stmt::Let { value: expr, .. }
             | Stmt::Assign { value: expr, .. } => self.expr(expr),
-            Stmt::FieldAssign { target, value, .. } => {
-                self.expr(target)?;
-                self.expr(value)
-            }
+            Stmt::FieldAssign { target, value, .. } => self.exprs([target, value]),
             Stmt::IndexAssign {
                 receiver,
                 index,
                 value,
                 ..
-            } => {
-                self.expr(receiver)?;
-                self.expr(index)?;
-                self.expr(value)
-            }
+            } => self.exprs([receiver, index, value]),
             Stmt::If { cond, body, .. } | Stmt::While { cond, body, .. } => {
                 self.expr(cond)?;
                 self.block(body)
@@ -307,6 +300,10 @@ impl CalleeCollector<'_> {
         Ok(())
     }
 
+    fn exprs<'expr>(&mut self, exprs: impl IntoIterator<Item = &'expr Expr>) -> Result<(), String> {
+        exprs.into_iter().try_for_each(|expr| self.expr(expr))
+    }
+
     fn expr(&mut self, expr: &Expr) -> Result<(), String> {
         match expr {
             Expr::Call(call) => {
@@ -315,10 +312,7 @@ impl CalleeCollector<'_> {
                         self.note_callee(name, &call.span)?;
                     }
                 }
-                for arg in &call.args {
-                    self.expr(arg)?;
-                }
-                Ok(())
+                self.exprs(&call.args)
             }
             Expr::Wait(inner, _)
             | Expr::UnaryOp { operand: inner, .. }
@@ -330,10 +324,7 @@ impl CalleeCollector<'_> {
             }
             | Expr::Is { expr: inner, .. } => self.expr(inner),
             Expr::Background(..) => Ok(()),
-            Expr::BinOp { lhs, rhs, .. } => {
-                self.expr(lhs)?;
-                self.expr(rhs)
-            }
+            Expr::BinOp { lhs, rhs, .. } => self.exprs([lhs.as_ref(), rhs.as_ref()]),
             Expr::MethodCall {
                 receiver,
                 method,
@@ -349,35 +340,15 @@ impl CalleeCollector<'_> {
                     self.note_callee(method, span)?;
                 }
                 self.expr(receiver)?;
-                for arg in args {
-                    self.expr(arg)?;
-                }
-                Ok(())
+                self.exprs(args)
             }
             Expr::IndexAccess {
                 receiver, index, ..
-            } => {
-                self.expr(receiver)?;
-                self.expr(index)
-            }
-            Expr::StructLit { fields, .. } => {
-                for field in fields {
-                    self.expr(&field.value)?;
-                }
-                Ok(())
-            }
-            Expr::ArrayLit { elements, .. } => {
-                for element in elements {
-                    self.expr(element)?;
-                }
-                Ok(())
-            }
+            } => self.exprs([receiver.as_ref(), index.as_ref()]),
+            Expr::StructLit { fields, .. } => self.exprs(fields.iter().map(|field| &field.value)),
+            Expr::ArrayLit { elements, .. } => self.exprs(elements),
             Expr::MapLit { entries, .. } => {
-                for (key, value) in entries {
-                    self.expr(key)?;
-                    self.expr(value)?;
-                }
-                Ok(())
+                self.exprs(entries.iter().flat_map(|(key, value)| [key, value]))
             }
             Expr::InterpolatedString(parts, _) => {
                 for part in parts {

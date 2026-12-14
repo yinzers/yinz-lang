@@ -83,7 +83,7 @@ fn stmt_contains_wait(stmt: &Stmt) -> bool {
 /// the AST on every call-site check during background routing and call-site dispatch.
 pub type WaitCache = HashMap<String, bool>;
 
-/// Empty WaitCache used by generic-function lowering (generics cannot contain `wait` in M2).
+/// Empty WaitCache used by the lowering of a generic instance that never suspends.
 ///
 /// Process-global OnceLock avoids allocating a new empty HashMap per generic instantiation.
 static EMPTY_WAIT_CACHE: std::sync::OnceLock<WaitCache> = std::sync::OnceLock::new();
@@ -117,7 +117,7 @@ fn empty_imported_fns(
     EMPTY_IMPORTED_FNS.get_or_init(std::collections::HashMap::new)
 }
 
-// Generic functions cannot reach lower_sm_block (no `wait` in generics), so an empty
+// A generic instance that never suspends cannot reach lower_sm_block, so an empty
 // SignatureTable satisfies the struct field without allocating per-instantiation.
 static EMPTY_SIG_TABLE: std::sync::OnceLock<SignatureTable> = std::sync::OnceLock::new();
 fn empty_sig_table() -> &'static SignatureTable {
@@ -126,9 +126,8 @@ fn empty_sig_table() -> &'static SignatureTable {
 
 /// Build the `WaitCache` for all non-generic functions in the module.
 ///
-/// Generic functions are excluded because their concrete instantiations are lowered
-/// separately and generics cannot contain user-written `wait` in M2 (they have no
-/// concrete return type that could be awaitable).
+/// Generic functions are excluded: each instance is lowered separately, a suspending one by
+/// `lower_function_with_waits` as its own function.
 fn build_wait_cache(typed: &TypedModule) -> WaitCache {
     let mut cache = WaitCache::new();
     for item in &typed.module.items {
@@ -1696,13 +1695,10 @@ fn lower_generic_function<'ctx>(
     let ret_ty = mono_sig.ret_type.clone();
     let ret_is_nothing = matches!(ret_ty, Type::Nothing);
 
-    // The shared plain-function context, plus this instantiation's type substitution. A generic
-    // body cannot `wait` (M2) and is not errors-capable (M7), so it carries no suspension data:
-    // the empty caches, the empty genuine-suspend set (which turns the block_on-fallback guard
-    // `sync_call_fallback_is_codegen_bug` vacuously off; safe while no generic body can reach a
-    // suspension point through a type parameter, see `ynz-typeck/src/check.rs:4214`, and a
-    // v0.4-revisit site with the kernel guard deferral documented there) and the empty
-    // signature table (`lower_sm_block` is never reached). It never enters the M3d spike path.
+    // The shared plain-function context, plus this instantiation's type substitution. An instance
+    // that never suspends and is not errors-capable carries no suspension data: the empty caches,
+    // the empty genuine-suspend set and the empty signature table (`lower_sm_block` is never
+    // reached). A suspending instance is lowered by `lower_function_with_waits` instead.
     let mut cg = plain_cg(
         ctx,
         module,
@@ -2344,7 +2340,6 @@ struct Cg<'ctx, 'g> {
     // emptied one (`union_persist_into_as`).
     box_cell_views: std::collections::HashSet<usize>,
     // v0.3-M2 P6: local contains-wait cache (kept for generic lowering backward-compat).
-    // Dead in P7 for non-generic code; remove in M3 when generic functions can suspend.
     #[allow(dead_code)]
     wait_cache: &'g WaitCache,
     // v0.3-M2 P7: transitive suspend set — the "is state machine" predicate.
@@ -9356,10 +9351,8 @@ fn lower_function_with_waits<'ctx, 'g>(
             // Both calls route through the ONE authoritative walker
             // (`find_let_typeck_type_in_stmts`): `crossing_local_type_from_body` above
             // delegates to it via the substitution wrapper `find_let_type_in_stmts`; this
-            // second call reads it directly (unsubstituted). `type_subst` is always empty
-            // on this call path (`lower_function_with_waits` never runs for a generic
-            // function), so this is a cheap, correct no-op cross-check today — and a real,
-            // still-correct substituted-vs-raw comparison the day that changes.
+            // second call reads the instance view directly (`layout_typed`, substituted for
+            // a suspending generic instance).
             let crossing_ty = {
                 let typeck_ty =
                     find_let_typeck_type_in_stmts(&f.body.stmts, cname.as_str(), layout_typed);
@@ -15365,11 +15358,8 @@ fn crossing_local_type_from_body<'ctx>(
 /// Per `.claude/rules/authoritative-derivation.md`, this delegates its entire traversal
 /// to `find_let_typeck_type_in_stmts` — the ONE authoritative walker — and applies the
 /// substitution once, to the final selected type, rather than re-walking the statement
-/// tree. `type_subst` is empty on every reachable call path today (every current call
-/// site constructs its `Cg` with `type_subst: HashMap::new()`, since
-/// `lower_function_with_waits` is only ever invoked for `f.generics.is_empty()`
-/// functions), so the substitution step is a no-op unless that changes — worth stating
-/// explicitly, since a second, independently-maintained traversal here is exactly the
+/// tree. `type_subst` is the instance's substitution inside a suspending generic instance and
+/// empty elsewhere; a second, independently-maintained traversal here is exactly the
 /// twin-derivation shape that has caused silent miscompiles in this codebase's history.
 fn find_let_type_in_stmts<'ctx>(stmts: &[Stmt], target: &str, cg: &Cg<'ctx, '_>) -> Option<Type> {
     find_let_typeck_type_in_stmts(stmts, target, cg.typed).map(|ty| cg.resolve_type(&ty))
@@ -18023,7 +18013,7 @@ fn emit_suspending_call_inline_poll<'ctx, 'g>(
                 && cg
                     .frame_layouts
                     .get(&f.name)
-                    .is_none_or(|layout| layout.recursion_slot.is_none());
+                    .map_or(true, |layout| layout.recursion_slot.is_none());
         if instance_without_recursion_slot {
             return Err(format!(
                 "codegen: `{}` embeds no frame for its call of the instance `{callee_name}`; the \
