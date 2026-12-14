@@ -2260,6 +2260,14 @@ struct UnionPersist<'a> {
     deep: Option<bool>,
 }
 
+enum OpenLoopCopy<'ctx> {
+    Value(BasicValueEnum<'ctx>, Type),
+    EmbedRegion {
+        var_slot: PointerValue<'ctx>,
+        ty: Type,
+    },
+}
+
 /// How a state-machine loop made the copy of its variable, for `release_sm_loop_copy`:
 /// `embed_copy` (a shape embedded in the frame), `body_suspends` (the body contains a suspension
 /// point) and `held` (the copy is held in a slot of the iteration's heap frame).
@@ -2415,7 +2423,7 @@ struct Cg<'ctx, 'g> {
     /// The copies the plain `for` loops around the code being lowered made for their variables, outermost
     /// first: a `return` or an auto-propagation inside the body leaves the iteration before its end
     /// releases them, so it releases them itself (`Cg::release_open_loop_copies`).
-    open_loop_copies: Vec<(BasicValueEnum<'ctx>, Type)>,
+    open_loop_copies: Vec<OpenLoopCopy<'ctx>>,
     /// The collections the plain `for` loops around the code being lowered walk while their own body
     /// reassigns the iterated binding, outermost first (`Cg::begin_loop_held`).
     loop_held: Vec<LoopHeld<'ctx>>,
@@ -12976,6 +12984,13 @@ fn lower_sm_for<'ctx, 'g>(
 
         // Row-439 parity for migrated leaf wait-free loops (see sm_leaf_loop_stack_save).
         let loop_sp = sm_leaf_loop_stack_save(cg, body)?;
+        let open_copies = cg.open_loop_copies.len();
+        if embed_copy {
+            cg.open_embed_region_copy(var_slot, &elem);
+        }
+        if let Some(owned) = owned_elem.as_ref().filter(|_| !body_suspends) {
+            cg.open_loop_copy(owned, &elem);
+        }
         lower_sm_block(
             cg,
             body,
@@ -12988,6 +13003,7 @@ fn lower_sm_for<'ctx, 'g>(
             shape_table,
             current_state,
         )?;
+        cg.open_loop_copies.truncate(open_copies);
         // The iteration's end releases the copy held in its frame slot.
         cg.close_temporaries(true)?;
 
@@ -13103,6 +13119,10 @@ fn lower_sm_for<'ctx, 'g>(
         store(cg, owned_elem.value, &elem, var_slot)?;
         flush_for_loop_var(cg, var, var_slot, frame_ptr)?;
 
+        let open_copies = cg.open_loop_copies.len();
+        if !body_suspends {
+            cg.open_loop_copy(&owned_elem, &elem);
+        }
         lower_sm_block(
             cg,
             body,
@@ -13115,6 +13135,7 @@ fn lower_sm_for<'ctx, 'g>(
             shape_table,
             current_state,
         )?;
+        cg.open_loop_copies.truncate(open_copies);
         cg.close_temporaries(true)?;
 
         if !is_block_terminated(cg) {
@@ -13277,6 +13298,10 @@ fn lower_sm_for<'ctx, 'g>(
 
         // Row-439 parity for migrated leaf wait-free loops (see sm_leaf_loop_stack_save).
         let loop_sp = sm_leaf_loop_stack_save(cg, body)?;
+        let open_copies = cg.open_loop_copies.len();
+        if !body_suspends {
+            cg.open_map_entry_copies(&owned_entry, &key_ty, &val_ty);
+        }
         lower_sm_block(
             cg,
             body,
@@ -13289,6 +13314,7 @@ fn lower_sm_for<'ctx, 'g>(
             shape_table,
             current_state,
         )?;
+        cg.open_loop_copies.truncate(open_copies);
         cg.close_temporaries(true)?;
 
         if !is_block_terminated(cg) {
@@ -20839,7 +20865,8 @@ fn lower_stmt_for<'ctx>(
         // iteration end releases it, and so does a `return` or an auto-propagation inside the body
         // (`open_loop_copies`).
         let open_copies = cg.open_loop_copies.len();
-        cg.open_loop_copies.push((ch_ptr, Type::String));
+        cg.open_loop_copies
+            .push(OpenLoopCopy::Value(ch_ptr, Type::String));
         lower_block_stmts(cg, body)?;
         cg.open_loop_copies.truncate(open_copies);
 
@@ -21040,10 +21067,7 @@ fn lower_stmt_for<'ctx>(
         });
 
         let open_copies = cg.open_loop_copies.len();
-        if owned_elem.copied {
-            cg.open_loop_copies
-                .push((owned_elem.release_value(), elem.clone()));
-        }
+        cg.open_loop_copy(&owned_elem, &elem);
         lower_block_stmts(cg, body)?;
         cg.open_loop_copies.truncate(open_copies);
 
@@ -21140,10 +21164,7 @@ fn lower_stmt_for<'ctx>(
         };
 
         let open_copies = cg.open_loop_copies.len();
-        if owned_elem.copied {
-            cg.open_loop_copies
-                .push((owned_elem.release_value(), elem.clone()));
-        }
+        cg.open_loop_copy(&owned_elem, &elem);
         lower_block_stmts(cg, body)?;
         cg.open_loop_copies.truncate(open_copies);
 
@@ -21271,12 +21292,7 @@ fn lower_stmt_for<'ctx>(
         cg.locals.insert(var.to_string(), entry_var_slot);
 
         let open_copies = cg.open_loop_copies.len();
-        if let Some(key) = owned_entry.key {
-            cg.open_loop_copies.push((key, key_ty.clone()));
-        }
-        if let Some(value) = owned_entry.value {
-            cg.open_loop_copies.push((value, val_ty.clone()));
-        }
+        cg.open_map_entry_copies(&owned_entry, &key_ty, &val_ty);
         lower_block_stmts(cg, body)?;
         cg.open_loop_copies.truncate(open_copies);
 
@@ -23501,11 +23517,7 @@ fn release_sm_loop_copy<'ctx>(
         return Ok(());
     }
     if embed_copy {
-        let region = cg
-            .builder
-            .build_load(cg.ptr(), var_slot, &format!("{var}_embed_region"))
-            .map_err(|err| format!("sm loop embed release load {var}: {err}"))?;
-        return release_owned_read(cg, region, element_type, "sm_embed_elem");
+        return release_embed_region(cg, var_slot, element_type, "sm_embed_elem");
     }
     let Some(owned) = owned.filter(|owned| owned.copied) else {
         return Ok(());
@@ -23523,6 +23535,19 @@ fn release_sm_loop_copy<'ctx>(
     }
     let current = load(cg, var_slot, element_type, var)?;
     release_owned_read(cg, current, element_type, "sm_elem")
+}
+
+fn release_embed_region<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    var_slot: PointerValue<'ctx>,
+    element_type: &Type,
+    site: &str,
+) -> Result<(), String> {
+    let region = cg
+        .builder
+        .build_load(cg.ptr(), var_slot, &format!("{site}_region"))
+        .map_err(|err| format!("{site}: load the embedded copy's region: {err}"))?;
+    release_owned_read(cg, region, element_type, site)
 }
 
 fn lower_expr_node<'ctx>(
@@ -33292,16 +33317,52 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .map_err(|err| format!("loop held or: {err}"))
     }
 
-    /// Release the copy every plain `for` loop around this point made for its variable, innermost
+    fn open_loop_copy(&mut self, owned: &OwnedRead<'ctx>, ty: &Type) {
+        if owned.copied {
+            self.open_loop_copies
+                .push(OpenLoopCopy::Value(owned.release_value(), ty.clone()));
+        }
+    }
+
+    fn open_embed_region_copy(&mut self, var_slot: PointerValue<'ctx>, ty: &Type) {
+        self.open_loop_copies.push(OpenLoopCopy::EmbedRegion {
+            var_slot,
+            ty: ty.clone(),
+        });
+    }
+
+    fn open_map_entry_copies(
+        &mut self,
+        entry: &OwnedMapEntry<'ctx>,
+        key_type: &Type,
+        value_type: &Type,
+    ) {
+        if let Some(key) = entry.key {
+            self.open_loop_copies
+                .push(OpenLoopCopy::Value(key, key_type.clone()));
+        }
+        if let Some(value) = entry.value {
+            self.open_loop_copies
+                .push(OpenLoopCopy::Value(value, value_type.clone()));
+        }
+    }
+
+    /// Release the copy every `for` loop around this point made for its variable, innermost
     /// first: a `return` or an auto-propagation inside a body leaves the iteration before its end
-    /// releases the copy (`open_loop_copies`). The copy is an SSA value of the loop body, which
-    /// dominates everything the body lowers. One call of the release helper per copy, as the
+    /// releases the copy (`open_loop_copies`). One call of the release helper per copy, as the
     /// iteration end makes (`release_owned_read`).
     ///
     /// O(open loops) to emit.
     fn release_open_loop_copies(&self) -> Result<(), String> {
-        for (value, ty) in self.open_loop_copies.iter().rev() {
-            release_owned_read(self, *value, ty, "loop_copy_early_exit")?;
+        for copy in self.open_loop_copies.iter().rev() {
+            match copy {
+                OpenLoopCopy::Value(value, ty) => {
+                    release_owned_read(self, *value, ty, "loop_copy_early_exit")?;
+                }
+                OpenLoopCopy::EmbedRegion { var_slot, ty } => {
+                    release_embed_region(self, *var_slot, ty, "loop_copy_early_exit")?;
+                }
+            }
         }
         for held in self.loop_held.iter().rev() {
             self.release_loop_held(held)?;
