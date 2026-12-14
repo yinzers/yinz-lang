@@ -1,15 +1,9 @@
-//! Plan #18 card X4 (B1): a CPU-group member whose argument type the 8-byte spawn ctx cannot carry
-//! is declined, so the function runs sequentially and prints what `--no-auto-parallel` prints. The
-//! run is checked plain and under AddressSanitizer, at -O2 and -O0, because a program that used to
-//! die in the LLVM verifier must now run, and run clean.
-
 mod support;
 
 use support::assert_prints_and_asan_clean_at_both_levels;
 
 macro_rules! undeliverable_member_argument_case {
     ($test_name:ident, fixture: $fixture:expr, stdout: $stdout:expr) => {
-        // bug: a CPU or fused group admitted a member whose argument is a Float, String, Boolean or a literal typed to another param, so codegen passed the callee an i64 where it expects another LLVM type and the compiler failed with "Call parameter type does not match function signature" on a program the sequential build runs | tier: High
         #[test]
         fn $test_name() {
             assert_prints_and_asan_clean_at_both_levels(

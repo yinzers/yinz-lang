@@ -260,11 +260,6 @@ fn stmt_cpu_callee(
     Some(callee_name.to_string())
 }
 
-/// The module's own functions whose return class [`cpu_result_abi_supports`] admits: the one
-/// callee set every CPU-group gate reads (codegen's spike gates and the `parallel_groups` hint
-/// pass reach it through `TypedModule::cpu_supported_callees`).
-///
-/// Time: O(items)  Space: O(k) where k = CPU-ABI-returning fns.
 pub fn cpu_supported_callees(
     module: &ynz_ast::nodes::Module,
     sig_table: &SignatureTable,

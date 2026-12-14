@@ -1028,9 +1028,6 @@ pub struct TypedModule {
     /// C1h (#433): the return type of each function whose return type is a `fixed` without a
     /// written length, with the length worked out from its `return` statements.
     pub inferred_return_types: std::collections::BTreeMap<String, Type>,
-    /// The module's own functions whose return class the CPU result ABI carries
-    /// (`crate::independence::cpu_supported_callees`). The one set codegen's spike gates and the
-    /// `parallel_groups` hint pass both hand to `cpu_admission`.
     pub cpu_supported_callees: HashSet<String>,
 }
 

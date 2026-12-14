@@ -1154,7 +1154,6 @@ fn cpu_member_names_the_binary_spawns(ir: &str) -> Vec<String> {
     names
 }
 
-// bug: the IDE hint claims a separate core for a CPU member the binary never spawns, or the binary spawns a member the hint never shows, on a program nobody wrote a parity case for | tier: High
 #[test]
 fn cpu_group_hint_set_equals_spawned_set_over_the_corpus() {
     let generated = tempfile::Builder::new()

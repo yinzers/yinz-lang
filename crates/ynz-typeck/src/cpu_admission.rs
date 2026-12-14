@@ -56,10 +56,6 @@ pub struct AdmittedCpuGroup {
 }
 
 impl AdmittedCpuGroup {
-    /// The block of `body` that directly holds the group's members, or `None` when `body` does
-    /// not have the structure `block_path` describes.
-    ///
-    /// Time: O(D) where D = nesting depth  Space: O(1).
     pub fn block<'a>(&self, body: &'a [Stmt]) -> Option<&'a [Stmt]> {
         let mut block = body;
         for step in &self.block_path {
@@ -69,9 +65,6 @@ impl AdmittedCpuGroup {
         Some(block)
     }
 
-    /// The callee name of the group's first member, read from `body`.
-    ///
-    /// Time: O(D)  Space: O(1).
     pub fn representative_callee(&self, body: &[Stmt]) -> Option<String> {
         let block = self.block(body)?;
         let first_member = *self.member_indices.first()?;
@@ -196,13 +189,6 @@ pub fn admitted_cpu_group(
     nested_group_member_path(&f.body.stmts, suspend_set, supported_callees, expr_types)
 }
 
-/// The member statement indices of the admitted CPU group when `block` is the block that holds
-/// it, else `None`. This is how a pass that walks blocks one at a time (codegen's lowering) learns
-/// what the authority admitted: the answer is `admitted_cpu_group`'s, never a second derivation.
-/// `block` is matched to the admitted block by the source span of the group's first member, so a
-/// block reached through any copy of the AST still matches.
-///
-/// Time: O(N) where N = AST nodes (one `admitted_cpu_group` run)  Space: O(m) members.
 pub fn admitted_group_members_in_block(
     f: &FunctionDecl,
     suspend_set: &SuspendSet,
@@ -218,10 +204,6 @@ pub fn admitted_group_members_in_block(
     (admitted_span == block_span).then_some(group.member_indices)
 }
 
-/// True when `stmt` encloses the admitted CPU group (the group sits inside one of `stmt`'s
-/// `if`/`match` blocks). A top-level group is enclosed by no statement.
-///
-/// Time: O(N) where N = AST nodes (one `admitted_cpu_group` run)  Space: O(1).
 pub fn stmt_encloses_admitted_group(
     f: &FunctionDecl,
     suspend_set: &SuspendSet,
@@ -310,14 +292,6 @@ fn single_scalar_arg(args: &[Expr]) -> bool {
     args.len() == 1 && matches!(args[0], Expr::IntLit(_, _) | Expr::Ident(_, _))
 }
 
-/// True when the 8-byte spawn ctx codegen's `emit_cpu_member_spawn` writes can carry `arg` to the
-/// callee's trampoline: an `Int` (literal or local) or a bare `Number` local (staged as a heap
-/// cell pointer). Every other type is declined, because the ctx word is passed to the callee as
-/// an `i64` (or the `Number` cell pointer), so a `Float`, `Boolean`, `String`, collection, shape
-/// or a literal typed to another param type would be handed over with the wrong LLVM type.
-/// A missing `expr_types` entry declines too: an unknown type cannot be proven carried.
-///
-/// Time: O(1).
 fn arg_carried_by_spawn_ctx(arg: &Expr, expr_types: &ExprTypes) -> bool {
     match arg {
         Expr::IntLit(_, span) => matches!(expr_types.get(&(span.start, span.end)), Some(Type::Int)),
@@ -329,10 +303,6 @@ fn arg_carried_by_spawn_ctx(arg: &Expr, expr_types: &ExprTypes) -> bool {
     }
 }
 
-/// [`single_scalar_arg`] plus [`arg_carried_by_spawn_ctx`]: the one argument shape and type a
-/// CPU member may have.
-///
-/// Time: O(1).
 fn single_carried_scalar_arg(args: &[Expr], expr_types: &ExprTypes) -> bool {
     single_scalar_arg(args) && arg_carried_by_spawn_ctx(&args[0], expr_types)
 }
