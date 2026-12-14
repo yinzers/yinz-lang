@@ -1,42 +1,13 @@
+#[macro_use]
 mod support;
 
 use support::{
-    assert_fixture_balanced_and_asan_clean, at_both_optimization_levels, build_source,
-    build_without_auto_parallel, run_built_with_env, run_counted, run_plain,
+    assert_fixture_balanced_and_asan_clean, assert_prints_what_the_no_auto_parallel_build_prints,
+    at_both_optimization_levels, counted_allocations_of_trip_program, ir_call_count, trip_program,
+    unoptimized_ir,
 };
 
-fn assert_prints_what_the_no_auto_parallel_build_prints(fixture: &str, expected: &str) {
-    at_both_optimization_levels(|no_optimize| {
-        let shared = run_plain(fixture, no_optimize);
-        let reference = run_built_with_env(&build_without_auto_parallel(fixture, no_optimize), &[]);
-        assert_eq!(reference.exit_code, 0, "{fixture}: reference must exit 0");
-        assert_eq!(
-            shared.stdout, reference.stdout,
-            "{fixture} (no_optimize={no_optimize}): output differs from --no-auto-parallel"
-        );
-        assert_eq!(shared.stdout, expected, "{fixture}");
-    });
-}
-
-macro_rules! shared_container_high_case {
-    ($($case_name:ident, $fixture:literal, $expected_stdout:literal;)+) => { $(
-        mod $case_name {
-            use super::*;
-
-            #[test]
-            fn high_shared_block_leaks_tears_or_double_frees_and_is_not_asan_clean() {
-                assert_fixture_balanced_and_asan_clean($fixture, $expected_stdout);
-            }
-
-            #[test]
-            fn high_shared_build_prints_something_other_than_the_no_auto_parallel_build() {
-                assert_prints_what_the_no_auto_parallel_build_prints($fixture, $expected_stdout);
-            }
-        }
-    )+ };
-}
-
-shared_container_high_case! {
+shared_block_high_cases! {
     array_of_arrays_in_a_loop, "w8_arc_rows_loop.ynz", "tasks total 105\ncaller keeps 3 rows\n";
     array_of_ints_group, "w8_arc_array_group.ynz", "tasks total 20\ncaller keeps 4 values\n";
     array_of_strings_group, "w8_arc_string_array_group.ynz", "Mazeroski;Clemente;Stargell;\nMazeroski;Clemente;Stargell;\ncaller keeps 3 names\n";
@@ -51,6 +22,7 @@ shared_container_high_case! {
     rows_read_between_and_after_the_spawns, "w8_move_in_read_between_and_after.ynz", "between 3\nafter 21\ntotal 63\n";
     rows_declared_in_a_nested_block, "w8_move_in_nested_block.ynz", "inner 21\ntotal 42\n";
     rows_declared_in_a_loop_body, "w8_move_in_loop_local.ynz", "inner 3\ninner 3\ninner 3\ntotal 126\n";
+    row_alias_taken_in_the_window_and_read_after_the_spawns, "w8_move_in_heap_alias_read_after_the_group.ynz", "total 42\nfirst 3\n";
     rows_written_after_the_spawns, "w8_copy_in_write_after.ynz", "after 121\ntotal 42\n";
     map_written_after_the_spawns, "w8_copy_in_map_write_after.ynz", "3\n4\n";
     rows_moved_in_across_a_wait_between_the_spawns, "w8_across_wait_rows_moves_in.ynz", "after 21\ntotal 42\n";
@@ -59,16 +31,11 @@ shared_container_high_case! {
     shape_with_containers_across_a_wait_between_the_spawns, "w8_across_wait_shape_with_containers.ynz", "caller keeps Three Rivers Pittsburgh 3 1.5\ntasks total 618\n";
 }
 
-fn call_count(ir: &str, symbol: &str) -> usize {
-    let needle = format!("@{symbol}(");
-    ir.lines()
-        .filter(|line| line.contains("call ") && line.contains(&needle))
-        .count()
-}
-
-fn unoptimized_ir(fixture: &str) -> String {
-    let built = support::build(fixture, true);
-    std::fs::read_to_string(&built.ir).expect("the emitted .ll is readable")
+#[test]
+fn high_read_of_a_shape_field_after_the_spawns_is_refused_as_given_away_though_only_read() {
+    let fixture = "w8_move_in_scalar_read_after_the_group.ynz";
+    assert_fixture_balanced_and_asan_clean(fixture, "18\n1\n");
+    assert_prints_what_the_no_auto_parallel_build_prints(fixture, "18\n1\n");
 }
 
 macro_rules! one_block_case {
@@ -80,7 +47,7 @@ macro_rules! one_block_case {
             fn high_shared_value_mints_more_than_one_block_or_clones_the_wrong_number_of_times() {
                 let ir = unoptimized_ir($fixture);
                 assert_eq!(
-                    (call_count(&ir, "ynz_arc_new"), call_count(&ir, "ynz_arc_clone")),
+                    (ir_call_count(&ir, "ynz_arc_new"), ir_call_count(&ir, "ynz_arc_clone")),
                     (1, $clones),
                     "{}",
                     $fixture
@@ -104,8 +71,8 @@ one_block_case! {
 }
 
 fn container_copy_calls(ir: &str) -> usize {
-    call_count(ir, "ynz_array_clone_primitive")
-        + call_count(ir, "ynz_map_clone")
+    ir_call_count(ir, "ynz_array_clone_primitive")
+        + ir_call_count(ir, "ynz_map_clone")
         + ir.matches("arc_mint_deep").count()
 }
 
@@ -114,7 +81,7 @@ fn assert_one_block_and_container_copies(fixture: &str, copies: bool) {
     assert_eq!(
         (
             container_copy_calls(&ir) > 0,
-            call_count(&ir, "ynz_arc_new")
+            ir_call_count(&ir, "ynz_arc_new")
         ),
         (copies, 1),
         "{fixture}"
@@ -165,51 +132,32 @@ move_in_ir_case! {
 const ALLOCATIONS_IN_ONE_COPY_OF_THE_ROWS: u64 = 8;
 
 fn rows_loop_program(trips: u32, spawned_argument: &str) -> String {
-    format!(
-        "function eat(rows: Array<Array<Int>>, results: Channel<Int>) -> Nothing {{
+    trip_program(
+        "function eat(rows: Array<Array<Int>>, results: Channel<Int>) -> Nothing {
   let total = 0
-  for (row in rows) {{
-    for (cell in row) {{
+  for (row in rows) {
+    for (cell in row) {
       total = total + cell
-    }}
-  }}
+    }
+  }
   results.send(total)
-}}
-
-function entrypoint() -> Nothing {{
-  let results: Channel<Int> = Channel<Int>()
-  let rows: Array<Array<Int>> = [[1, 2, 3], [4, 5], [6]]
-  for (k in range(0, {trips})) {{
-    background eat({spawned_argument}, results)
-  }}
-  let total = 0
-  for (k in range(0, {trips})) {{
-    let got = results.receive()
-    if (got.exists()) {{
-      total = total + got.value
-    }}
-  }}
-  print(`tasks total ${{total}}`)
-}}
-"
+}
+",
+        "let rows: Array<Array<Int>> = [[1, 2, 3], [4, 5], [6]]",
+        "eat",
+        spawned_argument,
+        trips,
     )
 }
 
 fn counted_rows_allocations(trips: u32, spawned_argument: &str, no_optimize: bool) -> u64 {
-    let built = build_source(
+    counted_allocations_of_trip_program(
         &rows_loop_program(trips, spawned_argument),
         "w8_rows_trips",
+        trips,
+        21,
         no_optimize,
-    );
-    let (run, counters) = run_counted(&built);
-    assert_eq!(run.exit_code, 0, "stderr:\n{}", run.stderr);
-    assert_eq!(
-        run.stdout,
-        format!("tasks total {}\n", u64::from(trips) * 21),
-        "{trips} trips"
-    );
-    assert_eq!(counters.alloc, counters.free, "{trips} trips: {counters:?}");
-    counters.alloc
+    )
 }
 
 #[test]

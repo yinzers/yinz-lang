@@ -9,7 +9,7 @@
 
 mod support;
 
-use support::{build, run_counted, Built};
+use support::{build, ir_call_count, run_counted, unoptimized_ir};
 
 /// Stdout lines in sorted order: tasks print concurrently, so only the multiset is the contract.
 fn sorted_lines(text: &str) -> Vec<&str> {
@@ -97,21 +97,6 @@ fn caller_arc_free_count(ir: &str) -> usize {
                 && !line.contains("%drop_arc_transient")
         })
         .count()
-}
-
-/// Count CALLS of a runtime symbol in IR text (`call ... @sym(`), never its `declare` line.
-fn ir_call_count(ir: &str, symbol: &str) -> usize {
-    let needle = format!("@{symbol}(");
-    ir.lines()
-        .filter(|line| line.contains("call ") && line.contains(&needle))
-        .count()
-}
-
-/// The `--no-optimize` IR of `fixture`: pins what codegen emits, before the optimizer can inline
-/// or fold the call shape counted here.
-fn unoptimized_ir(fixture: &str) -> String {
-    let built: Built = build(fixture, true);
-    std::fs::read_to_string(&built.ir).expect("the emitted .ll is readable")
 }
 
 /// One named test per group shape of the `Auto-Arc sharing cost` unit; each case is a test the

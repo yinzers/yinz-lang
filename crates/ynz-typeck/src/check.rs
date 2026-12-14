@@ -35,6 +35,7 @@ use crate::{
     },
 };
 
+mod arc_window;
 mod fixed_lengths;
 
 use crate::binding_names::{decl_key, DeclKey};
@@ -3563,15 +3564,26 @@ impl<'b> Checker<'b> {
         if members.len() != 1 {
             return None;
         }
-        let window_end = (last..stmts.len())
-            .rev()
-            .find(|index| ident_read_in_stmt(&stmts[*index], name))
-            .unwrap_or(last);
+        let extent = arc_window::move_in_extent(stmts, name, first, last);
+        let window_end = extent.window_end;
         let window = &stmts[first..=window_end];
+        let reads_only = |tracked: &str, from: usize| {
+            classify_binding_in_stmts(
+                tracked,
+                &stmts[from..=window_end],
+                self.ownership,
+                self.imported_fn_names,
+            ) == EffectiveOwnership::Reads
+        };
+        let mut tracked_names = members;
+        tracked_names.extend(extent.derived.iter().map(|alias| alias.name.clone()));
         if window.iter().any(stmt_contains_return)
-            || classify_binding_in_stmts(name, window, self.ownership, self.imported_fn_names)
-                != EffectiveOwnership::Reads
-            || self.class_used_after(name, &members, &[], &stmts[window_end + 1..])
+            || !reads_only(name, first)
+            || !extent
+                .derived
+                .iter()
+                .all(|alias| reads_only(&alias.name, alias.declared_at + 1))
+            || self.class_used_after(name, &tracked_names, &[], &stmts[window_end + 1..])
         {
             return None;
         }
