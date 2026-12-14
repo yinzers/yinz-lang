@@ -33,4 +33,246 @@ function entrypoint() -> Nothing {
   print(`still running`)
 }
 ", "start\nstill running\n";
+    high_n4_failed_state_machine_task_leaks_string_array_and_shape, "failed_sm_task_holding_values", "
+shape Tag {
+  name: String
+}
+function failingTask(seed: Int) -> Int errors {
+  let name: String = `ab`.toUpperCase()
+  let list: Array<String> = [`a`.toUpperCase(), `b`.toUpperCase()]
+  let tag: Tag = { name: `t`.toUpperCase() }
+  wait sleep(10)
+  let total = 4950
+  let broken = total / seed
+  print(name)
+  return broken
+}
+function entrypoint() -> Nothing {
+  let failing = background failingTask(0)
+  let outcome = failing.receive()
+  if (outcome.failed()) {
+    print(`failed`)
+  }
+}
+", "failed\n";
+    high_n4_failed_state_machine_task_leaks_local_made_after_a_wait, "failed_sm_task_local_after_wait", "
+function failingTask(seed: Int) -> Int errors {
+  wait sleep(10)
+  let name: String = `ab`.toUpperCase()
+  let list: Array<String> = [`a`.toUpperCase(), `b`.toUpperCase()]
+  let broken = 5 / seed
+  print(name)
+  return broken
+}
+function entrypoint() -> Nothing {
+  let failing = background failingTask(0)
+  let outcome = failing.receive()
+  if (outcome.failed()) {
+    print(`failed`)
+  }
+}
+", "failed\n";
+    high_547_failed_cpu_group_member_in_a_state_machine_host_leaks_its_values, "failed_cpu_group_member_in_state_machine_host", "
+shape Tag {
+  name: String
+}
+function crunch(seed: Int) -> Int {
+  let name: String = `ab`.toUpperCase()
+  let list: Array<String> = [`a`.toUpperCase(), `b`.toUpperCase()]
+  let tag: Tag = { name: `t`.toUpperCase() }
+  let total = 0
+  let i = 0
+  while (i < 100) {
+    total = total + i
+    i = i + 1
+  }
+  let broken = total / seed
+  print(name)
+  return broken
+}
+
+function host(seed: Int) -> Nothing {
+  let held: String = `h`.toUpperCase()
+  wait sleep(10)
+  let low = crunch(seed)
+  let high = crunch(4)
+  print(held)
+  print(low + high)
+}
+
+function entrypoint() -> Nothing {
+  print(`start`)
+  background host(0)
+  wait sleep(300)
+  print(`still running`)
+}
+", "start\nstill running\n";
+    high_547_failed_cpu_group_root_host_leaks_values_and_sibling_handles, "failed_cpu_group_root_host", "
+function crunch(seed: Int) -> Int {
+  let total = 0
+  let i = 0
+  while (i < 100) {
+    total = total + i
+    i = i + 1
+  }
+  let broken = total / seed
+  return broken
+}
+
+function combine(seed: Int) -> Int {
+  let name: String = `ab`.toUpperCase()
+  let list: Array<String> = [`a`.toUpperCase(), `b`.toUpperCase()]
+  let low = crunch(seed)
+  let high = crunch(4)
+  print(name)
+  return low + high
+}
+
+function entrypoint() -> Nothing {
+  print(`start`)
+  background combine(0)
+  wait sleep(300)
+  print(`still running`)
+}
+", "start\nstill running\n";
+    high_n4_failed_bare_number_group_member_leaks_its_staged_cell, "failed_number_group_member", "
+function heavyGrow(n: Number) -> Number {
+  let total = 0
+  let i = 0
+  while (i < 50) {
+    total = total + i
+    i = i + 1
+  }
+  let flat = total - total
+  let broken = total / flat
+  print(broken)
+  return n
+}
+
+function heavyShrink(m: Number) -> Number {
+  let total = 0
+  let i = 0
+  while (i < 40) {
+    total = total + i
+    i = i + 1
+  }
+  return m
+}
+
+function host(seed: Int) -> Nothing {
+  let x: Number = 2.5
+  let y: Number = 4.5
+  let a = heavyGrow(x)
+  let b = heavyShrink(y)
+  print(a.toString())
+  print(b.toString())
+}
+
+function entrypoint() -> Nothing {
+  print(`start`)
+  background host(0)
+  wait sleep(300)
+  print(`still running`)
+}
+", "start\nstill running\n";
+}
+
+const GIVEN_KINDS: [(&str, &str, &str); 4] = [
+    ("string", "String", "`ab`.toUpperCase()"),
+    (
+        "array",
+        "Array<String>",
+        "[`a`.toUpperCase(), `b`.toUpperCase()]",
+    ),
+    ("shape", "Tag", "{ name: `t`.toUpperCase() }"),
+    ("channel", "Channel<Int>", "Channel<Int>(2)"),
+];
+
+fn given_value_program(kind_type: &str, make: &str, variant: &str) -> String {
+    let prelude = "
+shape Tag {
+  name: String
+}
+";
+    let body = match variant {
+        "param_cpu" => format!(
+            "
+function failingTask(give held: {kind_type}, seed: Int) -> Nothing {{
+  let broken = 5 / seed
+  print(`unreachable ${{broken.toString()}}`)
+}}
+function entrypoint() -> Nothing {{
+  let held: {kind_type} = {make}
+  background failingTask(held, 0)
+  wait sleep(100)
+  print(`still running`)
+}}
+"
+        ),
+        "param_sm" => format!(
+            "
+function failingTask(give held: {kind_type}, seed: Int) -> Nothing {{
+  wait sleep(10)
+  let broken = 5 / seed
+  print(`unreachable ${{broken.toString()}}`)
+}}
+function entrypoint() -> Nothing {{
+  let held: {kind_type} = {make}
+  background failingTask(held, 0)
+  wait sleep(100)
+  print(`still running`)
+}}
+"
+        ),
+        "given_cpu" => format!(
+            "
+function consume(give held: {kind_type}, seed: Int) -> Int {{
+  let broken = 5 / seed
+  return broken
+}}
+function failingTask(seed: Int) -> Nothing {{
+  let held: {kind_type} = {make}
+  let used = consume(held, seed)
+  print(`unreachable ${{used.toString()}}`)
+}}
+function entrypoint() -> Nothing {{
+  background failingTask(0)
+  wait sleep(100)
+  print(`still running`)
+}}
+"
+        ),
+        _ => format!(
+            "
+function consume(give held: {kind_type}, seed: Int) -> Int {{
+  let broken = 5 / seed
+  return broken
+}}
+function failingTask(seed: Int) -> Nothing {{
+  let held: {kind_type} = {make}
+  wait sleep(10)
+  let used = consume(held, seed)
+  print(`unreachable ${{used.toString()}}`)
+}}
+function entrypoint() -> Nothing {{
+  background failingTask(0)
+  wait sleep(100)
+  print(`still running`)
+}}
+"
+        ),
+    };
+    format!("{prelude}{body}")
+}
+
+#[test]
+fn high_n4_failed_task_releases_each_given_kind_exactly_once() {
+    for (kind, kind_type, make) in GIVEN_KINDS {
+        for variant in ["param_cpu", "param_sm", "given_cpu", "given_sm"] {
+            let label = format!("failed_task_given_{kind}_{variant}");
+            let source = given_value_program(kind_type, make, variant);
+            assert_source_balanced_and_asan_clean(&label, &source, "still running\n");
+            assert_source_asan_and_leaks_clean(&label, &source, "still running\n");
+        }
+    }
 }
