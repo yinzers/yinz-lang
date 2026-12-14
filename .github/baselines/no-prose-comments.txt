@@ -3,7 +3,7 @@
 47 crates/ynz-ast/src/equality.rs
 367 crates/ynz-ast/src/nodes.rs
 18 crates/ynz-codegen/src/artifact.rs
-7935 crates/ynz-codegen/src/emit.rs
+7933 crates/ynz-codegen/src/emit.rs
 26 crates/ynz-codegen/src/lib.rs
 199 crates/ynz-codegen/src/queries.rs
 235 crates/ynz-codegen/src/runtime_decls.rs
@@ -95,7 +95,7 @@
 13 crates/ynz-driver/tests/v03_m9_c6_shape_deep_copy.rs
 12 crates/ynz-driver/tests/v03_m9_c6b_refusals.rs
 28 crates/ynz-driver/tests/v03_m9_c7_asan_sweep.rs
-54 crates/ynz-driver/tests/v03_m9_c7_leak_sweep.rs
+53 crates/ynz-driver/tests/v03_m9_c7_leak_sweep.rs
 27 crates/ynz-driver/tests/v03_m9_c7_plain_release.rs
 22 crates/ynz-driver/tests/v03_m9_c7_r1_b3.rs
 11 crates/ynz-driver/tests/v03_m9_c7_r1_fold.rs
@@ -271,7 +271,7 @@
 371 crates/ynz-typeck/src/may_block.rs
 243 crates/ynz-typeck/src/non_owned_reads.rs
 36 crates/ynz-typeck/src/options_table.rs
-225 crates/ynz-typeck/src/owned_copy.rs
+221 crates/ynz-typeck/src/owned_copy.rs
 467 crates/ynz-typeck/src/queries.rs
 308 crates/ynz-typeck/src/release_plan.rs
 118 crates/ynz-typeck/src/resolve_import.rs
