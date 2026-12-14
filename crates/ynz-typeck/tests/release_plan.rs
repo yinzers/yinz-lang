@@ -592,6 +592,23 @@ fn read_names(stmts: &[Stmt]) -> Vec<String> {
         .collect()
 }
 
+/// `(user name, fate)` of the statement edge of statement `position` in `function`'s body.
+fn statement_edge_list(
+    output: &CheckOutput,
+    function: &str,
+    position: usize,
+) -> Vec<(String, Fate)> {
+    let statement = &function_of(output, function).body.stmts[position];
+    let list = output
+        .typed_module
+        .release_plan
+        .statement_edge(ynz_typeck::release_plan::stmt_source_span(statement))
+        .unwrap_or_else(|| panic!("no statement edge for statement {position} of `{function}`"));
+    list.iter()
+        .map(|entry| (entry.decl.2.clone(), entry.fate))
+        .collect()
+}
+
 /// One named test per program: `plan_cases!(name: source, |output| { checks }, "bug it catches";)`
 /// checks `source` clean and hands the checked module to the checks.
 macro_rules! plan_cases {
@@ -615,6 +632,23 @@ plan_cases! {
             Fate::Release(ARRAY)
         );
     }, "Bug: a plain owner is left out of its scope's list, so it leaks.";
+    a_non_suspending_function_lists_its_live_local_at_each_statement_edge: "function plain(seed: Int) -> Int {\n  let rows = [1, 2, 3]\n  let broken = 5 / seed\n  return broken + rows.count()\n}\n", |output| {
+        let list = statement_edge_list(&output, "plain", 1);
+        assert_eq!(
+            fate_of(&list, "rows"),
+            Fate::Release(ARRAY)
+        );
+    }, "Bug: a function that never suspends has no statement edge, so a runtime error raised in it leaks the locals it holds (card #630).";
+    a_statement_that_gives_a_local_away_lists_it_as_released_if_live: format!(
+        "{}function giver(seed: Int) -> Int {{\n  let rows = [1, 2, 3]\n  eat(rows)\n  return 5 / seed\n}}\n",
+        support::EAT
+    ), |output| {
+        let list = statement_edge_list(&output, "giver", 1);
+        assert_eq!(
+            fate_of(&list, "rows"),
+            Fate::ReleaseIfLive(ARRAY)
+        );
+    }, "Bug: a runtime error inside the statement that gives a local away frees it twice, or leaks it, because its edge lists it as plainly owned or not at all (card #630).";
     a_binding_given_on_every_path_is_omitted_as_moved: format!(
         "{}function giver() -> Nothing {{\n  let rows = [1, 2, 3]\n  eat(rows)\n}}\n",
         support::EAT
