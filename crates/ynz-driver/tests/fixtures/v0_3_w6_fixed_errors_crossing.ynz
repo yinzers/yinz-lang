@@ -1,0 +1,44 @@
+// v0.3-W6 (#622): a `fixed` list a background task returns, received before a `wait` and read after
+// it (strings, so releasing it frees what its cells own), and one received and then never read, so
+// only its release crosses the `wait`.
+// Correct behavior: prints the lines below; alloc == free; clean under AddressSanitizer at both
+// optimization levels.
+
+function names() -> Fixed<String> {
+  wait sleep(1)
+  let rows: Fixed<String> = [`ann`, `bob`]
+  return rows
+}
+
+function numbers() -> Fixed<Int> {
+  wait sleep(1)
+  let list: Fixed<Int> = [10, 20, 30]
+  return list
+}
+
+function unusedNames() -> Fixed<String> {
+  wait sleep(1)
+  let rows: Fixed<String> = [`never`, `read`]
+  return rows
+}
+
+function entrypoint() -> Nothing {
+  let namesTask = background names()
+  let numbersTask = background numbers()
+  let unusedTask = background unusedNames()
+  wait sleep(20)
+  let receivedNames = namesTask.receive()
+  let receivedNumbers = numbersTask.receive()
+  let unused = unusedTask.receive()
+  wait sleep(1)
+  wait sleep(1)
+  let fallbackNames: Fixed<String> = [`x`, `y`]
+  let rows = receivedNames.or(fallbackNames)
+  print(rows.count())
+  print(rows[0].or(`?`))
+  print(rows[1].or(`?`))
+  let fallbackNumbers: Fixed<Int> = [0, 0, 0]
+  let list = receivedNumbers.or(fallbackNumbers)
+  print(list[2].or(-1))
+  print(`end`)
+}

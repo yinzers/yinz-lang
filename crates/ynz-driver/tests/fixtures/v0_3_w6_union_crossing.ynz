@@ -1,0 +1,69 @@
+// v0.3-W6 (#622): a union held across a `wait` reads back the variant it held before the `wait`,
+// whatever the union's form: shape variants that own a string, a union of a heap value and nothing
+// (`String | Nothing`, `Array<Int> | Nothing`), and a union of plain values (`Int | Float`). Each is bound
+// before the first `wait` and read after the last, so the frame, not the resume function's stack,
+// must keep it.
+// Correct behavior: prints the lines below; alloc == free; clean under AddressSanitizer at both
+// optimization levels.
+
+shape Circle {
+  label: String
+  radius: Float
+}
+
+shape Square {
+  side: Int
+}
+
+shape Figure = Circle | Square
+
+function describe(share figure: Figure) -> String {
+  if (figure) {
+    is Circle => {
+      return `circle ${figure.label} ${figure.radius.toString()}`
+    }
+    is Square => {
+      return `square ${figure.side.toString()}`
+    }
+  }
+  return `none`
+}
+
+function weigh(share value: String | Nothing) -> Int {
+  return 1
+}
+
+function weighRows(share value: Array<Int> | Nothing) -> Int {
+  return 2
+}
+
+function weighNumber(share value: Int | Float) -> Int {
+  return 3
+}
+
+function scratch(depth: Int) -> Int {
+  let filler: Circle = { label: `filler`, radius: 1.0 }
+  return depth + filler.label.count()
+}
+
+function entrypoint() -> Nothing {
+  let circle: Circle = { label: `wheel`, radius: 2.5 }
+  let round: Figure = circle
+  let square: Square = { side: 4 }
+  let boxy: Figure = square
+  let word: String | Nothing = `hello`.toUpperCase()
+  let rows: Array<Int> | Nothing = [4, 5, 6]
+  let bits: Int | Float = 3
+  let wide: Float = 1.5
+  let ratio: Int | Float = wide
+  wait sleep(2)
+  let overwritten = scratch(3)
+  wait sleep(1)
+  print(describe(round))
+  print(describe(boxy))
+  print(weigh(word).toString())
+  print(weighRows(rows).toString())
+  print(weighNumber(bits).toString())
+  print(weighNumber(ratio).toString())
+  print(overwritten.toString())
+}

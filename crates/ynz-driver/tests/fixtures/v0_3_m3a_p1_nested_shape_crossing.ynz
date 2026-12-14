@@ -1,0 +1,18 @@
+// A shape that holds a shape, held across a `wait`, keeps its nested field.
+// Correct behavior: prints `42`; alloc == free; clean under AddressSanitizer.
+shape Inner {
+  val: Int
+}
+
+shape Outer {
+  inner: Inner
+  extra: Int
+}
+
+function entrypoint() -> Nothing {
+  let inner: Inner = { val: 42 }
+  let o: Outer = { inner: inner, extra: 7 }
+  wait sleep(5)
+  let v = o.inner.val
+  print(v.toString())
+}

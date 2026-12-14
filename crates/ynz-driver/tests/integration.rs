@@ -3495,102 +3495,6 @@ macro_rules! crossing_local_type_refused_table_high_case {
 }
 
 crossing_local_type_refused_table_high_case! {
-    // case: a nested-shape local across a wait is accepted and reads dangling pointers
-    v03_m3a_p1_nested_shape_crossing_rejected_clean_error => {
-    // WHY: FIX 1b guard — a shape whose field is another shape cannot be frame-embedded
-    // (nested shapes are stored as opaque pointers to stack-allocated structs; those ptrs
-    // dangle after suspension). Must produce a clean WHAT/WHAT-INSTEAD/WHY compile error,
-    // NOT silent garbage output (which was what happened before the guard).
-    let (stdout, stderr, code) =
-        ynz_run_stdout(&fixture("v0_3_m3a_p1_nested_shape_crossing_rejected.ynz"));
-    assert_eq!(
-        code, 1,
-        "nested-shape crossing must fail to compile; stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("nested-shape field"),
-        "diagnostic must mention nested-shape field; stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("cannot be frame-embedded"),
-        "diagnostic must mention cannot be frame-embedded; stderr:\n{stderr}"
-    );
-    assert!(
-        stdout.is_empty(),
-        "no stdout on compile error; got:\n{stdout}"
-    );
-    }
-    // case: a `Maybe` local crossing a wait is accepted and reloads a dangling stack pointer
-    v03_m3a_p1_maybe_crossing_local_rejected => {
-    // WHY: FIX (d) Round-22 — UnsupportedCrossingLocalType guard. A `maybe<int>` local
-    // crossing a `wait` previously fell into the generic pointer flush/reload path in codegen,
-    // which stored a pointer to a stack-alloca {tag, payload} that no longer exists after
-    // resume. LLVM detected this as "Instruction does not dominate all uses!" (a raw compiler
-    // ICE). The guard rejects at typeck with a clean teaching diagnostic (exit 1, no binary,
-    // no LLVM ICE text). This test verifies the clean rejection AND that working crossing-local
-    // types (int, string, etc.) are NOT affected (tested separately in other fixtures).
-    let (stdout, stderr, code) =
-        ynz_run_stdout(&fixture("v0_3_m3a_p1_maybe_crossing_local_rejected.ynz"));
-    assert_eq!(
-        code, 1,
-        "Maybe<Int> crossing local must be rejected at compile time (exit 1); stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("cannot yet cross a `wait`"),
-        "diagnostic must contain 'cannot yet cross a `wait`'; stderr:\n{stderr}"
-    );
-    assert!(
-        !stderr.contains("LLVM ERROR") && !stderr.contains("does not dominate"),
-        "must be a clean compile error, not a raw LLVM ICE; stderr:\n{stderr}"
-    );
-    assert!(
-        stdout.is_empty(),
-        "no stdout when compile fails; got:\n{stdout}"
-    );
-    }
-    // case: a union local crossing a wait is accepted and reloads a dangling stack pointer
-    v03_m3a_p1_union_crossing_local_rejected => {
-    // WHY: FIX (d) Round-22 — UnsupportedCrossingLocalType guard for union-typed locals.
-    // A union-type crossing local falls into the same dangling-pointer flush/reload path
-    // as maybe<T>. This test verifies the clean compile-time rejection for the union case.
-    // Regression guard: the guard must fire before codegen runs (exit 1, no LLVM ICE).
-    let (stdout, stderr, code) =
-        ynz_run_stdout(&fixture("v0_3_m3a_p1_union_crossing_local_rejected.ynz"));
-    assert_eq!(
-        code, 1,
-        "union-type crossing local must be rejected at compile time (exit 1); stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("cannot yet cross a `wait`"),
-        "diagnostic must contain 'cannot yet cross a `wait`'; stderr:\n{stderr}"
-    );
-    assert!(
-        !stderr.contains("LLVM ERROR") && !stderr.contains("does not dominate"),
-        "must be a clean compile error, not a raw LLVM ICE; stderr:\n{stderr}"
-    );
-    assert!(
-        stdout.is_empty(),
-        "no stdout when compile fails; got:\n{stdout}"
-    );
-    }
-    // case: a `Fixed` local crossing a wait is accepted (dangling stack pointer UAF)
-    v03_m3a_p3_fixed_crossing_local_rejected => {
-    // WHY: `let arr: fixed<int> = ...; wait; for (v in arr)` must produce a clean
-    // WHAT/WHAT-INSTEAD/WHY compile error (UnsupportedCrossingLocalType — fixed<T>),
-    // not compile-exit-0 with a dangling-pointer UAF at runtime.
-    // fixed<T> allocas live on the resume function's stack; that stack frame is freed
-    // on suspension. The crossing-local frame slot holds a dangling pointer on resume.
-    let (_, stderr, code) =
-        ynz_run_stdout(&fixture("v0_3_m3a_p3_fixed_crossing_local_rejected.ynz"));
-    assert_eq!(
-        code, 1,
-        "Fixed<Int> crossing local must be rejected at compile time; stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("Fixed<T>") || stderr.contains("Fixed<Int>") || stderr.contains("Fixed"),
-        "error must mention fixed type; stderr:\n{stderr}"
-    );
-    }
     // case: a `range` local crossing a wait is accepted (iterates a dangling range, zero iterations)
     v03_m3a_p3_audit_range_crossing_loud_rejected => {
     // WHY: range binding crossing a top-level wait is stack-allocated; iterating the
@@ -3605,23 +3509,6 @@ crossing_local_type_refused_table_high_case! {
     assert!(
         stderr.contains("range") || stderr.contains("Range"),
         "error must mention range; stderr:\n{stderr}"
-    );
-    }
-    // case: a nested-shape loop variable across a wait is accepted (check only covered `let`)
-    v03_m3a_p3_for_nested_shape_loop_var_rejected => {
-    // WHY: nested-shape loop vars must be CLEAN-REJECTED — same guard as direct
-    // nested-shape crossing locals (NestedShapeCrossing). Previously the check only
-    // fired via find_crossing_local_typeck_type_in_map (Stmt::Let only); for-loop vars
-    // have no Stmt::Let so the check silently skipped them. After the fix, Check 2 also
-    // calls find_for_loop_var_type_in_stmts as a fallback for loop vars.
-    let (_, stderr, code) = ynz_run_stdout(&fixture("v0_3_m3a_p3_for_nested_shape_rejected.ynz"));
-    assert_eq!(
-        code, 1,
-        "Array<NestedShape> loop var must be rejected at compile time; stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("nested-shape field"),
-        "error must mention nested-shape field; stderr:\n{stderr}"
     );
     }
     // case: a `dynamic Contract` local crossing a wait is accepted (dangling fat pointer)
@@ -4318,23 +4205,6 @@ macro_rules! iter_wait_refused_table_high_case {
 }
 
 iter_wait_refused_table_high_case! {
-    // case: iterating a `Fixed` array across a `wait` is accepted (dangling stack pointer)
-    v03_m3a_p3_fixed_bool_iter_wait_rejected => {
-    // WHY: `for (b in fixed<boolean>) { wait }` must produce a WHAT/WHAT-INSTEAD/WHY compile
-    // error (FixedArrayIterWithWait), not silent wrong output or a raw ICE.
-    // fixed<T> arrays are stack-allocated; after suspension the pointer is dangling.
-    // The bool case additionally had a type-blind flush (i64 load of an i1 alloca) — both
-    // issues are preempted by the compile-time guard. Use array<boolean> as the workaround.
-    let (_, stderr, code) = ynz_run_stdout(&fixture("v0_3_m3a_p3_fixed_bool_iter_rejected.ynz"));
-    assert_eq!(
-        code, 1,
-        "Fixed<Boolean> iter with wait must be rejected at compile time; stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("Fixed<T>") || stderr.contains("Fixed"),
-        "error must mention Fixed<T>; stderr:\n{stderr}"
-    );
-    }
     // case: iterating a stored `range` across a `wait` is accepted (raw codegen ICE)
     v03_m3a_p3_stored_range_iter_wait_rejected => {
     // WHY: `let r = range(0,3); for (i in r) { wait }` must produce a clean
