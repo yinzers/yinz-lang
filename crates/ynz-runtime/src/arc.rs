@@ -56,7 +56,7 @@
 //! `background` Boundaries": at the FIRST spawn of an admitted group, `ynz_arc_new(size, glue)` +
 //! a copy of the shape bytes and of every string in them (C1o), held in a caller-side transient; `ynz_arc_clone` at EVERY
 //! member spawn (the task's reference); `ynz_arc_free(transient, size)` right after the last
-//! member's spawn call; and each task's drop ladder (`BG_ARG_KIND_ARC_SHAPE`, the CPU-arm
+//! member's spawn call; and each task's drop ladder (`BG_ARG_KIND_ARC_BLOCK`, the CPU-arm
 //! closure free, or the state-machine ladder in `runtime.rs`) releases its reference at
 //! retire. Count: new=1, N clones → N+1, transient released → N, tasks retire → 0.
 //! `loom_tests::arc_*` model-checks exactly that call pattern against this code.

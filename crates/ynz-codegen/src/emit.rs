@@ -24802,8 +24802,8 @@ enum BgArgFreeKind {
     HeapMaybeEnv { byte_size: u64 },
     /// v0.3-M8 Phase 5 Auto-Arc: the task's counted reference to a shared shape block
     /// (`ynz_arc_clone` at the spawn site): release with `ynz_arc_free(ptr, byte_size)`
-    /// after the call (CPU arm) or at retire via `BG_ARG_KIND_ARC_SHAPE` (SM ladder).
-    ArcShape { byte_size: u64 },
+    /// after the call (CPU arm) or at retire via `BG_ARG_KIND_ARC_BLOCK` (SM ladder).
+    ArcBlock { byte_size: u64 },
     /// v0.3-M9 C3c/C6: the task's own value, released by the type's release glue (the module
     /// function named here, `Cg::release_fn`): it frees the value's items, entries and fields and
     /// the value itself. CPU arm: called after the call; SM ladder: `BG_ARG_KIND_RELEASE_GLUE`.
@@ -24975,7 +24975,7 @@ fn prepare_bg_arg_for_ctx<'ctx>(
     // struct bytes, then a copy of each heap field it owns) into the caller-side transient; EVERY member (the first included — the
     // transient's own reference is separate) takes the task's reference with
     // `ynz_arc_clone`; `last` queues the transient for release right after this spawn call.
-    // The task's reference rides the drop ladder as `BG_ARG_KIND_ARC_SHAPE`. The transient is
+    // The task's reference rides the drop ladder as `BG_ARG_KIND_ARC_BLOCK`. The transient is
     // what keeps the block alive between the spawns: without it, task 1 could retire and free
     // the block before spawn 2 clones it. When the record is anything but `Arc`, this arm is
     // not entered and the pre-existing paths below run byte-for-byte unchanged.
@@ -25004,7 +25004,7 @@ fn prepare_bg_arg_for_ctx<'ctx>(
                 cg.arc_transients.remove(&group);
                 cg.arc_pending_release.push((group, transient, size));
             }
-            return Ok((task_ref, BgArgFreeKind::ArcShape { byte_size: size }));
+            return Ok((task_ref, BgArgFreeKind::ArcBlock { byte_size: size }));
         }
     }
 
@@ -25493,8 +25493,8 @@ fn emit_bg_arg_frees<'ctx>(
                 );
             }
             // v0.3-M8 Phase 5 Auto-Arc: release the task's counted reference to the shared
-            // block (the CPU-arm twin of the SM ladder's `BG_ARG_KIND_ARC_SHAPE` arm).
-            BgArgFreeKind::ArcShape { byte_size } => {
+            // block (the CPU-arm twin of the SM ladder's `BG_ARG_KIND_ARC_BLOCK` arm).
+            BgArgFreeKind::ArcBlock { byte_size } => {
                 let slot = unsafe {
                     cg_builder
                         .build_gep(
@@ -25514,7 +25514,7 @@ fn emit_bg_arg_frees<'ctx>(
                     .map_err(|e| format!("bg arc free inttoptr: {e}"))?;
                 let size_val = i64_ty.const_int(*byte_size, false);
                 let arc = arc.ok_or_else(|| {
-                    "bg arc free: ArcShape slot with no arc declarations".to_string()
+                    "bg arc free: ArcBlock slot with no arc declarations".to_string()
                 })?;
                 cg_builder
                     .build_call(arc.free, &[arc_ptr.into(), size_val.into()], "bg_arc_free")
@@ -26028,7 +26028,7 @@ fn lower_expr_background<'ctx>(
     // ynz_alloc'd at spawn time and must be freed exactly once here.
     let arc = free_kinds
         .iter()
-        .any(|k| matches!(k, BgArgFreeKind::ArcShape { .. }))
+        .any(|k| matches!(k, BgArgFreeKind::ArcBlock { .. }))
         .then(|| arc_decls(cg.ctx, cg.module));
     emit_bg_arg_frees(
         &cg.builder,
@@ -26272,7 +26272,7 @@ fn lower_sm_background_spawn<'ctx>(
             }
             // v0.3-M8 Phase 5 Auto-Arc: the task's reference — `ynz_arc_free(ptr, size)` at
             // retire (kind 4); size = the block's data byte count (the `ynz_arc_new` size).
-            BgArgFreeKind::ArcShape { byte_size } => {
+            BgArgFreeKind::ArcBlock { byte_size } => {
                 let byte_offset = state_machine::FRAME_OFFSET_LOCALS_START + (slot_idx as u64) * 8;
                 Some((slot_idx, byte_offset, *byte_size))
             }
@@ -26367,7 +26367,7 @@ fn lower_sm_background_spawn<'ctx>(
                 }
                 BgArgFreeKind::HeapArrayPrimitive => ynz_abi::BG_ARG_KIND_HEAP_ARRAY,
                 BgArgFreeKind::SharedChannel => ynz_abi::BG_ARG_KIND_SHARED_CHANNEL,
-                BgArgFreeKind::ArcShape { .. } => ynz_abi::BG_ARG_KIND_ARC_SHAPE,
+                BgArgFreeKind::ArcBlock { .. } => ynz_abi::BG_ARG_KIND_ARC_BLOCK,
                 BgArgFreeKind::ReleaseGlue { .. } => ynz_abi::BG_ARG_KIND_RELEASE_GLUE,
                 BgArgFreeKind::OwnedCell { .. } | BgArgFreeKind::OwnedMaybeCells { .. } => {
                     ynz_abi::BG_ARG_KIND_OWNED_CELL

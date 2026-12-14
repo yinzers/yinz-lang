@@ -148,7 +148,7 @@ pub const BG_ARG_KIND_RELEASED: u64 = 3;
 /// spawn site, v0.3-M8 Phase 5 — `IMP-ownership.md` "Auto-Arc — Sharing Topology Across
 /// `background` Boundaries", topology (B)): released with `ynz_arc_free(ptr, size)`; the LAST
 /// release frees the block. `size` is the shape's ABI byte size (the `ynz_arc_new` size).
-pub const BG_ARG_KIND_ARC_SHAPE: u64 = 4;
+pub const BG_ARG_KIND_ARC_BLOCK: u64 = 4;
 /// A task-owned value released by the program's own release glue (v0.3-M9 C3c/C6): the slot
 /// holds the pointer, and the descriptor's `size` holds the ADDRESS of a `void glue(ptr)` function
 /// codegen emitted for the value's type (`ynz_release_<type>`). The glue frees everything the
@@ -178,7 +178,7 @@ pub const ALL_BG_ARG_KINDS: &[u64] = &[
     BG_ARG_KIND_HEAP_ARRAY,
     BG_ARG_KIND_SHARED_CHANNEL,
     BG_ARG_KIND_RELEASED,
-    BG_ARG_KIND_ARC_SHAPE,
+    BG_ARG_KIND_ARC_BLOCK,
     BG_ARG_KIND_RELEASE_GLUE,
     BG_ARG_KIND_OWNED_CELL,
 ];
@@ -191,7 +191,7 @@ pub const ALL_BG_ARG_KINDS: &[u64] = &[
 /// spawn-arg use-after-free door). A shared-channel slot is the task's own refcount, never a
 /// channel element (typeck rejects `channel<channel<T>>`); a released slot is terminal.
 ///
-/// An Auto-Arc slot ([`BG_ARG_KIND_ARC_SHAPE`]) is NOT releasable — decided v0.3-M8 Phase 5
+/// An Auto-Arc slot ([`BG_ARG_KIND_ARC_BLOCK`]) is NOT releasable — decided v0.3-M8 Phase 5
 /// (the plan's packet item (h)), with this reasoning: the slot holds one COUNT on a block
 /// other tasks also count, not a payload the task owns outright. Today no hand-off can ever
 /// match it (shapes are not channel elements, and a shape is returned by value, so the data
@@ -203,7 +203,7 @@ pub const ALL_BG_ARG_KINDS: &[u64] = &[
 pub const fn bg_arg_kind_is_releasable_payload(kind: u64) -> bool {
     kind != BG_ARG_KIND_SHARED_CHANNEL
         && kind != BG_ARG_KIND_RELEASED
-        && kind != BG_ARG_KIND_ARC_SHAPE
+        && kind != BG_ARG_KIND_ARC_BLOCK
 }
 
 // ── String ownership header ──────────────────────────────────────────────────
