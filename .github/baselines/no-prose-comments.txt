@@ -56,7 +56,7 @@
 325 crates/ynz-driver/tests/fuzz_grammar/mod.rs
 49 crates/ynz-driver/tests/hot_loop_stack_stress.rs
 28 crates/ynz-driver/tests/hotfix_bg_arg_number_field.rs
-3412 crates/ynz-driver/tests/integration.rs
+3385 crates/ynz-driver/tests/integration.rs
 60 crates/ynz-driver/tests/m2_state_machine_integration.rs
 170 crates/ynz-driver/tests/optimizer_red_gate.rs
 29 crates/ynz-driver/tests/parser_depth_guards.rs
@@ -147,14 +147,14 @@
 16 crates/ynz-lsp/src/document_link.rs
 50 crates/ynz-lsp/src/document_symbol.rs
 27 crates/ynz-lsp/src/folding_range.rs
-68 crates/ynz-lsp/src/formatting.rs
-20 crates/ynz-lsp/src/goto_definition.rs
+67 crates/ynz-lsp/src/formatting.rs
+15 crates/ynz-lsp/src/goto_definition.rs
 87 crates/ynz-lsp/src/hover.rs
 95 crates/ynz-lsp/src/inlay_hint.rs
 35 crates/ynz-lsp/src/position.rs
 22 crates/ynz-lsp/src/progress.rs
 23 crates/ynz-lsp/src/references.rs
-64 crates/ynz-lsp/src/rename.rs
+62 crates/ynz-lsp/src/rename.rs
 33 crates/ynz-lsp/src/rename_edit_builder.rs
 34 crates/ynz-lsp/src/rename_file.rs
 37 crates/ynz-lsp/src/replacement_marker.rs
