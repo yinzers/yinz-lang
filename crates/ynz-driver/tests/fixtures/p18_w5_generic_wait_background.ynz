@@ -1,0 +1,25 @@
+// P18 W5 (#500, #704): `background` of a generic function holding a `wait`, spawned with an Int, a
+// String, an Array<String> and a shape type argument. Each spawn runs the state machine of its own
+// instance. The tasks run side by side, so their three lines come in any order.
+// Expected output: done-1, done-2, done-3, done-4 in any order.
+
+shape Point {
+  x: Int
+  y: Int
+}
+
+function settle<T>(item: T, tag: Int) -> Nothing {
+  wait sleep(1)
+  print(`done-${tag}`)
+}
+
+function entrypoint() -> Nothing {
+  let word = `hello-${1}`
+  let rows: Array<String> = [`a-${1}`, `b-${2}`]
+  let origin: Point = { x: 3, y: 4 }
+  background settle(7, 1)
+  background settle(word, 2)
+  background settle(rows, 3)
+  background settle(origin, 4)
+  wait sleep(50)
+}

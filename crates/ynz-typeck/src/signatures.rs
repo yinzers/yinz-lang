@@ -413,6 +413,7 @@ pub fn collect_generic_signatures(
                 param_ownerships,
                 ret,
                 decl_span: f.span.clone(),
+                suspends: false,
             },
         );
     }

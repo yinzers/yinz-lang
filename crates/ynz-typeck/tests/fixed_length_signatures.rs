@@ -75,8 +75,6 @@ enum Expect {
     Refused(DiagnosticKind, usize),
     /// Exactly this many errors, of any kind.
     Errors(usize),
-    /// Exactly one error, whose text contains the phrase.
-    RejectedWith(&'static str),
 }
 
 fn assert_expected(source: &str, expected: Expect) {
@@ -92,10 +90,6 @@ fn assert_expected(source: &str, expected: Expect) {
             assert_eq!(of_kind, count, "{kind:?}\n{source}\n{found:#?}");
         }
         Expect::Errors(count) => assert_eq!(found.len(), count, "{source}\n{found:#?}"),
-        Expect::RejectedWith(phrase) => {
-            assert_eq!(found.len(), 1, "{source}\n{found:#?}");
-            assert!(found[0].what.contains(phrase), "{:#?}", found[0]);
-        }
     }
 }
 
@@ -245,11 +239,10 @@ fixed_length_cases! {
         => Expect::Refused(DiagnosticKind::FixedLengthMissingInTaskFunction, 0);
 }
 
-// A received `Fixed<String>` bound to a local released after a later `wait` was released from
-// cells in a dead resume-function stack frame (stack-use-after-return): refused. A list of plain
-// values owns nothing to release, so a later `wait` after its last use stays allowed.
+// A received `Fixed<String>` held across a later `wait` has a frame region for its cells, so it is
+// accepted like a list of plain values.
 fixed_length_cases! {
-    a_received_fixed_of_strings_cannot_cross_a_later_wait:
+    a_received_fixed_of_strings_may_be_followed_by_a_wait:
         "function names() -> Fixed<String> {\n\
            wait sleep(1)\n\
            let rows: Fixed<String> = [`a`, `b`]\n\
@@ -261,7 +254,7 @@ fixed_length_cases! {
            let received = task.receive()\n\
            wait sleep(1)\n\
          }"
-        => Expect::RejectedWith("cannot yet cross a `wait`");
+        => Expect::Accepted;
     a_received_fixed_of_ints_may_be_followed_by_a_wait:
         "function numbers() -> Fixed<Int> {\n\
            wait sleep(1)\n\
@@ -389,4 +382,12 @@ fixed_length_cases! {
         "function make() -> Maybe<Fixed<Int, 3>> { return none }\n\
          function entrypoint() -> Nothing { print(1) }"
         => Expect::Refused(DiagnosticKind::FixedLengthNotAllowedHere, 1);
+    a_length_on_the_whole_type_of_an_errors_return_is_allowed:
+        "function make() -> Fixed<Int, 3> errors {\n  let xs: Fixed<Int> = [1, 2, 3]\n  return xs\n}\n\
+         function entrypoint() -> Nothing { print(1) }"
+        => Expect::Accepted;
+    a_length_written_on_an_errors_return_is_checked_against_the_returned_list:
+        "function make() -> Fixed<Int, 3> errors {\n  let xs: Fixed<Int> = [1, 2]\n  return xs\n}\n\
+         function entrypoint() -> Nothing { print(1) }"
+        => Expect::Refused(DiagnosticKind::FixedLengthMismatch, 1);
 }

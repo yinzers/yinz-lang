@@ -264,6 +264,7 @@ pub struct GenericFnSig {
     /// Return type — may contain `TypeParam`.
     pub ret: Type,
     pub decl_span: SourceSpan,
+    pub suspends: bool,
 }
 
 /// All generic function signatures collected from a module.

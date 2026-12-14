@@ -1,0 +1,9 @@
+// A `for` over a `Fixed<Boolean>` list whose body waits walks every cell.
+// Correct behavior: prints `true`, `false`, `true`; alloc == free; clean under AddressSanitizer.
+function entrypoint() -> Nothing {
+  let flags: Fixed<Boolean> = [true, false, true]
+  for (b in flags) {
+    wait sleep(5)
+    print(b.toString())
+  }
+}

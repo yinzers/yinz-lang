@@ -1,0 +1,46 @@
+// WHY: card #627 (W12) — a send on a closed channel inside a function that declares `errors`
+// builds the channel-closed error; a bare `wire.send(v)` / `wait wire.send(v)` statement
+// dropped it, so the function returned success (`.or(-1)` gave 1, a propagating caller saw
+// `ok`). The refused payload is freed exactly once by the runtime's `refuse_closed`.
+// Correct behavior: each caller sees the failure; alloc == free; clean under AddressSanitizer
+// at both optimization levels.
+function pumpBare(lend wire: Channel<Array<String>>, give v: Array<String>) -> Int errors {
+  wire.send(v)
+  return 1
+}
+
+function pumpWait(lend wire: Channel<Array<String>>, give v: Array<String>) -> Int errors {
+  wait wire.send(v)
+  return 1
+}
+
+function relayBare(lend wire: Channel<Array<String>>, give v: Array<String>) -> Int errors {
+  let sent = pumpBare(wire, v)
+  return sent
+}
+
+function relayWait(lend wire: Channel<Array<String>>, give v: Array<String>) -> Int errors {
+  let sent = pumpWait(wire, v)
+  return sent
+}
+
+function entrypoint() -> Nothing {
+  let wire: Channel<Array<String>> = Channel<Array<String>>(2)
+  wire.close()
+  let bare = pumpBare(wire, [`a`, `b`])
+  let bareFallback = bare.or(-1)
+  print(`bare or: ${bareFallback.toString()}`)
+  let waited = pumpWait(wire, [`c`, `d`])
+  let waitedFallback = waited.or(-1)
+  print(`wait or: ${waitedFallback.toString()}`)
+  let relayedBare = relayBare(wire, [`e`, `f`])
+  if (relayedBare.failed()) {
+    print(`bare relayed: failed`)
+  }
+  let relayedWait = relayWait(wire, [`g`, `h`])
+  if (relayedWait.failed()) {
+    print(`wait relayed: failed`)
+    print(relayedWait.message)
+  }
+  print(`end`)
+}
