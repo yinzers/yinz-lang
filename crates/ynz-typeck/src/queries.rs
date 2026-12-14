@@ -280,6 +280,7 @@ fn check_query_cycle_initial(
             callable_fns: Default::default(),
             fixed_instances: Default::default(),
             inferred_return_types: Default::default(),
+            cpu_supported_callees: Default::default(),
         },
         mono_table: crate::generics::MonomorphizationTable {
             entries: std::collections::BTreeMap::new(),

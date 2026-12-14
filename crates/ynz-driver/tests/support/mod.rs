@@ -164,7 +164,14 @@ pub fn build(fixture_name: &str, no_optimize: bool) -> Built {
     let directory = tempfile::tempdir().expect("create temp directory");
     let is_project = fixture_path(fixture_name).is_dir();
     let source = stage_fixture(directory.path(), fixture_name);
-    build_staged(directory, source, is_project, fixture_name, no_optimize)
+    build_staged(
+        directory,
+        source,
+        is_project,
+        fixture_name,
+        no_optimize,
+        false,
+    )
 }
 
 /// [`build`] for a program given as text: for the suites that generate a family of programs from
@@ -173,7 +180,7 @@ pub fn build_source(program: &str, label: &str, no_optimize: bool) -> Built {
     let directory = tempfile::tempdir().expect("create temp directory");
     let source = directory.path().join("program.ynz");
     std::fs::write(&source, program).expect("write generated program");
-    build_staged(directory, source, false, label, no_optimize)
+    build_staged(directory, source, false, label, no_optimize, false)
 }
 
 fn build_staged(
@@ -182,9 +189,13 @@ fn build_staged(
     is_project: bool,
     fixture_name: &str,
     no_optimize: bool,
+    sequential: bool,
 ) -> Built {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ynz"));
     command.arg("build").arg(&source).arg("--emit-ir");
+    if sequential {
+        command.arg("--no-auto-parallel");
+    }
     if no_optimize {
         command.arg("--no-optimize");
     }
@@ -830,4 +841,18 @@ pub fn assert_source_asan_and_leaks_clean(label: &str, source: &str, expected: &
     at_both_optimization_levels(|no_optimize| {
         assert_asan_and_leaks_clean(label, source, expected, no_optimize);
     });
+}
+
+pub fn build_sequential(fixture_name: &str, no_optimize: bool) -> Built {
+    let directory = tempfile::tempdir().expect("create temp directory");
+    let is_project = fixture_path(fixture_name).is_dir();
+    let source = stage_fixture(directory.path(), fixture_name);
+    build_staged(
+        directory,
+        source,
+        is_project,
+        fixture_name,
+        no_optimize,
+        true,
+    )
 }

@@ -138,8 +138,8 @@ pub fn admitted_cpu_group(
     // point dispatch already shares ONE continuation across every suspension state in the
     // function (the CPU join's poll state is just one more `resume_point` value alongside any
     // `wait`-derived state), so a group co-resident with another suspension is safe once its
-    // result names are correctly frame-backed — which `spike_cpu_group_result_names`'s
-    // depth-aware pre-allocation (Step 1c) now guarantees for both top-level and nested groups.
+    // result is an ordinary crossing local: the join's bind flushes it to its crossing slots
+    // (`bind_sm_result_and_flush`), at any depth.
     if let Some(members) =
         block_cpu_group_members(&f.body.stmts, suspend_set, supported_callees, expr_types)
     {
@@ -172,10 +172,9 @@ pub fn admitted_cpu_group(
     // **v0.3-M3g Phase 3 admission flip**: this used to decline whenever the host ALSO contained
     // any OTHER suspension point (an explicit `wait` or a suspending callee) — because a second
     // suspension resumed through the reload path, which looked up the nested group's bind names
-    // in an (empty, pre-Phase-3) alloca map and aborted ("no sm_entry alloca for `<name>`"; see
-    // the M3d DECLINE fixtures this un-declines, `integration.rs`). `spike_cpu_group_result_names`
-    // now walks nested blocks (mirroring `spike_cpu_group_member_count`'s traversal), so Step 1c
-    // pre-allocates the nested group's result names regardless of depth, and the reload succeeds.
+    // in a result map that had no entry for it and aborted ("no sm_entry alloca for `<name>`"; see
+    // the M3d DECLINE fixtures this un-declines, `integration.rs`). A group's result is now an
+    // ordinary crossing local, flushed by the join's bind at any depth, and the reload finds it.
     // A nested group co-resident with another suspension is therefore admitted here too — the
     // decline that used to guard this exact crash is gone because its root cause is fixed, not
     // papered over.

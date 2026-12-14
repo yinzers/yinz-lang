@@ -6316,12 +6316,11 @@ cpu_group_fires_table_high_case! {
     // test name retained for `git blame`/history continuity even though the assertion now FIRES):
     // a single nested CPU group in a function that ALSO has a separate `wait` used to decline
     // (0 spawns) because the nested group's result allocas were pre-allocated ONLY by the
-    // top-level Step-1c scan — a nested pair was invisible to that scan, so firing it while a
+    // a pre-allocation scan — a nested pair was invisible to that scan, so firing it while a
     // LATER suspension (the `wait`) reloaded spike results crashed the backend ("no sm_entry
-    // alloca"). Root cause fixed directly (not papered over): `spike_cpu_group_result_names`
-    // (Step 1c's pre-alloc scan) now walks nested blocks too, mirroring
-    // `spike_cpu_group_member_count`'s existing depth-aware traversal — so a nested group's
-    // bind names get entry-block allocas regardless of depth, and the later reload succeeds.
+    // alloca"). Root cause fixed directly (not papered over): a group's result is now an ordinary
+    // crossing local that the join's bind flushes to its crossing slots at any depth, and the later
+    // reload restores it from them.
     // The nested-branch admission decline for "co-resident with another suspension" is REMOVED
     // for this shape (a plain `wait`/ordinary suspending callee) — the state machine's existing
     // multi-suspension-point dispatch already shares one continuation across every resume_point
@@ -6741,16 +6740,16 @@ cpu_group_declines_table_high_case! {
     // post-join, diverging from --no-auto-parallel.)
     m3d_assert_declines_byte_identical("v0_3_m3d_param_host_loopvar_shadow_declines.ynz", "9910");
     }
-    // case: a `Number errors` CPU pair is admitted though its 24-byte result overflows the 16-byte slot (UAF)
-    v03_m3d_return_class_number_errors_declines_byte_identical => {
-    // WHY: `number errors` is DECLINED by the shared gate — the 24-byte {error word + i128
-    // value} pair overflows the 16-byte result slot, so admitting it would make join-bind
-    // dereference a pointer into the dead worker frame (use-after-free). The decline routes
-    // it to the sequential path, which is correct (distinct callees give distinct values:
-    // 6.0 / 10.0). This test locks the decline: 0 spawns + byte-identical. If you make this
-    // fire, you have reopened the wide-EC use-after-free — fix the wide-EC ABI on its own
-    // track (see .claude/todos.md), do NOT admit it here.
-    m3d_assert_declines_byte_identical("v0_3_m3d_return_class_number_errors.ynz", "6.0\n10.0");
+    // case: a `Number errors` CPU pair returns its decimal whole through the by-value ok word, leaking nothing
+    v03_m3d_return_class_number_errors_fires_byte_identical => {
+    // WHY: `number errors` is admitted by the shared gate: the ok word of the 16-byte result is
+    // the counted 16-byte decimal cell the callee's `return` made (`number_to_heap_cell`), stable
+    // across the worker thread. The join copies the decimal out and frees the cell, so the two
+    // members give their own values (6.0 / 10.0) and alloc == free. Two spawns prove it fired.
+    m3d_assert_fires_byte_identical_alloc_free(
+        "v0_3_m3d_return_class_number_errors_fires.ynz",
+        "6.0\n10.0",
+    );
     }
     // case: a CPU group inside a `for` body fires without a reserved loop-index slot (silent miscompile)
     v03_m3d_nested_for_body_group_declines_byte_identical => {
@@ -6836,22 +6835,16 @@ cpu_group_declines_table_high_case! {
     // test, unless that re-derivation genuinely landed.
     m3d_assert_declines_byte_identical("v0_3_m3g_nested_mixed_group_declines.ynz", "448");
     }
-    // case: fusion reopens the wide-EC (`Number errors`) use-after-free next to an I/O call
-    v03_m3g_wide_ec_mixed_group_declines_byte_identical => {
-    // WHY (v0.3-M3g Phase 3 — E7 wide-EC ratchet, fused-group instance): a wide-value-EC
-    // (`number errors`) call (`priceA`) next to an I/O call (`fetch`). `priceA` is excluded from
-    // `cpu_supported_callees` — the SAME shared CPU-ABI-fits predicate both the pure-CPU
-    // (`admitted_cpu_group`) and fused (`admitted_fused_group`) admission gates read (the 24-byte
-    // {error word + i128 value} pair overflows the 16-byte CPU result slot; admitting it would
-    // make the fused join-bind dereference a pointer into the dead worker-thread frame — a
-    // use-after-free). `priceA` is not a suspending call either, so the fused-group classifier
-    // finds it ineligible for EITHER class — no adjacent eligible pair ever forms, so no fused
-    // group is even considered. This proves the pre-existing pure-CPU decline-around
-    // (`v03_m3d_return_class_number_errors_declines_byte_identical`) SURVIVES fusion rather than
-    // being silently reopened by the new admission path: 0 spawns, byte-identical to
-    // `--no-auto-parallel`. If this shows ANY spawns, the wide-EC UAF class has reopened — fix
-    // the shared `cpu_supported_callees`/`ec_inner_fits_cpu_result_abi` predicate, not this test.
-    m3d_assert_declines_byte_identical("v0_3_m3g_wide_ec_mixed_group_declines.ynz", "6.0\nwaited");
+    // case: a `Number errors` CPU member fused with an I/O call hands its decimal back whole and frees its cell
+    v03_m3g_wide_ec_mixed_group_fires_byte_identical => {
+    // WHY (v0.3-M3g Phase 3, E7 ratchet, fused-group instance): a `number errors` call (`priceA`)
+    // next to an I/O call (`fetch`) forms a fused group: one CPU spawn, the I/O member inline-polled.
+    // The fused join binds the decimal out of the ok word's cell and frees the cell (alloc == free).
+    m3d_assert_fires_n_byte_identical_alloc_free(
+        "v0_3_m3g_wide_ec_mixed_group.ynz",
+        "6.0\nwaited",
+        1,
+    );
     }
     // case: a CPU group inside a loop body fires and corrupts the per-iteration handle slots
     v03_m3d_danger_string_loop_body_declines_byte_identical => {
@@ -7048,9 +7041,9 @@ worth_it_table_medium_case! {
     }
 }
 
-// The R6 `cpu_result_abi_gate_parity` test (ynz-codegen `emit.rs`) compile-forces the
-// CLASSIFICATION axis: every `ynz_typeck::types::Type` variant must be classified admit/decline,
-// and the two gate functions must agree. It does NOT force the RUNTIME-CORRECTNESS axis — an
+// The `cpu_result_abi_classifies_every_return_class` test (ynz-codegen `emit.rs`) compile-forces
+// the CLASSIFICATION axis: every `ynz_typeck::types::Type` variant must be classified
+// admit/decline against `cpu_result_abi_supports`. It does NOT force the RUNTIME-CORRECTNESS axis — an
 // admitted (FIRE) class with no live `.ynz` fixture would classify fine yet never be proven to
 // produce the right value at runtime. Both runtime matrices below hand-listed which classes
 // FIRE, so adding a newly-admitted class to `cpu_result_abi_supports` did not break the build
@@ -7128,10 +7121,10 @@ fn runtime_axis_coverage(variant: &ynz_typeck::types::Type) -> RuntimeAxisCovera
             distinct: &["v0_3_m3d_return_class_map.ynz"],
             same_callee: "v0_3_m3d_same_callee_map.ynz",
         },
-        // `T errors` admits only when the inner is a safe-to-carry word (int/float/bool/string/
-        // array/map). The `int errors` fixtures exercise the admitted EC path in both matrices;
-        // the declined `number errors` inner is locked separately by
-        // `v03_m3d_return_class_number_errors_declines_byte_identical`.
+        // `T errors` admits only when the inner is a safe-to-carry word (int/float/bool/number/
+        // string/array/map). The `int errors` fixtures exercise the admitted EC path in both
+        // matrices; the `number errors` inner is locked separately by
+        // `v03_m3d_return_class_number_errors_fires_byte_identical`.
         Type::ErrorsCapable { .. } => RuntimeAxisCoverage::Fires {
             distinct: &["v0_3_m3d_return_class_int_errors.ynz"],
             same_callee: "v0_3_m3d_same_callee_int_errors.ynz",

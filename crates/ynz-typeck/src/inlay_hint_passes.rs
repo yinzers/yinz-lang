@@ -2343,17 +2343,7 @@ pub fn parallel_group_hints(
     let effective_suspends =
         build_effective_suspend_set(&check_out.suspends_set, &sig_output.imported_fns);
 
-    // The CPU-result-ABI-supported callee set, built from resolved return types via
-    // `cpu_result_abi_supports`. This is the SAME set codegen's `cpu_supported_callees` builds
-    // from AST return types (an exhaustive parity test in `ynz-codegen` proves the two ABI checks
-    // agree over every return class), so the admission gate decides identically in both crates.
-    let supported_callees: HashSet<String> = sig_output
-        .sig_table
-        .fns
-        .iter()
-        .filter(|(_, sig)| crate::independence::cpu_result_abi_supports(&sig.ret))
-        .map(|(name, _)| name.clone())
-        .collect();
+    let supported_callees = &check_out.typed_module.cpu_supported_callees;
 
     let source_text = source.text(db);
     let mut hints: Vec<ParallelGroupHint> = Vec::new();
@@ -2378,7 +2368,7 @@ pub fn parallel_group_hints(
             crate::cpu_admission::admitted_cpu_group(
                 g,
                 &effective_suspends,
-                &supported_callees,
+                supported_callees,
                 &check_out.typed_module.expr_types,
             )
             .is_some()
@@ -2398,7 +2388,7 @@ pub fn parallel_group_hints(
             crate::cpu_admission::admitted_cpu_group(
                 f,
                 &suspends_with_promotions,
-                &supported_callees,
+                supported_callees,
                 &check_out.typed_module.expr_types,
             )
         } else {
@@ -2421,7 +2411,7 @@ pub fn parallel_group_hints(
                 crate::cpu_admission::admitted_fused_group(
                     f,
                     &suspends_with_promotions,
-                    &supported_callees,
+                    supported_callees,
                     &check_out.typed_module.expr_types,
                 )
             } else {

@@ -1028,6 +1028,10 @@ pub struct TypedModule {
     /// C1h (#433): the return type of each function whose return type is a `fixed` without a
     /// written length, with the length worked out from its `return` statements.
     pub inferred_return_types: std::collections::BTreeMap<String, Type>,
+    /// The module's own functions whose return class the CPU result ABI carries
+    /// (`crate::independence::cpu_supported_callees`). The one set codegen's spike gates and the
+    /// `parallel_groups` hint pass both hand to `cpu_admission`.
+    pub cpu_supported_callees: HashSet<String>,
 }
 
 impl TypedModule {
@@ -1080,6 +1084,7 @@ impl TypedModule {
             callable_fns: self.callable_fns.clone(),
             fixed_instances: self.fixed_instances.clone(),
             inferred_return_types: self.inferred_return_types.clone(),
+            cpu_supported_callees: self.cpu_supported_callees.clone(),
         })
     }
 }
@@ -1309,6 +1314,10 @@ fn check_one_pass(
         callable_fns: callable_fns_of(&checker.local_fn_names, checker.imported_fn_names),
         fixed_instances,
         inferred_return_types: std::collections::BTreeMap::new(),
+        cpu_supported_callees: crate::independence::cpu_supported_callees(
+            module,
+            checker.sig_table,
+        ),
     };
     (
         typed,
@@ -1460,6 +1469,10 @@ pub fn check_with_kernel_mode(
         callable_fns: callable_fns_of(&checker.local_fn_names, checker.imported_fn_names),
         fixed_instances: FixedInstances::default(),
         inferred_return_types: std::collections::BTreeMap::new(),
+        cpu_supported_callees: crate::independence::cpu_supported_callees(
+            module,
+            checker.sig_table,
+        ),
     };
     (typed, checker.mono_table, checker.diags)
 }
@@ -10267,6 +10280,7 @@ impl<'b> Checker<'b> {
             }
             // M7 P3a: `-> T errors` — resolve to ErrorsCapable wrapping the inner type.
             AstType::ErrorCapable { inner, .. } => {
+                self.signature_top_pending = at_signature_top;
                 let inner_ty = self.ast_type_to_type(inner);
                 Type::ErrorsCapable {
                     inner: Box::new(inner_ty),
