@@ -389,4 +389,12 @@ fixed_length_cases! {
         "function make() -> Maybe<Fixed<Int, 3>> { return none }\n\
          function entrypoint() -> Nothing { print(1) }"
         => Expect::Refused(DiagnosticKind::FixedLengthNotAllowedHere, 1);
+    a_length_on_the_whole_type_of_an_errors_return_is_allowed:
+        "function make() -> Fixed<Int, 3> errors {\n  let xs: Fixed<Int> = [1, 2, 3]\n  return xs\n}\n\
+         function entrypoint() -> Nothing { print(1) }"
+        => Expect::Accepted;
+    a_length_written_on_an_errors_return_is_checked_against_the_returned_list:
+        "function make() -> Fixed<Int, 3> errors {\n  let xs: Fixed<Int> = [1, 2]\n  return xs\n}\n\
+         function entrypoint() -> Nothing { print(1) }"
+        => Expect::Refused(DiagnosticKind::FixedLengthMismatch, 1);
 }

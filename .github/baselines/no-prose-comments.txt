@@ -3,7 +3,7 @@
 47 crates/ynz-ast/src/equality.rs
 367 crates/ynz-ast/src/nodes.rs
 18 crates/ynz-codegen/src/artifact.rs
-7925 crates/ynz-codegen/src/emit.rs
+7823 crates/ynz-codegen/src/emit.rs
 26 crates/ynz-codegen/src/lib.rs
 199 crates/ynz-codegen/src/queries.rs
 235 crates/ynz-codegen/src/runtime_decls.rs
@@ -56,7 +56,7 @@
 325 crates/ynz-driver/tests/fuzz_grammar/mod.rs
 49 crates/ynz-driver/tests/hot_loop_stack_stress.rs
 28 crates/ynz-driver/tests/hotfix_bg_arg_number_field.rs
-3462 crates/ynz-driver/tests/integration.rs
+3448 crates/ynz-driver/tests/integration.rs
 60 crates/ynz-driver/tests/m2_state_machine_integration.rs
 170 crates/ynz-driver/tests/optimizer_red_gate.rs
 29 crates/ynz-driver/tests/parser_depth_guards.rs
@@ -253,7 +253,7 @@
 102 crates/ynz-typeck/src/builtins.rs
 4281 crates/ynz-typeck/src/check.rs
 58 crates/ynz-typeck/src/check/fixed_lengths.rs
-285 crates/ynz-typeck/src/cpu_admission.rs
+284 crates/ynz-typeck/src/cpu_admission.rs
 584 crates/ynz-typeck/src/effective_ownership.rs
 47 crates/ynz-typeck/src/errors_fields.rs
 11 crates/ynz-typeck/src/exports.rs
@@ -262,7 +262,7 @@
 37 crates/ynz-typeck/src/fixed_length_use.rs
 73 crates/ynz-typeck/src/generics.rs
 36 crates/ynz-typeck/src/heap_moves.rs
-383 crates/ynz-typeck/src/independence.rs
+374 crates/ynz-typeck/src/independence.rs
 678 crates/ynz-typeck/src/inlay_hint_passes.rs
 74 crates/ynz-typeck/src/intrinsics.rs
 39 crates/ynz-typeck/src/lib.rs

@@ -10590,6 +10590,7 @@ impl<'b> Checker<'b> {
             }
             // M7 P3a: `-> T errors` — resolve to ErrorsCapable wrapping the inner type.
             AstType::ErrorCapable { inner, .. } => {
+                self.signature_top_pending = at_signature_top;
                 let inner_ty = self.ast_type_to_type(inner);
                 Type::ErrorsCapable {
                     inner: Box::new(inner_ty),
