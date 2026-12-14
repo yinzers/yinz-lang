@@ -1,0 +1,18 @@
+function firstRow(rows: Array<Array<Int>>) -> Array<Int> {
+  wait sleep(1)
+  for (row in rows) {
+    return row
+  }
+  let nothingHere: Array<Int> = []
+  return nothingHere
+}
+
+function entrypoint() -> Nothing {
+  let rows: Array<Array<Int>> = [[1, 2, 3], [4, 5]]
+  let a = background firstRow(rows)
+  let b = background firstRow(rows)
+  let ra = a.receive()
+  let rb = b.receive()
+  let fallback: Array<Int> = []
+  print(`${ra.or(fallback).count()} ${rb.or(fallback).count()} ${rows.count()}`)
+}
