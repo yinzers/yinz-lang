@@ -225,7 +225,7 @@
 27 crates/ynz-registry/tests/schema_smoke.rs
 134 crates/ynz-runtime/src/arc.rs
 870 crates/ynz-runtime/src/channel.rs
-328 crates/ynz-runtime/src/handle.rs
+327 crates/ynz-runtime/src/handle.rs
 1707 crates/ynz-runtime/src/lib.rs
 193 crates/ynz-runtime/src/loom_tests.rs
 1176 crates/ynz-runtime/src/runtime.rs
