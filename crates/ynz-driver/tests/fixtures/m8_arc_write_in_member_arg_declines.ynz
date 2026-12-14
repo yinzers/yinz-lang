@@ -10,7 +10,7 @@
 // CURRENT value (106).
 //
 // Expected output (order relaxed — the tasks print concurrently):
-//   task saw 112      (width 6, snapshotted at argument 0 before `bump` ran, + the 106 tag)
+//   task saw 212      (task 1's copy of the bumped width 106, taken after every argument ran, + the 106 tag)
 //   task saw 106      (task 2's own copy of the bumped width, + tag 0)
 //   caller keeps Wagner 106x7
 shape Scene {

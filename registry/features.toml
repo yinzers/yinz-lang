@@ -1672,6 +1672,12 @@ what_instead_template = "Give away a copy instead: `{fix}`. If you meant to hand
 why_template = "Whoever receives a `{type}` will eventually free it. But `{expr}` is {reason}, so another holder may free it too: if the receiver and that holder both kept the one value, the same memory would be freed twice, and if one freed it first, the other would be left reading memory that is already gone. A `.copy()` belongs to nobody else, so it is safe to hand over."
 
 [[diagnostic_template]]
+kind_name = "ReturnedPieceNeedsCopy"
+what_template = "`{expr}` is returned from `{fn}`, but it is {reason}."
+what_instead_template = "Return a copy instead: `{fix}`. A `let` local or `give` parameter that nothing reads after the return needs no copy: the compiler takes the element out of it."
+why_template = "The caller of `{fn}` frees the `{type}` it receives. `{expr}` is still part of something else, so if the caller and that other holder both kept the one value, the same memory would be freed twice, and if one freed it first, the other would be left reading memory that is already gone. The compiler takes an element out of what holds it, with no copy, when that whole holder dies at the return and nothing reads it afterwards; here it cannot show that, so the copy, which belongs to the caller alone, is what is safe to return."
+
+[[diagnostic_template]]
 kind_name = "HandleChannelArgNeedsBinding"
 what_template = "`{callee}` gets its command channel from `{expr}`, which is not a named binding — nothing outside the task can ever close that channel."
 what_instead_template = "Bind the channel first, then spawn: `let commands = {expr}` and `let h = background {callee}(commands, …)`. Call `commands.close()` when you are done sending."
@@ -2750,6 +2756,16 @@ example_hint_rendered = "// shared by reference count with 2 tasks — read-only
 hover_what = "This value is copied once into a shared block, and each `background` task started here holds a counted reference to that one copy instead of getting its own full copy. Your own binding is untouched — you keep reading your original."
 hover_what_instead = "Nothing to type — the compiler picks this when two or more tasks only read the value and nothing changes it between the `background` statements. If one task needs its own version to change, pass `scene.copy()` at that `background` statement so it gets an independent copy."
 hover_why = "Several tasks read this value, so one shared copy saves a full copy per task. Each task pays a tiny bookkeeping step when it takes and drops its reference — cheaper than a copy here, which is why the compiler shares only when at least two tasks read it."
+
+[[muted_hint_domain]]
+domain = "element_taken_out"
+placement_category = "Informational"
+description = "Shows where a returned element read (`rows.get(0)`, `rows.first()`, `rows.last()`, `rows[0]`, `table.get(key)`, or the same with `.or(default)`) takes the element out of an array or map that dies at the `return`, instead of copying it. A codegen choice with no typeable source form, so it is informational only."
+example_source = "return rows.get(0)"
+example_hint_rendered = "// taken out of `rows`, no copy"
+hover_what = "The element is lifted out of the collection and handed to your caller as it is, with no copy. The collection is freed when the function returns, and the spot the element left is emptied so it is not freed twice."
+hover_what_instead = "Nothing to type — the compiler picks this when the collection is a local, a `give` parameter or a temporary that nothing reads after the `return`. To return an independent copy and keep the collection's own element, write `rows.get(0).copy()`."
+hover_why = "The collection is about to be freed, so copying its element only to free the original would pay for a second allocation and free for nothing. Taking it out keeps the cost of a plain move."
 
 # Cross-module frame serialization shipped in v0.3-M3e.
 # The deferred_language_feature entry has been retired — the feature is live.

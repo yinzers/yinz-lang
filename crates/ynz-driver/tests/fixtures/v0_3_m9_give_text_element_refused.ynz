@@ -1,0 +1,23 @@
+// Card #2018: a text element read through `get`, `first` or `last` is a view into its
+// collection, so giving it away would free the same text twice. The compiler refuses and
+// names `.copy()`.
+
+function takeIt(give name: Maybe<String>) -> Int {
+  return name.or(`none`).count()
+}
+
+function makeNames() -> Array<String> {
+  return [`ab`, `cde`]
+}
+
+function entrypoint() -> Nothing {
+  let names: Array<String> = [`ab`, `cde`]
+  let table: Map<Int, String> = {}
+  table.set(1, `hello`)
+  let slots: Fixed<String> = [`x`, `yz`]
+  print(takeIt(names.get(1)))
+  print(takeIt(names.first()))
+  print(takeIt(table.get(1)))
+  print(takeIt(slots.last()))
+  print(takeIt(makeNames().get(0)))
+}

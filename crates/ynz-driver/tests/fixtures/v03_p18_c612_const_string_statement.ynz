@@ -1,0 +1,11 @@
+function eat(v: String) -> Int {
+  wait sleep(1)
+  print(v)
+  return 1
+}
+
+function entrypoint() -> Nothing {
+  const v = `lit`
+  background eat(v)
+  wait sleep(50)
+}

@@ -732,6 +732,16 @@ are joined.  The first panic wins; subsequent panics from other tasks are discar
 The user sees a normal panic (same message, same backtrace from the panicking task) — no
 special concurrency error type.
 
+### Runtime Errors Inside Tasks
+
+A runtime error (division by zero, overflow) unwinds to the task boundary of the task it happens
+in (`C-unwind`, no codegen change; the runtime marks task threads with a `TaskScope`). Only that
+task ends. A task with a handle delivers the failure through `h.receive()` as the error arm
+(`T errors`), carrying the cause; a fire-and-forget task leaves the `RUNTIME ERROR` text on stderr.
+A CPU group member's failure is re-raised into whoever joins the group, as above. Outside any
+task the failing site prints the `RUNTIME ERROR` text, flushes stdout and aborts. A pure-CPU group
+inside a failed task leaves its other members' join handles unfreed (card #630).
+
 ### Cancellation Detach Constraint
 
 Spawned tasks cannot be cancelled once dispatched.  If the driving function returns early
@@ -879,7 +889,7 @@ never fusable before; it never narrows what already fired.
 
 Two further facts bound what any fix can be:
 
-- **Holders have no role.** Every holder — the spawning function and each `background` task it passed the channel to — holds the SAME `Arc<YnzChannel>` (`ynz_channel_share` per spawn argument; `ynz_channel_free` from the drop ladder at task retirement). The strong count counts holders, not producers vs. consumers. The language surface has no role either: a `Channel<T>` binding is both ends.
+- **Holders have no role.** Every holder — the spawning function and each `background` task it passed the channel to — holds the SAME `Arc<YnzChannel>` (`ynz_channel_share` per spawn argument the spawner reads again, none for one it gives; `ynz_channel_free` from the drop ladder at task retirement). The strong count counts holders, not producers vs. consumers. The language surface has no role either: a `Channel<T>` binding is both ends.
 - **The spawner's own reference is released at its scope exit, with no role.** The scope-exit release pass releases every heap local, a channel binding included (`ynz_channel_free` through `Cg::emit_release_edge`, `crates/ynz-codegen/src/emit.rs:30830-30836` and `:29565-29569`; [`IMP-ownership.md`](IMP-ownership.md) "Scope-exit release on the plain path (C7)"); the drop ladder frees each spawned task's reference. The count still counts holders, not producers, so "all references except the consumer's are gone" is not an event a consumer can observe: a release says a holder left, never which end it was.
 
 ### Mechanism: explicit `.close()`

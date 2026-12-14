@@ -9,10 +9,7 @@ description = "Watch daemon — rebuild-on-save for Yinz programs"
 
 [dependencies]
 ynz-parser.workspace = true
-ynz-ast.workspace = true
-ynz-typeck.workspace = true
 ynz-codegen.workspace = true
-ynz-registry.workspace = true
 ynz-diagnostics.workspace = true
 salsa.workspace = true
 

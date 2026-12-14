@@ -335,15 +335,61 @@ impl Drop for YnzChannel {
     }
 }
 
+/// Why a requested channel capacity was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChannelCapacityError {
+    BelowOne(i64),
+    AboveMaximum(i64),
+}
+
+impl ChannelCapacityError {
+    /// The user-facing runtime error text: what happened, what to do instead, and why.
+    fn teaching_message(self) -> String {
+        match self {
+            Self::BelowOne(requested) => format!(
+                "RUNTIME ERROR: Channel capacity {requested} is below the minimum of 1\n\n  \
+                 Pass a capacity from 1 up to {max}, e.g. `Channel<Int>(64)`.\n\n  \
+                 Why: a channel with no slots could never accept a value, so Yinz refuses to \
+                 create it instead of quietly changing your number.",
+                max = ynz_abi::MAX_CHANNEL_CAPACITY
+            ),
+            Self::AboveMaximum(requested) => format!(
+                "RUNTIME ERROR: Channel capacity {requested} is above the maximum of {max}\n\n  \
+                 Pass a capacity from 1 up to {max}, e.g. `Channel<Int>(64)`.\n\n  \
+                 Why: a channel cannot count more than {max} slots, so Yinz refuses to create \
+                 it instead of quietly changing your number.",
+                max = ynz_abi::MAX_CHANNEL_CAPACITY
+            ),
+        }
+    }
+}
+
+/// The single capacity check behind [`ynz_channel_create`]: the slot count for a valid
+/// capacity, the named reason for an invalid one. Identical in debug and release builds.
+fn checked_channel_capacity(capacity: i64) -> Result<usize, ChannelCapacityError> {
+    if capacity < 1 {
+        return Err(ChannelCapacityError::BelowOne(capacity));
+    }
+    if capacity > ynz_abi::MAX_CHANNEL_CAPACITY {
+        return Err(ChannelCapacityError::AboveMaximum(capacity));
+    }
+    Ok(capacity as usize)
+}
+
+const _: () = assert!(
+    ynz_abi::MAX_CHANNEL_CAPACITY as u64 <= (usize::MAX >> 3) as u64,
+    "MAX_CHANNEL_CAPACITY must not exceed the slot count tokio's bounded queue accepts"
+);
+
 /// Construct a bounded channel with `capacity` slots. Returns an opaque `Arc`-backed pointer
 /// (strong count 1).
 ///
 /// Bounded by construction (stdlib-design.md Rule 4): there is no unbounded constructor. The
 /// primary gate is typeck, which resolves the default (64) / explicit `channel<T>(N)` capacity
-/// surface and rejects a non-positive literal capacity at compile time. This shim additionally
-/// clamps `capacity` to at least 1 as a release-mode defensive floor because `mpsc::channel(0)`
-/// panic-aborts; a `< 1` value reaching here is a typeck/codegen regression caught loudly in
-/// debug builds by the `debug_assert!`.
+/// surface and rejects a literal capacity outside `1..=MAX_CHANNEL_CAPACITY` at compile time.
+/// A capacity that is only known at run time is checked here, in debug and release alike: an
+/// out-of-range value prints a named `RUNTIME ERROR` and aborts the process. It never panics
+/// across the `extern "C"` boundary and never changes the requested capacity.
 ///
 /// # Side effects
 /// Heap-allocates one `YnzChannel` (`Arc`). Each holder releases its reference with
@@ -356,11 +402,13 @@ impl Drop for YnzChannel {
 /// last-ref teardown the glue receives each residual element's i64 bits exactly once.
 #[no_mangle]
 pub unsafe extern "C" fn ynz_channel_create(capacity: i64, drop_glue: *mut u8) -> *mut u8 {
-    debug_assert!(
-        capacity >= 1,
-        "ynz_channel_create: capacity must be >= 1 (typeck rejects non-positive capacity); got {capacity}"
-    );
-    let cap = if capacity < 1 { 1 } else { capacity as usize };
+    let cap = match checked_channel_capacity(capacity) {
+        Ok(slots) => slots,
+        Err(refusal) => {
+            eprintln!("{}", refusal.teaching_message());
+            std::process::abort();
+        }
+    };
     let (sender, receiver) = mpsc::channel::<i64>(cap);
     let glue: Option<unsafe extern "C" fn(i64)> = if drop_glue.is_null() {
         None
@@ -380,6 +428,7 @@ pub unsafe extern "C" fn ynz_channel_create(capacity: i64, drop_glue: *mut u8) -
         #[cfg(loom)]
         mpsc_witness: loom::sync::atomic::AtomicUsize::new(0),
     });
+    crate::channel_reference_counter_record_alloc();
     Arc::into_raw(chan) as *mut u8
 }
 
@@ -396,6 +445,7 @@ pub unsafe extern "C" fn ynz_channel_share(chan_ptr: *mut u8) -> *mut u8 {
     }
     // SAFETY: caller guarantees a live Arc-backed pointer.
     Arc::increment_strong_count(chan_ptr as *const YnzChannel);
+    crate::channel_reference_counter_record_alloc();
     chan_ptr
 }
 
@@ -802,6 +852,7 @@ pub unsafe extern "C" fn ynz_channel_free(chan_ptr: *mut u8) {
     if chan_ptr.is_null() {
         return;
     }
+    crate::channel_reference_counter_record_free();
     // SAFETY: reconstructing the Arc is the inverse of Arc::into_raw / increment_strong_count.
     drop(Arc::from_raw(chan_ptr as *const YnzChannel));
 }
@@ -1045,6 +1096,35 @@ mod tests {
         let arc = Arc::new(CountingWaker(AtomicUsize::new(0)));
         let waker = Waker::from(arc.clone());
         (arc, waker)
+    }
+
+    /// N7 (High: untrusted capacity): the capacity check's verdict at every edge, with no
+    /// process abort, so it also runs under Miri. The abort itself is pinned by
+    /// `tests/channel_capacity_edges.rs`.
+    #[test]
+    fn capacity_check_table() {
+        let maximum = ynz_abi::MAX_CHANNEL_CAPACITY;
+        let table: [(i64, Result<usize, ChannelCapacityError>); 9] = [
+            (i64::MIN, Err(ChannelCapacityError::BelowOne(i64::MIN))),
+            (-1, Err(ChannelCapacityError::BelowOne(-1))),
+            (0, Err(ChannelCapacityError::BelowOne(0))),
+            (1, Ok(1)),
+            (64, Ok(64)),
+            (maximum, Ok(maximum as usize)),
+            (
+                maximum + 1,
+                Err(ChannelCapacityError::AboveMaximum(maximum + 1)),
+            ),
+            (i64::MAX, Err(ChannelCapacityError::AboveMaximum(i64::MAX))),
+            (2, Ok(2)),
+        ];
+        for (capacity, expected) in table {
+            assert_eq!(
+                checked_channel_capacity(capacity),
+                expected,
+                "capacity {capacity}"
+            );
+        }
     }
 
     /// Construct a glue-less channel through the real C-ABI (null drop glue — the
@@ -1467,6 +1547,52 @@ mod tests {
         crate::ynz_alloc(16) as i64
     );
 
+    #[test]
+    #[cfg(not(miri))]
+    fn high_channel_reference_missing_from_alloc_free_counters_or_null_free_counted() {
+        if run_isolated_or_return(
+            "channel::tests::high_channel_reference_missing_from_alloc_free_counters_or_null_free_counted",
+        ) {
+            return;
+        }
+        crate::ALLOC_COUNTER_ENABLED.store(true, Ordering::Relaxed);
+        let counts = || (crate::ynz_alloc_count(), crate::ynz_free_count());
+        let (alloc_start, free_start) = counts();
+        // SAFETY: every pointer is a live reference released exactly once; null is the documented no-op.
+        unsafe {
+            let base = make_chan(4);
+            assert_eq!(
+                counts(),
+                (alloc_start + 1, free_start),
+                "create counts one alloc"
+            );
+            let shared = ynz_channel_share(base);
+            assert_eq!(
+                counts(),
+                (alloc_start + 2, free_start),
+                "share counts one alloc"
+            );
+            ynz_channel_free(shared);
+            assert_eq!(
+                counts(),
+                (alloc_start + 2, free_start + 1),
+                "free counts one free"
+            );
+            ynz_channel_free(std::ptr::null_mut());
+            assert_eq!(
+                counts(),
+                (alloc_start + 2, free_start + 1),
+                "a null free counts nothing"
+            );
+            ynz_channel_free(base);
+            assert_eq!(
+                counts(),
+                (alloc_start + 2, free_start + 2),
+                "the last free counts one free"
+            );
+        }
+    }
+
     /// P2-4 parity gate (residual suspended send): a channel dropped while a send is still
     /// parked in `pending_sends` with a heap payload must glue-free BOTH the buffered element
     /// AND the parked entry's mirrored payload — disjoint sets, each exactly once (the Drop
@@ -1859,7 +1985,15 @@ mod tests {
                 let free_at_plant = crate::ynz_free_count();
                 let (_descs, fut) = plant_ladder_of_kind(kind, bits, size);
                 drop(fut); // the ladder: frame + descriptor (2 counted frees) + its arm
-                let ladder_freed = crate::ynz_free_count() - free_at_plant - 2;
+                let channel_references_released = u64::from(kind == BG_ARG_KIND_SHARED_CHANNEL);
+                let freed_at_retire = crate::ynz_free_count() - free_at_plant;
+                assert!(
+                    freed_at_retire >= 2 + channel_references_released,
+                    "kind {kind}: the ladder retire freed {freed_at_retire} counted release(s), \
+                     fewer than its frame, descriptor and {channel_references_released} channel \
+                     reference(s)"
+                );
+                let ladder_freed = freed_at_retire - 2 - channel_references_released;
                 let releasable = bg_arg_kind_is_releasable_payload(kind);
                 assert_eq!(
                     releasable,
