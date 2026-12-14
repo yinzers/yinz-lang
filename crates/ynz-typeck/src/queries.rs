@@ -799,7 +799,6 @@ pub fn cpu_promotion_query(
     let promoted = compute_cpu_promotions(
         &parse.module,
         &merged_sig_table,
-        &sig_output.shape_table,
         &sig_output.imported_fns,
         &check_out.suspends_set,
         &imported_fn_names,
@@ -1124,7 +1123,6 @@ pub(crate) fn possibly_cpu_promoted(
 pub(crate) fn compute_cpu_promotions(
     module: &Module,
     sig_table: &SignatureTable,
-    shape_table: &ShapeTable,
     imported_fns: &std::collections::HashMap<String, FunctionSig>,
     base_suspends: &std::collections::HashSet<String>,
     imported_fn_names: &std::collections::HashSet<String>,
@@ -1154,7 +1152,6 @@ pub(crate) fn compute_cpu_promotions(
     );
 
     // Steps 2 + 3 — transitive-SM closure + guard-probe rollback to fixpoint.
-    let union_aliases = shape_table.union_aliases.clone();
     loop {
         if candidates.is_empty() {
             break;
@@ -1246,8 +1243,6 @@ pub(crate) fn compute_cpu_promotions(
                 f,
                 &ret_ty,
                 &suspending_fns,
-                shape_table,
-                &union_aliases,
                 expr_types,
                 kernel_mode,
                 // M3d decline probe: baseline crossing set, never the Phase 6 widening
@@ -1547,12 +1542,12 @@ function fib(n: Int) -> Int {
         promoted: [],
         declined: ["makePoint"]
     );
-    // Case bug: a nested-shape local that crosses the CPU join is promoted (it cannot be frame-embedded yet).
+    // Case bug: a nested-shape local that crosses the CPU join keeps its host from promoting, though a shape that holds a shape crosses a `wait`.
     promotion_case!(
-        a_host_with_a_nested_shape_local_across_the_join_declines,
+        a_host_with_a_nested_shape_local_across_the_join_promotes,
         source: [FIB, "shape Inner {\n    v: Int\n}\nshape Outer {\n    inner: Inner\n    tag: Int\n}\nfunction makeOuter() -> Outer {\n    let i: Inner = { v: 1 }\n    return { inner: i, tag: 2 }\n}\nfunction entrypoint() -> Nothing {\n    let w = makeOuter()\n    let a = fib(20)\n    let b = fib(21)\n    print(a)\n    print(b)\n    print(w.tag)\n}\n"].concat(),
-        promoted: [],
-        declined: ["entrypoint"]
+        promoted: ["entrypoint"],
+        declined: []
     );
     // Case bug: the guard probe seeds a CPU callee globally, so a NON-candidate caller that uses it in a sub-expression rolls back a sound candidate.
     promotion_case!(
@@ -1630,12 +1625,6 @@ function tick() -> Int {
         a_stored_range_for_loop_that_waits_declines_promotion,
         source: [FIB, TICK, "function entrypoint() -> Nothing {\n    let r = range(0, 3)\n    for (i in r) {\n        wait tick()\n    }\n    let a = fib(20)\n    let b = fib(21)\n    print(a)\n    print(b)\n}\n"].concat(),
         guard_text: "stored range variable cannot yet be the iterator"
-    );
-    // Case bug: the FixedArrayIterWithWait guard (iterator is a `Fixed<T>` array).
-    for_with_wait_case!(
-        a_fixed_array_for_loop_that_waits_declines_promotion,
-        source: [FIB, TICK, "function entrypoint() -> Nothing {\n    let nums: Fixed<Int> = [10, 20, 30]\n    for (n in nums) {\n        wait tick()\n    }\n    let a = fib(20)\n    let b = fib(21)\n    print(a)\n    print(b)\n}\n"].concat(),
-        guard_text: "`Fixed<T>` array cannot be the iterator"
     );
     // Case bug: the ExpressionIterWithWait guard (iterator is a non-`range` call expression).
     for_with_wait_case!(

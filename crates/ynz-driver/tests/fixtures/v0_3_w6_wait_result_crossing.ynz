@@ -1,0 +1,100 @@
+// v0.3-W6 (#622): a union or `maybe` that a suspending call returns (`let x = wait f()`), a union
+// that is reassigned after a `wait`, and a union held by a `for` loop variable across a `wait` each
+// read back after later `wait`s. Each is bound or changed between `wait`s and read after them.
+// Correct behavior: prints the lines below; alloc == free; clean under AddressSanitizer at both
+// optimization levels.
+
+shape Circle {
+  label: String
+  radius: Float
+}
+shape Square {
+  side: Int
+}
+shape Figure = Circle | Square
+
+shape Parcel {
+  label: String
+  weight: Int
+}
+
+function describe(share figure: Figure) -> String {
+  if (figure) {
+    is Circle => {
+      return `circle ${figure.label} ${figure.radius.toString()}`
+    }
+    is Square => {
+      return `square ${figure.side.toString()}`
+    }
+  }
+  return `none`
+}
+
+function slowFigure(kind: Int) -> Figure {
+  wait sleep(1)
+  if (kind == 0) {
+    let circle: Circle = { label: `slow`, radius: 1.0 }
+    let figure: Figure = circle
+    return figure
+  }
+  let square: Square = { side: kind }
+  let figure: Figure = square
+  return figure
+}
+
+function slowParcel(index: Int) -> Maybe<Parcel> {
+  wait sleep(1)
+  let parcels: Array<Parcel> = []
+  let one: Parcel = { label: `one`, weight: 1 }
+  parcels.add(one)
+  return parcels.get(index)
+}
+
+function slowNumber(value: Int) -> Maybe<Float> {
+  wait sleep(1)
+  let floats: Array<Float> = [1.5, 2.5]
+  return floats.get(value)
+}
+
+function showParcel(share found: Maybe<Parcel>) -> String {
+  if (found.exists()) {
+    return `${found.value.label} ${found.value.weight.toString()}`
+  }
+  return `no parcel`
+}
+
+function entrypoint() -> Nothing {
+  let first = wait slowFigure(0)
+  let second = wait slowFigure(5)
+  let hit = wait slowParcel(0)
+  let miss = wait slowParcel(3)
+  let num = wait slowNumber(1)
+  wait sleep(1)
+  print(describe(first))
+  print(describe(second))
+  print(showParcel(hit))
+  print(showParcel(miss))
+  print(num.or(0.0).toString())
+  let seed: Square = { side: 8 }
+  let figure: Figure = seed
+  wait sleep(1)
+  let circle: Circle = { label: `again`, radius: 3.0 }
+  let swapped: Figure = circle
+  figure = swapped
+  wait sleep(1)
+  print(describe(figure))
+  let figures: Array<Figure> = []
+  let extra: Circle = { label: `extra`, radius: 4.0 }
+  figures.add(extra)
+  let extra2: Square = { side: 6 }
+  figures.add(extra2)
+  for (item in figures) {
+    wait sleep(1)
+    print(describe(item))
+  }
+  let found: Maybe<Parcel> = hit
+  for (i in range(0, 2)) {
+    wait sleep(1)
+    print(showParcel(found))
+  }
+}

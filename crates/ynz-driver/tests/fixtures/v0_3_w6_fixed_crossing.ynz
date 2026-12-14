@@ -1,0 +1,49 @@
+// v0.3-W6 (#622): a `fixed` list held across a `wait` reads back the cells it held before the
+// `wait`, whatever its items are: plain values (Int, Float, Boolean), a decimal Number, strings the
+// list owns, and a list of shapes. Each is bound before the first `wait`; a cell is changed and the
+// lists are read and walked after the last, so the frame, not the resume function's stack, must keep
+// the cells.
+// Correct behavior: prints the lines below; alloc == free; clean under AddressSanitizer at both
+// optimization levels.
+
+shape Parcel {
+  label: String
+  weight: Int
+}
+
+function scratch(depth: Int) -> Int {
+  let filler: Fixed<Int> = [depth, depth, depth, depth]
+  return filler[3].or(0)
+}
+
+function entrypoint() -> Nothing {
+  let counts: Fixed<Int> = [1, 2, 3]
+  let widths: Fixed<Float> = [0.5, 1.5]
+  let flags: Fixed<Boolean> = [true, false]
+  let prices: Fixed<Number> = [1.5, 2.25]
+  let names: Fixed<String> = [`amy`.toUpperCase(), `bob`.toUpperCase()]
+  let crate: Parcel = { label: `crate`, weight: 7 }
+  let box: Parcel = { label: `box`, weight: 2 }
+  let parcels: Fixed<Parcel> = [crate, box]
+  wait sleep(2)
+  counts.set(1, 20)
+  let overwritten = scratch(9)
+  wait sleep(1)
+  print(counts[0].or(-1))
+  print(counts[1].or(-1))
+  print(counts[2].or(-1))
+  print(widths[1].or(0.0))
+  print(flags[0].or(false))
+  print(prices[1].or(0.0))
+  print(names[0].or(`?`))
+  print(names[1].or(`?`))
+  let total = 0
+  for (count in counts) {
+    total = total + count
+  }
+  print(total)
+  for (parcel in parcels) {
+    print(parcel.label)
+  }
+  print(overwritten)
+}
