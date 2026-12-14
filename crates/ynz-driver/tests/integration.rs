@@ -6316,12 +6316,11 @@ cpu_group_fires_table_high_case! {
     // test name retained for `git blame`/history continuity even though the assertion now FIRES):
     // a single nested CPU group in a function that ALSO has a separate `wait` used to decline
     // (0 spawns) because the nested group's result allocas were pre-allocated ONLY by the
-    // top-level Step-1c scan — a nested pair was invisible to that scan, so firing it while a
+    // a pre-allocation scan — a nested pair was invisible to that scan, so firing it while a
     // LATER suspension (the `wait`) reloaded spike results crashed the backend ("no sm_entry
-    // alloca"). Root cause fixed directly (not papered over): `spike_cpu_group_result_names`
-    // (Step 1c's pre-alloc scan) now walks nested blocks too, mirroring
-    // `spike_cpu_group_member_count`'s existing depth-aware traversal — so a nested group's
-    // bind names get entry-block allocas regardless of depth, and the later reload succeeds.
+    // alloca"). Root cause fixed directly (not papered over): a group's result is now an ordinary
+    // crossing local that the join's bind flushes to its crossing slots at any depth, and the later
+    // reload restores it from them.
     // The nested-branch admission decline for "co-resident with another suspension" is REMOVED
     // for this shape (a plain `wait`/ordinary suspending callee) — the state machine's existing
     // multi-suspension-point dispatch already shares one continuation across every resume_point

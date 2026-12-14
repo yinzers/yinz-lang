@@ -5,10 +5,9 @@
 // suspension crosses into a new resume_fn invocation whose stack has no
 // record of the all_done_bb allocas from the prior invocation.
 //
-// spike_reload_cpu_results_from_frame must re-plant fresh allocas for `a`
-// and `b` after EACH suspension so that print(a) and print(b) in the third
-// invocation load from correct, dominated allocas rather than dangling
-// pointers to the first invocation's stack.
+// `a` and `b` are ordinary crossing locals: the join's bind flushes them to their
+// crossing slots and each resume reloads them, so print(a) and print(b) in the third
+// invocation read the values, not dangling pointers to the first invocation's stack.
 //
 // Expected output:
 //   55

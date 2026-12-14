@@ -16001,8 +16001,8 @@ fn spike_extract_cpu_group<'s>(
     typed: &TypedModule,
 ) -> Option<(Vec<&'s Stmt>, Vec<&'s Stmt>, Vec<&'s Stmt>)> {
     // Derive the group from the single source of truth so the count gate
-    // (`count_cpu_groups_all_depths` → `spike_pair_in_block`), the Step-1c pre-alloc set
-    // (`spike_cpu_group_result_names`), and this extraction all agree member-for-member.
+    // (`count_cpu_groups_all_depths` → `spike_pair_in_block`) and this extraction agree
+    // member-for-member.
     let supported = cpu_supported_callees(typed);
     let member_indices =
         spike_cpu_group_member_indices(stmts, suspend_set, &supported, &typed.expr_types)?;
