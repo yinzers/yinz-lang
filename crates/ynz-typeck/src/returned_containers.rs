@@ -69,11 +69,21 @@ pub fn returned_container_verdict(source: &ReturnedSource) -> ContainerReturn {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReturnedContainers {
     verdicts: HashMap<(usize, usize), ContainerReturn>,
+    owners_taken_out_of: HashMap<(usize, usize), String>,
 }
 
 impl ReturnedContainers {
     pub fn insert(&mut self, start: usize, end: usize, verdict: ContainerReturn) {
         self.verdicts.insert((start, end), verdict);
+    }
+    pub fn insert_move_out(&mut self, start: usize, end: usize, owner: String) {
+        self.verdicts.insert((start, end), ContainerReturn::MoveOut);
+        self.owners_taken_out_of.insert((start, end), owner);
+    }
+    pub fn owners_taken_out_of(&self) -> impl Iterator<Item = (usize, usize, &str)> {
+        self.owners_taken_out_of
+            .iter()
+            .map(|(&(start, end), owner)| (start, end, owner.as_str()))
     }
     pub fn verdict_of(&self, start: usize, end: usize) -> Option<ContainerReturn> {
         self.verdicts.get(&(start, end)).copied()
@@ -162,5 +172,16 @@ mod tests {
         );
         assert_eq!(record.verdict_of(10, 21), None);
         assert_eq!(record.len(), 1);
+    }
+
+    #[test]
+    fn a_move_out_remembers_the_owner_it_was_taken_out_of() {
+        let mut record = ReturnedContainers::default();
+        record.insert_move_out(10, 20, "rows".to_string());
+        assert_eq!(record.verdict_of(10, 20), Some(ContainerReturn::MoveOut));
+        assert_eq!(
+            record.owners_taken_out_of().collect::<Vec<_>>(),
+            vec![(10, 20, "rows")]
+        );
     }
 }

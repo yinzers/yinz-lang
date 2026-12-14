@@ -6656,12 +6656,17 @@ impl<'b> Checker<'b> {
     }
 
     fn record_element_take(&mut self, value: &Expr) {
+        let type_of = |expr: &Expr| {
+            let span = expr.span();
+            self.expr_types.get(&(span.start, span.end)).cloned()
+        };
+        let Some(owner) = crate::returned_containers::element_taken_from(value, &type_of) else {
+            return;
+        };
+        let owner_text = expr_source_text(owner);
         let span = value.span();
-        self.returned_containers.insert(
-            span.start,
-            span.end,
-            crate::returned_containers::ContainerReturn::MoveOut,
-        );
+        self.returned_containers
+            .insert_move_out(span.start, span.end, owner_text);
     }
 
     fn returned_source_of(&self, value: &Expr) -> crate::returned_containers::ReturnedSource {
@@ -6742,8 +6747,12 @@ impl<'b> Checker<'b> {
             return None;
         }
         let span = value.span().clone();
-        self.returned_containers
-            .insert(span.start, span.end, verdict);
+        if verdict == crate::returned_containers::ContainerReturn::MoveOut {
+            self.record_element_take(value);
+        } else {
+            self.returned_containers
+                .insert(span.start, span.end, verdict);
+        }
         let consumed_read_already_reported = matches!(
             self.provenance_of(value),
             Provenance::Whole(ref name)

@@ -19,6 +19,7 @@
 //! | `parallel_groups` | Informational | concurrent-statement overlap comment |
 //! | `channel_capacity` | Addition | muted default capacity inside `channel<T>()` empty parens |
 //! | `auto_arc` | Informational | shared-by-reference-count comment after a group-member spawn |
+//! | `element_taken_out` | Informational | taken-out-of comment after a returned element read that moves instead of copying |
 //!
 //! Every firing hint carries a WHAT / WHAT-INSTEAD / WHY hover tooltip sourced
 //! from the registry via `ynz_registry::lsp_inlay_hint_hover_for`.  Per Golden
@@ -52,6 +53,7 @@ use ynz_diagnostics::Severity;
 use ynz_typeck::queries::check_query;
 use ynz_typeck::{
     auto_arc_hints, background_routing_hints, channel_capacity_hints, copy_point_hints,
+    element_taken_out_hints,
     ownership_call_site_hints, parallel_group_hints, variable_type_hints, wait_points_hints,
     DEFAULT_CHANNEL_CAPACITY,
 };
@@ -341,6 +343,20 @@ pub fn inlay_hint_response(
                 format!("  {}", h.label),
                 InlayHintKind::PARAMETER,
                 "auto_arc",
+            ));
+        }
+    }
+
+    for h in element_taken_out_hints(&state.db, sf) {
+        if !in_viewport(h.position, vp_start, vp_end) {
+            continue;
+        }
+        if let Some(pos) = byte_to_position(text, h.position, table, state.encoding) {
+            hints.push(make_hint(
+                pos,
+                format!("  {}", h.label),
+                InlayHintKind::PARAMETER,
+                "element_taken_out",
             ));
         }
     }
