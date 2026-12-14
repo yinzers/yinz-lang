@@ -226,9 +226,6 @@ pub enum EdgeKind {
     BlockEnd,
     Return,
     Propagation,
-    /// A statement of a function: what the frame owns while the statement runs, for the drop
-    /// entry of a task parked in it and the unwind pad of a call that raises in it. Never a scope
-    /// exit; the list is judged like a `return`'s.
     Statement,
 }
 

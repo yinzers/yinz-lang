@@ -592,7 +592,6 @@ fn read_names(stmts: &[Stmt]) -> Vec<String> {
         .collect()
 }
 
-/// `(user name, fate)` of the statement edge of statement `position` in `function`'s body.
 fn statement_edge_list(
     output: &CheckOutput,
     function: &str,
