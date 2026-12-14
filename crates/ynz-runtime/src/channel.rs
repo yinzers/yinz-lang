@@ -852,8 +852,8 @@ pub unsafe extern "C" fn ynz_channel_free(chan_ptr: *mut u8) {
     if chan_ptr.is_null() {
         return;
     }
-    // SAFETY: reconstructing the Arc is the inverse of Arc::into_raw / increment_strong_count.
     crate::channel_reference_counter_record_free();
+    // SAFETY: reconstructing the Arc is the inverse of Arc::into_raw / increment_strong_count.
     drop(Arc::from_raw(chan_ptr as *const YnzChannel));
 }
 
@@ -1547,17 +1547,11 @@ mod tests {
         crate::ynz_alloc(16) as i64
     );
 
-    // bug: a channel reference (create, share or free) is missing from the runtime alloc/free counters, or a null free is counted, so a leaked or doubly released channel shows as balanced | tier: High
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "process re-exec isolation unsupported under Miri (posix_spawn); see \
-                  run_isolated_or_return's doc comment — behavior is still covered by \
-                  cargo test/nextest"
-    )]
-    fn channel_references_are_counted_per_create_share_free() {
+    #[cfg(not(miri))]
+    fn high_channel_reference_missing_from_alloc_free_counters_or_null_free_counted() {
         if run_isolated_or_return(
-            "channel::tests::channel_references_are_counted_per_create_share_free",
+            "channel::tests::high_channel_reference_missing_from_alloc_free_counters_or_null_free_counted",
         ) {
             return;
         }

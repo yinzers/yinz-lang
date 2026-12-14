@@ -1,12 +1,3 @@
-//! Card #705 (plan #18): a channel is counted by the runtime alloc/free counters, so a leaked or
-//! doubly released channel shows in a run. The runtime is not ASan-instrumented, so before the
-//! count a double release of a channel's reference was invisible and a leak showed only to ASan.
-//!
-//! Each program is balanced (heap and strings) and AddressSanitizer clean at both optimization
-//! levels. Both cases share one harness. Each case pins its exact heap allocation count (the
-//! entrypoint frame, the channel, and the arrays), so a channel left out of the counters is a
-//! missing allocation: the heap total is non-zero without it, so a bare non-vacuous check passes.
-
 mod support;
 
 use support::{
@@ -39,7 +30,6 @@ fn assert_balanced(label: &str, source: &str, expected: &str, expected_heap_allo
 
 macro_rules! channel_alloc_counting_high_case {
     ($($case_name:ident, $source:literal, $expected_stdout:literal, $expected_heap_allocations:literal;)+) => { $(
-        // bug: a channel is missing from the runtime alloc/free counters, or a channel reference is released twice or never, so alloc != free is invisible or a leak shows only under ASan | tier: High
         #[test]
         fn $case_name() {
             assert_balanced(
@@ -53,7 +43,7 @@ macro_rules! channel_alloc_counting_high_case {
 }
 
 channel_alloc_counting_high_case! {
-    channel_construct_send_receive_drop_balances_alloc_free, "
+    high_channel_missing_from_counters_or_released_twice_construct_send_receive_drop_balances_alloc_free, "
 function entrypoint() -> Nothing {
   let wire: Channel<Int> = Channel<Int>(2)
   wire.send(1)
@@ -62,7 +52,7 @@ function entrypoint() -> Nothing {
   print(first.or(0))
 }
 ", "1\n", 2;
-    a_channel_dropped_with_buffered_string_arrays_frees_every_array_and_string, "
+    high_channel_missing_from_counters_or_released_twice_a_channel_dropped_with_buffered_string_arrays_frees_every_array_and_string, "
 function entrypoint() -> Nothing {
   let wire: Channel<Array<String>> = Channel<Array<String>>(2)
   let first: Array<String> = [`a`.toUpperCase(), `b`.toUpperCase()]
