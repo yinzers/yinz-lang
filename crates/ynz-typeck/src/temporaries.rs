@@ -103,11 +103,24 @@ pub struct Temporaries {
     /// suspends cannot read after its own `wait`; codegen keeps them in a frame region while it
     /// stages the argument (`Cg::stage_value_in_frame`).
     staged_arguments: HashSet<Span>,
+    in_flight_at: HashMap<Span, Vec<InFlight>>,
     /// The `background` arguments that are a piece of a value (`make().rows`, `bag.rows`) of a type
     /// the spawn cannot give the task a value of its own of (`spawn_arg_refusal`): the task would
     /// be handed the piece as it is while the value it was read from releases it, so typeck
     /// refuses the spawn (`Temporaries::refused_spawn_pieces`).
     refused_spawn_pieces: Vec<RefusedSpawnPiece>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum InFlightKind {
+    LiteralField,
+    InterpolationBuffer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct InFlight {
+    pub span: Span,
+    pub kind: InFlightKind,
 }
 
 /// One `background` argument that is a piece of a value and cannot be handed to the task: where it
@@ -149,6 +162,12 @@ impl Temporaries {
     /// `fixed<array<string>>`), in walk order.
     pub fn refused_spawn_pieces(&self) -> &[RefusedSpawnPiece] {
         &self.refused_spawn_pieces
+    }
+
+    pub fn in_flight_at(&self, start: usize, end: usize) -> &[InFlight] {
+        self.in_flight_at
+            .get(&(start, end))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// True when the expression at `start..end` builds a temporary.
@@ -225,6 +244,28 @@ pub fn record_temporaries(
 struct Walk<'a> {
     facts: &'a TemporaryFacts<'a>,
     out: Temporaries,
+}
+
+fn may_raise(expr: &Expr) -> bool {
+    match expr {
+        Expr::Ident(..)
+        | Expr::StringLit(..)
+        | Expr::IntLit(..)
+        | Expr::NumberLit(..)
+        | Expr::BoolLit(..)
+        | Expr::SelfValue { .. }
+        | Expr::NoneLit { .. } => false,
+        Expr::FieldAccess { receiver, .. } => may_raise(receiver),
+        Expr::InterpolatedString(parts, _) => parts_may_raise(parts),
+        _ => true,
+    }
+}
+
+fn parts_may_raise(parts: &[ynz_ast::nodes::StringPart]) -> bool {
+    parts.iter().any(|part| match part {
+        ynz_ast::nodes::StringPart::Expr(inner, _) => may_raise(inner),
+        ynz_ast::nodes::StringPart::Lit(..) => false,
+    })
 }
 
 fn span_of(expr: &Expr) -> Span {
@@ -626,6 +667,62 @@ impl Walk<'_> {
         }
     }
 
+    fn record_in_flight(&mut self, span: Span, kind: InFlightKind, key: Span) {
+        let in_flight = InFlight { span, kind };
+        let at_key = self.out.in_flight_at.entry(key).or_default();
+        if !at_key.contains(&in_flight) {
+            at_key.push(in_flight);
+        }
+    }
+
+    fn record_in_flight_buffer(
+        &mut self,
+        expr: &Expr,
+        parts: &[ynz_ast::nodes::StringPart],
+        key: Span,
+    ) {
+        if parts_may_raise(parts) {
+            self.record_in_flight(span_of(expr), InFlightKind::InterpolationBuffer, key);
+        }
+    }
+
+    fn record_in_flight_fields(
+        &mut self,
+        literal: &Expr,
+        fields: &[ynz_ast::nodes::StructLitField],
+        key: Span,
+    ) {
+        let Some(Type::Shape { name }) = self.type_of(literal) else {
+            return;
+        };
+        let Some(shape) = self.facts.tables.shapes.shapes.get(name) else {
+            return;
+        };
+        let owning_fields: Vec<Span> = fields
+            .iter()
+            .enumerate()
+            .filter(|(position, field)| {
+                let declared = shape
+                    .fields
+                    .iter()
+                    .find(|declared| declared.name == field.name)
+                    .map(|declared| &declared.ty);
+                matches!(
+                    declared,
+                    Some(Type::String | Type::BuiltinArray { .. } | Type::BuiltinMap { .. })
+                ) && declared == self.type_of(&field.value)
+                    && !matches!(field.value, Expr::StringLit(..))
+                    && fields[position + 1..]
+                        .iter()
+                        .any(|later| may_raise(&later.value))
+            })
+            .map(|(_, field)| span_of(&field.value))
+            .collect();
+        for span in owning_fields {
+            self.record_in_flight(span, InFlightKind::LiteralField, key);
+        }
+    }
+
     fn children(&mut self, expr: &Expr, key: Span, suppress: bool) {
         match expr {
             Expr::Ident(..)
@@ -727,6 +824,7 @@ impl Walk<'_> {
                 for field in fields {
                     self.value(&field.value, Use::Taken, key, suppress);
                 }
+                self.record_in_flight_fields(expr, fields, key);
             }
             Expr::ArrayLit { elements, .. } => {
                 for element in elements {
@@ -746,6 +844,7 @@ impl Walk<'_> {
                         self.value(inner, Use::Borrowed, key, suppress);
                     }
                 }
+                self.record_in_flight_buffer(expr, parts, key);
             }
             // The value a `wait` produces is taken by its position like any call result. What the
             // awaited call is handed is judged as for a plain call: a temporary of the statement
