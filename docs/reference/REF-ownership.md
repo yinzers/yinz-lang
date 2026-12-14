@@ -181,14 +181,14 @@ For the three that hold other values inside them, it depends on what is inside:
 
 - **`Array<T>`** copies its items too, however deep they go — unless an item is something that cannot be copied at all (a `Channel`, say), and then the whole copy is refused.
 - **`Fixed<T>`** holds its items in one block with no separate piece to follow, so it copies lists of simple values and shapes, and refuses a `Fixed` of lists or maps.
-- **`Maybe<T>`** copies when what is inside is a simple value, a number, or a shape. `Maybe<Array<Int>>`, `Maybe<Map<String, Int>>`, `Maybe<Fixed<Int>>` and a `Maybe` of a `Maybe` are refused today — those are the natural things to wrap, so you will meet this. Copy the piece instead:
+- **`Maybe<T>`** copies when what is inside is a simple value, a number, a shape, an `Array<T>` or a `Map<K, V>`; the copy holds a copy of the list or map inside. `Maybe<Fixed<Int>>` and a `Maybe` of a `Maybe` are refused today. Copy a found row out of a list like this:
 
 ```ynz
-let rows: Maybe<Array<Int>> = loadRows()
-// let backup = rows.copy()          // COMPILE ERROR — see below
-let theRows: Array<Int> = rows.or([])
-let backup: Array<Int> = theRows.copy()   // copy the list itself
+let rows: Array<Array<Int>> = [[1, 2, 3]]
+let backup: Maybe<Array<Int>> = rows.get(0).copy()
 ```
+
+A function that returns a `Maybe<Array<T>>` or a `Maybe<Map<K, V>>` gives its caller a list or map of its own. A piece of a parameter the caller keeps is copied when the function returns. A piece of something the function frees as it returns (a local, a temporary, a `give` parameter) is refused, because nobody would free the piece. Return `rows.get(0).copy()` instead.
 
 For a shape that holds arrays or maps inside it, `.copy()` copies the shape's own fields and the inner list stays shared. Write a standalone `copy()` function that copies those pieces and call it as a normal function — that keeps an expensive copy visible in your code.
 
