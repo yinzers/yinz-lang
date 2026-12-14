@@ -1,0 +1,14 @@
+// #618: a suspending function returns a Number<40>; before, the state-machine wrapper return had no arm for it (compiler ICE).
+// Expected output: the same lines with and without --no-auto-parallel.
+
+function slow() -> Number<40> {
+  wait sleep(1)
+  let a: Number<40> = 1.0
+  let c: Number<40> = a / 3.0
+  return c
+}
+
+function entrypoint() -> Nothing {
+  let got = slow()
+  print(got.toString())
+}

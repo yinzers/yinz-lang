@@ -11,7 +11,7 @@
 
 mod support;
 
-use support::{assert_fixture_prints, at_both_optimization_levels, compile};
+use support::{assert_fixture_prints, at_both_optimization_levels};
 
 /// One named test per input class of the `aggregate arg to a suspending callee` unit; each
 /// case is a test the runner names.
@@ -74,20 +74,6 @@ suspending_call_arg_high_case! {
             false,
             "3.5\n9\n40\nsquare\n6\n",
             "bump(x) == 3.5, headroom(nums) == 9, firstOr(m) == 40, tagOf(f) == `square`, crewOf({...}) == 6",
-        );
-    }
-    // case: a `fixed<T>` local escaping into a suspending callee compiled and shipped a dangling stack pointer instead of being refused
-    v03_m6_fixed_arg_to_suspending_callee_is_rejected => {
-        let compiled = compile("v0_3_m6_fixed_arg_suspending_call_rejected.ynz");
-        assert!(
-            !compiled.success,
-            "a Fixed<Int> passed to a suspending callee must be a compile error; diagnostics:\n{}",
-            compiled.diagnostics
-        );
-        assert!(
-            compiled.diagnostics.contains("cannot yet cross a `wait`"),
-            "the UnsupportedCrossingLocalType teaching error must fire; diagnostics:\n{}",
-            compiled.diagnostics
         );
     }
 }

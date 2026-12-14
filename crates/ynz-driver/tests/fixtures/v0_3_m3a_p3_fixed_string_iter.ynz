@@ -1,0 +1,9 @@
+// A `for` over a `Fixed<String>` list whose body waits walks every cell.
+// Correct behavior: prints `amy`, `bob`, `carol`; alloc == free; clean under AddressSanitizer.
+function entrypoint() -> Nothing {
+  let names: Fixed<String> = [`amy`, `bob`, `carol`]
+  for (n in names) {
+    wait sleep(5)
+    print(n)
+  }
+}
