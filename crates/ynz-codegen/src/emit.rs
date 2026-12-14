@@ -12989,7 +12989,7 @@ fn lower_sm_for<'ctx, 'g>(
         let outer_row = hands_rows_over.then(|| {
             cg.handover_rows.insert(
                 var.to_string(),
-                HandoverCell::FrameArrayItem {
+                HandoverCell::FrameArrayRow {
                     collection_slot: loop_slots.collection,
                     index_slot: slot_idx,
                 },
@@ -30326,7 +30326,7 @@ enum HandoverCell<'ctx> {
     /// Item `index_slot` of the `array` held in `collection_slot`, both frame slots of a suspending
     /// loop (`lower_sm_for`): a resume function reads the list and the index back from the frame
     /// where it blanks, as no SSA value of the function that began the iteration reaches it.
-    FrameArrayItem {
+    FrameArrayRow {
         collection_slot: usize,
         index_slot: usize,
     },
@@ -31127,21 +31127,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// O(elem_size) time at run time, O(1) memory.
     fn blank_handover_cell(&self, cell: HandoverCell<'ctx>) -> Result<(), String> {
         match cell {
-            HandoverCell::ArrayItem { list, index } => {
-                self.builder
-                    .build_call(
-                        self.rt.ynz_array_blank_cell,
-                        &[list.into(), index.into()],
-                        "",
-                    )
-                    .map_err(|err| format!("blank a handed-over list cell: {err}"))?;
-            }
+            HandoverCell::ArrayItem { list, index } => self.blank_array_cell(list, index),
             HandoverCell::FixedItem { cell } => {
                 self.builder
                     .build_store(cell, self.i64().const_zero())
                     .map_err(|err| format!("blank a handed-over fixed cell: {err}"))?;
+                Ok(())
             }
-            HandoverCell::FrameArrayItem {
+            HandoverCell::FrameArrayRow {
                 collection_slot,
                 index_slot,
             } => {
@@ -31166,15 +31159,23 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                     index_slot,
                     "handover_index",
                 )?;
-                self.builder
-                    .build_call(
-                        self.rt.ynz_array_blank_cell,
-                        &[list.into(), index.into()],
-                        "",
-                    )
-                    .map_err(|err| format!("blank a handed-over list cell: {err}"))?;
+                self.blank_array_cell(list, index)
             }
         }
+    }
+
+    fn blank_array_cell(
+        &self,
+        list: PointerValue<'ctx>,
+        index: inkwell::values::IntValue<'ctx>,
+    ) -> Result<(), String> {
+        self.builder
+            .build_call(
+                self.rt.ynz_array_blank_cell,
+                &[list.into(), index.into()],
+                "",
+            )
+            .map_err(|err| format!("blank a handed-over list cell: {err}"))?;
         Ok(())
     }
 

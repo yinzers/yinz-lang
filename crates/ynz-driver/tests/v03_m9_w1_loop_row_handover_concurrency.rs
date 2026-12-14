@@ -1,7 +1,7 @@
 //! W1 (plan #18): the two #572 concurrency cases stop copying. A `for (row in list)` loop in a
 //! function that suspends (its body waits or not), and a row passed to `send`, hand the row over
 //! when the list is not read again: no `.copy()`, no row copy. The row is held across the wait and
-//! its cell blanked where it is taken, from the frame (`HandoverCell::FrameArrayItem`).
+//! its cell blanked where it is taken, from the frame (`HandoverCell::FrameArrayRow`).
 //!
 //! Each fixture runs at both optimization levels, balanced and ASan-clean, prints what
 //! `--no-auto-parallel` prints, and its emitted IR blanks the cell with no row clone.

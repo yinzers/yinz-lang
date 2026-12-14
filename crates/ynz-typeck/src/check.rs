@@ -5340,7 +5340,7 @@ impl<'b> Checker<'b> {
             // A `fixed` list of shapes keeps each shape in a cell of its own that a take would
             // leak (probed: 2 allocations unfreed), so those rows keep the `.copy()` refusal. A
             // loop that may suspend walks an `array` only: the suspending loop lowering re-reads
-            // the list and the index from the frame (`HandoverCell::FrameArrayItem`) and has no
+            // the list and the index from the frame (`HandoverCell::FrameArrayRow`) and has no
             // `fixed` cell to re-derive.
             Type::BuiltinFixed { elem, .. }
                 if !may_suspend
