@@ -2238,11 +2238,21 @@ impl<'b> Checker<'b> {
         // suspension intrinsics (`sleep` etc., via `is_base_suspension_intrinsic`) which
         // are not in sig_table.
         let suspending_fns: std::collections::HashSet<&str> = if is_suspending_fn {
-            self.sig_table
-                .fns
-                .iter()
-                .filter_map(|(n, s)| if s.suspends { Some(n.as_str()) } else { None })
-                .collect()
+            let plain = self.sig_table.fns.iter().filter_map(|(n, s)| {
+                if s.suspends {
+                    Some(n.as_str())
+                } else {
+                    None
+                }
+            });
+            let generic = self.generic_fn_table.fns.iter().filter_map(|(n, s)| {
+                if s.suspends {
+                    Some(n.as_str())
+                } else {
+                    None
+                }
+            });
+            plain.chain(generic).collect()
         } else {
             std::collections::HashSet::new()
         };
@@ -3592,7 +3602,7 @@ impl<'b> Checker<'b> {
     fn stmt_breaks_arc_group(&self, stmt: &Stmt, name: &str) -> bool {
         stmt_rebinds(stmt, name)
             || stmt_contains_return(stmt)
-            || stmt_may_suspend_conservative(stmt, self.sig_table)
+            || stmt_may_suspend_conservative(stmt, self.sig_table, self.generic_fn_table)
     }
 
     fn check_stmts(&mut self, stmts: &[Stmt]) {
@@ -14095,12 +14105,16 @@ fn stmt_contains_return(stmt: &Stmt) -> bool {
 /// ANY receiver (a conduit's suspending methods, by name). A `background` spawn is never a
 /// suspension of the parent. Over-approximating only declines a group to the shipped copy
 /// path; under-approximating would hand a straight-line transient across a frame boundary.
-fn stmt_may_suspend_conservative(stmt: &Stmt, sigs: &SignatureTable) -> bool {
-    let expr = |e: &Expr| expr_may_suspend_conservative(e, sigs);
+fn stmt_may_suspend_conservative(
+    stmt: &Stmt,
+    sigs: &SignatureTable,
+    generics: &GenericFnTable,
+) -> bool {
+    let expr = |e: &Expr| expr_may_suspend_conservative(e, sigs, generics);
     let block = |b: &Block| {
         b.stmts
             .iter()
-            .any(|s| stmt_may_suspend_conservative(s, sigs))
+            .any(|s| stmt_may_suspend_conservative(s, sigs, generics))
     };
     match stmt {
         Stmt::Expr(e) => expr(e),
@@ -14129,10 +14143,16 @@ fn stmt_may_suspend_conservative(stmt: &Stmt, sigs: &SignatureTable) -> bool {
     }
 }
 
-fn expr_may_suspend_conservative(expr: &Expr, sigs: &SignatureTable) -> bool {
-    let r = |e: &Expr| expr_may_suspend_conservative(e, sigs);
+fn expr_may_suspend_conservative(
+    expr: &Expr,
+    sigs: &SignatureTable,
+    generics: &GenericFnTable,
+) -> bool {
+    let r = |e: &Expr| expr_may_suspend_conservative(e, sigs, generics);
     let fn_suspends = |name: &str| {
-        sigs.fns.get(name).is_some_and(|s| s.suspends) || is_base_suspension_intrinsic(name)
+        sigs.fns.get(name).is_some_and(|s| s.suspends)
+            || generics.fns.get(name).is_some_and(|s| s.suspends)
+            || is_base_suspension_intrinsic(name)
     };
     match expr {
         Expr::Wait(..) => true,
@@ -17949,9 +17969,17 @@ mod suspends_parity_tests {
                 &mut DiagnosticBucket::new(),
                 &shape_table,
             );
+            let mut generics = crate::signatures::collect_generic_signatures(
+                &module,
+                &mut DiagnosticBucket::new(),
+                &shape_table,
+            );
             // Mirror `check_query`: the fixpoint's answer is what `FunctionSig.suspends` carries.
             for (name, sig) in sigs.fns.iter_mut() {
                 sig.suspends = sig.suspends || suspends.contains(name.as_str());
+            }
+            for (name, sig) in generics.fns.iter_mut() {
+                sig.suspends = suspends.contains(name.as_str());
             }
             checked_files += 1;
             for item in &module.items {
@@ -17966,7 +17994,7 @@ mod suspends_parity_tests {
                     .body
                     .stmts
                     .iter()
-                    .any(|s| stmt_may_suspend_conservative(s, &sigs));
+                    .any(|s| stmt_may_suspend_conservative(s, &sigs, &generics));
                 if !flagged {
                     failures.push(format!(
                         "{}::{} is in the may-block suspends set but no statement of its body \

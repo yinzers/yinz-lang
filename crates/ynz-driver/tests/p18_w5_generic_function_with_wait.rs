@@ -78,3 +78,11 @@ fn bug_500_high_suspending_generic_instance_returning_a_shape_is_refused_at_the_
         &["A suspending function cannot yet return `Point` by value."],
     );
 }
+
+#[test]
+fn bug_500_high_suspending_generic_call_inside_a_larger_expression_is_refused() {
+    assert_refused_with(
+        "p18_w5_generic_wait_nested_call_refused.ynz",
+        &["`pause` is a suspending call inside a larger expression."],
+    );
+}
