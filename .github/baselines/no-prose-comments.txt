@@ -56,7 +56,7 @@
 325 crates/ynz-driver/tests/fuzz_grammar/mod.rs
 49 crates/ynz-driver/tests/hot_loop_stack_stress.rs
 28 crates/ynz-driver/tests/hotfix_bg_arg_number_field.rs
-3470 crates/ynz-driver/tests/integration.rs
+3462 crates/ynz-driver/tests/integration.rs
 60 crates/ynz-driver/tests/m2_state_machine_integration.rs
 170 crates/ynz-driver/tests/optimizer_red_gate.rs
 29 crates/ynz-driver/tests/parser_depth_guards.rs
