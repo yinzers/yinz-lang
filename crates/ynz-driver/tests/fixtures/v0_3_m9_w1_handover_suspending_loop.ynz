@@ -1,0 +1,33 @@
+// v0.3-M9 W1 (#572 case 1): a `for (row in matrix)` loop inside a function that suspends hands
+// its rows over like the plain loop: no `.copy()`, no row copy, when `matrix` is not read again.
+// The `if` hands over only some rows; `matrix` releases the rest.
+// Correct behavior: prints 2, then 6.
+
+function collect(done: Channel<Int>) -> Nothing {
+  let matrix: Array<Array<Int>> = [[1, 2], [3, 4], [5, 6]]
+  let kept: Array<Array<Int>> = []
+  let seen = 0
+  for (row in matrix) {
+    seen = seen + 1
+    if (seen != 2) {
+      kept.add(row)
+    }
+  }
+  let total = 0
+  for (row in kept) {
+    total = total + row[0].or(0)
+  }
+  done.send(kept.count())
+  done.send(total)
+}
+
+function entrypoint() -> Nothing {
+  let done: Channel<Int> = Channel<Int>(4)
+  background collect(done)
+  let first = done.receive()
+  let count = first.or(0)
+  let second = done.receive()
+  let total = second.or(0)
+  print(count)
+  print(total)
+}

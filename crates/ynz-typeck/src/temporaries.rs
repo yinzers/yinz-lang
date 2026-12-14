@@ -198,6 +198,7 @@ pub struct TemporaryFacts<'a> {
     /// unknown callee is assumed to take its arguments, which left a temporary passed to a
     /// generic function unreleased.
     pub generic_signatures: &'a HashMap<String, crate::generics::GenericFnSig>,
+    pub returned_containers: &'a crate::returned_containers::ReturnedContainers,
     /// The shape tables `heap_class_of` reads.
     pub tables: TypeTables<'a>,
 }
@@ -325,6 +326,10 @@ impl Walk<'_> {
     /// Walk `expr`, used as `usage`, whose temporaries are released at `key`. `suppress` is true
     /// inside a place read taken whole into a type the copy does not cover.
     fn value(&mut self, expr: &Expr, usage: Use, key: Span, suppress: bool) {
+        if let Expr::Wait(awaited, _) = expr {
+            self.value(awaited, usage, key, suppress);
+            return;
+        }
         let suppress_inside = suppress
             || (usage == Use::Taken
                 && self.is_piece_read(expr)
@@ -354,6 +359,15 @@ impl Walk<'_> {
     /// it) before the temporary behind the place dies. A `fixed` list is covered only for the
     /// reads the store seam copies (`store_seam_copies_fixed_read`).
     fn copy_covers(&self, expr: &Expr, ty: Option<&Type>) -> bool {
+        let span = expr.span();
+        if self
+            .facts
+            .returned_containers
+            .verdict_of(span.start, span.end)
+            == Some(crate::returned_containers::ContainerReturn::MoveOut)
+        {
+            return true;
+        }
         match ty {
             Some(Type::BuiltinFixed { .. }) => store_seam_copies_fixed_read(expr),
             Some(
@@ -625,7 +639,8 @@ impl Walk<'_> {
             | Expr::NumberLit(..)
             | Expr::BoolLit(..)
             | Expr::SelfValue { .. }
-            | Expr::NoneLit { .. } => {}
+            | Expr::NoneLit { .. }
+            | Expr::Wait(..) => {}
             Expr::Call(call) => {
                 let Expr::Ident(name, _) = &call.callee else {
                     for arg in &call.args {
@@ -737,10 +752,6 @@ impl Walk<'_> {
                     }
                 }
             }
-            // The value a `wait` produces is taken by its position like any call result. What the
-            // awaited call is handed is judged as for a plain call: a temporary of the statement
-            // that survives the suspension in a frame slot (C8 slice 2, `open_wait_temporaries`).
-            Expr::Wait(inner, _) => self.value(inner, Use::Taken, key, suppress),
             // A `background` call hands its arguments to the task: a whole value it is given is
             // not a temporary of this statement (the spawn releases it, `prepare_bg_arg_for_ctx`).
             // A PIECE of a fresh value (`make().items`) is different: the task gets a copy of the

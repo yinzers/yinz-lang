@@ -135,3 +135,20 @@ auto_arc_cost_medium_case! {
     // case: the CPU arm carries three task releases and one transient release in the IR
     cpu_arm_group_carries_closure_body_releases, "m8_arc_cpu_arm_group.ynz", (1, 3, 4);
 }
+
+#[test]
+fn high_errors_propagation_between_group_spawns_leaks_the_arc_transient() {
+    support::at_both_optimization_levels(|no_optimize| {
+        let fixture = "m8_arc_errors_propagation_between_declines.ynz";
+        let built = build(fixture, no_optimize);
+        support::assert_built_balanced_and_asan_clean_printing_one_of(
+            fixture,
+            &built,
+            &[
+                "out -1\ntask Three Rivers 42\n",
+                "task Three Rivers 42\nout -1\n",
+            ],
+            no_optimize,
+        );
+    });
+}

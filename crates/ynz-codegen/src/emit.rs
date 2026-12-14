@@ -1791,6 +1791,7 @@ fn llvm_type_for_ctx<'ctx>(ctx: &'ctx Context, ty: &Type) -> Option<BasicTypeEnu
         // N ≤ 34: hardware decimal128 path (i128 pair).
         // N > 34: bignum path — pointer to heap-allocated decimal string.
         Type::Number { precision } if *precision <= 34 => Some(ctx.i128_type().into()),
+        Type::Options { .. } => Some(ctx.i8_type().into()),
         Type::Nothing => None,
         _ => Some(ctx.ptr_type(AddressSpace::default()).into()),
     }
@@ -1885,21 +1886,15 @@ fn llvm_param_types<'ctx>(
     let ptr = ctx.ptr_type(AddressSpace::default());
     f.params
         .iter()
-        .map(|p| {
-            match &p.ty {
-                ynz_ast::nodes::Type::Int => ctx.i64_type().into(),
-                ynz_ast::nodes::Type::Float => ctx.f64_type().into(),
-                ynz_ast::nodes::Type::Bool => ctx.bool_type().into(),
-                // Named shape type or self — all shapes pass as ptr
-                ynz_ast::nodes::Type::Named(n, _) if shape_table.contains(n) || n == "self" => {
-                    ptr.into()
-                }
-                ynz_ast::nodes::Type::SelfType { .. } => ptr.into(),
-                ynz_ast::nodes::Type::Dynamic { .. } => ptr.into(),
-                // String, Number, and everything else: ptr
+        .map(
+            |param| match ast_type_to_typeck_type(&param.ty, shape_table) {
+                Type::Int => ctx.i64_type().into(),
+                Type::Float => ctx.f64_type().into(),
+                Type::Bool => ctx.bool_type().into(),
+                Type::Options { .. } => ctx.i8_type().into(),
                 _ => ptr.into(),
-            }
-        })
+            },
+        )
         .collect()
 }
 
@@ -2185,6 +2180,7 @@ fn abi_return_type<'ctx>(
         Type::Float => Some(ctx.f64_type().into()),
         Type::Bool => Some(ctx.bool_type().into()),
         Type::Number { precision } if *precision <= 34 => Some(ctx.i128_type().into()),
+        Type::Options { .. } => Some(ctx.i8_type().into()),
         Type::ErrorsCapable { inner } => Some(ec_result_type(ctx, shape_types, inner)?.into()),
         // A `maybe` of an envelope union comes back as the union's slot, `none` its `UNION_NONE_TAG`
         // (`Cg::maybe_union_variants`): a `{flag, bits}` pair's bits would point at a view in the
@@ -2278,6 +2274,14 @@ struct UnionPersist<'a> {
     deep: Option<bool>,
 }
 
+enum OpenLoopCopy<'ctx> {
+    Value(BasicValueEnum<'ctx>, Type),
+    EmbedRegion {
+        var_slot: PointerValue<'ctx>,
+        ty: Type,
+    },
+}
+
 /// How a state-machine loop made the copy of its variable, for `release_sm_loop_copy`:
 /// `embed_copy` (a shape embedded in the frame), `body_suspends` (the body contains a suspension
 /// point) and `held` (the copy is held in a slot of the iteration's heap frame).
@@ -2327,6 +2331,7 @@ struct CrossingUnion<'ctx> {
     variants: Vec<Type>,
     /// The local is an `errors` result: its `{err, ok}` pair keeps `ok` a view of the region.
     errors: bool,
+    maybe: bool,
     /// The region inside the composed frame (`shape_frame_region_ptr`), `UnionLayout::slot_size`
     /// bytes, stable for the task's lifetime.
     region: PointerValue<'ctx>,
@@ -2433,7 +2438,7 @@ struct Cg<'ctx, 'g> {
     /// The copies the plain `for` loops around the code being lowered made for their variables, outermost
     /// first: a `return` or an auto-propagation inside the body leaves the iteration before its end
     /// releases them, so it releases them itself (`Cg::release_open_loop_copies`).
-    open_loop_copies: Vec<(BasicValueEnum<'ctx>, Type)>,
+    open_loop_copies: Vec<OpenLoopCopy<'ctx>>,
     /// The collections the plain `for` loops around the code being lowered walk while their own body
     /// reassigns the iterated binding, outermost first (`Cg::begin_loop_held`).
     loop_held: Vec<LoopHeld<'ctx>>,
@@ -2579,6 +2584,7 @@ struct Cg<'ctx, 'g> {
     sm_crossing_maybe_inner: HashMap<String, Type>,
     // Crossing `fixed` list locals homed in a frame region, by name: the region and its byte size.
     sm_crossing_fixed_regions: HashMap<String, (PointerValue<'ctx>, u64)>,
+    sm_crossing_errors_fixed_regions: HashMap<String, (PointerValue<'ctx>, u64)>,
     // While a binding of a region-homed `maybe` is being stored: the region (envelope) and the place
     // its shape or number payload goes (`maybe_to_owned_dest` reads them instead of allocating).
     maybe_env_dest: std::cell::Cell<Option<PointerValue<'ctx>>>,
@@ -7144,6 +7150,28 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .build_load(self.i64(), ok_ptr, &format!("{site}_ok"))
             .map_err(|err| format!("{site}: load ok: {err}"))?
             .into_int_value();
+        if crossing.maybe {
+            let succeeded = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::EQ,
+                    err,
+                    self.i64().const_zero(),
+                    &format!("{site}_flush_succeeded"),
+                )
+                .map_err(|err| format!("{site}: err compare: {err}"))?;
+            let held_ok = self.move_errors_maybe_ok_into_region(
+                succeeded,
+                ok_bits,
+                crossing.region,
+                &crossing.variants,
+                &site,
+            )?;
+            self.builder
+                .build_store(ok_ptr, held_ok)
+                .map_err(|err| format!("{site}: store ok: {err}"))?;
+            return Ok(());
+        }
         let view = self
             .builder
             .build_int_to_ptr(ok_bits, self.ptr(), &format!("{site}_ok_view"))
@@ -7193,6 +7221,124 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         )
     }
 
+    fn flush_crossing_errors_fixed(
+        &self,
+        name: &str,
+        alloca: PointerValue<'ctx>,
+        frame_ptr: PointerValue<'ctx>,
+        slot_idx: usize,
+    ) -> Result<(), String> {
+        let (region, bytes) = self.crossing_errors_fixed_region(name)?;
+        let site = format!("{name}_cross");
+        let ec_ty = errors_result_type(self.ctx);
+        let struct_ptr = self
+            .builder
+            .build_load(self.ptr(), alloca, &format!("{site}_ec_ptr"))
+            .map_err(|err| format!("{site}: load the errors pair: {err}"))?
+            .into_pointer_value();
+        let err_ptr = self
+            .builder
+            .build_struct_gep(ec_ty, struct_ptr, 0, &format!("{site}_err_gep"))
+            .map_err(|err| format!("{site}: err gep: {err}"))?;
+        let ok_ptr = self
+            .builder
+            .build_struct_gep(ec_ty, struct_ptr, 1, &format!("{site}_ok_gep"))
+            .map_err(|err| format!("{site}: ok gep: {err}"))?;
+        let err = self
+            .builder
+            .build_load(self.i64(), err_ptr, &format!("{site}_err"))
+            .map_err(|err| format!("{site}: load err: {err}"))?
+            .into_int_value();
+        state_machine::store_local_slot(self.ctx, &self.builder, frame_ptr, slot_idx, err)?;
+        let ok_bits = self
+            .builder
+            .build_load(self.i64(), ok_ptr, &format!("{site}_ok"))
+            .map_err(|err| format!("{site}: load ok: {err}"))?
+            .into_int_value();
+        let succeeded = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                err,
+                self.i64().const_zero(),
+                &format!("{site}_flush_succeeded"),
+            )
+            .map_err(|err| format!("{site}: err compare: {err}"))?;
+        let copy_bb = self.append_block(&format!("{site}_flush_cells"));
+        let done_bb = self.append_block(&format!("{site}_flush_cells_done"));
+        self.builder
+            .build_conditional_branch(succeeded, copy_bb, done_bb)
+            .map_err(|err| format!("{site}: cells branch: {err}"))?;
+        self.builder.position_at_end(copy_bb);
+        let cells = self
+            .builder
+            .build_int_to_ptr(ok_bits, self.ptr(), &format!("{site}_cells"))
+            .map_err(|err| format!("{site}: cells cast: {err}"))?;
+        self.builder
+            .build_memmove(region, 1, cells, 1, self.i64().const_int(bytes, false))
+            .map_err(|err| format!("{site}: move the cells into the region: {err}"))?;
+        self.builder
+            .build_unconditional_branch(done_bb)
+            .map_err(|err| format!("{site}: cells join: {err}"))?;
+        self.builder.position_at_end(done_bb);
+        let region_ok = self.crossing_errors_fixed_ok_word(name, err)?;
+        let new_ok = self
+            .builder
+            .build_select(succeeded, region_ok, ok_bits, &format!("{site}_new_ok"))
+            .map_err(|err| format!("{site}: select ok: {err}"))?
+            .into_int_value();
+        self.builder
+            .build_store(ok_ptr, new_ok)
+            .map_err(|err| format!("{site}: store ok: {err}"))?;
+        Ok(())
+    }
+
+    fn crossing_errors_fixed_region(
+        &self,
+        name: &str,
+    ) -> Result<(PointerValue<'ctx>, u64), String> {
+        self.sm_crossing_errors_fixed_regions
+            .get(name)
+            .copied()
+            .ok_or_else(|| {
+                format!(
+                    "codegen: crossing local `{name}` has no `fixed` result frame region; the \
+                     classification of crossing locals and the lowering disagree, a compiler bug"
+                )
+            })
+    }
+
+    fn crossing_errors_fixed_ok_word(
+        &self,
+        name: &str,
+        err: inkwell::values::IntValue<'ctx>,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        let (region, _) = self.crossing_errors_fixed_region(name)?;
+        let region_bits = self
+            .builder
+            .build_ptr_to_int(region, self.i64(), &format!("{name}_reload_cells_bits"))
+            .map_err(|err| format!("{name}: region bits: {err}"))?;
+        let is_ok = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                err,
+                self.i64().const_zero(),
+                &format!("{name}_reload_cells_is_ok"),
+            )
+            .map_err(|err| format!("{name}: err compare: {err}"))?;
+        Ok(self
+            .builder
+            .build_select(
+                is_ok,
+                region_bits,
+                self.i64().const_zero(),
+                &format!("{name}_reload_cells_ok"),
+            )
+            .map_err(|err| format!("{name}: select ok: {err}"))?
+            .into_int_value())
+    }
+
     /// The `ok` word of the crossing `errors` union local `name` after a resume: a view of its
     /// frame region when `err` is 0, 0 otherwise (the standard failed pair).
     ///
@@ -7202,7 +7348,12 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         name: &str,
         err: inkwell::values::IntValue<'ctx>,
     ) -> Result<inkwell::values::IntValue<'ctx>, String> {
-        let view = self.reload_crossing_union(name)?;
+        let crossing = self.crossing_union(name)?;
+        let view = if crossing.maybe {
+            crossing.region
+        } else {
+            self.reload_crossing_union(name)?
+        };
         let view_bits = self
             .builder
             .build_ptr_to_int(view, self.i64(), &format!("{name}_reload_ok_bits"))
@@ -8857,6 +9008,7 @@ fn plain_cg<'ctx, 'g>(
         sm_crossing_maybe_regions: HashMap::new(),
         sm_crossing_maybe_inner: HashMap::new(),
         sm_crossing_fixed_regions: HashMap::new(),
+        sm_crossing_errors_fixed_regions: HashMap::new(),
         maybe_env_dest: std::cell::Cell::new(None),
         maybe_payload_dest: std::cell::Cell::new(None),
         sm_crossing_unions: HashMap::new(),
@@ -9317,6 +9469,7 @@ fn lower_function_with_waits<'ctx, 'g>(
         sm_crossing_maybe_regions: HashMap::new(),
         sm_crossing_maybe_inner: HashMap::new(),
         sm_crossing_fixed_regions: HashMap::new(),
+        sm_crossing_errors_fixed_regions: HashMap::new(),
         maybe_env_dest: std::cell::Cell::new(None),
         maybe_payload_dest: std::cell::Cell::new(None),
         sm_crossing_unions: HashMap::new(), // populated in Step 1b' below
@@ -9647,7 +9800,7 @@ fn lower_function_with_waits<'ctx, 'g>(
             let Some(ty) = crossing_frame_type(&f.body.stmts, cname, typed, shape_table) else {
                 continue;
             };
-            let Some(variants) = crossing_union_variants(&ty) else {
+            let Some((variants, maybe)) = crossing_union_variants(&ty) else {
                 continue;
             };
             let errors = matches!(ty, Type::ErrorsCapable { .. });
@@ -9678,6 +9831,7 @@ fn lower_function_with_waits<'ctx, 'g>(
                 CrossingUnion {
                     variants,
                     errors,
+                    maybe,
                     region,
                 },
             );
@@ -9761,6 +9915,35 @@ fn lower_function_with_waits<'ctx, 'g>(
             fixed_regions.insert(cname.clone(), (region, fixed_region_bytes(&elem, count)));
         }
         cg_resume.sm_crossing_fixed_regions = fixed_regions;
+    }
+
+    {
+        let mut errors_fixed_regions: HashMap<String, (PointerValue<'ctx>, u64)> = HashMap::new();
+        for (pos, cname) in crossing_names.iter().enumerate() {
+            let Some(Type::ErrorsCapable { inner }) =
+                crossing_frame_type(&f.body.stmts, cname, typed, shape_table)
+            else {
+                continue;
+            };
+            let Type::BuiltinFixed {
+                elem,
+                size: FixedLength::Known(count),
+            } = inner.as_ref()
+            else {
+                continue;
+            };
+            let region_offset = state_machine::FRAME_OFFSET_LOCALS_START
+                + ((crossing_slot_indices[pos] + 2) as u64) * state_machine::FRAME_LOCAL_SLOT_SIZE;
+            let region = state_machine::shape_frame_region_ptr(
+                ctx,
+                &cg_resume.builder,
+                frame_param,
+                region_offset,
+                &format!("{cname}_errors_fixed"),
+            )?;
+            errors_fixed_regions.insert(cname.clone(), (region, fixed_region_bytes(elem, *count)));
+        }
+        cg_resume.sm_crossing_errors_fixed_regions = errors_fixed_regions;
     }
 
     // Step 2 — Emit the switch on resume_point (still in sm_entry, after allocas).
@@ -10835,6 +11018,14 @@ fn reload_params_from_frame<'ctx>(
                             cg.builder
                                 .build_store(f1_ptr, f1_as_i64)
                                 .map_err(|e| format!("reload ec num f1 store {cname}: {e}"))?;
+                        } else if cg
+                            .sm_crossing_errors_fixed_regions
+                            .contains_key(cname.as_str())
+                        {
+                            let ok_word = cg.crossing_errors_fixed_ok_word(cname, bits)?;
+                            cg.builder.build_store(f1_ptr, ok_word).map_err(|err| {
+                                format!("reload ec fixed ok store {cname}: {err}")
+                            })?;
                         } else if cg.sm_crossing_unions.contains_key(cname.as_str()) {
                             // `errors` union result: `ok` is a view of the frame region, rebuilt
                             // here because the view pointer died with the previous resume.
@@ -11386,6 +11577,50 @@ fn build_resume_ready_return<'ctx>(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum SmErrorExit {
+    NarrowedRead,
+    DiscardedResult,
+}
+
+fn emit_sm_return_error_if_failed<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    frame_ptr: PointerValue<'ctx>,
+    error_ptr_i64: inkwell::values::IntValue<'ctx>,
+    edge: &ynz_diagnostics::SourceSpan,
+    exit: SmErrorExit,
+) -> Result<(), String> {
+    let is_error = cg
+        .builder
+        .build_int_compare(
+            IntPredicate::NE,
+            error_ptr_i64,
+            cg.i64().const_int(0, false),
+            "sm_exit_is_err",
+        )
+        .map_err(|e| format!("sm error exit icmp: {e}"))?;
+    let error_bb = cg.append_block("sm_exit_error");
+    let success_bb = cg.append_block("sm_exit_success");
+    cg.builder
+        .build_conditional_branch(is_error, error_bb, success_bb)
+        .map_err(|e| format!("sm error exit branch: {e}"))?;
+    cg.builder.position_at_end(error_bb);
+    match exit {
+        SmErrorExit::NarrowedRead => cg.release_at_narrowed_error_path(edge)?,
+        SmErrorExit::DiscardedResult => cg.release_at_propagation(edge)?,
+    }
+    state_machine::store_return_value_errors(
+        cg.ctx,
+        &cg.builder,
+        frame_ptr,
+        error_ptr_i64,
+        cg.i64().const_int(0, false),
+    )?;
+    build_resume_ready_return(cg, frame_ptr, "sm error exit ret")?;
+    cg.builder.position_at_end(success_bb);
+    Ok(())
+}
+
 /// Lower the body of a state-machine function.
 ///
 /// Emits statements sequentially. When an `Expr::Wait` is encountered:
@@ -11869,6 +12104,9 @@ fn flush_var_slot_to_frame<'ctx>(
     if cg.sm_crossing_unions.contains_key(name) {
         // Envelope union (or `errors` union result): its value lives in a frame region.
         return cg.flush_crossing_union(name, alloca, frame_ptr, slot_idx);
+    }
+    if cg.sm_crossing_errors_fixed_regions.contains_key(name) {
+        return cg.flush_crossing_errors_fixed(name, alloca, frame_ptr, slot_idx);
     }
     if cg.sm_crossing_maybe_regions.contains_key(name)
         || cg.sm_crossing_fixed_regions.contains_key(name)
@@ -12362,7 +12600,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
                 shape_table,
                 current_state,
             )?;
-            let _ = return_val; // bare statement — discard return value
+            bind_discarded_sm_call_result(cg, inner, return_val)?;
         }
 
         // Direct call to suspending callee without explicit `wait` (transitive case).
@@ -12382,7 +12620,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
                 shape_table,
                 current_state,
             )?;
-            let _ = return_val;
+            bind_discarded_sm_call_result(cg, inner, return_val)?;
         }
 
         // `wait sleep(ms)` as a bare expression statement (non-ident call — fallback).
@@ -12730,6 +12968,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
         // and read after it, or read inside the body) DO get sm_entry allocas via P1.
         Stmt::For {
             var,
+            var_span,
             iter,
             body,
             span,
@@ -12740,6 +12979,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
             lower_sm_for(
                 cg,
                 var,
+                var_span,
                 iter,
                 body,
                 span.start,
@@ -12958,6 +13198,7 @@ fn suspending_loop_collection<'ctx>(
 fn lower_sm_for<'ctx, 'g>(
     cg: &mut Cg<'ctx, 'g>,
     var: &str,
+    var_span: &ynz_diagnostics::SourceSpan,
     iter: &Expr,
     body: &ynz_ast::nodes::Block,
     loop_offset: usize,
@@ -13114,6 +13355,11 @@ fn lower_sm_for<'ctx, 'g>(
         // function lowers all body statements in ONE Cg, so a binding
         // registered at Let time is visible here across state blocks).
         let soa_info = cg.soa_expr_info(iter);
+        let hands_rows_over = soa_info.is_none()
+            && cg
+                .typed
+                .loop_row_handovers
+                .is_handover_loop(var_span.start, var_span.end);
         let held_iter = hold_loop_iterable(cg, iter)?;
         let loop_slots = suspending_loop_slots(cg, loop_idx, iter, body)?;
         let walked_array = loop_iterable_pointer(cg, iter, held_iter)?;
@@ -13219,7 +13465,11 @@ fn lower_sm_for<'ctx, 'g>(
             let _flag =
                 cg.array_elem_get_into(arr_cur, idx_cur, out, "sm_a_get_call", soa_info.as_ref())?;
             let elem_val = cg.array_elem_from_out(out, &elem, "sm_a_get")?;
-            owned_elem = Some(own_loop_element(cg, iter, elem_val, &elem, "sm_a_elem")?);
+            owned_elem = Some(if hands_rows_over {
+                handed_over_row(elem_val)
+            } else {
+                own_loop_element(cg, iter, elem_val, &elem, "sm_a_elem")?
+            });
             let elem_val = owned_elem.as_ref().map_or(elem_val, |owned| owned.value);
             if body_suspends && owned_elem.as_ref().is_some_and(|owned| owned.copied) {
                 held_copy = hold_loop_copy(cg, elem_val, &elem)?;
@@ -13227,9 +13477,25 @@ fn lower_sm_for<'ctx, 'g>(
             store(cg, elem_val, &elem, var_slot)?;
             flush_for_loop_var(cg, var, var_slot, frame_ptr)?;
         }
+        let outer_row = hands_rows_over.then(|| {
+            cg.handover_rows.insert(
+                var.to_string(),
+                HandoverCell::FrameArrayRow {
+                    collection_slot: loop_slots.collection,
+                    index_slot: slot_idx,
+                },
+            )
+        });
 
         // Row-439 parity for migrated leaf wait-free loops (see sm_leaf_loop_stack_save).
         let loop_sp = sm_leaf_loop_stack_save(cg, body)?;
+        let open_copies = cg.open_loop_copies.len();
+        if embed_copy {
+            cg.open_embed_region_copy(var_slot, &elem);
+        }
+        if let Some(owned) = owned_elem.as_ref().filter(|_| !body_suspends) {
+            cg.open_loop_copy(owned, &elem);
+        }
         lower_sm_block(
             cg,
             body,
@@ -13242,6 +13508,7 @@ fn lower_sm_for<'ctx, 'g>(
             shape_table,
             current_state,
         )?;
+        cg.open_loop_copies.truncate(open_copies);
         // The iteration's end releases the copy held in its frame slot.
         cg.close_temporaries(true)?;
 
@@ -13295,6 +13562,7 @@ fn lower_sm_for<'ctx, 'g>(
         cg.builder.position_at_end(exit_bb);
         cg.end_loop_held(held_before)?;
         cg.locals.remove(var);
+        end_handover_row(cg, var, outer_row);
         return Ok(());
     }
 
@@ -13357,6 +13625,10 @@ fn lower_sm_for<'ctx, 'g>(
         store(cg, owned_elem.value, &elem, var_slot)?;
         flush_for_loop_var(cg, var, var_slot, frame_ptr)?;
 
+        let open_copies = cg.open_loop_copies.len();
+        if !body_suspends {
+            cg.open_loop_copy(&owned_elem, &elem);
+        }
         lower_sm_block(
             cg,
             body,
@@ -13369,6 +13641,7 @@ fn lower_sm_for<'ctx, 'g>(
             shape_table,
             current_state,
         )?;
+        cg.open_loop_copies.truncate(open_copies);
         cg.close_temporaries(true)?;
 
         if !is_block_terminated(cg) {
@@ -13531,6 +13804,10 @@ fn lower_sm_for<'ctx, 'g>(
 
         // Row-439 parity for migrated leaf wait-free loops (see sm_leaf_loop_stack_save).
         let loop_sp = sm_leaf_loop_stack_save(cg, body)?;
+        let open_copies = cg.open_loop_copies.len();
+        if !body_suspends {
+            cg.open_map_entry_copies(&owned_entry, &key_ty, &val_ty);
+        }
         lower_sm_block(
             cg,
             body,
@@ -13543,6 +13820,7 @@ fn lower_sm_for<'ctx, 'g>(
             shape_table,
             current_state,
         )?;
+        cg.open_loop_copies.truncate(open_copies);
         cg.close_temporaries(true)?;
 
         if !is_block_terminated(cg) {
@@ -14547,6 +14825,9 @@ fn bind_sm_result_and_flush_value<'ctx>(
             cg.set_moved_flag(cg.region_flag_of(name), 0)?;
             cg.flush_crossing_union(name, alloca, frame_ptr, slot_idx)?;
         }
+        if cg.sm_crossing_errors_fixed_regions.contains_key(name) {
+            cg.flush_crossing_errors_fixed(name, alloca, frame_ptr, slot_idx)?;
+        }
         Ok(alloca)
     } else {
         // Non-crossing: copy-on-bind for wide-EC (-> number errors) before delegating to
@@ -14830,6 +15111,7 @@ fn temporary_home(
         | FrameHome::Options
         | FrameHome::Decimal128
         | FrameHome::ErrorsDecimal128
+        | FrameHome::ErrorsFixed { .. }
         | FrameHome::ErrorsOther
         | FrameHome::Unsized
         | FrameHome::Other => TemporaryHome::Skip,
@@ -15064,14 +15346,18 @@ fn crossing_frame_type(
 /// The variants of the envelope union a crossing local of type `ty` holds in a frame region of
 /// its own: the local's type when it is an envelope union, or the success type of an `errors`
 /// result whose success value is one. `None` for every other crossing local.
-fn crossing_union_variants(ty: &Type) -> Option<Vec<Type>> {
-    let union = match ty {
+fn crossing_union_variants(ty: &Type) -> Option<(Vec<Type>, bool)> {
+    let success = match ty {
         Type::ErrorsCapable { inner } => inner.as_ref(),
         other => other,
     };
+    let (union, maybe) = match (ty, success) {
+        (Type::ErrorsCapable { .. }, Type::Maybe { inner }) => (inner.as_ref(), true),
+        _ => (success, false),
+    };
     match union {
         Type::Union { variants } if ynz_typeck::check::is_envelope_union(union) => {
-            Some(variants.clone())
+            Some((variants.clone(), maybe))
         }
         _ => None,
     }
@@ -15198,7 +15484,16 @@ fn crossing_local_slot_count(
         FrameHome::ErrorsDecimal128 => 3,
         // An `errors` union result: {err, ok}, then the region its success slot lives in.
         FrameHome::ErrorsUnion(variants) => 2 + union_frame_slots(&variants, shape_abi_sizes),
-        FrameHome::ErrorsMaybeUnion(_) | FrameHome::ErrorsPlainWord | FrameHome::ErrorsOther => 2,
+        FrameHome::ErrorsMaybeUnion(variants) => {
+            match maybe_region_payload_bytes(&Type::Union { variants }, shape_abi_sizes) {
+                Some(payload_bytes) => 2 + maybe_frame_slots(payload_bytes),
+                None => 2,
+            }
+        }
+        FrameHome::ErrorsFixed { elem, count } => {
+            2 + fixed_frame_slots(fixed_region_bytes(&elem, count))
+        }
+        FrameHome::ErrorsPlainWord | FrameHome::ErrorsOther => 2,
         // Shape: frame-embed the struct bytes in ceil(N/8) consecutive slots.
         FrameHome::Shape(name) => 1 + shape_frame_slots(&name, shape_abi_sizes),
         // A `fixed` list: its moved flag, then its cells.
@@ -16868,8 +17163,11 @@ fn emit_independent_group_poll<'ctx, 'g>(
     }
 
     let mut children: Vec<Child<'ctx>> = Vec::with_capacity(stmts.len());
+    let mut opened_temporary_frames: Vec<bool> = Vec::with_capacity(stmts.len());
 
     for &stmt in stmts {
+        opened_temporary_frames
+            .push(cg.open_wait_temporaries(ynz_typeck::release_plan::stmt_span(stmt))?);
         // Extract (callee_name, call_args) from the statement.
         let (callee_name, call_args) = extract_call_and_args(stmt).ok_or_else(|| {
             "emit_independent_group_poll: stmt is not a direct ident call".to_string()
@@ -17195,6 +17493,10 @@ fn emit_independent_group_poll<'ctx, 'g>(
             }
         }
         // For Stmt::Expr, return value is discarded (the existing sequential path does the same).
+    }
+
+    for opened in opened_temporary_frames.into_iter().rev() {
+        cg.close_temporaries(opened)?;
     }
 
     Ok(())
@@ -18597,6 +18899,24 @@ fn emit_conduit_stmt<'ctx, 'g>(
         current_state,
     )?;
 
+    if bind_name.is_none()
+        && f.errors_capable
+        && matches!(op, ConduitOp::ChanSend | ConduitOp::HandleSend)
+    {
+        let error_bits = cg
+            .builder
+            .build_extract_value(result.into_struct_value(), 0, "conduit_send_stmt_err")
+            .map_err(|e| format!("conduit send statement err extract: {e}"))?
+            .into_int_value();
+        emit_sm_return_error_if_failed(
+            cg,
+            frame_ptr,
+            error_bits,
+            expr.span(),
+            SmErrorExit::DiscardedResult,
+        )?;
+    }
+
     if let Some(name) = bind_name {
         let alloca = bind_sm_result_and_flush(cg, name, result, frame_ptr, method)?;
         cg.locals.insert(name.to_string(), alloca);
@@ -19522,21 +19842,6 @@ fn value_to_i64_bits<'ctx>(
 /// Map an AST type annotation to the typeck `Type` for use in codegen decisions.
 fn ast_type_to_typeck_type(ast_ty: &ynz_ast::nodes::Type, shape_table: &ShapeTable) -> Type {
     match ast_ty {
-        ynz_ast::nodes::Type::Nothing => Type::Nothing,
-        ynz_ast::nodes::Type::Int => Type::Int,
-        ynz_ast::nodes::Type::Float => Type::Float,
-        ynz_ast::nodes::Type::Bool => Type::Bool,
-        ynz_ast::nodes::Type::Named(n, _) if n == "String" => Type::String,
-        // M6: union type aliases.
-        ynz_ast::nodes::Type::Named(n, _) if shape_table.union_aliases.contains_key(n) => {
-            shape_table.union_aliases[n].clone()
-        }
-        ynz_ast::nodes::Type::Named(n, _) if shape_table.contains(n) => {
-            Type::Shape { name: n.clone() }
-        }
-        ynz_ast::nodes::Type::Dynamic { contract, .. } => Type::Dynamic {
-            contract: contract.clone(),
-        },
         // `self` parameter and SelfType: the typeck stores the concrete Shape type in
         // expr_types; for parameter materialization we just need to know it's a ptr.
         ynz_ast::nodes::Type::Named(n, _) if n == "self" => Type::Shape {
@@ -19545,10 +19850,6 @@ fn ast_type_to_typeck_type(ast_ty: &ynz_ast::nodes::Type, shape_table: &ShapeTab
         ynz_ast::nodes::Type::SelfType { .. } => Type::Shape {
             name: String::new(),
         },
-        // M5 generic types — delegate to shape_table.resolve_ast_type for proper resolution.
-        ynz_ast::nodes::Type::Generic { .. }
-        | ynz_ast::nodes::Type::Maybe { .. }
-        | ynz_ast::nodes::Type::TypeParam { .. } => shape_table.resolve_ast_type(ast_ty),
         // M6: union types in parameter position.
         ynz_ast::nodes::Type::Union { variants, .. } => {
             let resolved: Vec<Type> = variants
@@ -19572,11 +19873,7 @@ fn ast_type_to_typeck_type(ast_ty: &ynz_ast::nodes::Type, shape_table: &ShapeTab
                 inner: Box::new(inner_ty),
             }
         }
-        // M8 P6: `number<N>` with explicit precision in parameter position.
-        ynz_ast::nodes::Type::Number { precision } => Type::Number {
-            precision: *precision,
-        },
-        _ => Type::Error,
+        _ => shape_table.resolve_ast_type(ast_ty),
     }
 }
 
@@ -20636,7 +20933,8 @@ fn lower_stmt_for<'ctx>(
         // iteration end releases it, and so does a `return` or an auto-propagation inside the body
         // (`open_loop_copies`).
         let open_copies = cg.open_loop_copies.len();
-        cg.open_loop_copies.push((ch_ptr, Type::String));
+        cg.open_loop_copies
+            .push(OpenLoopCopy::Value(ch_ptr, Type::String));
         lower_block_stmts(cg, body)?;
         cg.open_loop_copies.truncate(open_copies);
 
@@ -20837,10 +21135,7 @@ fn lower_stmt_for<'ctx>(
         });
 
         let open_copies = cg.open_loop_copies.len();
-        if owned_elem.copied {
-            cg.open_loop_copies
-                .push((owned_elem.release_value(), elem.clone()));
-        }
+        cg.open_loop_copy(&owned_elem, &elem);
         lower_block_stmts(cg, body)?;
         cg.open_loop_copies.truncate(open_copies);
 
@@ -20937,10 +21232,7 @@ fn lower_stmt_for<'ctx>(
         };
 
         let open_copies = cg.open_loop_copies.len();
-        if owned_elem.copied {
-            cg.open_loop_copies
-                .push((owned_elem.release_value(), elem.clone()));
-        }
+        cg.open_loop_copy(&owned_elem, &elem);
         lower_block_stmts(cg, body)?;
         cg.open_loop_copies.truncate(open_copies);
 
@@ -21068,12 +21360,7 @@ fn lower_stmt_for<'ctx>(
         cg.locals.insert(var.to_string(), entry_var_slot);
 
         let open_copies = cg.open_loop_copies.len();
-        if let Some(key) = owned_entry.key {
-            cg.open_loop_copies.push((key, key_ty.clone()));
-        }
-        if let Some(value) = owned_entry.value {
-            cg.open_loop_copies.push((value, val_ty.clone()));
-        }
+        cg.open_map_entry_copies(&owned_entry, &key_ty, &val_ty);
         lower_block_stmts(cg, body)?;
         cg.open_loop_copies.truncate(open_copies);
 
@@ -22216,6 +22503,27 @@ fn channel_drop_glue<'ctx>(
     Ok(glue_fn.as_global_value().as_pointer_value())
 }
 
+fn bind_discarded_sm_call_result<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    call: &Expr,
+    return_val: inkwell::values::BasicValueEnum<'ctx>,
+) -> Result<(), String> {
+    let span = call.span();
+    if !cg.typed.temporaries.is_temporary(span.start, span.end) {
+        return Ok(());
+    }
+    let held = match return_val {
+        inkwell::values::BasicValueEnum::IntValue(bits) if bits.get_type() == cg.i64() => cg
+            .builder
+            .build_int_to_ptr(bits, cg.ptr(), "discarded_result_ptr")
+            .map_err(|err| format!("discarded suspending call result cast: {err}"))?
+            .into(),
+        other => other,
+    };
+    cg.bind_temporary(call, held)?;
+    Ok(())
+}
+
 /// Lower `expr` to its value — THE one place a plain value entering a union-typed slot is
 /// wrapped. Typeck records every such flow (`TypedModule::union_coercions`: annotated `let`,
 /// argument, `return`, shape field, `.or` fallback); the node lowers against its own plain type
@@ -22440,8 +22748,10 @@ fn own_returned_value<'ctx>(
     if matches!(cg.resolve_type(&ty), Type::Union { .. }) {
         return Ok(val);
     }
-    // A `maybe` is copied by the `return` itself too (its payload through `maybe_payload_stable_bits`).
-    if matches!(cg.resolve_type(&ty), Type::Maybe { .. }) {
+    if let Type::Maybe { inner } = cg.resolve_type(&ty) {
+        if is_container_type(&cg.resolve_type(&inner)) && val.is_pointer_value() {
+            return own_returned_container_maybe(cg, expr, val.into_pointer_value(), &inner, site);
+        }
         return Ok(val);
     }
     if !ynz_typeck::owned_copy::copied_at_return(&cg.resolve_type(&ty)) {
@@ -22454,6 +22764,54 @@ fn own_returned_value<'ctx>(
             .insert(owned.value.as_value_ref() as usize);
     }
     Ok(owned.value)
+}
+
+fn is_container_type(ty: &Type) -> bool {
+    matches!(ty, Type::BuiltinArray { .. } | Type::BuiltinMap { .. })
+}
+
+fn own_returned_container_maybe<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    expr: &Expr,
+    envelope: PointerValue<'ctx>,
+    inner: &Type,
+    site: &str,
+) -> Result<BasicValueEnum<'ctx>, String> {
+    use ynz_typeck::returned_containers::ContainerReturn;
+    let span = expr.span();
+    let hands_the_container_over = match cg
+        .typed
+        .returned_containers
+        .verdict_of(span.start, span.end)
+    {
+        Some(ContainerReturn::HandOver | ContainerReturn::MoveOut) => true,
+        Some(ContainerReturn::CopyAtReturn) => false,
+        Some(ContainerReturn::Refuse) => {
+            return Err(format!(
+                "codegen: `{site}` returns a container typeck refused; this should have been a \
+                 compile error before codegen, so this is a compiler bug"
+            ))
+        }
+        None => {
+            cg.minted_maybe_copies
+                .contains(&(envelope.as_value_ref() as usize))
+                || cg.is_user_call(expr)
+        }
+    };
+    if hands_the_container_over {
+        return Ok(envelope.into());
+    }
+    let own_envelope =
+        cg.alloca_in_entry_llvm(cg.maybe_type(), &format!("{site}_container_env"))?;
+    let envelope_bytes = cg
+        .maybe_type()
+        .size_of()
+        .ok_or_else(|| format!("{site}: maybe envelope size_of unavailable"))?;
+    cg.builder
+        .build_memcpy(own_envelope, 8, envelope, 8, envelope_bytes)
+        .map_err(|err| format!("{site}: copy the returned envelope: {err}"))?;
+    copy_maybe_container_payload(cg, Some(expr), own_envelope, inner, site)?;
+    Ok(own_envelope.into())
 }
 
 /// The value a `return` hands back for a channel or a `maybe` of one that does not move: a counted
@@ -22743,10 +23101,15 @@ fn store_binding_of_read_into<'ctx>(
         ) && val.is_pointer_value()
         {
             let envelope = val.into_pointer_value();
-            let moved = cg.is_moved_cells(envelope);
+            let moved = cg.is_moved_cells(envelope)
+                || cg
+                    .minted_maybe_copies
+                    .contains(&(envelope.as_value_ref() as usize))
+                || cg.is_user_call(expr)
+                || cg.moves_element_out(expr);
             let owned = cg.maybe_to_owned(envelope, &inner, name)?;
             if !moved {
-                copy_maybe_container_payload(cg, expr, owned, &inner, name)?;
+                copy_maybe_container_payload(cg, Some(expr), owned, &inner, name)?;
             }
             return store(cg, owned.into(), ty, slot);
         }
@@ -22775,14 +23138,13 @@ fn store_binding_of_read_into<'ctx>(
 /// O(1) time at the call site; the copy it emits is O(n) in the container's size.
 fn copy_maybe_container_payload<'ctx>(
     cg: &Cg<'ctx, '_>,
-    expr: &Expr,
+    expr: Option<&Expr>,
     envelope: PointerValue<'ctx>,
     inner: &Type,
     site: &str,
 ) -> Result<(), String> {
     replace_maybe_payload(cg, envelope, site, |payload| {
-        let (copied, _free) =
-            emit_owned_copy(cg, Some(expr), payload, inner, CopyMode::Body, site)?;
+        let (copied, _free) = emit_owned_copy(cg, expr, payload, inner, CopyMode::Body, site)?;
         Ok(copied)
     })
 }
@@ -23178,11 +23540,7 @@ fn release_sm_loop_copy<'ctx>(
         return Ok(());
     }
     if embed_copy {
-        let region = cg
-            .builder
-            .build_load(cg.ptr(), var_slot, &format!("{var}_embed_region"))
-            .map_err(|err| format!("sm loop embed release load {var}: {err}"))?;
-        return release_owned_read(cg, region, element_type, "sm_embed_elem");
+        return release_embed_region(cg, var_slot, element_type, "sm_embed_elem");
     }
     let Some(owned) = owned.filter(|owned| owned.copied) else {
         return Ok(());
@@ -23200,6 +23558,19 @@ fn release_sm_loop_copy<'ctx>(
     }
     let current = load(cg, var_slot, element_type, var)?;
     release_owned_read(cg, current, element_type, "sm_elem")
+}
+
+fn release_embed_region<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    var_slot: PointerValue<'ctx>,
+    element_type: &Type,
+    site: &str,
+) -> Result<(), String> {
+    let region = cg
+        .builder
+        .build_load(cg.ptr(), var_slot, &format!("{site}_region"))
+        .map_err(|err| format!("{site}: load the embedded copy's region: {err}"))?;
+    release_owned_read(cg, region, element_type, site)
 }
 
 fn lower_expr_node<'ctx>(
@@ -23346,33 +23717,14 @@ fn lower_expr_node<'ctx>(
                             .build_extract_value(result_struct, 0, "sm_nap_err")
                             .map_err(|e| format!("sm nap extract err: {e}"))?
                             .into_int_value();
-                        let is_err = cg
-                            .builder
-                            .build_int_compare(
-                                IntPredicate::NE,
-                                err_ptr_i64,
-                                cg.i64().const_int(0, false),
-                                "sm_nap_is_err",
-                            )
-                            .map_err(|e| format!("sm nap icmp: {e}"))?;
-                        let propagate_bb = cg.append_block("sm_nap_propagate");
-                        let success_bb = cg.append_block("sm_nap_success");
-                        cg.builder
-                            .build_conditional_branch(is_err, propagate_bb, success_bb)
-                            .map_err(|e| format!("sm nap branch: {e}"))?;
-                        // Error path: store {error_ptr, 0} to frame return slot, signal Ready.
-                        cg.builder.position_at_end(propagate_bb);
-                        cg.release_at_narrowed_error_path(ident_span)?;
-                        state_machine::store_return_value_errors(
-                            cg.ctx,
-                            &cg.builder,
+                        emit_sm_return_error_if_failed(
+                            cg,
                             frame_ptr,
                             err_ptr_i64,
-                            cg.i64().const_int(0, false),
+                            ident_span,
+                            SmErrorExit::NarrowedRead,
                         )?;
-                        build_resume_ready_return(cg, frame_ptr, "sm nap error ret")?;
                         // Success path: extract field1 (success bits), update slot to inner type.
-                        cg.builder.position_at_end(success_bb);
                         let success_bits = cg
                             .builder
                             .build_extract_value(result_struct, 1, "sm_nap_val")
@@ -23859,6 +24211,7 @@ fn lower_expr_node<'ctx>(
                     // v0.3-M5 P5: owned SoA lookup at the ONE array-method
                     // dispatch point — threaded into every method lowering.
                     let soa_info = cg.soa_expr_info(receiver);
+                    let takes_out = cg.moves_element_out(expr);
                     lower_array_method(
                         cg,
                         recv_val.into_pointer_value(),
@@ -23866,6 +24219,7 @@ fn lower_expr_node<'ctx>(
                         method,
                         args,
                         soa_info,
+                        takes_out,
                     )
                 }
                 Type::BuiltinFixed { elem, size } => {
@@ -23882,11 +24236,20 @@ fn lower_expr_node<'ctx>(
                 }
                 Type::Maybe { inner } => {
                     let inner = inner.as_ref().clone();
-                    lower_maybe_method(cg, recv_val.into_pointer_value(), &inner, method, args)
+                    let receiver_taken_out = cg.moves_element_out(receiver);
+                    lower_maybe_method(
+                        cg,
+                        recv_val.into_pointer_value(),
+                        &inner,
+                        method,
+                        args,
+                        receiver_taken_out,
+                    )
                 }
                 Type::BuiltinMap { key, val } => {
                     let key_ty = key.as_ref().clone();
                     let val_ty = val.as_ref().clone();
+                    let takes_out = cg.moves_element_out(expr);
                     lower_map_method(
                         cg,
                         recv_val.into_pointer_value(),
@@ -23894,6 +24257,7 @@ fn lower_expr_node<'ctx>(
                         &val_ty,
                         method,
                         args,
+                        takes_out,
                     )
                 }
                 // M6: options .toString()
@@ -24101,6 +24465,14 @@ fn lower_expr_node<'ctx>(
                     &val_ty,
                     "mi_g",
                 )?;
+                if cg.moves_element_out(expr) {
+                    let cell = HandoverCell::MapValue {
+                        map: recv_val.into_pointer_value(),
+                        key: key_operand,
+                        kind: key_kind,
+                    };
+                    cg.take_element_out(maybe_slot, cell, "mi_g")?;
+                }
                 return Ok(maybe_slot.into());
             }
 
@@ -24118,6 +24490,16 @@ fn lower_expr_node<'ctx>(
                         "arr_get",
                         soa_info.as_ref(),
                     )?;
+                    if cg.moves_element_out(expr) {
+                        cg.take_element_out(
+                            maybe_slot,
+                            HandoverCell::ArrayItem {
+                                list: recv_val.into_pointer_value(),
+                                index: idx,
+                            },
+                            "arr_get",
+                        )?;
+                    }
                     Ok(maybe_slot.into())
                 }
                 Type::BuiltinFixed { elem, size } => {
@@ -28357,6 +28739,9 @@ fn emit_owned_copy<'ctx>(
             };
             let inner = inner.as_ref().clone();
             let cell = cg.maybe_to_heap_cell(val.into_pointer_value(), &inner, site)?;
+            if is_container_type(&cg.resolve_type(&inner)) {
+                copy_maybe_container_payload(cg, receiver, cell, &inner, site)?;
+            }
             let byte_size = cg
                 .maybe_type()
                 .size_of()
@@ -29697,7 +30082,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             ReleaseStep::Shape { .. } => self
                 .release_fn(&inner, !local)?
                 .map(|glue| glue.as_global_value().as_pointer_value()),
-            ReleaseStep::Array { .. } | ReleaseStep::Map { .. } if local => self
+            ReleaseStep::Array { .. } | ReleaseStep::Map { .. } => self
                 .release_fn(&inner, false)?
                 .map(|glue| glue.as_global_value().as_pointer_value()),
             // A local `maybe` of an envelope union owns the union slot its view names (a copy
@@ -30028,6 +30413,15 @@ enum HandoverCell<'ctx> {
     },
     /// The 8-byte cell of a `fixed` list at `cell`.
     FixedItem { cell: PointerValue<'ctx> },
+    FrameArrayRow {
+        collection_slot: usize,
+        index_slot: usize,
+    },
+    MapValue {
+        map: PointerValue<'ctx>,
+        key: inkwell::values::BasicMetadataValueEnum<'ctx>,
+        kind: MapKeyKind,
+    },
 }
 
 /// One temporary of a statement: the entry-block slot that holds the value it builds (null until it
@@ -30815,22 +31209,124 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// O(elem_size) time at run time, O(1) memory.
     fn blank_handover_cell(&self, cell: HandoverCell<'ctx>) -> Result<(), String> {
         match cell {
-            HandoverCell::ArrayItem { list, index } => {
-                self.builder
-                    .build_call(
-                        self.rt.ynz_array_blank_cell,
-                        &[list.into(), index.into()],
-                        "",
-                    )
-                    .map_err(|err| format!("blank a handed-over list cell: {err}"))?;
-            }
+            HandoverCell::ArrayItem { list, index } => self.blank_array_cell(list, index),
             HandoverCell::FixedItem { cell } => {
                 self.builder
                     .build_store(cell, self.i64().const_zero())
                     .map_err(|err| format!("blank a handed-over fixed cell: {err}"))?;
+                Ok(())
+            }
+            HandoverCell::FrameArrayRow {
+                collection_slot,
+                index_slot,
+            } => {
+                let frame_ptr = self.sm_frame_ptr.ok_or(
+                    "internal: a suspending loop's row is blanked outside a resume function",
+                )?;
+                let list_bits = state_machine::load_local_slot(
+                    self.ctx,
+                    &self.builder,
+                    frame_ptr,
+                    collection_slot,
+                    "handover_list_bits",
+                )?;
+                let list = self
+                    .builder
+                    .build_int_to_ptr(list_bits, self.ptr(), "handover_list")
+                    .map_err(|err| format!("handed-over list pointer: {err}"))?;
+                let index = state_machine::load_local_slot(
+                    self.ctx,
+                    &self.builder,
+                    frame_ptr,
+                    index_slot,
+                    "handover_index",
+                )?;
+                self.blank_array_cell(list, index)
+            }
+            HandoverCell::MapValue { map, key, kind } => {
+                let blank = match kind {
+                    MapKeyKind::Int => self.rt.ynz_map_blank_value,
+                    MapKeyKind::String => self.rt.ynz_map_blank_value_str,
+                    MapKeyKind::Number => self.rt.ynz_map_blank_value_decimal,
+                };
+                self.builder
+                    .build_call(blank, &[map.into(), key], "")
+                    .map_err(|err| format!("blank a handed-over map value: {err}"))?;
+                Ok(())
             }
         }
+    }
+
+    fn blank_array_cell(
+        &self,
+        list: PointerValue<'ctx>,
+        index: inkwell::values::IntValue<'ctx>,
+    ) -> Result<(), String> {
+        self.builder
+            .build_call(
+                self.rt.ynz_array_blank_cell,
+                &[list.into(), index.into()],
+                "",
+            )
+            .map_err(|err| format!("blank a handed-over list cell: {err}"))?;
         Ok(())
+    }
+
+    fn take_element_out(
+        &self,
+        envelope: PointerValue<'ctx>,
+        cell: HandoverCell<'ctx>,
+        site: &str,
+    ) -> Result<(), String> {
+        let flag_slot = self
+            .builder
+            .build_struct_gep(
+                self.maybe_type(),
+                envelope,
+                0,
+                &format!("{site}_taken_flag"),
+            )
+            .map_err(|err| format!("{site}: taken flag gep: {err}"))?;
+        let flag = self
+            .builder
+            .build_load(self.i64(), flag_slot, &format!("{site}_taken_set"))
+            .map_err(|err| format!("{site}: taken flag load: {err}"))?
+            .into_int_value();
+        let found = self
+            .builder
+            .build_int_compare(
+                IntPredicate::NE,
+                flag,
+                self.i64().const_zero(),
+                &format!("{site}_taken_found"),
+            )
+            .map_err(|err| format!("{site}: taken flag compare: {err}"))?;
+        let blank_bb = self.append_block(&format!("{site}_taken_blank"));
+        let cont_bb = self.append_block(&format!("{site}_taken_cont"));
+        self.builder
+            .build_conditional_branch(found, blank_bb, cont_bb)
+            .map_err(|err| format!("{site}: taken branch: {err}"))?;
+        self.builder.position_at_end(blank_bb);
+        self.blank_handover_cell(cell)?;
+        self.builder
+            .build_unconditional_branch(cont_bb)
+            .map_err(|err| format!("{site}: taken join: {err}"))?;
+        self.builder.position_at_end(cont_bb);
+        Ok(())
+    }
+
+    fn moves_element_out(&self, expr: &Expr) -> bool {
+        let span = expr.span();
+        let holds_a_container = matches!(
+            self.resolve_type(&self.expr_type(expr)),
+            Type::Maybe { inner } if is_container_type(&self.resolve_type(&inner))
+        );
+        holds_a_container
+            && self
+                .typed
+                .returned_containers
+                .verdict_of(span.start, span.end)
+                == Some(ynz_typeck::returned_containers::ContainerReturn::MoveOut)
     }
 
     /// The read of `name` at `span` is one typeck recorded as the hand-over of a loop row
@@ -32334,6 +32830,49 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(())
     }
 
+    fn move_errors_maybe_ok_into_region(
+        &self,
+        succeeded: inkwell::values::IntValue<'ctx>,
+        ok: inkwell::values::IntValue<'ctx>,
+        region_maybe: PointerValue<'ctx>,
+        variants: &[Type],
+        site: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        let pre_bb = self
+            .builder
+            .get_insert_block()
+            .ok_or_else(|| format!("{site}: builder has no insert block"))?;
+        let held_bb = self.append_block(&format!("{site}_ec_maybe_held"));
+        let cont_bb = self.append_block(&format!("{site}_ec_maybe_cont"));
+        self.builder
+            .build_conditional_branch(succeeded, held_bb, cont_bb)
+            .map_err(|err| format!("{site}: errors maybe branch: {err}"))?;
+        self.builder.position_at_end(held_bb);
+        let source_maybe = self
+            .builder
+            .build_int_to_ptr(ok, self.ptr(), &format!("{site}_ec_maybe_src"))
+            .map_err(|err| format!("{site}: errors maybe cast: {err}"))?;
+        self.move_maybe_union_into_region(source_maybe, region_maybe, variants, site)?;
+        let region_maybe_bits = self
+            .builder
+            .build_ptr_to_int(region_maybe, self.i64(), &format!("{site}_ec_maybe_bits"))
+            .map_err(|err| format!("{site}: errors maybe pair bits: {err}"))?;
+        let held_end_bb = self
+            .builder
+            .get_insert_block()
+            .ok_or_else(|| format!("{site}: builder has no insert block"))?;
+        self.builder
+            .build_unconditional_branch(cont_bb)
+            .map_err(|err| format!("{site}: errors maybe join: {err}"))?;
+        self.builder.position_at_end(cont_bb);
+        let phi = self
+            .builder
+            .build_phi(self.i64(), &format!("{site}_ec_maybe_phi"))
+            .map_err(|err| format!("{site}: errors maybe phi: {err}"))?;
+        phi.add_incoming(&[(&region_maybe_bits, held_end_bb), (&ok, pre_bb)]);
+        Ok(phi.as_basic_value().into_int_value())
+    }
+
     fn move_maybe_union_into_region(
         &self,
         source: PointerValue<'ctx>,
@@ -32483,21 +33022,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                         &format!("{site}_ec_succeeded"),
                     )
                     .map_err(|err| format!("{site}: errors flag compare: {err}"))?;
-                let pre_bb = self
-                    .builder
-                    .get_insert_block()
-                    .ok_or_else(|| format!("{site}: builder has no insert block"))?;
-                let held_bb = self.append_block(&format!("{site}_ec_maybe_held"));
-                let cont_bb = self.append_block(&format!("{site}_ec_maybe_cont"));
-                self.builder
-                    .build_conditional_branch(succeeded, held_bb, cont_bb)
-                    .map_err(|err| format!("{site}: errors maybe branch: {err}"))?;
-                self.builder.position_at_end(held_bb);
-                let source_maybe = self
-                    .builder
-                    .build_int_to_ptr(ok, self.ptr(), &format!("{site}_ec_maybe_src"))
-                    .map_err(|err| format!("{site}: errors maybe cast: {err}"))?;
-                let (flag, bits) = self.load_errors_pair(source_maybe, &format!("{site}_maybe"))?;
                 // SAFETY: `temporary_home` reserved the pair, the `maybe` pair, the view and the slot.
                 let region_maybe = unsafe {
                     self.builder
@@ -32509,33 +33033,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                         )
                         .map_err(|err| format!("{site}: errors maybe pair gep: {err}"))?
                 };
-                let payload = self.maybe_region_payload_ptr(region_maybe, &site)?;
-                let region_bits =
-                    self.maybe_union_payload_into(flag, bits, variants, payload, false, &site)?;
-                self.store_errors_pair(region_maybe, flag, region_bits, &format!("{site}_maybe"))?;
-                let region_maybe_bits = self
-                    .builder
-                    .build_ptr_to_int(region_maybe, self.i64(), &format!("{site}_ec_maybe_bits"))
-                    .map_err(|err| format!("{site}: errors maybe pair bits: {err}"))?;
-                let held_end_bb = self
-                    .builder
-                    .get_insert_block()
-                    .ok_or_else(|| format!("{site}: builder has no insert block"))?;
-                self.builder
-                    .build_unconditional_branch(cont_bb)
-                    .map_err(|err| format!("{site}: errors maybe join: {err}"))?;
-                self.builder.position_at_end(cont_bb);
-                let phi = self
-                    .builder
-                    .build_phi(self.i64(), &format!("{site}_ec_maybe_phi"))
-                    .map_err(|err| format!("{site}: errors maybe phi: {err}"))?;
-                phi.add_incoming(&[(&region_maybe_bits, held_end_bb), (&ok, pre_bb)]);
-                self.store_errors_pair(
-                    region_ptr,
-                    err,
-                    phi.as_basic_value().into_int_value(),
+                let held_ok = self.move_errors_maybe_ok_into_region(
+                    succeeded,
+                    ok,
+                    region_maybe,
+                    variants,
                     &site,
                 )?;
+                self.store_errors_pair(region_ptr, err, held_ok, &site)?;
                 region_ptr.into()
             }
             TemporaryRegionKind::Union(variants) => {
@@ -32883,16 +33388,52 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .map_err(|err| format!("loop held or: {err}"))
     }
 
-    /// Release the copy every plain `for` loop around this point made for its variable, innermost
+    fn open_loop_copy(&mut self, owned: &OwnedRead<'ctx>, ty: &Type) {
+        if owned.copied {
+            self.open_loop_copies
+                .push(OpenLoopCopy::Value(owned.release_value(), ty.clone()));
+        }
+    }
+
+    fn open_embed_region_copy(&mut self, var_slot: PointerValue<'ctx>, ty: &Type) {
+        self.open_loop_copies.push(OpenLoopCopy::EmbedRegion {
+            var_slot,
+            ty: ty.clone(),
+        });
+    }
+
+    fn open_map_entry_copies(
+        &mut self,
+        entry: &OwnedMapEntry<'ctx>,
+        key_type: &Type,
+        value_type: &Type,
+    ) {
+        if let Some(key) = entry.key {
+            self.open_loop_copies
+                .push(OpenLoopCopy::Value(key, key_type.clone()));
+        }
+        if let Some(value) = entry.value {
+            self.open_loop_copies
+                .push(OpenLoopCopy::Value(value, value_type.clone()));
+        }
+    }
+
+    /// Release the copy every `for` loop around this point made for its variable, innermost
     /// first: a `return` or an auto-propagation inside a body leaves the iteration before its end
-    /// releases the copy (`open_loop_copies`). The copy is an SSA value of the loop body, which
-    /// dominates everything the body lowers. One call of the release helper per copy, as the
+    /// releases the copy (`open_loop_copies`). One call of the release helper per copy, as the
     /// iteration end makes (`release_owned_read`).
     ///
     /// O(open loops) to emit.
     fn release_open_loop_copies(&self) -> Result<(), String> {
-        for (value, ty) in self.open_loop_copies.iter().rev() {
-            release_owned_read(self, *value, ty, "loop_copy_early_exit")?;
+        for copy in self.open_loop_copies.iter().rev() {
+            match copy {
+                OpenLoopCopy::Value(value, ty) => {
+                    release_owned_read(self, *value, ty, "loop_copy_early_exit")?;
+                }
+                OpenLoopCopy::EmbedRegion { var_slot, ty } => {
+                    release_embed_region(self, *var_slot, ty, "loop_copy_early_exit")?;
+                }
+            }
         }
         for held in self.loop_held.iter().rev() {
             self.release_loop_held(held)?;
@@ -34359,6 +34900,7 @@ fn lower_array_method<'ctx>(
     method: &str,
     args: &[Expr],
     soa: Option<SoaArrayInfo<'ctx>>,
+    takes_out: bool,
 ) -> Result<BasicValueEnum<'ctx>, String> {
     match method {
         // `count` reads the header len — honest for SoA too (len == cap, D3).
@@ -34381,11 +34923,31 @@ fn lower_array_method<'ctx>(
         "get" => {
             let idx = lower_expr(cg, &args[0])?.into_int_value();
             let out = cg.array_elem_get_maybe(arr, idx, elem, "arr_get_m", soa.as_ref())?;
+            if takes_out {
+                cg.take_element_out(
+                    out,
+                    HandoverCell::ArrayItem {
+                        list: arr,
+                        index: idx,
+                    },
+                    "arr_get_m",
+                )?;
+            }
             Ok(out.into())
         }
         "first" => {
             let idx = cg.i64().const_zero();
             let out = cg.array_elem_get_maybe(arr, idx, elem, "arr_first", soa.as_ref())?;
+            if takes_out {
+                cg.take_element_out(
+                    out,
+                    HandoverCell::ArrayItem {
+                        list: arr,
+                        index: idx,
+                    },
+                    "arr_first",
+                )?;
+            }
             Ok(out.into())
         }
         "last" => {
@@ -34402,6 +34964,16 @@ fn lower_array_method<'ctx>(
                 .build_int_sub(cnt, cg.i64().const_int(1, false), "last_idx")
                 .map_err(|e| format!("{e}"))?;
             let out = cg.array_elem_get_maybe(arr, idx, elem, "arr_last", soa.as_ref())?;
+            if takes_out {
+                cg.take_element_out(
+                    out,
+                    HandoverCell::ArrayItem {
+                        list: arr,
+                        index: idx,
+                    },
+                    "arr_last",
+                )?;
+            }
             Ok(out.into())
         }
         "set" => {
@@ -34703,12 +35275,58 @@ fn lower_fixed_method<'ctx>(
 
 // ── Maybe method dispatch ─────────────────────────────────────────────────────
 
+fn choose_taken_element_or_copied_default<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    found: inkwell::values::IntValue<'ctx>,
+    taken: BasicValueEnum<'ctx>,
+    default_val: BasicValueEnum<'ctx>,
+    default_expr: &Expr,
+    ty: &Type,
+) -> Result<BasicValueEnum<'ctx>, String> {
+    let found_bb = cg.append_block("or_taken");
+    let default_bb = cg.append_block("or_default_copy");
+    let join_bb = cg.append_block("or_taken_join");
+    cg.builder
+        .build_conditional_branch(found, found_bb, default_bb)
+        .map_err(|err| format!("or take-out branch: {err}"))?;
+    cg.builder.position_at_end(found_bb);
+    cg.builder
+        .build_unconditional_branch(join_bb)
+        .map_err(|err| format!("or take-out found join: {err}"))?;
+    cg.builder.position_at_end(default_bb);
+    let (copied, _free) = emit_owned_copy(
+        cg,
+        Some(default_expr),
+        default_val,
+        ty,
+        CopyMode::Body,
+        "or_default",
+    )?;
+    let default_end_bb = cg
+        .builder
+        .get_insert_block()
+        .ok_or("or take-out: no insert block")?;
+    cg.builder
+        .build_unconditional_branch(join_bb)
+        .map_err(|err| format!("or take-out default join: {err}"))?;
+    cg.builder.position_at_end(join_bb);
+    let result = cg
+        .builder
+        .build_phi(taken.get_type(), "or_taken_res")
+        .map_err(|err| format!("or take-out phi: {err}"))?;
+    result.add_incoming(&[(&taken, found_bb), (&copied, default_end_bb)]);
+    cg.moved_cell_values
+        .insert(result.as_basic_value().as_value_ref() as usize);
+    Ok(result.as_basic_value())
+}
+
 fn lower_maybe_method<'ctx>(
     cg: &mut Cg<'ctx, '_>,
     maybe_ptr: PointerValue<'ctx>,
     inner: &Type,
     method: &str,
     args: &[Expr],
+    receiver_taken_out: bool,
 ) -> Result<BasicValueEnum<'ctx>, String> {
     match method {
         "exists" => {
@@ -34753,6 +35371,16 @@ fn lower_maybe_method<'ctx>(
                 .into_int_value();
             let inner_val = cg.i64_bits_to(bits, inner)?;
             let default_val = lower_expr(cg, &args[0])?;
+            if receiver_taken_out {
+                return choose_taken_element_or_copied_default(
+                    cg,
+                    cond,
+                    inner_val,
+                    default_val,
+                    &args[0],
+                    inner,
+                );
+            }
 
             cg.builder
                 .build_select(cond, inner_val, default_val, "or_res")
@@ -35160,6 +35788,7 @@ fn lower_map_method<'ctx>(
     val_ty: &Type,
     method: &str,
     args: &[Expr],
+    takes_out: bool,
 ) -> Result<BasicValueEnum<'ctx>, String> {
     let key_kind = cg.map_key_kind(key_ty)?;
     match method {
@@ -35191,6 +35820,14 @@ fn lower_map_method<'ctx>(
             let key_expr_ty = cg.expr_type(&args[0]);
             let key_operand = cg.map_key_operand(key_val, &key_expr_ty, key_kind)?;
             let maybe_slot = cg.map_val_get_maybe(map, key_operand, key_kind, val_ty, "mg")?;
+            if takes_out {
+                let cell = HandoverCell::MapValue {
+                    map,
+                    key: key_operand,
+                    kind: key_kind,
+                };
+                cg.take_element_out(maybe_slot, cell, "mg")?;
+            }
             Ok(maybe_slot.into())
         }
         "set" => {
@@ -35447,8 +36084,7 @@ fn lower_number_to_int<'ctx>(
 }
 
 /// Copy a null-terminated string into a fresh heap string (`ynz_string_from_static` allocates
-/// and copies), so the result shares no memory with `source` (a bignum's buffer or the
-/// runtime's thread-local format buffer).
+/// and copies), so the result shares no memory with `source` (a bignum's buffer).
 ///
 /// O(n) time, O(n) memory: one strlen plus one malloc/memcpy of the string.
 fn lower_owned_string_copy<'ctx>(
@@ -36041,11 +36677,15 @@ fn lower_method_call<'ctx>(
             lower_number_to_f64(cg, recv, recv_ty).map(|float_value| float_value.into())
         }
         (Type::Number { .. }, "toString") => {
-            // `to_c_string` returns memory the result must not alias: a bignum's own buffer
-            // (N > 34), or the runtime's one thread-local format buffer (N <= 34), which the
-            // next `toString` call overwrites. Copy so the caller owns its string.
-            let text = to_c_string(cg, recv, recv_ty)?;
-            lower_owned_string_copy(cg, text).map(|copy| copy.into())
+            // The caller owns the result. A decimal128 (N <= 34) text is already a fresh heap
+            // string the caller takes as it is; a bignum's text (N > 34) is its own buffer, so
+            // the result is a copy of it.
+            let text = to_text(cg, recv, recv_ty)?;
+            if text.fresh {
+                Ok(text.ptr.into())
+            } else {
+                lower_owned_string_copy(cg, text.ptr).map(|copy| copy.into())
+            }
         }
         (Type::Bool, "toString") => to_c_string(cg, recv, &Type::Bool).map(|p| p.into()),
 
@@ -37121,4 +37761,103 @@ mod errors_capable_release_tests {
             elem: Box::new(Type::String)
         }
     );
+}
+
+#[cfg(test)]
+mod named_type_lookup_tests {
+    use super::{ast_type_to_typeck_type, llvm_param_types};
+    use inkwell::context::Context;
+    use inkwell::types::BasicMetadataTypeEnum;
+    use ynz_ast::nodes::{Block, FunctionDecl, Param, Type as AstType};
+    use ynz_diagnostics::SourceSpan;
+    use ynz_typeck::shapes::{ShapeDef, ShapeTable};
+    use ynz_typeck::Type;
+
+    fn span() -> SourceSpan {
+        SourceSpan::new("test.ynz", 0, 1)
+    }
+
+    fn table_with_every_named_kind() -> ShapeTable {
+        let mut table = ShapeTable::empty();
+        table.options_names.insert("Status".to_string());
+        table.shapes.insert(
+            "Point".to_string(),
+            ShapeDef {
+                name: "Point".to_string(),
+                is_base: false,
+                extends: None,
+                follows: Vec::new(),
+                fields: Vec::new(),
+                contract_sigs: Vec::new(),
+                defined_at: span(),
+            },
+        );
+        table.union_aliases.insert(
+            "Either".to_string(),
+            Type::Union {
+                variants: vec![Type::Int, Type::String],
+            },
+        );
+        table
+    }
+
+    fn function_taking(parameter_type: AstType) -> FunctionDecl {
+        FunctionDecl {
+            name: "probe".to_string(),
+            generics: Vec::new(),
+            params: vec![Param {
+                name: "value".to_string(),
+                name_span: span(),
+                ownership: None,
+                ty: parameter_type,
+                ty_span: span(),
+                span: span(),
+            }],
+            return_type: AstType::Nothing,
+            body: Block {
+                stmts: Vec::new(),
+                span: span(),
+            },
+            span: span(),
+            name_span: span(),
+            errors_capable: false,
+            is_exported: false,
+            doc: None,
+        }
+    }
+
+    #[test]
+    fn high_options_name_resolved_to_error_instead_of_through_shared_lookup() {
+        let table = table_with_every_named_kind();
+        for name in ["Status", "Point", "String", "Either", "Frame", "Range"] {
+            let written = AstType::Named(name.to_string(), span());
+            assert_eq!(
+                ast_type_to_typeck_type(&written, &table),
+                table.resolve_ast_type(&written),
+                "`{name}` must resolve through the shared lookup"
+            );
+        }
+        assert_eq!(
+            ast_type_to_typeck_type(&AstType::Named("Status".to_string(), span()), &table),
+            Type::Options {
+                name: "Status".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn high_options_parameter_declared_as_ptr_while_value_is_i8_tag() {
+        let context = Context::create();
+        let table = table_with_every_named_kind();
+        let declared = |name: &str| {
+            let function = function_taking(AstType::Named(name.to_string(), span()));
+            llvm_param_types(&context, &function, &table)[0]
+        };
+        assert_eq!(
+            declared("Status"),
+            BasicMetadataTypeEnum::from(context.i8_type())
+        );
+        assert!(declared("Point").is_pointer_type());
+        assert!(declared("String").is_pointer_type());
+    }
 }

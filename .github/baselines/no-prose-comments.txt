@@ -56,7 +56,7 @@
 325 crates/ynz-driver/tests/fuzz_grammar/mod.rs
 49 crates/ynz-driver/tests/hot_loop_stack_stress.rs
 28 crates/ynz-driver/tests/hotfix_bg_arg_number_field.rs
-3456 crates/ynz-driver/tests/integration.rs
+3412 crates/ynz-driver/tests/integration.rs
 60 crates/ynz-driver/tests/m2_state_machine_integration.rs
 170 crates/ynz-driver/tests/optimizer_red_gate.rs
 29 crates/ynz-driver/tests/parser_depth_guards.rs
@@ -65,7 +65,7 @@
 153 crates/ynz-driver/tests/support/mod.rs
 57 crates/ynz-driver/tests/v03_m6_number_spawn_boundary.rs
 33 crates/ynz-driver/tests/v03_m6_recursive_spike_cancel.rs
-24 crates/ynz-driver/tests/v03_m6_shape_arg_frame_backing.rs
+23 crates/ynz-driver/tests/v03_m6_shape_arg_frame_backing.rs
 19 crates/ynz-driver/tests/v03_m6_ufcs_suspension.rs
 12 crates/ynz-driver/tests/v03_m7_backedge_preemption.rs
 13 crates/ynz-driver/tests/v03_m7_p6_backedge_value_integrity.rs
@@ -95,7 +95,7 @@
 13 crates/ynz-driver/tests/v03_m9_c6_shape_deep_copy.rs
 12 crates/ynz-driver/tests/v03_m9_c6b_refusals.rs
 28 crates/ynz-driver/tests/v03_m9_c7_asan_sweep.rs
-54 crates/ynz-driver/tests/v03_m9_c7_leak_sweep.rs
+53 crates/ynz-driver/tests/v03_m9_c7_leak_sweep.rs
 27 crates/ynz-driver/tests/v03_m9_c7_plain_release.rs
 22 crates/ynz-driver/tests/v03_m9_c7_r1_b3.rs
 11 crates/ynz-driver/tests/v03_m9_c7_r1_fold.rs
@@ -225,7 +225,7 @@
 27 crates/ynz-registry/tests/schema_smoke.rs
 134 crates/ynz-runtime/src/arc.rs
 870 crates/ynz-runtime/src/channel.rs
-328 crates/ynz-runtime/src/handle.rs
+327 crates/ynz-runtime/src/handle.rs
 1707 crates/ynz-runtime/src/lib.rs
 193 crates/ynz-runtime/src/loom_tests.rs
 1176 crates/ynz-runtime/src/runtime.rs
@@ -251,7 +251,7 @@
 15 crates/ynz-typeck/src/ast_offset.rs
 84 crates/ynz-typeck/src/binding_names.rs
 102 crates/ynz-typeck/src/builtins.rs
-4281 crates/ynz-typeck/src/check.rs
+4128 crates/ynz-typeck/src/check.rs
 58 crates/ynz-typeck/src/check/fixed_lengths.rs
 277 crates/ynz-typeck/src/cpu_admission.rs
 584 crates/ynz-typeck/src/effective_ownership.rs
@@ -271,8 +271,8 @@
 371 crates/ynz-typeck/src/may_block.rs
 243 crates/ynz-typeck/src/non_owned_reads.rs
 36 crates/ynz-typeck/src/options_table.rs
-225 crates/ynz-typeck/src/owned_copy.rs
-468 crates/ynz-typeck/src/queries.rs
+221 crates/ynz-typeck/src/owned_copy.rs
+467 crates/ynz-typeck/src/queries.rs
 308 crates/ynz-typeck/src/release_plan.rs
 118 crates/ynz-typeck/src/resolve_import.rs
 29 crates/ynz-typeck/src/return_paths.rs
@@ -283,7 +283,7 @@
 85 crates/ynz-typeck/src/string_ownership.rs
 117 crates/ynz-typeck/src/suspension_source.rs
 167 crates/ynz-typeck/src/symbol_lookup.rs
-179 crates/ynz-typeck/src/temporaries.rs
+176 crates/ynz-typeck/src/temporaries.rs
 173 crates/ynz-typeck/src/transfer_record.rs
 49 crates/ynz-typeck/src/type_at_offset.rs
 31 crates/ynz-typeck/src/type_variant_sampler.rs
@@ -297,7 +297,7 @@
 5 crates/ynz-typeck/tests/errors_typeck.rs
 12 crates/ynz-typeck/tests/false_sharing_lints.rs
 20 crates/ynz-typeck/tests/false_sharing_no_auto_parallel_gate.rs
-27 crates/ynz-typeck/tests/fixed_length_signatures.rs
+25 crates/ynz-typeck/tests/fixed_length_signatures.rs
 11 crates/ynz-typeck/tests/generics_typeck.rs
 17 crates/ynz-typeck/tests/heap_moves.rs
 17 crates/ynz-typeck/tests/inlay_hint_maybe_mutated.rs

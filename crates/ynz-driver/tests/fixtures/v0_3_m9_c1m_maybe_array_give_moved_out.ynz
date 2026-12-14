@@ -1,0 +1,20 @@
+// Card #2029: a `give` parameter is the function's to free, so the element it returns is taken out
+// of it. A `share` parameter stays the caller's, so the same return copies.
+// Expected output: `3`, `3`, `3`.
+
+function pickGiven(give rows: Array<Array<Int>>) -> Maybe<Array<Int>> {
+  return rows.get(0)
+}
+
+function pickShared(share rows: Array<Array<Int>>) -> Maybe<Array<Int>> {
+  return rows.get(0)
+}
+
+function entrypoint() -> Nothing {
+  let fallback: Array<Int> = []
+  let given: Array<Array<Int>> = [[1, 2, 3]]
+  print(pickGiven(given).or(fallback).count())
+  let shared: Array<Array<Int>> = [[1, 2, 3]]
+  print(pickShared(shared).or(fallback).count())
+  print(shared.count() + 2)
+}

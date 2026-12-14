@@ -1,0 +1,27 @@
+// P18 W2 (P4): a `return` from the inner of two nested `for` loops releases the copy of each loop
+// (a row and a cell) in a function that waits. The outer body has no `wait` either; the function
+// waits above the loops.
+// Expected output: c-3, d-4, none.
+
+function findCell(target: String) -> String {
+  wait sleep(1)
+  let rows: Array<Array<String>> = [[`a-${1}`, `b-${2}`], [`c-${3}`, `d-${4}`]]
+  for (row in rows) {
+    for (cell in row) {
+      rows[0] = [`touched`]
+      if (cell == target) {
+        return cell
+      }
+    }
+  }
+  return `none`
+}
+
+function entrypoint() -> Nothing {
+  let inner = findCell(`c-3`)
+  print(inner)
+  let last = findCell(`d-4`)
+  print(last)
+  let missing = findCell(`nothing`)
+  print(missing)
+}
