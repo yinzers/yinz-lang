@@ -28,9 +28,8 @@ use std::{
 /// `authoritative-derivation.md` constraint applied to the test tree.
 mod fuzz_grammar;
 mod support;
-use fuzz_grammar::findings::{
-    gate_known_findings, AllocCounters, Finding, FindingKind, KNOWN_FINDINGS,
-};
+use fuzz_grammar::findings::{gate_known_findings, AllocCounters, Finding, FindingKind};
+use fuzz_grammar::known_findings::KNOWN_FINDINGS;
 
 /// Run `f` over every corpus entry across all available cores, concatenating the
 /// per-entry findings.
@@ -1203,16 +1202,6 @@ fn generated_corpus_byte_identical_across_mode_matrix() {
             finding.report.lines().next().unwrap_or_default()
         );
     }
-    for entry in &gated.not_reproduced {
-        println!(
-            "KNOWN FINDING NOT REPRODUCED: {} seed {} ({}) passed this run; if its card is fixed, \
-             delete the entry from KNOWN_FINDINGS",
-            entry.kind.label(),
-            entry.seed,
-            entry.card
-        );
-    }
-
     assert!(
         formed * 4 >= programs,
         "vacuity guard: only {formed} of {programs} generated programs formed a CPU or fused \
@@ -1221,24 +1210,38 @@ fn generated_corpus_byte_identical_across_mode_matrix() {
          generator stopped planting them. Planted but declined: {planted_not_formed:?}"
     );
 
-    if !gated.unknown.is_empty() {
-        // Keep the corpus on disk so a failing program can be replayed by hand. (The seed
-        // alone reproduces it, but a saved file survives a generator revision.)
+    if !gated.unknown.is_empty() || !gated.stale.is_empty() {
         let kept = dir.keep();
+        let unknown_report = gated
+            .unknown
+            .iter()
+            .map(|finding| finding.to_string())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let stale_report = gated
+            .stale
+            .iter()
+            .map(|entry| {
+                format!(
+                    "{} seed {} ({}) no longer reproduces",
+                    entry.group.kind.label(),
+                    entry.seed,
+                    entry.group.card
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         panic!(
-            "structured-fuzzing findings ({} unknown, {} known, across {programs} generated \
-             programs; corpus kept at {}). A genuine finding here routes through the \
-             plan-amendment/FRAGO seam (risk R5) — see fuzz_grammar/README.md — not an inline \
-             fix in this round:\n\n{}",
+            "structured-fuzzing gate failed ({} new findings, {} stale KNOWN_FINDINGS entries, {} \
+             known, across {programs} generated programs; corpus kept at {}).\n\nNEW findings: \
+             fix the compiler bug at its producer. Adding the finding to KNOWN_FINDINGS needs a \
+             board card that owns it; never loosen the gate, skip, or retry.\n{unknown_report}\n\n\
+             STALE entries: the card that owned the finding was fixed. Delete each entry from \
+             fuzz_grammar/known_findings.rs.\n{stale_report}",
             gated.unknown.len(),
+            gated.stale.len(),
             gated.known.len(),
             kept.display(),
-            gated
-                .unknown
-                .iter()
-                .map(|finding| finding.to_string())
-                .collect::<Vec<_>>()
-                .join("\n\n")
         );
     }
 }

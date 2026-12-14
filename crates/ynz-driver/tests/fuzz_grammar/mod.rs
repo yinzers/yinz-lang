@@ -17,6 +17,7 @@
 use std::collections::BTreeSet;
 
 pub mod findings;
+pub mod known_findings;
 mod groups;
 
 use groups::{GroupFn, HostFn};

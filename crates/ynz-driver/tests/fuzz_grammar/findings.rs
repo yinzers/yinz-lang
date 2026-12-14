@@ -54,110 +54,55 @@ impl fmt::Display for Finding {
     }
 }
 
-pub struct KnownFinding {
-    pub seed: u64,
+pub struct KnownFindings {
     pub kind: FindingKind,
     pub card: &'static str,
+    pub nondeterministic: bool,
+    pub seeds: &'static [u64],
 }
 
-pub const KNOWN_FINDINGS: &[KnownFinding] = &[
-    KnownFinding {
-        seed: 0,
-        kind: FindingKind::NumberStringLeak,
-        card: "#702 (number-to-string result never released)",
-    },
-    KnownFinding {
-        seed: 1,
-        kind: FindingKind::NumberStringLeak,
-        card: "#702 (number-to-string result never released)",
-    },
-    KnownFinding {
-        seed: 2,
-        kind: FindingKind::NumberStringLeak,
-        card: "#702 (number-to-string result never released)",
-    },
-    KnownFinding {
-        seed: 7,
-        kind: FindingKind::NumberStringLeak,
-        card: "#702 (number-to-string result never released)",
-    },
-    KnownFinding {
-        seed: 8,
-        kind: FindingKind::NumberStringLeak,
-        card: "#702 (number-to-string result never released)",
-    },
-    KnownFinding {
-        seed: 9,
-        kind: FindingKind::NumberStringLeak,
-        card: "#702 (number-to-string result never released)",
-    },
-    KnownFinding {
-        seed: 11,
-        kind: FindingKind::NumberStringLeak,
-        card: "#702 (number-to-string result never released)",
-    },
-    KnownFinding {
-        seed: 13,
-        kind: FindingKind::NumberStringLeak,
-        card: "#702 (number-to-string result never released)",
-    },
-    KnownFinding {
-        seed: 14,
-        kind: FindingKind::NumberStringLeak,
-        card: "#702 (number-to-string result never released)",
-    },
-    KnownFinding {
-        seed: 15,
-        kind: FindingKind::NumberStringLeak,
-        card: "#702 (number-to-string result never released)",
-    },
-    KnownFinding {
-        seed: 21,
-        kind: FindingKind::NumberStringLeak,
-        card: "#702 (number-to-string result never released)",
-    },
-    KnownFinding {
-        seed: 22,
-        kind: FindingKind::NumberStringLeak,
-        card: "#702 (number-to-string result never released)",
-    },
-];
+pub struct StaleEntry {
+    pub seed: u64,
+    pub group: &'static KnownFindings,
+}
 
 pub struct GatedFindings<'findings> {
     pub unknown: Vec<&'findings Finding>,
-    pub known: Vec<(&'findings Finding, &'static KnownFinding)>,
-    pub not_reproduced: Vec<&'static KnownFinding>,
+    pub known: Vec<(&'findings Finding, &'static KnownFindings)>,
+    pub stale: Vec<StaleEntry>,
 }
 
 pub fn gate_known_findings<'findings>(
     findings: &'findings [Finding],
     seeds: Range<u64>,
-    known_findings: &'static [KnownFinding],
+    known_findings: &'static [KnownFindings],
 ) -> GatedFindings<'findings> {
     let mut unknown = Vec::new();
     let mut known = Vec::new();
     for finding in findings {
         match known_findings
             .iter()
-            .find(|entry| entry.seed == finding.seed && entry.kind == finding.kind)
+            .find(|group| group.kind == finding.kind && group.seeds.contains(&finding.seed))
         {
-            Some(entry) => known.push((finding, entry)),
+            Some(group) => known.push((finding, group)),
             None => unknown.push(finding),
         }
     }
-    let not_reproduced = known_findings
+    let stale = known_findings
         .iter()
+        .filter(|group| !group.nondeterministic)
+        .flat_map(|group| group.seeds.iter().map(move |seed| StaleEntry { seed: *seed, group }))
         .filter(|entry| seeds.contains(&entry.seed))
         .filter(|entry| {
             !findings
                 .iter()
-                .any(|finding| finding.seed == entry.seed && finding.kind == entry.kind)
+                .any(|finding| finding.seed == entry.seed && finding.kind == entry.group.kind)
         })
         .collect();
     GatedFindings {
         unknown,
         known,
-        not_reproduced,
+        stale,
     }
 }
 
@@ -242,6 +187,56 @@ mod contract {
         assert!(!with_heap.only_string_pair_unbalanced());
         let balanced = AllocCounters::parse(BALANCED).expect("parse");
         assert!(!balanced.only_string_pair_unbalanced());
+    }
+
+    const LEAKY: KnownFindings = KnownFindings {
+        kind: FindingKind::NumberStringLeak,
+        card: "#702",
+        nondeterministic: false,
+        seeds: &[3, 4],
+    };
+    const FLAKY: KnownFindings = KnownFindings {
+        kind: FindingKind::ModeDivergent,
+        card: "#628",
+        nondeterministic: true,
+        seeds: &[5],
+    };
+    static GROUPS: [KnownFindings; 2] = [LEAKY, FLAKY];
+
+    fn finding(seed: u64, kind: FindingKind) -> Finding {
+        Finding::new(seed, kind, String::new())
+    }
+
+    // bug: a new finding, or a listed finding that stopped reproducing, passes the gate, so the known list grows silently or never shrinks | tier: High
+    #[test]
+    fn the_gate_fails_a_new_finding_and_a_listed_finding_that_stopped_reproducing() {
+        let findings = [
+            finding(3, FindingKind::NumberStringLeak),
+            finding(9, FindingKind::NumberStringLeak),
+            finding(3, FindingKind::Crash),
+        ];
+        let gated = gate_known_findings(&findings, 0..24, &GROUPS);
+        assert_eq!(gated.known.len(), 1);
+        let unknown: Vec<(u64, FindingKind)> = gated
+            .unknown
+            .iter()
+            .map(|finding| (finding.seed, finding.kind))
+            .collect();
+        assert_eq!(
+            unknown,
+            [(9, FindingKind::NumberStringLeak), (3, FindingKind::Crash)]
+        );
+        let stale: Vec<u64> = gated.stale.iter().map(|entry| entry.seed).collect();
+        assert_eq!(stale, [4]);
+    }
+
+    // bug: a nondeterministic listed finding that happens not to appear in one run fails the gate, or a listed entry outside the run's seed range is called stale | tier: High
+    #[test]
+    fn a_nondeterministic_entry_may_be_absent_and_entries_outside_the_range_are_not_stale() {
+        let findings = [finding(3, FindingKind::NumberStringLeak)];
+        let gated = gate_known_findings(&findings, 0..4, &GROUPS);
+        assert!(gated.stale.is_empty());
+        assert!(gated.unknown.is_empty());
     }
 
     // bug: a program that wrote no counters is read as balanced, so a crash before exit hides a leak | tier: High
