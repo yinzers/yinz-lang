@@ -2320,8 +2320,8 @@ struct Cg<'ctx, 'g> {
     unwind_items: std::cell::RefCell<Option<Vec<UnwindRelease<'ctx>>>>,
     unwind_helpers: std::cell::Cell<usize>,
     unwind_reload: Option<(Vec<String>, &'g FunctionDecl)>,
-    unwind_cpu_handles: Option<Vec<u64>>,
-    unwind_cpu_failure: Option<CpuGroupFailure>,
+    unwind_group: Option<UnwindGroup<'ctx>>,
+    unwind_group_failure: Option<GroupMemberFailure>,
     // C1f round 2: the heap values (a shape, union or `maybe` that may own boxes) the expression
     // that produced them says a store takes by MOVE (typeck's `TypedModule::heap_moves`), keyed by
     // the LLVM value: the pointer an identifier read loads (a fresh `load` per read), a literal's
@@ -8737,8 +8737,8 @@ fn plain_cg<'ctx, 'g>(
         unwind_items: std::cell::RefCell::new(None),
         unwind_helpers: std::cell::Cell::new(0),
         unwind_reload: None,
-        unwind_cpu_handles: None,
-        unwind_cpu_failure: None,
+        unwind_group: None,
+        unwind_group_failure: None,
         unwinds_enabled: false,
         moved_cell_values: std::collections::HashSet::new(),
         minted_maybe_copies: std::collections::HashSet::new(),
@@ -9233,8 +9233,8 @@ fn lower_function_with_waits<'ctx, 'g>(
         unwind_items: std::cell::RefCell::new(None),
         unwind_helpers: std::cell::Cell::new(0),
         unwind_reload: Some((param_names.clone(), f)),
-        unwind_cpu_handles: None,
-        unwind_cpu_failure: None,
+        unwind_group: None,
+        unwind_group_failure: None,
         unwinds_enabled: !is_main,
         moved_cell_values: std::collections::HashSet::new(),
         minted_maybe_copies: std::collections::HashSet::new(),
@@ -10886,6 +10886,7 @@ enum DropChild {
 /// for a member of a group, the type of the value it hands back. A group member may have returned
 /// already, with its result still in its return slot because the group binds results only once every
 /// member is done: the drop state then releases that value instead of re-entering the member.
+#[derive(Clone)]
 struct DropMember<'ctx> {
     child: DropChild,
     resume: FunctionValue<'ctx>,
@@ -10896,6 +10897,7 @@ struct DropMember<'ctx> {
 /// member's join handle (the runtime detaches it with the frame) until the member is polled Ready,
 /// which nulls the handle slot and leaves the result in its result slot until the group binds
 /// it. A null handle therefore means "finished, result unclaimed": the drop state releases that value.
+#[derive(Clone)]
 struct CpuDropMember {
     handle_offset: u64,
     result_offset: u64,
@@ -10903,6 +10905,7 @@ struct CpuDropMember {
 }
 
 /// What an unclaimed CPU member result holds for a drop state to release.
+#[derive(Clone)]
 enum CpuDropResult {
     /// A value `callee_result_type` names, released through `release_returned_value`.
     Value(Type),
@@ -11082,135 +11085,155 @@ fn register_drop_state<'ctx, 'g>(
         cg.release_loop_held(held)?;
     }
     for member in children {
-        let which = &member.child;
-        let child_resume = &member.resume;
-        let child_frame = match which {
-            DropChild::Embedded { offset } => state_machine::child_frame_ptr(
-                ctx,
-                &cg.builder,
-                frame_ptr,
-                *offset,
-                "drop_child_frame",
-            )?,
-            DropChild::Boxed { offset } => {
-                // SAFETY: the recursion slot is within the parent frame at a layout-fixed offset.
-                let slot = unsafe {
-                    cg.builder
-                        .build_gep(
-                            ctx.i8_type(),
-                            frame_ptr,
-                            &[ctx.i64_type().const_int(*offset, false)],
-                            "drop_rec_slot",
-                        )
-                        .map_err(|e| format!("drop rec slot gep: {e}"))?
-                };
-                cg.builder
-                    .build_load(
-                        ctx.ptr_type(AddressSpace::default()),
-                        slot,
-                        "drop_rec_frame",
-                    )
-                    .map_err(|e| format!("drop rec frame load: {e}"))?
-                    .into_pointer_value()
-            }
-        };
-        let resume_point = state_machine::load_resume_point(ctx, &cg.builder, child_frame)?;
-        let mut after_member = None;
-        if let Some(value_type) = &member.returned_value {
-            let returned_bb = cg.append_block("drop_member_returned");
-            let running_bb = cg.append_block("drop_member_running");
-            let joined_bb = cg.append_block("drop_member_done");
-            let has_returned = cg
-                .builder
-                .build_int_compare(
-                    IntPredicate::EQ,
-                    resume_point,
-                    ctx.i32_type()
-                        .const_int(ynz_abi::FRAME_RESUME_POINT_RETURNED as u64, false),
-                    "drop_member_has_returned",
-                )
-                .map_err(|e| format!("drop member returned cmp: {e}"))?;
-            cg.builder
-                .build_conditional_branch(has_returned, returned_bb, running_bb)
-                .map_err(|e| format!("drop member branch: {e}"))?;
-            cg.builder.position_at_end(returned_bb);
-            cg.release_returned_value(child_frame, value_type)?;
-            cg.builder
-                .build_unconditional_branch(joined_bb)
-                .map_err(|e| format!("drop member returned join: {e}"))?;
-            cg.builder.position_at_end(running_bb);
-            after_member = Some(joined_bb);
-        }
-        let complement = cg
-            .builder
-            .build_not(resume_point, "drop_child_rp")
-            .map_err(|e| format!("drop child rp: {e}"))?;
-        cg.builder
-            .build_store(child_frame, complement)
-            .map_err(|e| format!("drop child rp store: {e}"))?;
-        cg.builder
-            .build_call(
-                *child_resume,
-                &[
-                    child_frame.into(),
-                    ctx.ptr_type(AddressSpace::default()).const_null().into(),
-                ],
-                "",
-            )
-            .map_err(|e| format!("drop child call: {e}"))?;
-        if let Some(joined_bb) = after_member {
-            cg.builder
-                .build_unconditional_branch(joined_bb)
-                .map_err(|e| format!("drop member running join: {e}"))?;
-            cg.builder.position_at_end(joined_bb);
-        }
+        release_group_io_member(cg, frame_ptr, member)?;
     }
     for cpu_member in cpu_members {
-        let handle_slot = cpu_group_slot_ptr(cg, frame_ptr, cpu_member.handle_offset)?;
-        let handle = cg
-            .builder
-            .build_load(
-                ctx.ptr_type(AddressSpace::default()),
-                handle_slot,
-                "drop_cpu_handle",
-            )
-            .map_err(|e| format!("drop cpu handle load: {e}"))?
-            .into_pointer_value();
-        let finished_bb = cg.append_block("drop_cpu_finished");
-        let joined_bb = cg.append_block("drop_cpu_done");
-        let is_finished = cg
-            .builder
-            .build_is_null(handle, "drop_cpu_is_finished")
-            .map_err(|e| format!("drop cpu null check: {e}"))?;
-        cg.builder
-            .build_conditional_branch(is_finished, finished_bb, joined_bb)
-            .map_err(|e| format!("drop cpu branch: {e}"))?;
-        cg.builder.position_at_end(finished_bb);
-        let synthetic_frame = cpu_group_slot_ptr(
-            cg,
-            frame_ptr,
-            cpu_member.result_offset - ynz_abi::FRAME_OFFSET_RETURN_SLOT,
-        )?;
-        match &cpu_member.result {
-            CpuDropResult::Value(result_type) => {
-                cg.release_returned_value(synthetic_frame, result_type)?;
-            }
-            CpuDropResult::NumberCell => {
-                let (error_bits, ok_bits) =
-                    state_machine::load_return_value_errors(ctx, &cg.builder, synthetic_frame)?;
-                cg.free_number_ok_cell_if_ok(error_bits, ok_bits, "drop_cpu_number")?;
-            }
-        }
-        cg.builder
-            .build_unconditional_branch(joined_bb)
-            .map_err(|e| format!("drop cpu join: {e}"))?;
-        cg.builder.position_at_end(joined_bb);
+        release_unclaimed_cpu_result(cg, frame_ptr, cpu_member)?;
     }
     cg.builder
         .build_return(Some(&ctx.i32_type().const_int(0, false)))
         .map_err(|e| format!("drop ret: {e}"))?;
     cg.sm_drop_cases.push((!(state as u32), drop_bb));
     cg.builder.position_at_end(saved);
+    Ok(())
+}
+
+fn release_group_io_member<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    frame_ptr: PointerValue<'ctx>,
+    member: &DropMember<'ctx>,
+) -> Result<(), String> {
+    let ctx = cg.ctx;
+    let which = &member.child;
+    let child_resume = &member.resume;
+    let child_frame = match which {
+        DropChild::Embedded { offset } => state_machine::child_frame_ptr(
+            ctx,
+            &cg.builder,
+            frame_ptr,
+            *offset,
+            "drop_child_frame",
+        )?,
+        DropChild::Boxed { offset } => {
+            // SAFETY: the recursion slot is within the parent frame at a layout-fixed offset.
+            let slot = unsafe {
+                cg.builder
+                    .build_gep(
+                        ctx.i8_type(),
+                        frame_ptr,
+                        &[ctx.i64_type().const_int(*offset, false)],
+                        "drop_rec_slot",
+                    )
+                    .map_err(|e| format!("drop rec slot gep: {e}"))?
+            };
+            cg.builder
+                .build_load(
+                    ctx.ptr_type(AddressSpace::default()),
+                    slot,
+                    "drop_rec_frame",
+                )
+                .map_err(|e| format!("drop rec frame load: {e}"))?
+                .into_pointer_value()
+        }
+    };
+    let resume_point = state_machine::load_resume_point(ctx, &cg.builder, child_frame)?;
+    let mut after_member = None;
+    if let Some(value_type) = &member.returned_value {
+        let returned_bb = cg.append_block("drop_member_returned");
+        let running_bb = cg.append_block("drop_member_running");
+        let joined_bb = cg.append_block("drop_member_done");
+        let has_returned = cg
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                resume_point,
+                ctx.i32_type()
+                    .const_int(ynz_abi::FRAME_RESUME_POINT_RETURNED as u64, false),
+                "drop_member_has_returned",
+            )
+            .map_err(|e| format!("drop member returned cmp: {e}"))?;
+        cg.builder
+            .build_conditional_branch(has_returned, returned_bb, running_bb)
+            .map_err(|e| format!("drop member branch: {e}"))?;
+        cg.builder.position_at_end(returned_bb);
+        cg.release_returned_value(child_frame, value_type)?;
+        cg.builder
+            .build_unconditional_branch(joined_bb)
+            .map_err(|e| format!("drop member returned join: {e}"))?;
+        cg.builder.position_at_end(running_bb);
+        after_member = Some(joined_bb);
+    }
+    let complement = cg
+        .builder
+        .build_not(resume_point, "drop_child_rp")
+        .map_err(|e| format!("drop child rp: {e}"))?;
+    cg.builder
+        .build_store(child_frame, complement)
+        .map_err(|e| format!("drop child rp store: {e}"))?;
+    cg.builder
+        .build_call(
+            *child_resume,
+            &[
+                child_frame.into(),
+                ctx.ptr_type(AddressSpace::default()).const_null().into(),
+            ],
+            "",
+        )
+        .map_err(|e| format!("drop child call: {e}"))?;
+    if let Some(joined_bb) = after_member {
+        cg.builder
+            .build_unconditional_branch(joined_bb)
+            .map_err(|e| format!("drop member running join: {e}"))?;
+        cg.builder.position_at_end(joined_bb);
+    }
+    Ok(())
+}
+
+fn release_unclaimed_cpu_result<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    frame_ptr: PointerValue<'ctx>,
+    cpu_member: &CpuDropMember,
+) -> Result<(), String> {
+    let ctx = cg.ctx;
+    let handle_slot = cpu_group_slot_ptr(cg, frame_ptr, cpu_member.handle_offset)?;
+    let handle = cg
+        .builder
+        .build_load(
+            ctx.ptr_type(AddressSpace::default()),
+            handle_slot,
+            "drop_cpu_handle",
+        )
+        .map_err(|e| format!("drop cpu handle load: {e}"))?
+        .into_pointer_value();
+    let finished_bb = cg.append_block("drop_cpu_finished");
+    let joined_bb = cg.append_block("drop_cpu_done");
+    let is_finished = cg
+        .builder
+        .build_is_null(handle, "drop_cpu_is_finished")
+        .map_err(|e| format!("drop cpu null check: {e}"))?;
+    cg.builder
+        .build_conditional_branch(is_finished, finished_bb, joined_bb)
+        .map_err(|e| format!("drop cpu branch: {e}"))?;
+    cg.builder.position_at_end(finished_bb);
+    let synthetic_frame = cpu_group_slot_ptr(
+        cg,
+        frame_ptr,
+        cpu_member.result_offset - ynz_abi::FRAME_OFFSET_RETURN_SLOT,
+    )?;
+    match &cpu_member.result {
+        CpuDropResult::Value(result_type) => {
+            cg.release_returned_value(synthetic_frame, result_type)?;
+        }
+        CpuDropResult::NumberCell => {
+            let (error_bits, ok_bits) =
+                state_machine::load_return_value_errors(ctx, &cg.builder, synthetic_frame)?;
+            cg.free_number_ok_cell_if_ok(error_bits, ok_bits, "drop_cpu_number")?;
+        }
+    }
+    cg.builder
+        .build_unconditional_branch(joined_bb)
+        .map_err(|e| format!("drop cpu join: {e}"))?;
+    cg.builder.position_at_end(joined_bb);
     Ok(())
 }
 
@@ -16522,17 +16545,17 @@ fn emit_cpu_member_poll<'ctx, 'g>(
 
     cg.builder.position_at_end(poll_bb);
     let result_slot = frame_byte_ptr(cg, result_offset, &format!("{name_prefix}_rslot_{idx}"))?;
-    cg.unwind_cpu_failure = cg
-        .unwind_cpu_handles
+    cg.unwind_group_failure = cg
+        .unwind_group
         .as_ref()
-        .map(|_| CpuGroupFailure::CpuMember(idx));
+        .map(|_| GroupMemberFailure::CpuMember(idx));
     let poll_site = cg.call_that_may_raise(
         cg.rt.ynz_rt_join_poll,
         &[handle.into(), waker_ctx.into(), result_slot.into()],
         &Vec::new(),
         &format!("{name_prefix}_poll_{idx}"),
     );
-    cg.unwind_cpu_failure = None;
+    cg.unwind_group_failure = None;
     let poll_result = poll_site?
         .try_as_basic_value()
         .basic()
@@ -16665,6 +16688,28 @@ fn emit_io_member_init<'ctx, 'g>(
     Ok((child_frame, resume_fn))
 }
 
+fn poll_io_member_that_may_raise<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    resume_fn: FunctionValue<'ctx>,
+    child_frame: PointerValue<'ctx>,
+    waker_ctx: PointerValue<'ctx>,
+    member_index: usize,
+    poll_call_name: &str,
+) -> Result<CallSiteValue<'ctx>, String> {
+    cg.unwind_group_failure = cg
+        .unwind_group
+        .as_ref()
+        .map(|_| GroupMemberFailure::IoMember(member_index));
+    let poll_site = cg.call_that_may_raise(
+        resume_fn,
+        &[child_frame.into(), waker_ctx.into()],
+        &Vec::new(),
+        poll_call_name,
+    );
+    cg.unwind_group_failure = None;
+    poll_site
+}
+
 /// Shared per-member I/O sub-frame poll step (v0.3-M3g Phase 3 should-fix extraction):
 /// idempotent — a Ready child's OWN `resume_point` is set to `ynz_abi::FRAME_RESUME_POINT_RETURNED` so a
 /// later re-entry via that child's `sm_dead` block returns Ready with zero re-execution. Always
@@ -16681,6 +16726,7 @@ fn emit_io_member_poll<'ctx, 'g>(
     f: &FunctionDecl,
     frame_ptr: PointerValue<'ctx>,
     waker_ctx: PointerValue<'ctx>,
+    member_index: usize,
     callee_name: &str,
     resume_fn: FunctionValue<'ctx>,
     any_pending: PointerValue<'ctx>,
@@ -16713,32 +16759,18 @@ fn emit_io_member_poll<'ctx, 'g>(
         child_frame_name,
     )?;
 
-    cg.unwind_cpu_failure = cg
-        .unwind_cpu_handles
-        .as_ref()
-        .map(|_| CpuGroupFailure::IoMember);
-    let poll_site = if cg.unwind_cpu_handles.is_some() {
-        cg.call_that_may_raise(
-            resume_fn,
-            &[child_frame.into(), waker_ctx.into()],
-            &Vec::new(),
-            poll_call_name,
-        )
-    } else {
-        cg.builder
-            .build_call(
-                resume_fn,
-                &[child_frame.into(), waker_ctx.into()],
-                poll_call_name,
-            )
-            .map_err(|e| format!("io member poll {callee_name}: {e}"))
-    };
-    cg.unwind_cpu_failure = None;
-    let poll = poll_site?
-        .try_as_basic_value()
-        .basic()
-        .ok_or_else(|| format!("io member poll {callee_name} returned void"))?
-        .into_int_value();
+    let poll = poll_io_member_that_may_raise(
+        cg,
+        resume_fn,
+        child_frame,
+        waker_ctx,
+        member_index,
+        poll_call_name,
+    )?
+    .try_as_basic_value()
+    .basic()
+    .ok_or_else(|| format!("io member poll {callee_name} returned void"))?
+    .into_int_value();
 
     let is_pending = cg
         .builder
@@ -16902,8 +16934,6 @@ fn emit_cpu_group_spawn_join<'ctx, 'g>(
         .unzip();
 
     cg.enter_statement_unwind(stmts[0], ynz_typeck::release_plan::stmt_span(stmts[0]));
-    cg.unwind_cpu_handles = Some(handle_offsets.clone());
-
     // --- Build trampolines ---
     //
     // Each trampoline has signature `ptr → [i64 × 2]` (i.e. `{i64,i64}` struct
@@ -16949,6 +16979,11 @@ fn emit_cpu_group_spawn_join<'ctx, 'g>(
             .zip(result_offsets.iter().copied())
             .collect();
         let cpu_members = cpu_drop_members(cg, &callees, &slots);
+        cg.unwind_group = Some(UnwindGroup {
+            cpu_handle_offsets: handle_offsets.clone(),
+            cpu_results: cpu_members.clone(),
+            io_members: Vec::new(),
+        });
         register_drop_state(
             cg,
             f,
@@ -17148,7 +17183,7 @@ fn emit_cpu_group_spawn_join<'ctx, 'g>(
         }
     }
 
-    cg.unwind_cpu_handles = None;
+    cg.unwind_group = None;
     cg.leave_statement_unwind();
     *current_state += 2;
     Ok(())
@@ -17209,6 +17244,7 @@ fn emit_independent_group_poll<'ctx, 'g>(
     current_state: &mut usize,
 ) -> Result<(), String> {
     let ctx = cg.ctx;
+    cg.enter_statement_unwind(stmts[0], ynz_typeck::release_plan::stmt_span(stmts[0]));
     // N ≥ 2 by construction (independence.rs only emits Parallel groups with 2+ members).
 
     // --- Step 1 — collect callee info and child frame pointers ---
@@ -17288,6 +17324,11 @@ fn emit_independent_group_poll<'ctx, 'g>(
         &[],
         false,
     )?;
+    cg.unwind_group = Some(UnwindGroup {
+        cpu_handle_offsets: Vec::new(),
+        cpu_results: Vec::new(),
+        io_members: group_drop_children.clone(),
+    });
 
     // --- Step 3 — first-poll pass: poll ALL children before deciding to yield ---
     //
@@ -17315,19 +17356,19 @@ fn emit_independent_group_poll<'ctx, 'g>(
 
     let suspend_bb = ctx.append_basic_block(cg.current_fn, "par_suspend");
 
-    for child in &children {
-        let first_poll = cg
-            .builder
-            .build_call(
-                child.resume_fn,
-                &[child.child_frame.into(), waker_ctx.into()],
-                &format!("par_poll1_{}", child.callee_name),
-            )
-            .map_err(|e| format!("par first poll {}: {e}", child.callee_name))?
-            .try_as_basic_value()
-            .basic()
-            .ok_or_else(|| format!("par resume fn {} returned void", child.callee_name))?
-            .into_int_value();
+    for (member_index, child) in children.iter().enumerate() {
+        let first_poll = poll_io_member_that_may_raise(
+            cg,
+            child.resume_fn,
+            child.child_frame,
+            waker_ctx,
+            member_index,
+            &format!("par_poll1_{}", child.callee_name),
+        )?
+        .try_as_basic_value()
+        .basic()
+        .ok_or_else(|| format!("par resume fn {} returned void", child.callee_name))?
+        .into_int_value();
 
         let is_pending = cg
             .builder
@@ -17431,12 +17472,13 @@ fn emit_independent_group_poll<'ctx, 'g>(
     // (shared with `emit_fused_group_spawn_poll`'s shared poll state, v0.3-M3g Phase 3 should-fix
     // extraction) — every name passed in is a literal reproduction of this call site's exact
     // pre-extraction LLVM names, so this loop's emitted IR is unchanged by the extraction.
-    for child in &children {
+    for (member_index, child) in children.iter().enumerate() {
         emit_io_member_poll(
             cg,
             f,
             parent_frame,
             waker_ctx,
+            member_index,
             &child.callee_name,
             child.resume_fn,
             re_any_pending_alloca,
@@ -17551,6 +17593,8 @@ fn emit_independent_group_poll<'ctx, 'g>(
         // For Stmt::Expr, return value is discarded (the existing sequential path does the same).
     }
 
+    cg.unwind_group = None;
+    cg.leave_statement_unwind();
     Ok(())
 }
 
@@ -17706,8 +17750,6 @@ fn emit_fused_group_spawn_poll<'ctx, 'g>(
         &f.body.stmts[members[0].0],
         ynz_typeck::release_plan::stmt_span(&f.body.stmts[members[0].0]),
     );
-    cg.unwind_cpu_handles = Some(handle_offsets.clone());
-
     // --- Build one trampoline per CPU member (shared packing helper). ---
     let mut trampoline_fns: Vec<FunctionValue<'ctx>> = Vec::with_capacity(cpu_count);
     for (idx, child) in cpu_members.iter().enumerate() {
@@ -17828,6 +17870,11 @@ fn emit_fused_group_spawn_poll<'ctx, 'g>(
             .zip(result_offsets.iter().copied())
             .collect();
         let cpu_drop = cpu_drop_members(cg, &callees, &slots);
+        cg.unwind_group = Some(UnwindGroup {
+            cpu_handle_offsets: handle_offsets.clone(),
+            cpu_results: cpu_drop.clone(),
+            io_members: io_drop_members.clone(),
+        });
         register_drop_state(
             cg,
             f,
@@ -17887,12 +17934,13 @@ fn emit_fused_group_spawn_poll<'ctx, 'g>(
     // which always recomputes the child frame pointer fresh — a GEP built in a predecessor block
     // does not dominate a re-entry landing directly here via the SM dispatch switch. Every name
     // passed in is a literal reproduction of this call site's exact pre-extraction LLVM names.
-    for child in &io_children {
+    for (member_index, child) in io_children.iter().enumerate() {
         emit_io_member_poll(
             cg,
             f,
             frame_ptr,
             waker_ctx,
+            member_index,
             child.callee_name,
             child.resume_fn,
             any_pending,
@@ -18011,7 +18059,7 @@ fn emit_fused_group_spawn_poll<'ctx, 'g>(
         }
     }
 
-    cg.unwind_cpu_handles = None;
+    cg.unwind_group = None;
     cg.leave_statement_unwind();
     *current_state = poll_state_idx + 1;
     Ok(())
@@ -30551,9 +30599,16 @@ struct UnwindRelease<'ctx> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum CpuGroupFailure {
+enum GroupMemberFailure {
     CpuMember(usize),
-    IoMember,
+    IoMember(usize),
+}
+
+#[derive(Clone)]
+struct UnwindGroup<'ctx> {
+    cpu_handle_offsets: Vec<u64>,
+    cpu_results: Vec<CpuDropMember>,
+    io_members: Vec<DropMember<'ctx>>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -30562,7 +30617,7 @@ struct UnwindPadKey {
     temporaries: usize,
     loop_copies: usize,
     held_collections: usize,
-    cpu_failure: Option<CpuGroupFailure>,
+    group_failure: Option<GroupMemberFailure>,
 }
 
 /// One temporary of a statement: the entry-block slot that holds the value it builds (null until it
@@ -33678,7 +33733,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         let (key, entries) = (statement.key, statement.entries);
         let temporaries = self.temporary_frames.iter().map(Vec::len).sum::<usize>();
         let mut releases_something = !copies.is_empty()
-            || self.unwind_cpu_failure.is_some()
+            || self.unwind_group_failure.is_some()
             || temporaries > 0
             || !self.open_loop_copies.is_empty()
             || !self.loop_held.is_empty();
@@ -33696,7 +33751,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             temporaries,
             loop_copies: self.open_loop_copies.len(),
             held_collections: self.loop_held.len(),
-            cpu_failure: self.unwind_cpu_failure,
+            group_failure: self.unwind_group_failure,
         };
         let cacheable = copies.is_empty() && !(self.sm_frame_ptr.is_some() && temporaries > 0);
         if cacheable {
@@ -33718,7 +33773,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         self.reload_frame_for_unwind()?;
         *self.unwind_items.borrow_mut() = Some(Vec::new());
         let released = self
-            .release_unwind_cpu_handles()
+            .release_unwind_group_members()
             .and_then(|()| self.release_unwind_values(copies, entries));
         let items = self.unwind_items.borrow_mut().take().unwrap_or_default();
         released?;
@@ -33743,15 +33798,19 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         reload_params_from_frame(self, frame_ptr, &param_names, function, shape_table, true)
     }
 
-    fn release_unwind_cpu_handles(&self) -> Result<(), String> {
-        let (Some(frame_ptr), Some(offsets), Some(failure)) = (
+    fn release_unwind_group_members(&self) -> Result<(), String> {
+        let (Some(frame_ptr), Some(group), Some(failure)) = (
             self.sm_frame_ptr,
-            self.unwind_cpu_handles.as_ref(),
-            self.unwind_cpu_failure,
+            self.unwind_group.as_ref(),
+            self.unwind_group_failure,
         ) else {
             return Ok(());
         };
-        for (member, offset) in offsets.iter().enumerate() {
+        let collected_items = self.unwind_items.borrow_mut().take();
+        let inline_released = self.release_unwind_group_members_inline(frame_ptr, group, failure);
+        *self.unwind_items.borrow_mut() = collected_items;
+        inline_released?;
+        for (member, offset) in group.cpu_handle_offsets.iter().enumerate() {
             let slot = unsafe {
                 self.builder
                     .build_gep(
@@ -33762,7 +33821,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                     )
                     .map_err(|err| format!("unwind handle slot gep: {err}"))?
             };
-            if failure != CpuGroupFailure::CpuMember(member) {
+            if failure != GroupMemberFailure::CpuMember(member) {
                 let handle = self
                     .builder
                     .build_load(self.ptr(), slot, "unwind_handle")
@@ -33773,6 +33832,30 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             self.builder
                 .build_store(slot, self.ptr().const_null())
                 .map_err(|err| format!("unwind handle null: {err}"))?;
+        }
+        Ok(())
+    }
+
+    fn release_unwind_group_members_inline(
+        &self,
+        frame_ptr: PointerValue<'ctx>,
+        group: &UnwindGroup<'ctx>,
+        failure: GroupMemberFailure,
+    ) -> Result<(), String> {
+        for (member, io_member) in group.io_members.iter().enumerate() {
+            if failure != GroupMemberFailure::IoMember(member) {
+                release_group_io_member(self, frame_ptr, io_member)?;
+            }
+        }
+        for (member, handle_offset) in group.cpu_handle_offsets.iter().enumerate() {
+            if failure == GroupMemberFailure::CpuMember(member) {
+                continue;
+            }
+            for cpu_result in &group.cpu_results {
+                if cpu_result.handle_offset == *handle_offset {
+                    release_unclaimed_cpu_result(self, frame_ptr, cpu_result)?;
+                }
+            }
         }
         Ok(())
     }
