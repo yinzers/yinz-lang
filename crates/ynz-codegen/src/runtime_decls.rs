@@ -327,7 +327,7 @@ pub struct RuntimeDecls<'ctx> {
     // valid; call sites are emitted by the CPU-group join lowering for any function the typeck
     // `cpu_promotion_query` promotes (a module that promotes nothing emits none).
     //
-    // ynz_rt_spawn_blocking_joinable(fn_ptr, ctx_ptr, ctx_size) → *mut u8
+    // ynz_rt_spawn_blocking_joinable(fn_ptr, ctx_ptr, ctx_size, release_result) → *mut u8
     //   fn_ptr: extern "C" fn(*mut u8) -> YnzCpuResult  (trampoline calling the real fn)
     //   ctx_ptr: pointer to the ctx bytes to copy into the child's heap buffer
     //   ctx_size: number of bytes to copy (0 = pass null to fn_ptr)
@@ -1000,8 +1000,8 @@ impl<'ctx> RuntimeDecls<'ctx> {
             ynz_rt_spawn_blocking_joinable: declare_fn(
                 module,
                 "ynz_rt_spawn_blocking_joinable",
-                // (fn_ptr: ptr, ctx_ptr: ptr, ctx_size: i64) -> *mut u8
-                ptr.fn_type(&[ptr.into(), ptr.into(), i64.into()], false),
+                // (fn_ptr: ptr, ctx_ptr: ptr, ctx_size: i64, release_result: ptr) -> *mut u8
+                ptr.fn_type(&[ptr.into(), ptr.into(), i64.into(), ptr.into()], false),
             ),
             ynz_rt_join_poll: declare_fn(
                 module,

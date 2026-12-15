@@ -1,22 +1,8 @@
 mod support;
 
-use support::{
-    assert_built_asan_and_leaks_clean, assert_built_balanced_and_asan_clean,
-    at_both_optimization_levels, build_source,
-};
+use support::assert_background_group_host_balanced_and_asan_clean;
 
 const GROUP_MEMBERS: &str = "
-function crunchThenDivide(seed: Int) -> Int {
-  let total = 0
-  let i = 0
-  while (i < 3000000) {
-    total = (total * 31 + i) % 1000003
-    i = i + 1
-  }
-  let broken = total / seed
-  return broken
-}
-
 function crunch(seed: Int) -> Int {
   let total = 0
   let i = 0
@@ -75,32 +61,13 @@ function failAfterShortPause(count: Int) -> Int {
 ";
 
 fn assert_failed_group_host_releases_everything(label: &str, host_body: &str, group_marker: &str) {
-    let source = format!(
-        "{GROUP_MEMBERS}
-function host() -> Nothing {{
-{host_body}
-}}
-
-function entrypoint() -> Nothing {{
-  print(`start`)
-  background host()
-  wait sleep(600)
-  print(`still running`)
-}}
-"
+    assert_background_group_host_balanced_and_asan_clean(
+        GROUP_MEMBERS,
+        host_body,
+        label,
+        group_marker,
+        600,
     );
-    at_both_optimization_levels(|no_optimize| {
-        let built = build_source(&source, label, no_optimize);
-        let formed_the_group = std::fs::read_to_string(&built.ir)
-            .expect("read emitted IR")
-            .contains(group_marker);
-        assert!(
-            formed_the_group,
-            "{label}: the program must form the group this test is about, or it proves nothing"
-        );
-        assert_built_balanced_and_asan_clean(label, &built, "start\nstill running\n", no_optimize);
-        assert_built_asan_and_leaks_clean(label, &built, "start\nstill running\n", no_optimize);
-    });
 }
 
 #[test]
