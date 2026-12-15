@@ -266,10 +266,11 @@ Bo
 
 `player`, `nickname` and `games` are all still there after the second pause. The program prints the same with `--no-auto-parallel`.
 
-Two things cannot be held across a pause yet. Each has a compile error that says what to write instead:
+A few things cannot be held across a pause yet. Each has a compile error that says what to write instead:
 
 - **A range you stored in a variable.** Write the range inside the `for` header, `for (lap in range(0, 3))`, not `let laps = range(0, 3)` before a pause.
 - **A map entry's `key` or `value` read after a pause inside `for (entry in map)`.** Read both before the pause and keep them in their own variables.
+- **A `dynamic` value.** A local declared `dynamic Printable` cannot be used after a pause. Read the plain values you need from it before the pause.
 
 <!-- code: crates/ynz-typeck/src/frame_home.rs:7-58, crates/ynz-typeck/src/check.rs:12994-13004, crates/ynz-typeck/src/check.rs:15584-15635, crates/ynz-codegen/src/suspending_instance.rs:21-66, crates/ynz-codegen/src/emit.rs:3031-3073, crates/ynz-codegen/src/emit.rs:20106-20141 -->
 
@@ -816,7 +817,7 @@ The compiler shares a value when all of these hold:
 - The function that starts the tasks does not declare `errors`.
 
 When any of these fails, each task gets its own copy, as in the section above. To give one task its own copy on purpose, write `.copy()` at that `background` line: `background countPlayers(roster.copy(), results)`.
-<!-- code: crates/ynz-typeck/src/check.rs:3224-3242, crates/ynz-typeck/src/check.rs:3270-3357, crates/ynz-typeck/src/check.rs:3359-3480, crates/ynz-typeck/src/types.rs:450-455, crates/ynz-typeck/src/effective_ownership.rs:559-598, crates/ynz-typeck/src/inlay_hint_passes.rs:958-978 -->
+<!-- code: crates/ynz-typeck/src/check.rs:3224-3242, crates/ynz-typeck/src/check.rs:3270-3357, crates/ynz-typeck/src/check.rs:3359-3480, crates/ynz-typeck/src/types.rs:450-497, crates/ynz-typeck/src/effective_ownership.rs:559-598, crates/ynz-typeck/src/inlay_hint_passes.rs:958-978 -->
 
 ---
 
