@@ -1,0 +1,25 @@
+// A union-typed local that crosses a `wait` keeps its value.
+// Correct behavior: prints `used`; alloc == free; clean under AddressSanitizer.
+shape Circle {
+  radius: Float
+}
+
+shape Square {
+  side: Float
+}
+
+shape Figure = Circle | Square
+
+function sleepWithUnion(v: Int) -> Nothing {
+  let c: Circle = { radius: 3.0 }
+  let fig: Figure = c
+  wait sleep(5)
+  if (v > 0) {
+    let inner = fig
+    print(`used`)
+  }
+}
+
+function entrypoint() -> Nothing {
+  sleepWithUnion(1)
+}
