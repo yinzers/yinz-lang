@@ -3012,6 +3012,20 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         value_to_i64_bits(&self.builder, self.i64(), val, &resolved)
     }
 
+    fn frame_slot_bits(
+        &self,
+        val: BasicValueEnum<'ctx>,
+        ty: &Type,
+        site: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        self.to_i64_bits(val, ty).map_err(|reason| {
+            format!(
+                "codegen: {site}: a `{:?}` value has no conversion to a frame slot ({reason})",
+                self.resolve_type(ty)
+            )
+        })
+    }
+
     /// Convert an i64-bit pattern back to the concrete type representation.
     fn i64_bits_to(
         &self,
@@ -12851,9 +12865,11 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
                     _ => {
                         // Non-errors callee: store the i64/ptr return value.
                         let val_ty = cg.expr_type(inner);
-                        let bits = cg
-                            .to_i64_bits(return_val, &val_ty)
-                            .unwrap_or_else(|_| cg.i64().const_int(0, false));
+                        let bits = cg.frame_slot_bits(
+                            return_val,
+                            &val_ty,
+                            "suspending call result forwarded as return",
+                        )?;
                         state_machine::store_return_value_i64(
                             cg.ctx,
                             &cg.builder,
@@ -21737,9 +21753,11 @@ fn lower_stmt_return<'ctx>(
                         }
                         _ => {
                             // Auto-propagated: val is the success value (no error).
-                            let success_bits = cg
-                                .to_i64_bits(val, &val_ty)
-                                .unwrap_or_else(|_| cg.i64().const_int(0, false));
+                            let success_bits = cg.frame_slot_bits(
+                                val,
+                                &val_ty,
+                                "suspending return of an errors success value",
+                            )?;
                             state_machine::store_return_value_errors(
                                 cg.ctx,
                                 &cg.builder,
@@ -21921,9 +21939,11 @@ fn lower_stmt_return<'ctx>(
                                 }
                                 _ => {
                                     // Non-pointer success value (Int/Bool/Float): wrap as {0, bits}.
-                                    let success_bits = cg
-                                        .to_i64_bits(val, inner)
-                                        .unwrap_or_else(|_| cg.i64().const_int(0, false));
+                                    let success_bits = cg.frame_slot_bits(
+                                        val,
+                                        inner,
+                                        "suspending return of an errors success value",
+                                    )?;
                                     state_machine::store_return_value_errors(
                                         cg.ctx,
                                         &cg.builder,
@@ -22198,9 +22218,8 @@ fn lower_stmt_return<'ctx>(
                         }
                         _ => {
                             // Fallback: try to_i64_bits.
-                            let bits = cg
-                                .to_i64_bits(val, &val_ty)
-                                .unwrap_or_else(|_| cg.ctx.i64_type().const_int(0, false));
+                            let bits =
+                                cg.frame_slot_bits(val, &val_ty, "suspending return value")?;
                             state_machine::store_return_value_i64(
                                 cg.ctx,
                                 &cg.builder,
@@ -22313,9 +22332,7 @@ fn lower_stmt_return<'ctx>(
                             .build_ptr_to_int(cell, cg.i64(), "ec_ret_num_bits")
                             .map_err(|e| format!("ec ret num bits: {e}"))?
                     }
-                    _ => cg
-                        .to_i64_bits(val, &val_ty)
-                        .unwrap_or_else(|_| cg.i64().const_int(0, false)),
+                    _ => cg.frame_slot_bits(val, &val_ty, "errors-capable return value")?,
                 };
                 let result_ty = errors_result_type(cg.ctx);
                 let mut result = result_ty.const_zero();
@@ -38617,5 +38634,52 @@ mod named_type_lookup_tests {
         );
         assert!(declared("Point").is_pointer_type());
         assert!(declared("String").is_pointer_type());
+    }
+}
+
+#[cfg(test)]
+mod frame_slot_conversion_tests {
+    use super::{Cg, CG_PROBE};
+    use std::cell::RefCell;
+    use ynz_parser::{CompilerDb, SourceFile};
+    use ynz_typeck::types::Type;
+
+    thread_local! {
+        static OUTCOME: RefCell<Option<Result<(), String>>> = const { RefCell::new(None) };
+    }
+
+    const PROGRAM: &str = "function entrypoint() -> Nothing {\n  print(`x`)\n}\n";
+
+    fn probe(cg: &Cg<'_, '_>) {
+        let range = Type::Range {
+            element: Box::new(Type::Int),
+            end_inclusive: false,
+        };
+        let outcome = cg
+            .frame_slot_bits(cg.i64().const_int(7, false).into(), &range, "probe site")
+            .map(|_| ());
+        OUTCOME.with(|slot| *slot.borrow_mut() = Some(outcome));
+    }
+
+    #[test]
+    fn high_unconvertible_suspending_return_became_constant_zero_instead_of_a_codegen_error_naming_its_type(
+    ) {
+        OUTCOME.with(|slot| *slot.borrow_mut() = None);
+        CG_PROBE.with(|slot| slot.set(Some(probe)));
+        let db = CompilerDb::default();
+        let source = SourceFile::new(&db, "probe.ynz".to_string(), PROGRAM.to_string());
+        let output = crate::queries::codegen_query(&db, source);
+        CG_PROBE.with(|slot| slot.set(None));
+        assert!(
+            output.diagnostics.is_empty(),
+            "the probe program must compile: {:?}",
+            output.diagnostics
+        );
+        let outcome = OUTCOME.with(|slot| slot.borrow().clone());
+        let message = outcome
+            .expect("the probe ran")
+            .expect_err("a Range has no frame-slot conversion");
+        assert!(message.starts_with("codegen: probe site:"), "{message}");
+        assert!(message.contains("Range"), "{message}");
     }
 }
