@@ -13,10 +13,13 @@ pub struct MarkdownRewrite {
     pub ambiguous: Vec<(usize, String)>,
 }
 
+const ERROR_EXAMPLE_WORD: &str = "error";
+
 struct OpenFence {
     fence_character: u8,
     fence_length: usize,
     is_yinz_block: bool,
+    is_error_example: bool,
     content_start: usize,
     fence_line: usize,
 }
@@ -44,10 +47,15 @@ pub fn rewrite_markdown(file_label: &str, source: &str) -> MarkdownRewrite {
                     .split(|character: char| character.is_whitespace() || character == '{')
                     .next()
                     .unwrap_or("");
+                let is_error_example = info_string
+                    .split_whitespace()
+                    .skip(1)
+                    .any(|word| word == ERROR_EXAMPLE_WORD);
                 open_fence = Some(OpenFence {
                     fence_character,
                     fence_length,
                     is_yinz_block: language == "ynz" || language == "yinz",
+                    is_error_example,
                     content_start: line_end,
                     fence_line: line_of_offset(source, line_start),
                 });
@@ -57,7 +65,7 @@ pub fn rewrite_markdown(file_label: &str, source: &str) -> MarkdownRewrite {
                     && fence_length >= fence.fence_length
                     && trimmed[fence_length..].trim().is_empty() =>
             {
-                if fence.is_yinz_block {
+                if fence.is_yinz_block && !fence.is_error_example {
                     rewrite_block(
                         file_label,
                         source,
