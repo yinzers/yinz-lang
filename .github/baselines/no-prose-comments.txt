@@ -251,7 +251,7 @@
 15 crates/ynz-typeck/src/ast_offset.rs
 84 crates/ynz-typeck/src/binding_names.rs
 102 crates/ynz-typeck/src/builtins.rs
-4128 crates/ynz-typeck/src/check.rs
+4124 crates/ynz-typeck/src/check.rs
 58 crates/ynz-typeck/src/check/fixed_lengths.rs
 284 crates/ynz-typeck/src/cpu_admission.rs
 584 crates/ynz-typeck/src/effective_ownership.rs
@@ -272,8 +272,8 @@
 243 crates/ynz-typeck/src/non_owned_reads.rs
 36 crates/ynz-typeck/src/options_table.rs
 221 crates/ynz-typeck/src/owned_copy.rs
-467 crates/ynz-typeck/src/queries.rs
-308 crates/ynz-typeck/src/release_plan.rs
+466 crates/ynz-typeck/src/queries.rs
+306 crates/ynz-typeck/src/release_plan.rs
 118 crates/ynz-typeck/src/resolve_import.rs
 29 crates/ynz-typeck/src/return_paths.rs
 178 crates/ynz-typeck/src/scope.rs

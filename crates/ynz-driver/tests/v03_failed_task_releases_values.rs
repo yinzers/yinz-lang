@@ -3,13 +3,27 @@ mod support;
 use support::{assert_source_asan_and_leaks_clean, assert_source_balanced_and_asan_clean};
 
 macro_rules! failed_task_high_case {
-    ($($case_name:ident, $label:literal, $source:literal, $expected_stdout:literal;)+) => { $(
+    ($($case_name:ident, $label:literal, $source:expr, $expected_stdout:literal;)+) => { $(
         #[test]
         fn $case_name() {
             assert_source_balanced_and_asan_clean($label, $source, $expected_stdout);
             assert_source_asan_and_leaks_clean($label, $source, $expected_stdout);
         }
     )+ };
+}
+
+const RECEIVE_FAILED_ENTRYPOINT: &str = "
+function entrypoint() -> Nothing {
+  let failing = background failingTask(0)
+  let outcome = failing.receive()
+  if (outcome.failed()) {
+    print(`failed`)
+  }
+}
+";
+
+fn failed_task_received_program(failing_task: &str) -> String {
+    format!("{failing_task}{RECEIVE_FAILED_ENTRYPOINT}")
 }
 
 failed_task_high_case! {
@@ -33,7 +47,7 @@ function entrypoint() -> Nothing {
   print(`still running`)
 }
 ", "start\nstill running\n";
-    high_n4_failed_state_machine_task_leaks_string_array_and_shape, "failed_sm_task_holding_values", "
+    high_n4_failed_state_machine_task_leaks_string_array_and_shape, "failed_sm_task_holding_values", &failed_task_received_program("
 shape Tag {
   name: String
 }
@@ -47,15 +61,8 @@ function failingTask(seed: Int) -> Int errors {
   print(name)
   return broken
 }
-function entrypoint() -> Nothing {
-  let failing = background failingTask(0)
-  let outcome = failing.receive()
-  if (outcome.failed()) {
-    print(`failed`)
-  }
-}
-", "failed\n";
-    high_n4_failed_state_machine_task_leaks_local_made_after_a_wait, "failed_sm_task_local_after_wait", "
+"), "failed\n";
+    high_n4_failed_state_machine_task_leaks_local_made_after_a_wait, "failed_sm_task_local_after_wait", &failed_task_received_program("
 function failingTask(seed: Int) -> Int errors {
   wait sleep(10)
   let name: String = `ab`.toUpperCase()
@@ -64,14 +71,7 @@ function failingTask(seed: Int) -> Int errors {
   print(name)
   return broken
 }
-function entrypoint() -> Nothing {
-  let failing = background failingTask(0)
-  let outcome = failing.receive()
-  if (outcome.failed()) {
-    print(`failed`)
-  }
-}
-", "failed\n";
+"), "failed\n";
     high_547_failed_cpu_group_member_in_a_state_machine_host_leaks_its_values, "failed_cpu_group_member_in_state_machine_host", "
 shape Tag {
   name: String
@@ -177,79 +177,57 @@ function entrypoint() -> Nothing {
 ", "start\nstill running\n";
 }
 
+fn background_failing_task_entrypoint(held_setup: &str, call: &str) -> String {
+    format!(
+        "
+function entrypoint() -> Nothing {{
+{held_setup}  background {call}
+  wait sleep(100)
+  print(`still running`)
+}}
+"
+    )
+}
+
 fn given_value_program(kind_type: &str, make: &str, variant: &str) -> String {
     let prelude = "
 shape Tag {
   name: String
 }
 ";
+    let suspension = if variant.ends_with("_sm") {
+        "  wait sleep(10)\n"
+    } else {
+        ""
+    };
+    let held_setup = format!("  let held: {kind_type} = {make}\n");
     let body = match variant {
-        "param_cpu" => format!(
-            "
+        "param_cpu" | "param_sm" => {
+            let entrypoint =
+                background_failing_task_entrypoint(&held_setup, "failingTask(held, 0)");
+            format!(
+                "
 function failingTask(give held: {kind_type}, seed: Int) -> Nothing {{
-  let broken = 5 / seed
+{suspension}  let broken = 5 / seed
   print(`unreachable ${{broken.toString()}}`)
-}}
-function entrypoint() -> Nothing {{
-  let held: {kind_type} = {make}
-  background failingTask(held, 0)
-  wait sleep(100)
-  print(`still running`)
-}}
-"
-        ),
-        "param_sm" => format!(
-            "
-function failingTask(give held: {kind_type}, seed: Int) -> Nothing {{
-  wait sleep(10)
-  let broken = 5 / seed
-  print(`unreachable ${{broken.toString()}}`)
-}}
-function entrypoint() -> Nothing {{
-  let held: {kind_type} = {make}
-  background failingTask(held, 0)
-  wait sleep(100)
-  print(`still running`)
-}}
-"
-        ),
-        "given_cpu" => format!(
-            "
+}}{entrypoint}"
+            )
+        }
+        "given_cpu" | "given_sm" => {
+            let entrypoint = background_failing_task_entrypoint("", "failingTask(0)");
+            format!(
+                "
 function consume(give held: {kind_type}, seed: Int) -> Int {{
   let broken = 5 / seed
   return broken
 }}
 function failingTask(seed: Int) -> Nothing {{
-  let held: {kind_type} = {make}
-  let used = consume(held, seed)
+{held_setup}{suspension}  let used = consume(held, seed)
   print(`unreachable ${{used.toString()}}`)
-}}
-function entrypoint() -> Nothing {{
-  background failingTask(0)
-  wait sleep(100)
-  print(`still running`)
-}}
-"
-        ),
-        _ => format!(
-            "
-function consume(give held: {kind_type}, seed: Int) -> Int {{
-  let broken = 5 / seed
-  return broken
-}}
-function failingTask(seed: Int) -> Nothing {{
-  let held: {kind_type} = {make}
-  wait sleep(10)
-  let used = consume(held, seed)
-  print(`unreachable ${{used.toString()}}`)
-}}
-function entrypoint() -> Nothing {{
-  background failingTask(0)
-  wait sleep(100)
-  print(`still running`)
-}}
-"
-        ),
+}}{entrypoint}"
+            )
+        }
+        unknown => panic!("unknown given-value variant {unknown}"),
     };
     format!("{prelude}{body}")
 }
