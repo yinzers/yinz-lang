@@ -1,0 +1,31 @@
+// v0.3-M3d return-class matrix FIRE case: a `number errors` return is eligible to run at the same
+// time as another computation. The ok word is the counted 16-byte decimal cell the callee's
+// `return` made; the join copies the decimal out and frees the cell. Each call uses a distinct
+// function, so each result stays its own value (6.0, 10.0).
+
+function priceA(n: Int) -> Number errors {
+  let total: Number = 0.0
+  let i: Int = 0
+  while (i < n) {
+    total = total + 1.5
+    i = i + 1
+  }
+  return total
+}
+
+function priceB(n: Int) -> Number errors {
+  let total: Number = 0.0
+  let i: Int = 0
+  while (i < n) {
+    total = total + 2.5
+    i = i + 1
+  }
+  return total
+}
+
+function entrypoint() -> Nothing {
+  let a = priceA(4)
+  let b = priceB(4)
+  print(a.or(0.0))
+  print(b.or(0.0))
+}

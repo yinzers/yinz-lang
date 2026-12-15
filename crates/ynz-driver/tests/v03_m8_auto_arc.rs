@@ -9,7 +9,7 @@
 
 mod support;
 
-use support::{build, run_counted, Built};
+use support::{build, ir_call_count, run_counted, unoptimized_ir};
 
 /// Stdout lines in sorted order: tasks print concurrently, so only the multiset is the contract.
 fn sorted_lines(text: &str) -> Vec<&str> {
@@ -99,21 +99,6 @@ fn caller_arc_free_count(ir: &str) -> usize {
         .count()
 }
 
-/// Count CALLS of a runtime symbol in IR text (`call ... @sym(`), never its `declare` line.
-fn ir_call_count(ir: &str, symbol: &str) -> usize {
-    let needle = format!("@{symbol}(");
-    ir.lines()
-        .filter(|line| line.contains("call ") && line.contains(&needle))
-        .count()
-}
-
-/// The `--no-optimize` IR of `fixture`: pins what codegen emits, before the optimizer can inline
-/// or fold the call shape counted here.
-fn unoptimized_ir(fixture: &str) -> String {
-    let built: Built = build(fixture, true);
-    std::fs::read_to_string(&built.ir).expect("the emitted .ll is readable")
-}
-
 /// One named test per group shape of the `Auto-Arc sharing cost` unit; each case is a test the
 /// runner names. `$arc_calls` is the `(ynz_arc_new, ynz_arc_clone, ynz_arc_free)` CALL counts
 /// (`free` is the caller's transient releases plus, for the CPU arm, the closure-body releases;
@@ -153,8 +138,8 @@ auto_arc_cost_medium_case! {
     hammer_four_tasks_share_one_block_and_four_clones, "m8_arc_hammer_shared_shape.ynz", (1, 4, 1);
     // case: spawns 1-2 and 3-4 are two groups (two `new`, four `clone`s, two `free`s)
     rebinding_boundary_forms_two_groups, "m8_arc_rebind_boundary.ynz", (2, 4, 2);
-    // case: the CPU arm carries three task releases and one transient release in the IR
-    cpu_arm_group_carries_closure_body_releases, "m8_arc_cpu_arm_group.ynz", (1, 3, 4);
+    // case: the CPU arm carries three task releases, the same three again in the unwind pads, and one transient release in the IR
+    cpu_arm_group_carries_closure_body_releases, "m8_arc_cpu_arm_group.ynz", (1, 3, 7);
     group_across_a_wait_emits_one_block_and_two_clones, "m8_arc_suspend_between_group.ynz", (1, 2, 1);
     lone_spawn_before_a_wait_emits_no_arc_call, "m8_arc_lone_spawn_across_wait.ynz", (0, 0, 0);
     for_loop_one_site_emits_one_block_one_clone_site_and_one_free, "m8_arc_loop_one_site.ynz", (1, 1, 1);

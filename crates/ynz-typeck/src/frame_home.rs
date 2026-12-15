@@ -13,6 +13,7 @@ pub enum FrameHome {
     ErrorsDecimal128,
     ErrorsUnion(Vec<Type>),
     ErrorsMaybeUnion(Vec<Type>),
+    ErrorsFixed { elem: Type, count: usize },
     ErrorsPlainWord,
     ErrorsOther,
     Shape(String),
@@ -64,6 +65,13 @@ fn errors_home(inner: &Type) -> FrameHome {
         Type::Union { variants } if is_envelope_union(inner) => {
             FrameHome::ErrorsUnion(variants.clone())
         }
+        Type::BuiltinFixed {
+            elem,
+            size: FixedLength::Known(count),
+        } => FrameHome::ErrorsFixed {
+            elem: elem.as_ref().clone(),
+            count: *count,
+        },
         Type::Maybe { inner: payload } => match payload.as_ref() {
             Type::Union { variants } if is_envelope_union(payload) => {
                 FrameHome::ErrorsMaybeUnion(variants.clone())
@@ -279,7 +287,10 @@ mod tests {
                     elem: Box::new(Type::Int),
                     size: FixedLength::Known(3),
                 }),
-                FrameHome::ErrorsOther,
+                FrameHome::ErrorsFixed {
+                    elem: Type::Int,
+                    count: 3,
+                },
                 false,
             ),
             (maybe_of(Type::String), FrameHome::Maybe(Type::String), true),

@@ -35,6 +35,7 @@ use crate::{
     },
 };
 
+mod arc_window;
 mod fixed_lengths;
 
 use crate::binding_names::{decl_key, DeclKey};
@@ -1052,6 +1053,7 @@ pub struct TypedModule {
     /// C1h (#433): the return type of each function whose return type is a `fixed` without a
     /// written length, with the length worked out from its `return` statements.
     pub inferred_return_types: std::collections::BTreeMap<String, Type>,
+    pub cpu_supported_callees: HashSet<String>,
 }
 
 impl TypedModule {
@@ -1107,7 +1109,19 @@ impl TypedModule {
             callable_fns: self.callable_fns.clone(),
             fixed_instances: self.fixed_instances.clone(),
             inferred_return_types: self.inferred_return_types.clone(),
+            cpu_supported_callees: self.cpu_supported_callees.clone(),
         })
+    }
+
+    pub fn with_instance_types(&self, type_subst: &crate::generics::Substitution) -> TypedModule {
+        let mut instance = self.clone();
+        for ty in instance.expr_types.values_mut() {
+            *ty = crate::generics::apply_substitution(ty, type_subst);
+        }
+        for coercion in instance.union_coercions.values_mut() {
+            coercion.slot = crate::generics::apply_substitution(&coercion.slot, type_subst);
+        }
+        instance
     }
 }
 
@@ -1345,6 +1359,10 @@ fn check_one_pass(
         callable_fns: callable_fns_of(&checker.local_fn_names, checker.imported_fn_names),
         fixed_instances,
         inferred_return_types: std::collections::BTreeMap::new(),
+        cpu_supported_callees: crate::independence::cpu_supported_callees(
+            module,
+            checker.sig_table,
+        ),
     };
     (
         typed,
@@ -1505,6 +1523,10 @@ pub fn check_with_kernel_mode(
         callable_fns: callable_fns_of(&checker.local_fn_names, checker.imported_fn_names),
         fixed_instances: FixedInstances::default(),
         inferred_return_types: std::collections::BTreeMap::new(),
+        cpu_supported_callees: crate::independence::cpu_supported_callees(
+            module,
+            checker.sig_table,
+        ),
     };
     (typed, checker.mono_table, checker.diags)
 }
@@ -1950,8 +1972,7 @@ struct Checker<'b> {
     current_fn_suspends: bool,
     current_fn_reassigned_names: HashSet<String>,
     /// The functions that may be state machines although they do not suspend: CPU-promotion
-    /// candidates and their callers (`queries::possibly_cpu_promoted`). Their statements record a
-    /// suspension edge too (C8 slice 6).
+    /// candidates and their callers (`queries::possibly_cpu_promoted`).
     possibly_cpu_promoted: HashSet<String>,
 
     /// Inferred ownership modifier for each plain-ident argument at a `background` call site.
@@ -2070,6 +2091,18 @@ struct Checker<'b> {
     /// (`report_consumed_read`): a sink reports a consumed argument unless its read was reported
     /// here, which is how an operand consumed by a LATER operand of the same statement is caught.
     reported_consumed_reads: HashSet<(usize, usize)>,
+}
+
+struct BackgroundCalleeSignature {
+    suspends: bool,
+    ret: Type,
+    params: Vec<(String, Type)>,
+}
+
+enum BackgroundCallee {
+    Resolved(BackgroundCalleeSignature),
+    GenericWithoutInstance,
+    NotUserDefined,
 }
 
 impl<'b> Checker<'b> {
@@ -2269,11 +2302,21 @@ impl<'b> Checker<'b> {
         // suspension intrinsics (`sleep` etc., via `is_base_suspension_intrinsic`) which
         // are not in sig_table.
         let suspending_fns: std::collections::HashSet<&str> = if is_suspending_fn {
-            self.sig_table
-                .fns
-                .iter()
-                .filter_map(|(n, s)| if s.suspends { Some(n.as_str()) } else { None })
-                .collect()
+            let plain = self.sig_table.fns.iter().filter_map(|(n, s)| {
+                if s.suspends {
+                    Some(n.as_str())
+                } else {
+                    None
+                }
+            });
+            let generic = self.generic_fn_table.fns.iter().filter_map(|(n, s)| {
+                if s.suspends {
+                    Some(n.as_str())
+                } else {
+                    None
+                }
+            });
+            plain.chain(generic).collect()
         } else {
             std::collections::HashSet::new()
         };
@@ -2309,52 +2352,8 @@ impl<'b> Checker<'b> {
         //
         // Scoped to RETURN TYPE only. Shapes as CROSSING LOCALS still work correctly
         // (frame-embedded via the crossing-local slot machinery, not the return-slot path).
-        if !self.kernel_mode && is_suspending_fn {
-            let is_wide_return = match &ret_ty {
-                // `-> Shape` bare: crashing staging at child-sub-frame region.
-                Type::Shape { .. } => true,
-                // `-> Shape errors` (shape pointer into stack frame, variable-size staging).
-                // `-> number errors` is explicitly NOT rejected — it has a correct implementation.
-                Type::ErrorsCapable { inner } => {
-                    matches!(inner.as_ref(), Type::Shape { .. })
-                }
-                _ => false,
-            };
-            if is_wide_return {
-                let (what_instead, type_label) = match &ret_ty {
-                    Type::Shape { .. } => {
-                        let rendered = type_name(&ret_ty);
-                        (
-                            format!(
-                                "Return the shape's fields individually as primitives, or \
-                                 bind `{rendered}` to a crossing local and return a primitive derived from it."
-                            ),
-                            format!("`{rendered}`"),
-                        )
-                    }
-                    Type::ErrorsCapable { inner } => match inner.as_ref() {
-                        Type::Shape { .. } => {
-                            let rendered = type_name(inner.as_ref());
-                            (
-                                "Return the shape's fields individually (e.g. `-> Int errors`), \
-                                 or compute a primitive result inside the function and return that."
-                                    .to_string(),
-                                format!("`{rendered} errors`"),
-                            )
-                        }
-                        _ => ("".to_string(), "this type".to_string()),
-                    },
-                    _ => ("".to_string(), "this type".to_string()),
-                };
-                self.diags.push(Diagnostic::error(
-                    f.span.clone(),
-                    format!("A suspending function cannot yet return {type_label} by value."),
-                    what_instead,
-                    "Returning a shape value from a suspended function needs a variable-size \
-                     frame staging slot entangled with the shape-return base fix — that work is \
-                     deferred. See design/concurrency.md 'WideValueSuspendingReturn'.",
-                ));
-            }
+        if is_suspending_fn {
+            self.reject_wide_suspending_return(&f.span, &ret_ty);
         }
 
         // Check 3: suspending call in a sub-expression position.
@@ -2438,27 +2437,6 @@ impl<'b> Checker<'b> {
             }
         }
 
-        // Check 1b (FixedArrayIterWithWait): `for (x in fixed<T>) { wait }`.
-        // fixed<T> arrays are stack-allocated in the current resume-function's stack frame.
-        // When a `wait` suspends and the resume function returns, the stack frame is freed.
-        // The next resume reads the array pointer from the frame slot — a dangling address.
-        // See design/concurrency.md 'FixedArrayIterWithWait' and registry/features.toml.
-        if !self.kernel_mode && has_explicit_waits {
-            if let Some(span) = find_fixed_array_iter_wait_in_for(&f.body.stmts, &self.expr_types) {
-                self.diags.push(Diagnostic::error(
-                    span,
-                    "a `Fixed<T>` array cannot be the iterator of a `for` loop that contains a \
-                     `wait`.",
-                    "Use `Array<T>` instead: `let items: Array<T> = [...]`. An `Array<T>` is \
-                     heap-allocated so its pointer survives suspension.",
-                    "The elements of `Fixed<T>` live on the current resume-function's stack. \
-                     When a `wait` suspends and the function returns to the scheduler, that stack \
-                     frame is freed. On the next resume the element pointer is stale, producing \
-                     undefined behavior. See design/concurrency.md 'FixedArrayIterWithWait'.",
-                ));
-            }
-        }
-
         // Check 1c (ExpressionIterWithWait): `for (x in makeArray()) { wait }`.
         // A call-expression iterator is re-evaluated by the SM codegen on every loop header
         // visit — once for count check, once for element load. For expressions with side
@@ -2482,13 +2460,6 @@ impl<'b> Checker<'b> {
             }
         }
 
-        // Check 2 (run after check_stmts so expr_types is populated):
-        // A crossing local whose shape has a nested-shape field cannot yet cross a `wait`.
-        // Shapes with only primitive / heap-stable fields (int, bool, float, number, string,
-        // array, map) are frame-embedded inline and work correctly. Shapes with a nested-shape
-        // field store an opaque pointer to a stack-allocated struct in their LLVM layout; that
-        // pointer becomes invalid after the resume function returns and resumes.
-        // Full recursive aggregate frame-embedding ships in a later milestone.
         // v0.3-M7 Phase 6: back-edge poll-yield admission — the ONE producer of the
         // verdict every downstream consumer (codegen routing / counting / crossing
         // collection) reads via `TypedModule::back_edge_yield_admitted`. Runs after
@@ -2501,8 +2472,6 @@ impl<'b> Checker<'b> {
             &ret_ty,
             is_suspending_fn,
             &suspending_fns,
-            self.shape_table,
-            &self.union_aliases,
             &self.expr_types,
             self.kernel_mode,
             &release_reads,
@@ -2512,288 +2481,74 @@ impl<'b> Checker<'b> {
 
         if !self.kernel_mode && (has_explicit_waits || is_suspending_fn) {
             let param_names_ref: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
-            // Provenance-aware call (v0.3-M6 Phase 1c): Check 2/2b need to know which
-            // crossing names are arg-escape-only (handled by bind-time heap-cell
-            // promotion) vs lexically crossing (read-after-wait — still rejected for
-            // maybe/union). Same ONE producer as codegen's frame layout; only the
-            // provenance is consumed in addition (authoritative-derivation.md).
             let CrossingNames {
                 names: crossings,
-                arg_escape_only,
                 release_only,
+                ..
             } = crossing_local_names_with_provenance(
                 &f.body.stmts,
                 &param_names_ref,
                 &suspending_fns,
                 &std::collections::HashSet::new(),
                 &self.expr_types,
-                // Checks 2/2b/2c grade the BASELINE crossing set (back_edge_yield =
-                // false) even for Phase-6-admitted functions — a deliberate, recorded
-                // choice: admission (back_edge_yield_admission) only ever GRANTS when
-                // the widened set adds zero guard-firing names, so the diagnostics are
-                // provably identical either way, and keeping the checks on the baseline
-                // set means an admission-logic bug can never surface as a novel
-                // user-facing compile error (it stays codegen-internal, caught by the
-                // RED fixture set instead).
                 false,
-                // A release is a read at its edge: the owners cross where it does.
                 &release_reads,
             );
             for crossing_name in &crossings {
-                if release_only.contains(crossing_name.as_str()) {
-                    continue;
-                }
-                // v0.3-M6 Phase 1c step 3c (FRAGO 014 ITEM 2): a union-ANNOTATED local
-                // whose ONLY crossing provenance is arg-escape is held in a frame region of its
-                // own (the union slot, payload inline; `crossing_local_slot_count` in codegen) —
-                // no shape is frame-embedded, so the nested-shape
-                // limitation this check guards cannot apply. Its RHS resolves to the
-                // CONCRETE variant shape (`let fig: Figure = s` types as `Square`),
-                // which is exactly why this check would otherwise fire on it.
-                // Membership is the SPAN rule (`crossing_local_names_with_provenance`):
-                // a name is `arg_escape_only` when EVERY crossing span the one lexical
-                // scan recorded for it is an argument position the arg-escape collector
-                // qualified. So a lexical crossing DOES land in `arg_escape_only` when
-                // its span is such an argument position — that is the two collectors
-                // describing one event, and it is the case bind-time promotion covers.
-                // What still disqualifies a name is a crossing read anywhere ELSE: one
-                // post-wait read at a non-argument span puts it back under this check,
-                // because promotion does not make the parent's own reload safe.
-                // Mirrored in `suspension_guards_fire_for_fn` (the M3d decline probe —
-                // both touch points or the verdicts drift).
-                // A nested-shape variant payload is safe under this flat one-level ABI-size
-                // memcpy: since v0.3-M5 P2, `store_field` (emit.rs ~20154) heap-cells EVERY
-                // shape-typed field store, so a nested-shape field is already a pointer to a
-                // counted HEAP cell (not a stack sub-struct) at construction time — there is
-                // no stack sub-struct left for the one-level promotion to miss (v0.3-M6 Phase
-                // 1c verification probe; refutes a stale pre-M5 code-review premise that
-                // assumed inline stack sub-structs).
-                if arg_escape_only.contains(crossing_name.as_str()) {
-                    let ann_is_union =
-                        find_let_annotation_type_in_stmts(&f.body.stmts, crossing_name.as_str())
-                            .and_then(|ast_ty| self.resolve_type_for_guard(&ast_ty))
-                            .is_some_and(|ty| matches!(ty, Type::Union { .. }));
-                    if ann_is_union {
-                        continue;
-                    }
-                }
-                // Look up the typeck-resolved type now that expr_types is populated.
-                // For let-defined crossing locals, find_crossing_local_typeck_type_in_map
-                // returns the RHS expression type. For for-loop vars (no Stmt::Let),
-                // it returns None — use find_for_loop_var_type_in_stmts as the fallback
-                // so the nested-shape check covers both positions.
-                let resolved_ty = find_crossing_local_typeck_type_in_map(
-                    &f.body.stmts,
-                    crossing_name.as_str(),
-                    &self.expr_types,
-                )
-                .or_else(|| {
-                    find_for_loop_var_type_in_stmts(
-                        &f.body.stmts,
-                        crossing_name.as_str(),
-                        &self.expr_types,
-                    )
-                });
-                if let Some(Type::Shape {
-                    name: ref shape_name,
-                }) = resolved_ty
-                {
-                    let has_nested_shape = self
-                        .shape_table
-                        .shapes
-                        .get(shape_name.as_str())
-                        .is_some_and(|def| {
-                            def.fields
-                                .iter()
-                                .any(|field| matches!(&field.ty, Type::Shape { .. }))
-                        });
-                    if has_nested_shape {
-                        let span = find_crossing_local_span(&f.body.stmts, crossing_name.as_str())
-                            .unwrap_or_else(|| f.span.clone());
-                        self.diags.push(Diagnostic::error(
-                            span,
-                            format!(
-                                "`{crossing_name}` is a `{shape_name}` value that crosses a \
-                                 `wait` — but `{shape_name}` has a nested-shape field, which \
-                                 cannot be frame-embedded yet."
-                            ),
-                            format!(
-                                "Restructure `{shape_name}` so all its fields are primitive \
-                                 types (int, bool, Float, Number, string), or flatten the \
-                                 nested shape's fields into `{shape_name}` directly."
-                            ),
-                            "Shapes with nested-shape fields store an internal pointer to a \
-                             stack buffer. That pointer becomes invalid after a `wait` suspends \
-                             and resumes the function. Full recursive aggregate frame-embedding \
-                             ships in a later milestone.",
-                        ));
-                    }
-                }
-            }
-
-            // Check 2b (UnsupportedCrossingLocalType): a crossing local whose type cannot
-            // yet be correctly frame-backed cannot cross a `wait`.
-            //
-            // The frame-slot classifier in codegen handles: int, bool, float, number,
-            // string, array, map, Shape, ErrorsCapable. Types not in this list either fall
-            // into the generic pointer flush/reload path (which calls `ptr_to_int` on the
-            // alloca pointer) or have no scalar frame representation at all.
-            //
-            // Blocked categories and why:
-            //   - `union` / `maybe<T>` / `dynamic Contract`: alloca points to a {tag,payload}
-            //     struct on the RESUME FUNCTION'S STACK, which is destroyed between suspension
-            //     and resume. Reloading the stored address after resume produces UB.
-            //   - `fixed<T>` (let binding): fixed arrays are stack-allocated allocas in the
-            //     resume function's stack frame. The same dangling-pointer hazard applies.
-            //     (For-loop iteration over fixed<T> is caught separately by FixedArrayIterWithWait.)
-            //   - MapEntry (for-loop var over a map): map entry vars are NOT in crossing_names
-            //     (they are rebound fresh on each body-bb entry). Accessing entry.key/entry.value
-            //     after a wait is caught separately by Check 2c (MapEntryFieldAfterWait).
-            //
-            // We check BOTH the RHS expression type (from expr_types, after check_stmts)
-            // AND the resolved annotation type (from the AST `ty` field + union-alias lookup).
-            // The annotation type catches union-alias annotations like `let fig: Figure = c`
-            // where the RHS resolves to the concrete variant type (e.g. `Circle`), not the
-            // union alias type (`Figure`). For for-loop vars (no Stmt::Let annotation), we
-            // additionally check the iterator's element type via find_for_loop_var_type_in_stmts.
-            // Any unsupported type in any source triggers the guard.
-            for crossing_name in &crossings {
-                // RHS expression type (catches let-binding inferred types).
                 let rhs_ty = find_crossing_local_typeck_type_in_map(
                     &f.body.stmts,
                     crossing_name.as_str(),
                     &self.expr_types,
                 );
-                // A local that crosses only through its release is not read after a `wait`: nothing
-                // here would be rejected for it (`CrossingNames::release_only`). The exception is a
-                // received `fixed` result whose items own heap (`is_errors_of_fixed_with_heap_items`): its release
-                // walks cells that sit in the resume function's stack, so the release itself reads a
-                // dead frame.
-                if release_only.contains(crossing_name.as_str())
-                    && !rhs_ty
-                        .as_ref()
-                        .is_some_and(is_errors_of_fixed_with_heap_items)
-                {
+                if release_only.contains(crossing_name.as_str()) {
                     continue;
                 }
-                // Annotation type, resolved through union aliases (catches explicit annotations).
                 let ann_ty =
                     find_let_annotation_type_in_stmts(&f.body.stmts, crossing_name.as_str())
-                        .and_then(|ast_ty| self.resolve_type_for_guard(&ast_ty));
-                // For-loop variable type: for vars bound by `for (x in iter)`, there is no
-                // Stmt::Let so neither rhs_ty nor ann_ty is populated. Derive the element type
-                // from the iterator expression via the for-loop scanner.
+                        .and_then(|ast_ty| dynamic_annotation_type(&ast_ty));
                 let for_var_ty = find_for_loop_var_type_in_stmts(
                     &f.body.stmts,
                     crossing_name.as_str(),
                     &self.expr_types,
                 );
-                // Pick the first unsupported type from any source — prefer annotation over RHS
-                // (it encodes the programmer's intent more precisely for union-aliased vars).
-                let effective_ty = [&ann_ty, &rhs_ty, &for_var_ty]
-                    .iter()
-                    .find_map(|opt| {
-                        opt.as_ref().filter(|ty| {
-                            matches!(
-                                ty,
-                                Type::Union { .. }
-                                    | Type::Maybe { .. }
-                                    | Type::Dynamic { .. }
-                                    | Type::BuiltinFixed { .. }
-                                    | Type::Range { .. }
-                            ) || is_errors_maybe_of_envelope_union(ty)
-                                || is_errors_of_fixed(ty)
-                        })
-                    })
-                    .cloned();
-                // v0.3-M6 Phase 1c (FRAGOs 013/014): a `maybe` or `union` local whose
-                // ONLY crossing provenance is the arg-escape collector is legal — codegen
-                // promotes a `maybe` to a counted heap cell at bind time (`maybe_to_heap_cell`) and
-                // keeps a `union` in a frame region of its own (`flush_crossing_union`), so the pointer the
-                // callee holds across its own suspension targets surviving heap, not the
-                // dead resume-fn stack. Membership is the SPAN rule, not collector
-                // order (`crossing_local_names_with_provenance`): every crossing span the
-                // lexical scan recorded for the name must be an argument position the
-                // arg-escape collector qualified. A lexical crossing sitting exactly on
-                // such an argument position therefore DOES qualify — the two collectors
-                // are describing one event — while a crossing read at any other span
-                // disqualifies the name and it stays rejected here, because the promotion
-                // does not make the parent's own post-wait reload safe. The union skip keys on
-                // the ANNOTATION resolving to Union (step 3c): codegen wraps the value in the union
-                // envelope and `store_binding` promotes it, while typeck types the RHS as the
-                // concrete variant shape.
-                if arg_escape_only.contains(crossing_name.as_str())
-                    && (matches!(effective_ty, Some(Type::Maybe { .. }))
-                        || matches!(ann_ty, Some(Type::Union { .. })))
-                {
-                    continue;
-                }
+                let effective_ty = unsupported_crossing_type(&[&ann_ty, &rhs_ty, &for_var_ty]);
                 if let Some(ty) = effective_ty {
                     let ty_display = type_name(&ty);
                     let (what_instead, why) = match &ty {
-                        Type::BuiltinFixed { .. } => (
-                            format!(
-                                "Declare `{crossing_name}` as `Array<T>` instead of `Fixed<T>`. \
-                                 An `Array<T>` is heap-allocated so its pointer survives suspension."
-                            ),
-                            "Fixed<T> arrays are stack-allocated in the resume function's stack \
-                             frame. When a `wait` suspends the function and the resume function \
-                             returns to the scheduler, that stack frame is freed. On the next \
-                             resume, the crossing-local frame slot holds a dangling pointer to the \
-                             old stack-allocated array — reading it is undefined behavior. \
-                             See design/concurrency.md 'UnsupportedCrossingLocalType'.",
-                        ),
                         Type::Range { .. } => (
                             format!(
                                 "Inline the range directly in the `for` loop: \
                                  `for ({crossing_name} in range(...))` instead of binding it to \
                                  a `let` first. An inline range expression is reconstructed on \
                                  each resume; a stored range is a stack-allocated value whose \
-                                 pointer dangles after suspension. \
-                                 See design/concurrency.md 'UnsupportedCrossingLocalType'."
+                                 pointer dangles after suspension."
                             ),
                             "A range value is stack-allocated by the codegen; when a `wait` \
                              suspends the function the stack frame is freed, and the crossing-local \
                              frame slot holds a dangling pointer on the next resume. Iterating \
-                             that dangling range produces zero iterations (silent wrong output). \
-                             See design/concurrency.md 'UnsupportedCrossingLocalType'.",
-                        ),
-                        Type::ErrorsCapable { inner }
-                            if matches!(inner.as_ref(), Type::BuiltinFixed { .. }) =>
-                        (
-                            format!(
-                                "Read what you need from `{crossing_name}` and finish with it \
-                                 before the `wait`: move the `wait` before the `receive()` that \
-                                 binds it, or bind the result where no later `wait` follows."
-                            ),
-                            "A `Fixed` list a task returns is received into the stack of the \
-                             function that received it, and no frame region holds those cells \
-                             across a `wait`. When the `wait` suspends the function its stack frame \
-                             is freed, so releasing the list afterwards would read a dead frame. \
-                             See design/concurrency.md 'UnsupportedCrossingLocalType'.",
+                             that dangling range produces zero iterations (silent wrong output).",
                         ),
                         Type::ErrorsCapable { .. } => (
                             format!(
-                                "Handle the `errors` result and unwrap the `Maybe` before the \
-                                 `wait` (for example `let value = {crossing_name}.or(none)`), and \
-                                 carry only the plain values you need after the suspension."
+                                "Write the length of the list: give the function that returns it \
+                                 a `Fixed<T, N>` return type with its length, so `{crossing_name}` \
+                                 has a known size to hold across the `wait`."
                             ),
-                            "The `Maybe` inside an `errors` result views a union slot on the \
-                             stack of the function that bound it, and no frame region holds that \
-                             slot across a `wait`. When the `wait` suspends the function its stack \
-                             frame is freed, so a read after the `wait` would see a dead slot and \
-                             quietly report `none` instead of the value. \
-                             See design/concurrency.md 'UnsupportedCrossingLocalType'.",
+                            "A `Fixed` list a task returns is held across a `wait` in a region of \
+                             the function's frame, and the region needs the list's length to be \
+                             sized. This list has no known length, so there is no region that can \
+                             hold its cells.",
                         ),
                         _ => (
                             format!(
-                                "Extract the inner value before the `wait`, or restructure so \
-                                 `{crossing_name}` is not needed after the suspension."
+                                "Extract the plain values you need from `{crossing_name}` \
+                                 before the `wait`, or restructure so `{crossing_name}` is not \
+                                 needed after the suspension."
                             ),
-                            "The frame-slot save/restore for `union`, `Maybe`, and `dynamic` \
-                             values is not yet implemented — without it the value would be read \
-                             from a stack address that no longer exists after the function resumes. \
-                             See design/concurrency.md 'UnsupportedCrossingLocalType'.",
+                            "A `dynamic` value is held through a pointer to the stack of the \
+                             function that bound it. When a `wait` suspends the function its \
+                             stack frame is freed, so reading the value afterwards would read \
+                             memory that no longer exists.",
                         ),
                     };
                     let span = find_crossing_local_span(&f.body.stmts, crossing_name.as_str())
@@ -3136,6 +2891,57 @@ impl<'b> Checker<'b> {
         }
     }
 
+    fn reject_wide_suspending_return(&mut self, span: &SourceSpan, ret_ty: &Type) {
+        if self.kernel_mode {
+            return;
+        }
+        let is_wide_return = match ret_ty {
+            // `-> Shape` bare: crashing staging at child-sub-frame region.
+            Type::Shape { .. } => true,
+            // `-> Shape errors` (shape pointer into stack frame, variable-size staging).
+            // `-> number errors` is explicitly NOT rejected — it has a correct implementation.
+            Type::ErrorsCapable { inner } => {
+                matches!(inner.as_ref(), Type::Shape { .. })
+            }
+            _ => false,
+        };
+        if is_wide_return {
+            let (what_instead, type_label) = match ret_ty {
+                Type::Shape { .. } => {
+                    let rendered = type_name(ret_ty);
+                    (
+                        format!(
+                            "Return the shape's fields individually as primitives, or \
+                             bind `{rendered}` to a crossing local and return a primitive derived from it."
+                        ),
+                        format!("`{rendered}`"),
+                    )
+                }
+                Type::ErrorsCapable { inner } => match inner.as_ref() {
+                    Type::Shape { .. } => {
+                        let rendered = type_name(inner.as_ref());
+                        (
+                            "Return the shape's fields individually (e.g. `-> Int errors`), \
+                             or compute a primitive result inside the function and return that."
+                                .to_string(),
+                            format!("`{rendered} errors`"),
+                        )
+                    }
+                    _ => ("".to_string(), "this type".to_string()),
+                },
+                _ => ("".to_string(), "this type".to_string()),
+            };
+            self.diags.push(Diagnostic::error(
+                span.clone(),
+                format!("A suspending function cannot yet return {type_label} by value."),
+                what_instead,
+                "Returning a shape value from a suspended function needs a variable-size \
+                 frame staging slot entangled with the shape-return base fix — that work is \
+                 deferred. See design/concurrency.md 'WideValueSuspendingReturn'.",
+            ));
+        }
+    }
+
     /// Type-check the body of a generic function under its type-parameter scope.
     ///
     /// Generic bodies are checked with TypeParam types in scope. No return-path
@@ -3152,6 +2958,11 @@ impl<'b> Checker<'b> {
         let ret_ty = self.ast_type_to_type_in_signature(&f.return_type);
         self.current_fn_ret = ret_ty;
         self.current_fn_name = f.name.clone();
+        self.current_fn_suspends = self
+            .generic_fn_table
+            .fns
+            .get(&f.name)
+            .is_some_and(|generic_sig| generic_sig.suspends);
         self.current_shape = None;
 
         self.scope.push();
@@ -3774,15 +3585,26 @@ impl<'b> Checker<'b> {
         if members.len() != 1 {
             return None;
         }
-        let window_end = (last..stmts.len())
-            .rev()
-            .find(|index| ident_read_in_stmt(&stmts[*index], name))
-            .unwrap_or(last);
+        let extent = arc_window::move_in_extent(stmts, name, first, last);
+        let window_end = extent.window_end;
         let window = &stmts[first..=window_end];
+        let reads_only = |tracked: &str, from: usize| {
+            classify_binding_in_stmts(
+                tracked,
+                &stmts[from..=window_end],
+                self.ownership,
+                self.imported_fn_names,
+            ) == EffectiveOwnership::Reads
+        };
+        let mut tracked_names = members;
+        tracked_names.extend(extent.derived.iter().map(|alias| alias.name.clone()));
         if window.iter().any(stmt_contains_return)
-            || classify_binding_in_stmts(name, window, self.ownership, self.imported_fn_names)
-                != EffectiveOwnership::Reads
-            || self.class_used_after(name, &members, &[], &stmts[window_end + 1..])
+            || !reads_only(name, first)
+            || !extent
+                .derived
+                .iter()
+                .all(|alias| reads_only(&alias.name, alias.declared_at + 1))
+            || self.class_used_after(name, &tracked_names, &[], &stmts[window_end + 1..])
         {
             return None;
         }
@@ -3854,19 +3676,12 @@ impl<'b> Checker<'b> {
         // Indexed iteration so that `background` inference can look at stmts[i+1..].
         for (i, stmt) in stmts.iter().enumerate() {
             self.finish_arc_move_ins(&mut move_ins, i);
-            // A function that suspends may park in this statement: record what a task dropped there
-            // still owns (the scope as it is before the statement runs). A function that never
-            // suspends records nothing (C8 slice 6).
-            if self.current_fn_suspends
-                || self.possibly_cpu_promoted.contains(&self.current_fn_name)
-            {
-                self.record_exit(
-                    EdgeKind::Suspension,
-                    crate::release_plan::stmt_source_span(stmt),
-                    group_reach_end(stmts, i),
-                    Vec::new(),
-                );
-            }
+            self.record_exit(
+                EdgeKind::Statement,
+                crate::release_plan::stmt_source_span(stmt),
+                group_reach_end(stmts, i),
+                Vec::new(),
+            );
             // Apply any early-return narrowing facts from previous `if (!x.exists()) { return }`.
             for name in &early_return_narrowed {
                 self.maybe_non_none.insert(name.clone());
@@ -3919,6 +3734,17 @@ impl<'b> Checker<'b> {
                         }
                     }
                     self.infer_expr(expr, None);
+                    if self.current_fn_errors_capable
+                        && expr_is_conduit_send(expr, &self.expr_types)
+                    {
+                        let statement_span = expr.span();
+                        self.record_exit(
+                            EdgeKind::Propagation,
+                            statement_span,
+                            statement_span.end,
+                            Vec::new(),
+                        );
+                    }
                 }
                 Stmt::Let {
                     is_const,
@@ -4814,11 +4640,16 @@ impl<'b> Checker<'b> {
             // `Type::Error` so later uses of the handle do not cascade.
             return Type::Error;
         };
-        let Some((suspends, signature_ret, params)) = self
-            .sig_table
-            .fns
-            .get(&callee_name)
-            .map(|sig| (sig.suspends, sig.ret.clone(), sig.params.clone()))
+        let resolved = match self.background_callee_instance_signature(&callee_name, inner) {
+            BackgroundCallee::Resolved(signature) => Some(signature),
+            BackgroundCallee::GenericWithoutInstance => return Type::Error,
+            BackgroundCallee::NotUserDefined => None,
+        };
+        let Some(BackgroundCalleeSignature {
+            suspends,
+            ret: signature_ret,
+            params,
+        }) = resolved
         else {
             self.diags.push(Diagnostic::error(
                 bg_span.clone(),
@@ -4889,6 +4720,46 @@ impl<'b> Checker<'b> {
         self.expr_types
             .insert((vspan.start, vspan.end), handle_ty.clone());
         handle_ty
+    }
+
+    fn background_callee_instance_signature(
+        &self,
+        callee_name: &str,
+        spawn: &Expr,
+    ) -> BackgroundCallee {
+        if let Some(sig) = self.sig_table.fns.get(callee_name) {
+            return BackgroundCallee::Resolved(BackgroundCalleeSignature {
+                suspends: sig.suspends,
+                ret: sig.ret.clone(),
+                params: sig.params.clone(),
+            });
+        }
+        let Some(generic) = self.generic_fn_table.fns.get(callee_name) else {
+            return BackgroundCallee::NotUserDefined;
+        };
+        let span = spawn.span();
+        let Ok(type_args) = self
+            .generic_call_instances
+            .type_args_at((span.start, span.end))
+        else {
+            return BackgroundCallee::GenericWithoutInstance;
+        };
+        let substitution: Substitution = generic
+            .type_params
+            .iter()
+            .cloned()
+            .zip(type_args.iter().cloned())
+            .collect();
+        let params = generic
+            .params
+            .iter()
+            .map(|(name, ty)| (name.clone(), apply_substitution(ty, &substitution)))
+            .collect();
+        BackgroundCallee::Resolved(BackgroundCalleeSignature {
+            suspends: generic.suspends,
+            ret: apply_substitution(&generic.ret, &substitution),
+            params,
+        })
     }
 
     fn check_assign(
@@ -6714,7 +6585,7 @@ impl<'b> Checker<'b> {
         let innermost = self.scope.innermost_frame();
         let frames: Vec<usize> = match kind {
             EdgeKind::BlockEnd => vec![innermost],
-            EdgeKind::Return | EdgeKind::Propagation | EdgeKind::Suspension => {
+            EdgeKind::Return | EdgeKind::Propagation | EdgeKind::Statement => {
                 (0..=innermost).rev().collect()
             }
         };
@@ -9704,6 +9575,9 @@ impl<'b> Checker<'b> {
         if self.refuse_bound_union_out_of_slot_order(call, name, sig, &subst, &concrete_ret) {
             return Type::Error;
         }
+        if sig.suspends {
+            self.reject_wide_suspending_return(&call.span, &concrete_ret);
+        }
 
         // Record the instantiation.
         let concrete_type_args: Vec<Type> = sig
@@ -10868,6 +10742,7 @@ impl<'b> Checker<'b> {
             }
             // M7 P3a: `-> T errors` — resolve to ErrorsCapable wrapping the inner type.
             AstType::ErrorCapable { inner, .. } => {
+                self.signature_top_pending = at_signature_top;
                 let inner_ty = self.ast_type_to_type(inner);
                 Type::ErrorsCapable {
                     inner: Box::new(inner_ty),
@@ -12749,16 +12624,6 @@ impl<'b> Checker<'b> {
     /// Typecheck an `OptionName` arm in a multi-case `if`.
     ///
     /// Validates: scrutinee is an options type; variant name is valid for that type.
-    /// Resolve an AST type annotation to a typeck `Type` for the crossing-local guard.
-    ///
-    /// Handles union aliases, maybe, dynamic, and inline union types. Returns `None` for
-    /// types that cannot be classified without mutating the checker (e.g., unknown type names
-    /// that would push an error). Callers use the result only for the
-    /// UnsupportedCrossingLocalType guard; unresolved annotations are silently skipped.
-    fn resolve_type_for_guard(&self, ast_ty: &AstType) -> Option<Type> {
-        resolve_type_for_guard_free(ast_ty, &self.union_aliases)
-    }
-
     fn check_option_name_arm(
         &mut self,
         scrutinee_ty: &Type,
@@ -13203,40 +13068,33 @@ fn union_coercion_for(slot_ty: &Type, value_ty: &Type) -> Option<UnionCoercion> 
     })
 }
 
-/// Is `candidate` the result of receiving a background task that returned a `fixed` list
-/// (`fixed<T, N> errors`)? Codegen copies the cells into a block on the receiving resume
-/// function's stack, which no frame region holds across a `wait` (C1h, #433). O(1).
-fn is_errors_of_fixed(candidate: &Type) -> bool {
+/// The first of `candidates` (annotation, value, loop variable, in that order) whose type cannot
+/// cross a `wait`: a `dynamic` value, a stored range, or an `errors` result of a `fixed` list of no
+/// known length (no frame region can hold its cells). The ONE verdict `check_function` reports and
+/// `suspension_guards_fire_for_fn` probes. O(candidates).
+fn unsupported_crossing_type(candidates: &[&Option<Type>]) -> Option<Type> {
+    candidates
+        .iter()
+        .find_map(|candidate| {
+            candidate.as_ref().filter(|ty| {
+                matches!(ty, Type::Dynamic { .. } | Type::Range { .. })
+                    || is_errors_of_unsized_fixed(ty)
+            })
+        })
+        .cloned()
+}
+
+/// Is `candidate` an `errors` result of a `fixed` list whose length typeck did not fix? Codegen
+/// homes the cells of a sized one in a frame region; an unsized one has no region to size. O(1).
+fn is_errors_of_unsized_fixed(candidate: &Type) -> bool {
     matches!(
         candidate,
-        Type::ErrorsCapable { inner } if matches!(inner.as_ref(), Type::BuiltinFixed { .. })
+        Type::ErrorsCapable { inner }
+            if matches!(
+                inner.as_ref(),
+                Type::BuiltinFixed { size, .. } if !matches!(size, crate::types::FixedLength::Known(_))
+            )
     )
-}
-
-/// `is_errors_of_fixed` for a list whose items own heap, which a release must free: a list of
-/// plain values has nothing to release, so a local that crosses only through its release is safe.
-fn is_errors_of_fixed_with_heap_items(candidate: &Type) -> bool {
-    match candidate {
-        Type::ErrorsCapable { inner } => match inner.as_ref() {
-            Type::BuiltinFixed { elem, .. } => crate::fixed_length_use::items_own_heap(elem),
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-/// An `errors` result whose success value is a `maybe` of an envelope union
-/// (`maybe<Thing> errors`). Its `ok` word views a slot on the stack of the function that bound it,
-/// and no frame region holds that slot across a `wait` (a `maybe<Thing>` binding is refused the
-/// same way), so such a binding cannot yet cross one.
-fn is_errors_maybe_of_envelope_union(candidate: &Type) -> bool {
-    match candidate {
-        Type::ErrorsCapable { inner } => match inner.as_ref() {
-            Type::Maybe { inner: maybe_inner } => is_envelope_union(maybe_inner),
-            _ => false,
-        },
-        _ => false,
-    }
 }
 
 /// The variant a union that is NOT an envelope union ([`is_envelope_union`]) holds as its raw
@@ -13603,6 +13461,15 @@ pub fn expr_is_conduit_suspend(expr: &Expr, expr_types: &HashMap<(usize, usize),
         Some(Type::BuiltinChannel { .. } | Type::BackgroundHandle { .. })
     );
     crate::suspension_source::channel_method_suspends(receiver_is_conduit, method)
+}
+
+pub fn expr_is_conduit_send(expr: &Expr, expr_types: &HashMap<(usize, usize), Type>) -> bool {
+    let inner = match expr {
+        Expr::Wait(inner, _) => inner.as_ref(),
+        other => other,
+    };
+    matches!(inner, Expr::MethodCall { method, .. } if method.as_str() == "send")
+        && expr_is_conduit_suspend(expr, expr_types)
 }
 
 /// v0.3-M6 P1-1: true when `expr` is a UFCS suspending method call at its ROOT —
@@ -14285,7 +14152,7 @@ pub(crate) fn param_has_nested_let_shadow(stmts: &[Stmt], target: &str) -> bool 
 /// and, when it is a call statement, the run of call statements after it. Codegen overlaps such a
 /// run as one group (independent I/O, CPU or fused) that parks once for all its members, so a read
 /// inside any of them may have handed a value over before the park
-/// (`ReleasePlan::suspension_edge`). O(run length) time.
+/// (`ReleasePlan::statement_edge`). O(run length) time.
 fn group_reach_end(stmts: &[Stmt], index: usize) -> usize {
     let mut end = crate::release_plan::stmt_span(&stmts[index]).1;
     if !stmt_is_call_statement(&stmts[index]) {
@@ -14709,8 +14576,7 @@ pub struct LocalCrossesWait {
 ///     can resume at its header after a yield.
 ///   - `for` over `fixed<T>` — EXCLUDED: fixed arrays are stack-allocated in the resume
 ///     function's stack frame, which dies on Pending; a yield mid-iteration would leave
-///     the header re-reading a dangling alloca (the same hazard Check 1b
-///     FixedArrayIterWithWait rejects for explicit waits).
+///     the header re-reading a dangling alloca.
 ///   - `for` over a string / shape-iterable / stored-range variable — EXCLUDED: these
 ///     forms lower through the SM walker's non-frame-backed fallback and cannot host a
 ///     suspension point. Both exclusions are named residuals in
@@ -14926,8 +14792,6 @@ pub(crate) fn back_edge_yield_admission(
     ret_ty: &Type,
     is_sm: bool,
     suspending_fns: &std::collections::HashSet<&str>,
-    shape_table: &ShapeTable,
-    union_aliases: &HashMap<String, Type>,
     expr_types: &HashMap<(usize, usize), Type>,
     kernel_mode: bool,
     release_reads: &ReleaseReads,
@@ -14950,8 +14814,6 @@ pub(crate) fn back_edge_yield_admission(
         f,
         ret_ty,
         suspending_fns,
-        shape_table,
-        union_aliases,
         expr_types,
         kernel_mode,
         true, // back_edge_yield: probe the WIDENED crossing set
@@ -15181,7 +15043,7 @@ pub fn crossing_local_names_with_provenance(
     // existing crossing-local slot machinery. The name is deterministic and collision-free
     // (user code cannot declare names starting with `__ynz_`).
     // Only `wait`/may-block loop bodies suspend here: a CPU spike-group inside a loop body
-    // DECLINES to sequential lowering (the codegen `spike_nested_blocks` excludes loop
+    // DECLINES to sequential lowering (`cpu_admission::nested_blocks` excludes loop
     // bodies), so it is never a suspension point and needs no synthetic iteration slot.
     collect_for_loop_synthetic_crossings(
         stmts,
@@ -15680,69 +15542,6 @@ fn collect_for_loop_synthetic_crossings_inner(
 }
 
 /// Scan `stmts` for `for` loops whose body contains an explicit `wait` AND whose
-/// iterator resolves to a `fixed<T>` array (an `Expr::Ident` with `Type::BuiltinFixed`).
-///
-/// `fixed<T>` arrays are stack-allocated in the resume function's stack frame. After
-/// suspension the stack frame is freed; the pointer stored in the crossing-local frame
-/// slot becomes dangling. Returns the span of the first such `for`, or `None`.
-pub(crate) fn find_fixed_array_iter_wait_in_for(
-    stmts: &[Stmt],
-    expr_types: &std::collections::HashMap<(usize, usize), Type>,
-) -> Option<SourceSpan> {
-    for stmt in stmts {
-        match stmt {
-            Stmt::For {
-                iter, body, span, ..
-            } if block_contains_wait(body) => {
-                // A fixed-array iterator is an identifier whose expr_types entry is BuiltinFixed.
-                if let Expr::Ident(_, ident_span) = iter {
-                    let key = (ident_span.start, ident_span.end);
-                    if matches!(expr_types.get(&key), Some(Type::BuiltinFixed { .. })) {
-                        return Some(span.clone());
-                    }
-                }
-                // An inline literal `[...]` annotated as fixed<T> is also a BuiltinFixed.
-                // Check the array literal's own span.
-                if let Expr::ArrayLit { span: lit_span, .. } = iter {
-                    let key = (lit_span.start, lit_span.end);
-                    if matches!(expr_types.get(&key), Some(Type::BuiltinFixed { .. })) {
-                        return Some(span.clone());
-                    }
-                }
-                if let Some(s) = find_fixed_array_iter_wait_in_for(&body.stmts, expr_types) {
-                    return Some(s);
-                }
-            }
-            Stmt::If { body, .. } => {
-                if let Some(s) = find_fixed_array_iter_wait_in_for(&body.stmts, expr_types) {
-                    return Some(s);
-                }
-            }
-            Stmt::While { body, .. } | Stmt::For { body, .. } => {
-                if let Some(s) = find_fixed_array_iter_wait_in_for(&body.stmts, expr_types) {
-                    return Some(s);
-                }
-            }
-            Stmt::Match { arms, else_arm, .. } => {
-                for arm in arms {
-                    if let Some(s) = find_fixed_array_iter_wait_in_for(&arm.body.stmts, expr_types)
-                    {
-                        return Some(s);
-                    }
-                }
-                if let Some(eb) = else_arm {
-                    if let Some(s) = find_fixed_array_iter_wait_in_for(&eb.stmts, expr_types) {
-                        return Some(s);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-/// Scan `stmts` for `for` loops whose body contains an explicit `wait` AND whose
 /// iterator is a stored range variable (an `Expr::Ident` with `Type::Range`).
 ///
 /// Returns the span of the first such `for` statement found, or `None`.
@@ -16073,7 +15872,7 @@ pub fn locals_crossing_wait(
 /// A spike group member is `let x = callee(...)` (or a bare `callee(...)`) where `callee`
 /// is NOT in `suspending` (it is pure CPU, not a state machine) and IS in `cpu_supported`
 /// (its return class fits the join's 16-byte result ABI). Mirrors the codegen eligibility
-/// filter in `spike_pair_in_block` so the two sides recognize the same members.
+/// filter in `cpu_admission::admitted_cpu_group` so the two sides recognize the same members.
 ///
 /// Time: O(1)  Space: O(1)
 fn stmt_is_cpu_spike_member(
@@ -16098,7 +15897,7 @@ fn stmt_is_cpu_spike_member(
 /// Index of the first member of an adjacent CPU spike pair in `stmts`, or `None`.
 ///
 /// The M3d codegen spike-hosts the FIRST adjacent pair of eligible CPU members in a block
-/// (`spike_pair_in_block`); the join after that pair is the block's suspension point. Returns
+/// (`cpu_admission::admitted_cpu_group`); the join after that pair is the block's suspension point. Returns
 /// the index of the first member so the crossing analysis can mark every prior local as
 /// crossing and treat the two member binds as result-bindings (safe across their own join).
 ///
@@ -17038,7 +16837,7 @@ pub(crate) fn suspending_calls_in_subexpr_position(
 ///
 /// It REUSES the exact guard predicates the diagnostic-emitting `check_function`
 /// path runs (`suspending_calls_in_subexpr_position`, `crossing_local_names`,
-/// `find_stored_range_wait_in_for`, `find_fixed_array_iter_wait_in_for`,
+/// `find_stored_range_wait_in_for`,
 /// `find_expr_iter_wait_in_for`, `find_map_entry_field_after_wait`,
 /// the wide-return classifier, the
 /// nested-shape / unsupported-crossing-type / shadow checks). The gating mirrors
@@ -17058,8 +16857,6 @@ pub(crate) fn suspension_guards_fire_for_fn(
     f: &ynz_ast::nodes::FunctionDecl,
     ret_ty: &Type,
     suspending_fns: &std::collections::HashSet<&str>,
-    shape_table: &ShapeTable,
-    union_aliases: &HashMap<String, Type>,
     expr_types: &HashMap<(usize, usize), Type>,
     kernel_mode: bool,
     back_edge_yield: bool,
@@ -17085,12 +16882,9 @@ pub(crate) fn suspension_guards_fire_for_fn(
         return true;
     }
 
-    // StoredRangeWithWait / FixedArrayIterWithWait / ExpressionIterWithWait — explicit-wait gated.
+    // StoredRangeWithWait / ExpressionIterWithWait — explicit-wait gated.
     if has_explicit_waits {
         if find_stored_range_wait_in_for(&f.body.stmts, expr_types).is_some() {
-            return true;
-        }
-        if find_fixed_array_iter_wait_in_for(&f.body.stmts, expr_types).is_some() {
             return true;
         }
         if find_expr_iter_wait_in_for(&f.body.stmts).is_some() {
@@ -17098,72 +16892,24 @@ pub(crate) fn suspension_guards_fire_for_fn(
         }
     }
 
-    // Crossing-local guards (nested-shape, UnsupportedCrossingLocalType, shadow).
-    // Provenance-aware (v0.3-M6 Phase 1c): the probe must mirror Check 2's
-    // arg-escape-only union skip AND Check 2b's arg-escape-only maybe/union skips
-    // below, or it would decline CPU promotion for hosts the real checker accepts —
-    // the silent-envelope-narrowing drift class. Same ONE producer as
-    // `check_function` (authoritative-derivation.md).
     let param_names_ref: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
     let CrossingNames {
         names: crossings,
-        arg_escape_only,
         release_only,
+        ..
     } = crossing_local_names_with_provenance(
         &f.body.stmts,
         &param_names_ref,
         suspending_fns,
         &std::collections::HashSet::new(),
         expr_types,
-        // `back_edge_yield = true` ONLY when probing for Phase 6 admission
-        // (back_edge_yield_admission): the probe then evaluates the guards over the
-        // WIDENED crossing set, so a function whose loop yields would force an
-        // un-frame-backable type to cross is DECLINED rather than miscompiled. Every
-        // other caller (the M3d decline probe) passes false — baseline behavior.
         back_edge_yield,
         release_reads,
     );
 
     for crossing_name in &crossings {
-        // Annotation type, resolved through union aliases — computed up front because
-        // BOTH guards below consume it: the nested-shape guard's union skip and the
-        // UnsupportedCrossingLocalType guard's [ann, rhs, for_var] preference order.
         let ann_ty = find_let_annotation_type_in_stmts(&f.body.stmts, crossing_name.as_str())
-            .and_then(|ast_ty| resolve_type_for_guard_free(&ast_ty, union_aliases));
-        // Arg-escape-only union: its frame region (`flush_crossing_union`) handles the
-        // crossing — mirrors Check 2's AND Check 2b's union skips exactly (step 3c).
-        let arg_escape_union_ok = arg_escape_only.contains(crossing_name.as_str())
-            && matches!(ann_ty, Some(Type::Union { .. }));
-
-        // Nested-shape crossing (skipped for the arg-escape-only union case, exactly
-        // as Check 2 skips it: nothing is frame-embedded for a promoted union, and the
-        // RHS of a union-annotated let types as the concrete variant shape).
-        let resolved_ty = find_crossing_local_typeck_type_in_map(
-            &f.body.stmts,
-            crossing_name.as_str(),
-            expr_types,
-        )
-        .or_else(|| {
-            find_for_loop_var_type_in_stmts(&f.body.stmts, crossing_name.as_str(), expr_types)
-        });
-        if let Some(Type::Shape { name: shape_name }) = &resolved_ty {
-            let has_nested_shape = shape_table
-                .shapes
-                .get(shape_name.as_str())
-                .is_some_and(|def| {
-                    def.fields
-                        .iter()
-                        .any(|field| matches!(&field.ty, Type::Shape { .. }))
-                });
-            if has_nested_shape
-                && !arg_escape_union_ok
-                && !release_only.contains(crossing_name.as_str())
-            {
-                return true;
-            }
-        }
-
-        // UnsupportedCrossingLocalType: union/maybe/dynamic/fixed/range crossing.
+            .and_then(|ast_ty| dynamic_annotation_type(&ast_ty));
         let rhs_ty = find_crossing_local_typeck_type_in_map(
             &f.body.stmts,
             crossing_name.as_str(),
@@ -17171,26 +16917,7 @@ pub(crate) fn suspension_guards_fire_for_fn(
         );
         let for_var_ty =
             find_for_loop_var_type_in_stmts(&f.body.stmts, crossing_name.as_str(), expr_types);
-        // Same first-match preference order ([ann, rhs, for_var]) and the same
-        // arg-escape-only `maybe`/`union` skips as Check 2b — the two verdicts must
-        // agree exactly (see the provenance comment above the crossing collection).
-        let effective_ty = [&ann_ty, &rhs_ty, &for_var_ty].iter().find_map(|opt| {
-            opt.as_ref().filter(|ty| {
-                matches!(
-                    ty,
-                    Type::Union { .. }
-                        | Type::Maybe { .. }
-                        | Type::Dynamic { .. }
-                        | Type::BuiltinFixed { .. }
-                        | Type::Range { .. }
-                )
-            })
-        });
-        let arg_escape_maybe_ok = arg_escape_only.contains(crossing_name.as_str())
-            && matches!(effective_ty, Some(Type::Maybe { .. }));
-        if effective_ty.is_some()
-            && !arg_escape_maybe_ok
-            && !arg_escape_union_ok
+        if unsupported_crossing_type(&[&ann_ty, &rhs_ty, &for_var_ty]).is_some()
             && !release_only.contains(crossing_name.as_str())
         {
             return true;
@@ -17251,23 +16978,11 @@ pub(crate) fn suspension_guards_fire_for_fn(
     false
 }
 
-/// Free-function form of `Checker::resolve_type_for_guard` — resolves a crossing
-/// local's annotation type for the UnsupportedCrossingLocalType probe. Reuses the
-/// same union-alias map the checker uses; no other checker state is consulted.
-fn resolve_type_for_guard_free(
-    ast_ty: &ynz_ast::nodes::Type,
-    union_aliases: &HashMap<String, Type>,
-) -> Option<Type> {
-    use ynz_ast::nodes::Type as AstType;
+/// The `dynamic` type a crossing local is annotated with, the one annotation a crossing local
+/// carries that its value's type does not. O(1).
+fn dynamic_annotation_type(ast_ty: &ynz_ast::nodes::Type) -> Option<Type> {
     match ast_ty {
-        AstType::Named(n, _) if union_aliases.contains_key(n) => Some(union_aliases[n].clone()),
-        AstType::Union { variants, .. } if variants.len() >= 2 => Some(Type::Union {
-            variants: vec![Type::Int; variants.len()],
-        }),
-        AstType::Maybe { .. } => Some(Type::Maybe {
-            inner: Box::new(Type::Int),
-        }),
-        AstType::Dynamic { contract, .. } => Some(Type::Dynamic {
+        ynz_ast::nodes::Type::Dynamic { contract, .. } => Some(Type::Dynamic {
             contract: contract.clone(),
         }),
         _ => None,

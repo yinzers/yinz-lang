@@ -260,14 +260,31 @@ fn stmt_cpu_callee(
     Some(callee_name.to_string())
 }
 
+pub fn cpu_supported_callees(
+    module: &ynz_ast::nodes::Module,
+    sig_table: &SignatureTable,
+) -> HashSet<String> {
+    module
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            ynz_ast::nodes::Item::Function(function) => Some(function),
+            _ => None,
+        })
+        .filter(|function| {
+            sig_table
+                .fns
+                .get(&function.name)
+                .is_some_and(|signature| cpu_result_abi_supports(&signature.ret))
+        })
+        .map(|function| function.name.clone())
+        .collect()
+}
+
 /// THE single source of truth for which return classes a CPU-parallel group member may
-/// have. Both the typeck promotion path (this crate) and codegen's join-bind path
-/// (`return_type_fits_cpu_result_abi` in `ynz-codegen/src/emit.rs`, which mirrors this over
-/// the un-resolved AST `Type`) MUST admit/decline the IDENTICAL set, so the IDE
-/// `parallel_groups` hint (driven by this promotion query) and the emitted binary (driven by
-/// codegen's gate) never disagree on which calls overlap. That equivalence is locked by the
-/// `cpu_result_abi_gate_parity_*` tests in `ynz-codegen` — a divergence there is a build
-/// failure, not a silent miscompile.
+/// have. Typeck's promotion path, the codegen spike gates (through
+/// [`cpu_supported_callees`]) and the `parallel_groups` hint pass all read this one verdict, so
+/// the IDE hint and the emitted binary never disagree on which calls overlap.
 ///
 /// **ADMITS** (the value, or a heap-stable pointer to it, fits the 16-byte `YnzCpuResult`
 /// ABI and survives the worker thread that produced it):
@@ -276,18 +293,13 @@ fn stmt_cpu_callee(
 ///   the value outlives the worker frame.
 /// - `string` / `array<_>` / `map<_,_>` — a single owning heap pointer.
 /// - `T errors` ONLY when `T` is one of the above safe-to-carry classes whose success word is
-///   a value or a heap-stable pointer (int/bool/float/string/array/map).
+///   a value or a heap-stable pointer (int/bool/float/number/string/array/map). A `number` ok
+///   word is the counted 16-byte cell the callee's `return` made; the join frees it.
 ///
 /// **DECLINES** (sequential lowering is always correct — declining is a first-class
 /// auto-promotion outcome, never an error):
 /// - `Shape` / `Shape errors` — a by-value shape needs variable-size frame staging not built
 ///   here (WideValueSuspendingReturn).
-/// - `number errors` (and any wide-value-EC inner) — the `{i64 err + i128 ok}` pair is 24
-///   bytes, too wide for the 16-byte slot, so the ABI would smuggle a pointer into the
-///   *worker thread's* dead stack; dereferencing it at join-bind is a use-after-free. This is
-///   the parallel-path manifestation of the wide-value-EC staging-slot family tracked in
-///   `.claude/todos.md` — declined here per the plan's "Hotfix that isn't" rule, fixed on its
-///   own track (heap-stabilize the wide ok-word), NOT inside M3d.
 /// - `maybe` / `union` / `dynamic` / `range` / `options` / a `MapEntry` / a `Sensitive`
 ///   wrapper / any non-(array|fixed|map) `Generic` — outside this milestone's carried set;
 ///   sequential is correct.
@@ -321,12 +333,8 @@ pub fn cpu_result_abi_supports(ret: &crate::types::Type) -> bool {
 /// `{i64, i64}` errors ABI within the 16-byte `YnzCpuResult` slot: scalars whose value fits a
 /// word, and heap classes whose owning pointer is stable across the worker boundary.
 ///
-/// `number` is EXCLUDED here even though bare `number` is admitted by
-/// [`cpu_result_abi_supports`]: bare `number` returns a heap-stable ABI pointer, but
-/// `number errors` packs the i128 into the callee's own (worker-thread) staging slot and the
-/// ok-word points into it — that pointer dangles the instant the worker frame dies. Shapes are
-/// excluded for the same family of reasons (variable-size value). See the wide-value-EC entry
-/// in `.claude/todos.md`.
+/// A `number` ok word is a counted heap cell the callee's `return` made, stable across the worker
+/// boundary. Shapes are excluded: variable-size values.
 fn cpu_result_ec_inner_is_safe(inner: &crate::types::Type) -> bool {
     use crate::types::Type;
     // The resolver lowers `array<_>`/`map<_,_>` to `BuiltinArray`/`BuiltinMap` (never to
@@ -336,6 +344,7 @@ fn cpu_result_ec_inner_is_safe(inner: &crate::types::Type) -> bool {
         Type::Int
             | Type::Float
             | Type::Bool
+            | Type::Number { .. }
             | Type::String
             | Type::BuiltinArray { .. }
             | Type::BuiltinMap { .. }

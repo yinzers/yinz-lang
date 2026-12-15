@@ -49,22 +49,24 @@ fn capacity_hint_count(hints: &[InlayHint]) -> usize {
 const CHANNEL_DEFAULT_SRC: &str =
     "function entrypoint() -> Nothing {\n  let wire: Channel<Int> = Channel<Int>()\n}\n";
 
-const AUTO_ARC_GROUP_SRC: &str = "\
-shape Scene {
-  name: String
-  width: Int
+macro_rules! scene_render_source {
+    ($spawns:literal) => {
+        concat!(
+            "shape Scene {\n  name: String\n  width: Int\n}\n",
+            "function render(scene: Scene) -> Nothing {\n  wait sleep(1)\n  print(scene.name)\n}\n",
+            "function run() -> Nothing {\n",
+            "  let scene: Scene = { name: `Three Rivers`, width: 6 }\n",
+            $spawns,
+            "  print(scene.width)\n}\n"
+        )
+    };
 }
-function render(scene: Scene) -> Nothing {
-  wait sleep(1)
-  print(scene.name)
-}
-function run() -> Nothing {
-  let scene: Scene = { name: `Three Rivers`, width: 6 }
-  background render(scene)
-  background render(scene)
-  print(scene.width)
-}
-";
+
+const AUTO_ARC_GROUP_SRC: &str =
+    scene_render_source!("  background render(scene)\n  background render(scene)\n");
+
+const AUTO_ARC_LOOP_SRC: &str =
+    scene_render_source!("  for (k in range(0, 3)) {\n    background render(scene)\n  }\n");
 
 fn auto_arc_labels(hints: &[InlayHint]) -> Vec<String> {
     string_labels(hints)
@@ -395,24 +397,6 @@ inlay_hint_case!(
         assert_eq!(copies, 0);
     }
 );
-
-const AUTO_ARC_LOOP_SRC: &str = "\
-shape Scene {
-  name: String
-  width: Int
-}
-function render(scene: Scene) -> Nothing {
-  wait sleep(1)
-  print(scene.name)
-}
-function run() -> Nothing {
-  let scene: Scene = { name: `Three Rivers`, width: 6 }
-  for (k in range(0, 3)) {
-    background render(scene)
-  }
-  print(scene.width)
-}
-";
 
 inlay_hint_case!(
     a_loop_member_hint_names_every_task_of_the_loop_not_a_spawn_site_count,

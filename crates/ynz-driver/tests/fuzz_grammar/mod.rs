@@ -16,6 +16,13 @@
 
 use std::collections::BTreeSet;
 
+pub mod findings;
+mod groups;
+pub mod known_findings;
+
+use groups::{GroupFn, HostFn};
+pub use groups::{GroupKind, GroupScope, PlantedGroup};
+
 // ── Deterministic RNG ─────────────────────────────────────────────────────────
 //
 // splitmix64. Deterministic from a seed so any generated program is reproducible from
@@ -155,6 +162,7 @@ pub struct Program {
     /// `per_construct_floors_hold_over_a_fixed_corpus` are what keep it from silently dying
     /// again.
     pub fired_pool_reuse: bool,
+    pub planted_group: Option<PlantedGroup>,
 }
 
 /// Generate one type-valid program from `seed`.
@@ -162,6 +170,8 @@ pub fn generate(seed: u64) -> Program {
     let mut b = Builder::new(seed);
     b.declare_shapes();
     b.declare_helpers();
+    b.draw_group_plan();
+    b.declare_hosts();
     b.build_body();
     b.finish()
 }
@@ -238,6 +248,11 @@ struct Builder {
     /// True once `take_or_make_array`/`take_or_make_map` has actually reused a pooled binding —
     /// see `Program::fired_pool_reuse`.
     fired_pool_reuse: bool,
+    group_fns: Vec<GroupFn>,
+    hosts: Vec<HostFn>,
+    planted: Option<PlantedGroup>,
+    allow_wait_io: bool,
+    allow_tally: bool,
 }
 
 const MAP_KEYS: [&str; 3] = ["alice", "bob", "cam"];
@@ -267,6 +282,11 @@ impl Builder {
             fired_shape_field_read: false,
             fired_owned_heap_channel: false,
             fired_pool_reuse: false,
+            group_fns: Vec::new(),
+            hosts: Vec::new(),
+            planted: None,
+            allow_wait_io: true,
+            allow_tally: true,
         }
     }
 
@@ -318,6 +338,7 @@ impl Builder {
                 send_count,
             });
         }
+        self.declare_group_fns();
         // A reader per declared shape (needs a shape to read).
         for (i, s) in self.shapes.iter().enumerate() {
             self.reader_fns.push(ReaderFn {
@@ -427,10 +448,36 @@ impl Builder {
         self.stmt_count += 1;
 
         let target = 9 + self.rng.below(10); // 9..=18 statements after the seed
-        for _ in 0..target {
-            self.emit_statement();
+        let entry_group = match self.planted {
+            Some(PlantedGroup {
+                kind,
+                scope: GroupScope::Entrypoint,
+            }) => Some((kind, self.rng.below(target))),
+            _ => None,
+        };
+        let host_call_at = if self.hosts.is_empty() {
+            None
+        } else {
+            Some(self.rng.below(target))
+        };
+        if entry_group.is_some() {
+            self.allow_wait_io = false;
+            self.allow_tally = false;
+        }
+        for step in 0..target {
+            match (entry_group, host_call_at) {
+                (Some((kind, at)), _) if at == step => self.plant_group(kind),
+                (_, Some(at)) if at == step => self.stmt_host_call(),
+                _ => self.emit_statement(),
+            }
             self.stmt_count += 1;
         }
+    }
+
+    fn stmt_host_call(&mut self) {
+        let host = self.rng.below(self.hosts.len());
+        let name = self.hosts[host].name.clone();
+        self.push(format!("{name}()"));
     }
 
     fn emit_statement(&mut self) {
@@ -440,8 +487,9 @@ impl Builder {
             0 => self.stmt_int_let(),
             1 => self.stmt_print_int(),
             2 => self.stmt_print_interpolated(),
-            3 => self.stmt_cpu_call(),
-            4 => self.stmt_wait_io_call(),
+            3 if self.allow_tally => self.stmt_cpu_call(),
+            4 if self.allow_wait_io => self.stmt_wait_io_call(),
+            3 | 4 => self.stmt_int_let(),
             5 => self.stmt_array_decl(),
             6 => self.stmt_array_op(),
             7 => self.stmt_map_decl(),
@@ -496,10 +544,6 @@ impl Builder {
         let f = self.rng.pick(&self.io_fns).0.clone();
         let a = self.int_lit();
         let v = self.fresh("v");
-        // ALWAYS `wait`-prefixed. An un-prefixed adjacent pair of suspending calls is an
-        // auto-parallel I/O group whose members may finish in either order; that is a
-        // documented Model-A intended reorder (`IMP-concurrency.md`), not a miscompile, and
-        // this generator has no business manufacturing one for the oracle to flag.
         self.push(format!("let {v} = wait {f}({a})"));
         self.ints.push(v);
     }
@@ -959,6 +1003,17 @@ impl Builder {
                 "function {name}(n: Int) -> Int {{\n  wait sleep(1)\n  return n + {k}\n}}\n\n"
             ));
         }
+        for group_fn in &self.group_fns {
+            out.push_str(&group_fn.render());
+        }
+        for host in &self.hosts {
+            out.push_str(&format!("function {}() -> Nothing {{\n", host.name));
+            for line in &host.body_lines {
+                out.push_str(line);
+                out.push('\n');
+            }
+            out.push_str("}\n\n");
+        }
         let io_fn_names: Vec<String> = self.io_fns.iter().map(|(n, _)| n.clone()).collect();
         for f in &self.feed_fns {
             out.push_str(&format!(
@@ -1004,6 +1059,7 @@ impl Builder {
         let fired_shape_field_read = self.fired_shape_field_read;
         let fired_owned_heap_channel = self.fired_owned_heap_channel;
         let fired_pool_reuse = self.fired_pool_reuse;
+        let planted_group = self.planted;
         self.body.clear();
         Program {
             source: out,
@@ -1019,6 +1075,7 @@ impl Builder {
             fired_shape_field_read,
             fired_owned_heap_channel,
             fired_pool_reuse,
+            planted_group,
         }
     }
 }
@@ -1146,7 +1203,8 @@ mod generator_contract {
                 let t = line.trim();
                 for name in &p.io_fn_names {
                     let call = format!("{name}(");
-                    if t.contains(&call) && !t.starts_with("function ") {
+                    if t.contains(&call) && !t.starts_with("function ") && !t.starts_with("let grp")
+                    {
                         assert!(
                             t.contains(&format!("wait {call}"))
                                 || t.contains(&format!("background {call}")),
@@ -1253,5 +1311,36 @@ mod generator_contract {
              v0.3-M8 Phase 8 fix round 4 BLOCKER 1 shape: a gate closing before the branch that \
              reads it, making its condition permanently false)"
         );
+    }
+
+    #[test]
+    fn medium_planted_groups_cover_every_kind_and_scope() {
+        let programs = 256u64;
+        let planted: Vec<PlantedGroup> = (0..programs)
+            .filter_map(|seed| generate(seed).planted_group)
+            .collect();
+        assert!(
+            planted.len() * 2 >= programs as usize,
+            "only {} of {programs} programs plant a group; the floor is half",
+            planted.len()
+        );
+        for kind in [
+            GroupKind::PureCpu,
+            GroupKind::Fused,
+            GroupKind::NestedPureCpu,
+        ] {
+            let count = planted.iter().filter(|group| group.kind == kind).count();
+            assert!(
+                count >= 10,
+                "group kind {kind:?} planted only {count} of {programs} times; floor is 10"
+            );
+        }
+        for scope in [GroupScope::Entrypoint, GroupScope::Host] {
+            let count = planted.iter().filter(|group| group.scope == scope).count();
+            assert!(
+                count >= 40,
+                "group scope {scope:?} planted only {count} of {programs} times; floor is 40"
+            );
+        }
     }
 }

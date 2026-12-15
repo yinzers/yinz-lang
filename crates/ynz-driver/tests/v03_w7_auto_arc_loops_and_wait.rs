@@ -1,42 +1,11 @@
+#[macro_use]
 mod support;
 
 use support::{
-    assert_fixture_balanced_and_asan_clean, at_both_optimization_levels, build, build_source,
-    build_without_auto_parallel, run_built_with_env, run_counted, run_plain,
+    at_both_optimization_levels, build, counted_allocations_of_trip_program, trip_program,
 };
 
-fn assert_prints_what_the_no_auto_parallel_build_prints(fixture: &str, expected: &str) {
-    at_both_optimization_levels(|no_optimize| {
-        let shared = run_plain(fixture, no_optimize);
-        let reference = run_built_with_env(&build_without_auto_parallel(fixture, no_optimize), &[]);
-        assert_eq!(reference.exit_code, 0, "{fixture}: reference must exit 0");
-        assert_eq!(
-            shared.stdout, reference.stdout,
-            "{fixture} (no_optimize={no_optimize}): output differs from --no-auto-parallel"
-        );
-        assert_eq!(shared.stdout, expected, "{fixture}");
-    });
-}
-
-macro_rules! loop_and_across_wait_high_case {
-    ($($case_name:ident, $fixture:literal, $expected_stdout:literal;)+) => { $(
-        mod $case_name {
-            use super::*;
-
-            #[test]
-            fn high_shared_block_leaks_tears_or_double_frees_and_is_not_asan_clean() {
-                assert_fixture_balanced_and_asan_clean($fixture, $expected_stdout);
-            }
-
-            #[test]
-            fn high_shared_build_prints_something_other_than_the_no_auto_parallel_build() {
-                assert_prints_what_the_no_auto_parallel_build_prints($fixture, $expected_stdout);
-            }
-        }
-    )+ };
-}
-
-loop_and_across_wait_high_case! {
+shared_block_high_cases! {
     for_loop_one_site, "m8_arc_loop_one_site.ynz", "tasks total 126\ncaller keeps Mazeroski 6x7\n";
     while_loop_one_site, "m8_arc_loop_while.ynz", "tasks total 126\ncaller keeps Mazeroski 6x7\n";
     wait_inside_loop_body, "m8_arc_loop_wait_inside_body.ynz", "tasks total 168\ncaller keeps Mazeroski 6x7\n";
@@ -111,52 +80,33 @@ fn the_arc_slot_and_the_for_index_slot_are_distinct_slots_inside_the_frame() {
 }
 
 fn loop_program(trips: u32, spawned_argument: &str) -> String {
-    format!(
-        "shape Scene {{
+    trip_program(
+        "shape Scene {
   name: String
   width: Int
   height: Int
-}}
+}
 
-function render(scene: Scene, results: Channel<Int>) -> Nothing {{
+function render(scene: Scene, results: Channel<Int>) -> Nothing {
   wait sleep(1)
   results.send(scene.width * scene.height)
-}}
-
-function entrypoint() -> Nothing {{
-  let results: Channel<Int> = Channel<Int>()
-  let scene: Scene = {{ name: `Mazeroski`, width: 6, height: 7 }}
-  for (k in range(0, {trips})) {{
-    background render({spawned_argument}, results)
-  }}
-  let total = 0
-  for (k in range(0, {trips})) {{
-    let got = results.receive()
-    if (got.exists()) {{
-      total = total + got.value
-    }}
-  }}
-  print(`tasks total ${{total}}`)
-}}
-"
+}
+",
+        "let scene: Scene = { name: `Mazeroski`, width: 6, height: 7 }",
+        "render",
+        spawned_argument,
+        trips,
     )
 }
 
 fn counted_allocations(trips: u32, spawned_argument: &str, no_optimize: bool) -> u64 {
-    let built = build_source(
+    counted_allocations_of_trip_program(
         &loop_program(trips, spawned_argument),
         "w7_trips",
+        trips,
+        42,
         no_optimize,
-    );
-    let (run, counters) = run_counted(&built);
-    assert_eq!(run.exit_code, 0, "stderr:\n{}", run.stderr);
-    assert_eq!(
-        run.stdout,
-        format!("tasks total {}\n", u64::from(trips) * 42),
-        "{trips} trips"
-    );
-    assert_eq!(counters.alloc, counters.free, "{trips} trips: {counters:?}");
-    counters.alloc
+    )
 }
 
 #[test]
