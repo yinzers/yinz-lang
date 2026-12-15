@@ -251,12 +251,11 @@ struct Walk<'a> {
 
 fn may_raise(expr: &Expr) -> bool {
     match expr {
-        Expr::Ident(..)
-        | Expr::StringLit(..)
+        Expr::Ident(..) | Expr::SelfValue { .. } => false,
+        Expr::StringLit(..)
         | Expr::IntLit(..)
         | Expr::NumberLit(..)
         | Expr::BoolLit(..)
-        | Expr::SelfValue { .. }
         | Expr::NoneLit { .. } => false,
         Expr::FieldAccess { receiver, .. } => may_raise(receiver),
         Expr::InterpolatedString(parts, _) => parts_may_raise(parts),
@@ -370,6 +369,10 @@ impl Walk<'_> {
     /// Walk `expr`, used as `usage`, whose temporaries are released at `key`. `suppress` is true
     /// inside a place read taken whole into a type the copy does not cover.
     fn value(&mut self, expr: &Expr, usage: Use, key: Span, suppress: bool) {
+        if let Expr::Wait(awaited, _) = expr {
+            self.value(awaited, usage, key, suppress);
+            return;
+        }
         let suppress_inside = suppress
             || (usage == Use::Taken
                 && self.is_piece_read(expr)
@@ -842,7 +845,8 @@ impl Walk<'_> {
             | Expr::NumberLit(..)
             | Expr::BoolLit(..)
             | Expr::SelfValue { .. }
-            | Expr::NoneLit { .. } => {}
+            | Expr::NoneLit { .. }
+            | Expr::Wait(..) => {}
             Expr::Call(call) => {
                 let Expr::Ident(name, _) = &call.callee else {
                     for arg in &call.args {
@@ -971,10 +975,6 @@ impl Walk<'_> {
                 }
                 self.record_in_flight_buffer(expr, parts, key);
             }
-            // The value a `wait` produces is taken by its position like any call result. What the
-            // awaited call is handed is judged as for a plain call: a temporary of the statement
-            // that survives the suspension in a frame slot (C8 slice 2, `open_wait_temporaries`).
-            Expr::Wait(inner, _) => self.value(inner, Use::Taken, key, suppress),
             // A `background` call hands its arguments to the task: a whole value it is given is
             // not a temporary of this statement (the spawn releases it, `prepare_bg_arg_for_ctx`).
             // A PIECE of a fresh value (`make().items`) is different: the task gets a copy of the

@@ -1,0 +1,39 @@
+// P18 W5 (#704): `let h = background settle(...)` of a generic function holding a `wait`, spawned
+// with an Int, a String, an Array<String> and a shape type argument. Each handle collects the
+// task's own `Int` completion value.
+// Expected output: 1, 2, 3, 4.
+
+shape Point {
+  x: Int
+  y: Int
+}
+
+function settle<T>(give item: T, tag: Int) -> Int {
+  wait sleep(1)
+  return tag
+}
+
+function collect() -> Nothing errors {
+  let word = `hello-${1}`
+  let rows: Array<String> = [`a-${1}`, `b-${2}`]
+  let origin: Point = { x: 3, y: 4 }
+  let first = background settle(7, 1)
+  let second = background settle(word, 2)
+  let third = background settle(rows, 3)
+  let fourth = background settle(origin, 4)
+  let one = first.receive()
+  let two = second.receive()
+  let three = third.receive()
+  let four = fourth.receive()
+  print(one.toString())
+  print(two.toString())
+  print(three.toString())
+  print(four.toString())
+}
+
+function entrypoint() -> Nothing {
+  let outcome = collect()
+  if (outcome.failed()) {
+    print(`failed`)
+  }
+}

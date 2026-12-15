@@ -370,30 +370,9 @@ The same two shapes apply to **parameters**: a parameter `p` occupies a frame sl
 
 **Workaround** (always applies): rename any binding that re-uses a name already in use across a suspension boundary — two values with different semantics should have different names anyway (Golden Rule 4).
 
-### `NestedShapeCrossing` — a shape with nested shape fields crossing a `wait` (deferred)
+### A shape holding shapes across a `wait`
 
-A `shape` whose fields are themselves `shape` types cannot cross a `wait` when those fields contain heap-allocated children (e.g. strings, arrays). The frame-embed codegen writes struct bytes directly into the composed frame; for nested shapes, this only copies the OUTER struct's bytes — any inner shape pointers that point into separately-allocated or stack regions become dangling after the suspension.
-
-```
-// ❌ (currently) — inner shape crosses a wait
-shape Inner { value: Int }
-shape Outer { child: Inner, score: Int }
-
-function example() -> Nothing {
-  let o: Outer = { child: { value: 42 }, score: 100 }
-  wait sleep(5)         // compile error — Outer.child is a nested shape
-  print(o.score.toString())
-}
-
-// ✅ — flatten into primitive fields
-shape FlatOuter { childValue: Int, score: Int }
-```
-
-**Why deferred**: the memcpy that stages the outer struct bytes doesn't recursively follow inner shape pointers. A correct implementation would either (a) walk the entire shape graph and embed all nested structs transitively in the frame, or (b) heap-allocate inner shapes and store pointers (with a drop guard). Both require non-trivial additions to the frame layout and drop subsystem. The flat-fields workaround always applies.
-
-**What it costs to lift** (1–2 sessions): extend frame layout to recursively compute embedded nested-shape slot regions; add recursive memcpy at definition and reload sites; add a drop-on-cancel path for any heap-allocated inner shapes. Each of these is a well-contained change, but they need to be consistent across the frame-layout, codegen, and runtime layers.
-
-**Trigger**: a user program that requires crossing a nested-shape local without a flatten workaround.
+A `shape` whose fields are shapes crosses a `wait` like any shape: its whole ABI size (nested bytes included) is embedded in the composed frame, and a read after the `wait` sees the nested field. The frame home of every crossing type comes from `frame_home` in `crates/ynz-typeck/src/frame_home.rs`, which typeck staging, the frame layout, the slot counts and the drop entry all read. Pinned by `v03_w6_wait_crossing_types`.
 
 ### `WideValueSuspendingReturn` — shape returns from suspending functions (deferred, clean compile error today)
 
@@ -436,11 +415,11 @@ Several types cannot yet cross a `wait` boundary. The type classifier is complet
 
 The frame-slot classifier in codegen handles Int, Boolean, Float, Number, String, Array, Map, Shape, and ErrorsCapable crossing locals. All others fall into buckets with safety problems:
 
-- **`Maybe<T>` / `dynamic Contract`**: Internally represented as a pointer to a `{tag, payload}` struct alloca on the RESUME FUNCTION'S STACK. Flushing the alloca pointer to the frame slot and reloading it after the next resume stores and re-reads a dangling stack address. LLVM may detect this ("Instruction does not dominate all uses!") or silently corrupt the stack.
+- **`dynamic Contract`**: a fat pointer on the resume function's stack. Flushing it to the frame slot and reloading it after the next resume re-reads a dangling stack address, and no frame region holds one yet, so the crossing local is refused.
 
-- **`union` (envelope union)**: a crossing union binding, used after the `wait` only as an argument to a suspending call, is held in a frame region of its own (the union slot, payload inline, [`IMP-unions.md`](IMP-unions.md) "Stored union slot"): a bind persists the value into the region and every resume rebuilds the view from it, so no stack pointer is flushed (`crossing_local_slot_count`, `crates/ynz-codegen/src/emit.rs:14814-14854`; the checker skips a union-annotated local whose only crossing is an argument, `crates/ynz-typeck/src/check.rs:2472-2480` and `:2626-2631`). Any other use of a crossing union is refused (`check.rs:2632-2708`).
+- **`Maybe<T>`, an envelope union, and an `errors` result of either**: held in a frame region of their own (the `maybe` pair, the union's view and slot inline; [`IMP-unions.md`](IMP-unions.md) "Stored union slot"). A bind persists the value into the region and every resume rebuilds the view from it, so no stack pointer is flushed (`crossing_local_slot_count`, `flush_crossing_union`, `Cg::move_errors_maybe_ok_into_region`).
 
-- **`Fixed<T>` binding (crossing local)**: fixed arrays are stack-allocated allocas in the resume function's stack frame. When the resume function returns to the scheduler after a `wait`, that stack frame is freed. The crossing-local frame slot holds a dangling pointer — reading elements after resume is UB. (`Fixed<T>` as a for-loop iterator is caught separately by `FixedArrayIterWithWait`.) Registry entry: `fixed-crossing-local-with-wait`.
+- **`Fixed<T, N>` and `Fixed<T, N> errors`**: the cells live in a frame region (`FrameHome::Fixed`, `FrameHome::ErrorsFixed`); a `for` over a `fixed` list with a `wait` in its body walks every cell. An `errors` result of a `fixed` list of unknown length has no region to size and stays refused.
 
 - **`Fixed<T, N>` in a function that waits or may run as a task (v0.3-M9 C1h)**: such a function is built once, so a `fixed` parameter without a written length has no length for its body. It is refused where the body asks for the length (`FixedLengthMissingInTaskFunction`, `unsized_lengths_of_once_only_functions`, `crates/ynz-typeck/src/check.rs:1463-1517`; pinned by the `a_function_built_once_is_refused_an_unsized_list_it_*` and `a_function_built_once_is_refused_an_owned_unsized_list_with_heap_items` cases, `crates/ynz-typeck/tests/fixed_length_signatures.rs:199-231`); a function that never asks for it is not refused (the `a_function_built_once_that_*_is_not_refused` cases, `crates/ynz-typeck/tests/fixed_length_signatures.rs:232-245`). A `Fixed<String>` (or any `fixed` whose items own heap) received from a task and kept across a later `wait` is a `cannot yet cross a `wait`` error, because its release would walk cells in a dead resume-function stack frame (`is_errors_of_fixed_with_heap_items`, `check.rs:12398-12408`; the guard, `check.rs:2568-2579`; `a_received_fixed_of_strings_cannot_cross_a_later_wait`, `crates/ynz-typeck/tests/fixed_length_signatures.rs:251-278`). **Both are refused, pending Chief's ruling.**
 
@@ -457,6 +436,9 @@ The frame-slot classifier in codegen handles Int, Boolean, Float, Number, String
 | `string`, `Array<T>`, `Map<K,V>` | CLEAN | heap-stable pointer stored as i64 |
 | `Shape` (primitive fields only) | CLEAN | frame-embedded struct bytes, region rounded up to 16 bytes |
 | `T errors` (ErrorsCapable) | CLEAN | 2-slot {err, ok} struct |
+| `Maybe<T>`, envelope unions | CLEAN | moved flag, then the `maybe` pair and union slot in a frame region |
+| `Fixed<T, N>` | CLEAN | moved flag, then the cells in a frame region |
+| `Maybe<union> errors`, `Fixed<T, N> errors` | CLEAN | `{err, ok}` slots, then a frame region the `ok` word names |
 
 **Frame-embedded shape regions are 16-byte aligned at runtime.** The composed frame lays
 crossing locals out at 8-byte slot granularity, but a shape's LLVM struct carries the
@@ -516,32 +498,6 @@ Note: the inline-poll path had its own same-callee reuse hole: when two `let` bi
 **Trigger (satisfied v0.3-M4)**: collecting the completed value of a `background`-spawned suspending `-> T errors` function via its handle — shipped with the `background-handle-form` feature.
 
 The registry deferral entry (`ec-wrapper-collect-on-completion`) was retired when this shipped — see the retirement note in [`registry/features.toml`](../../../registry/features.toml); the living design record is this section plus `crates/ynz-runtime/src/handle.rs`.
-
----
-
-### `FixedArrayIterWithWait` — `Fixed<T>` array iterator in a suspending for-loop (deferred, clean compile error today)
-
-A `for` loop that contains a `wait` cannot use a `Fixed<T>` array as its iterator.
-
-```ynz
-// COMPILE ERROR (FixedArrayIterWithWait):
-let flags: Fixed<Boolean> = [true, false, true]
-for (b in flags) { wait sleep(5) }
-
-// WORKS: use Array<T> instead
-let flags: Array<Boolean> = [true, false, true]
-for (b in flags) { wait sleep(5) }
-```
-
-**Why**: `Fixed<T>` arrays are stack-allocated (`build_alloca([N x i64])`) in the current resume-function's stack frame. The crossing-local mechanism stores the array's pointer in the composed heap frame slot via `ptr_to_int`. When a `wait` suspends the function and the resume function returns to the Tokio scheduler, the resume function's stack frame is freed. On the next resume call, the pointer is reloaded from the heap frame slot via `int_to_ptr`, but it now points to freed stack memory. Reading the array elements after the first suspension produces undefined behavior — silently wrong values or memory corruption.
-
-**Workaround**: use `Array<T>` instead. `Array<T>` is heap-allocated via `ynz_array_new` and its pointer remains valid after suspension.
-
-**What it costs to lift** (~one session): two options: (a) heap-allocate `Fixed<T>` when used as a for-loop iterator in a suspending function (changes semantics — fixed arrays would no longer be unconditionally stack-allocated); (b) embed the fixed-array bytes directly in the composed heap frame (similar to Shape crossing-local embedding), using the array size at compile time to compute the slot count. Option (b) is architecturally cleaner but requires computing `size * sizeof(element)` slots and storing bytes in consecutive frame slots.
-
-**Trigger**: a `for` loop whose body contains a `wait` and whose iterator resolves to `Type::BuiltinFixed` — either a variable annotated as `Fixed<T>` or an inline `[...]` literal in a `Fixed<T>` context.
-
-This is tracked in [`registry/features.toml`](../../../registry/features.toml) as `fixed-array-iter-with-wait`.
 
 ---
 
@@ -838,7 +794,7 @@ A top-level group is admitted for fusion (`admitted_fused_group`) when:
    same-callee-I/O restriction (above) still applies within a fused group; `Cpu` members are
    unaffected (the Same-Callee Amendment already lifted it for them).
 5. **No member's argument references an earlier member's bind name** — the same independence
-   check `cpu_group_member_indices` already applies.
+   check `admitted_cpu_group` already applies to CPU members.
 6. **No pre-group or post-group statement suspends, and no post-group statement assigns a
    member's bind name** — mirrors the pure-CPU path's existing post-group gates. In practice this
    means a fused-admitted function contains NO suspending call anywhere outside the fused range

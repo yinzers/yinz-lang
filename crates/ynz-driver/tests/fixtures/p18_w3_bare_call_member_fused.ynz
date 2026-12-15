@@ -1,0 +1,33 @@
+// #624: a bare-call member of a fused group (CPU and I/O members) must release its result.
+
+function shout(n: Int) -> String {
+  let total: Int = 0
+  let i: Int = 0
+  while (i < n) {
+    total = total + i
+    i = i + 1
+  }
+  return `ab`.toUpperCase()
+}
+
+function total(n: Int) -> Int {
+  let sum: Int = 0
+  let i: Int = 0
+  while (i < n) {
+    sum = sum + i
+    i = i + 1
+  }
+  return sum
+}
+
+function fetch(n: Int) -> Int {
+  wait sleep(0)
+  return n + 1
+}
+
+function entrypoint() -> Nothing {
+  shout(5)
+  let sum = total(10)
+  let got = fetch(3)
+  print(sum + got)
+}

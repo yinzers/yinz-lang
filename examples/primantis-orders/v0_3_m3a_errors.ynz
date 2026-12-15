@@ -12,14 +12,15 @@
 //
 // Deferred guards (lifted by named future milestones):
 //   ShadowsCrossingLocal           — shadow of a crossing local inside a nested scope.
-//   NestedShapeCrossing            — shape with a nested-shape field crosses a wait.
 //   WideValueSuspendingReturn      — suspending fn returns a shape value by value.
-//   UnsupportedCrossingLocalType   — maybe/union/dynamic crosses a wait.
-//   FixedArrayIterWithWait         — Fixed<T> used as for-iterator with a wait in body.
+//   UnsupportedCrossingLocalType   — a stored range or a dynamic value crosses a wait.
 //   StoredRangeWithWait            — range bound to a local then iterated with a wait.
 //   MapEntryFieldAfterWait         — entry.value read after a wait in for-over-map.
 //
 // Lifted guards (no longer fire; kept out of this gallery):
+//   NestedShapeCrossing, FixedArrayIterWithWait, and a maybe, union, Fixed list or errors
+//                                  result crossing a wait — all cross correctly now; see
+//                                  v03_w6_wait_crossing_types.rs.
 //   ArrayShapeRuntimeFieldWithWait — LIFTED by v0.3-M5 by-value element storage
 //                                    (runtime-field Array<Shape> now crosses a wait
 //                                    correctly; see integration.rs m5_p3_array_shape_*_runs).
@@ -69,11 +70,6 @@ function pongRoster(n: Int) -> Nothing {
 // name. Across a `wait`, one name must mean one value. Rename the inner binding
 // (e.g. `discountedSubtotal`) to resolve.
 
-shape OrderItem {
-  price: Int
-  quantity: Int
-}
-
 function processOrder(basePrice: Int, qty: Int) -> Nothing {
   let subtotal = basePrice * qty
   wait sleep(10)
@@ -82,24 +78,6 @@ function processOrder(basePrice: Int, qty: Int) -> Nothing {
     print(subtotal.toString())
   }
   print(subtotal.toString())
-}
-
-// ── Deferred Guard 2: NestedShapeCrossing ─────────────────────────────────────
-//
-// WHY: NestedShapeCrossing — `OrderLine` has a nested shape field (`item: OrderItem`).
-// Frame-embedding for shapes with nested-shape fields is deferred: the inner shape
-// is stored as a pointer to a stack buffer that becomes invalid after `wait` suspends
-// and resumes the function. Flatten the nested fields to work around this.
-
-shape OrderLine {
-  item: OrderItem
-  quantity: Int
-}
-
-function shipOrder(unitPrice: Int) -> Nothing {
-  let line: OrderLine = { item: { price: unitPrice, quantity: 1 }, quantity: 3 }
-  wait sleep(10)
-  print(line.quantity.toString())       // WHY: NestedShapeCrossing — OrderLine has nested OrderItem field
 }
 
 // ── Deferred Guard 3: WideValueSuspendingReturn ───────────────────────────────
@@ -123,35 +101,6 @@ function suspendingReturnShapeErrors() -> Item errors {
   wait sleep(5)
   let i: Item = { price: 99 }
   return i                              // WHY: WideValueSuspendingReturn — `-> Item errors` from suspending fn
-}
-
-// ── Deferred Guard 4: UnsupportedCrossingLocalType (maybe) ───────────────────
-//
-// WHY: UnsupportedCrossingLocalType — `adjusted` is a `Maybe<Int>` that crosses a
-// `wait`. The frame-slot save/restore for `union`, `Maybe`, and `dynamic` values is
-// not yet implemented: these types are pointers to stack-allocated tag+payload pairs
-// that become invalid after suspension. Extract the inner value before the `wait`.
-
-function processQuantity(qty: Int) -> Nothing {
-  let adjusted: Maybe<Int> = qty.toString().toInt()
-  wait sleep(5)
-  let val = adjusted.or(0)             // WHY: UnsupportedCrossingLocalType — Maybe<Int> crosses wait
-  print(val.toString())
-}
-
-// ── Deferred Guard 5: FixedArrayIterWithWait ──────────────────────────────────
-//
-// WHY: FixedArrayIterWithWait — `ratings` is a `Fixed<Int>` array used as a
-// for-iterator whose body contains a `wait`. `Fixed<T>` is stack-allocated; its
-// pointer becomes dangling when the function suspends and resumes in a new call
-// frame. Use `Array<Int>` instead — heap-allocated pointers survive suspension.
-
-function scanFixed() -> Nothing {
-  let ratings: Fixed<Int> = [85, 92, 78]
-  for (r in ratings) {
-    wait sleep(5)                       // WHY: FixedArrayIterWithWait — Fixed<Int> iter + wait in body
-    print(r.toString())
-  }
 }
 
 // ── Deferred Guard 6: StoredRangeWithWait ─────────────────────────────────────
