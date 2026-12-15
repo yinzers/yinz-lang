@@ -36,17 +36,19 @@ fn assert_whole_and_sequential_identical(fixture: &str, expected: &str, expected
     });
 }
 
-macro_rules! task_result_high_case {
-    ($($case_name:ident => $case_body:block)+) => { $(
+macro_rules! task_result_cases {
+    ($($case_name:ident, $fixture:literal, $expected:literal, $expected_spawns:literal;)+) => { $(
         #[test]
-        fn $case_name() $case_body
+        fn $case_name() {
+            assert_whole_and_sequential_identical($fixture, $expected, $expected_spawns);
+        }
     )+ };
 }
 
-task_result_high_case! {
-    a_cpu_member_returns_an_int_errors_whole => { assert_whole_and_sequential_identical("v0_3_m9_618_task_result_cpu_int_errors.ynz", "6\n20\n", 2); }
-    a_cpu_member_returns_a_number_whole => { assert_whole_and_sequential_identical("v0_3_m9_618_task_result_cpu_number.ynz", "6.0\n15.0\n", 2); }
-    a_cpu_member_returns_a_number_of_40_digits_whole => { assert_whole_and_sequential_identical("v0_3_m9_618_task_result_cpu_number40.ynz", "6\n15\n", 2); }
-    a_suspending_function_returns_a_number_of_40_digits_whole => { assert_whole_and_sequential_identical("v0_3_m9_618_task_result_suspending_number40.ynz", "0.3333333333333333333333333333333333333333\n", 0); }
-    a_suspending_function_returns_a_channel_whole => { assert_whole_and_sequential_identical("v0_3_m9_618_task_result_suspending_channel.ynz", "7\n", 0); }
+task_result_cases! {
+    high_cpu_member_returning_an_int_errors_loses_or_leaks_its_result, "v0_3_m9_618_task_result_cpu_int_errors.ynz", "6\n20\n", 2;
+    high_cpu_member_returning_a_number_loses_or_leaks_its_result, "v0_3_m9_618_task_result_cpu_number.ynz", "6.0\n15.0\n", 2;
+    high_cpu_member_returning_a_number_of_40_digits_truncates_or_leaks_its_result, "v0_3_m9_618_task_result_cpu_number40.ynz", "6\n15\n", 2;
+    high_suspending_function_returning_a_number_of_40_digits_truncates_or_leaks_its_result, "v0_3_m9_618_task_result_suspending_number40.ynz", "0.3333333333333333333333333333333333333333\n", 0;
+    high_suspending_function_returning_a_channel_loses_or_leaks_it, "v0_3_m9_618_task_result_suspending_channel.ynz", "7\n", 0;
 }

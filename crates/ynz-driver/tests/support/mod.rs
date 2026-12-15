@@ -1077,9 +1077,43 @@ function entrypoint() -> Nothing {{
     )
 }
 
+fn container_copy_calls(ir: &str) -> usize {
+    ir_call_count(ir, "ynz_array_clone_primitive")
+        + ir_call_count(ir, "ynz_map_clone")
+        + ir.matches("arc_mint_deep").count()
+}
+
+pub fn assert_arc_group_decisions(
+    fixture: &str,
+    clones: Option<usize>,
+    container_copies: Option<bool>,
+) {
+    let ir = unoptimized_ir(fixture);
+    assert_eq!(
+        ir_call_count(&ir, "ynz_arc_new"),
+        1,
+        "{fixture}: the shared value must mint exactly one block"
+    );
+    if let Some(clones) = clones {
+        assert_eq!(
+            ir_call_count(&ir, "ynz_arc_clone"),
+            clones,
+            "{fixture}: clones of the shared block"
+        );
+    }
+    if let Some(container_copies) = container_copies {
+        assert_eq!(
+            container_copy_calls(&ir) > 0,
+            container_copies,
+            "{fixture}: container copies made for the group (moved-in value: none; value written after the group: a copy)"
+        );
+    }
+}
+
 #[macro_export]
 macro_rules! shared_block_high_cases {
-    ($($case_name:ident, $fixture:literal, $expected_stdout:literal;)+) => { $(
+    () => {};
+    ($case_name:ident, $fixture:literal, $expected_stdout:literal $(, arc: ($clones:expr, $container_copies:expr))?; $($remaining_cases:tt)*) => {
         mod $case_name {
             #[test]
             fn high_shared_block_leaks_tears_or_double_frees_and_is_not_asan_clean() {
@@ -1093,6 +1127,14 @@ macro_rules! shared_block_high_cases {
                     $expected_stdout,
                 );
             }
+            $(
+
+            #[test]
+            fn high_group_mints_an_extra_block_clones_the_wrong_number_of_times_or_copies_a_moved_in_value_or_aliases_a_written_one() {
+                $crate::support::assert_arc_group_decisions($fixture, $clones, $container_copies);
+            }
+            )?
         }
-    )+ };
+        shared_block_high_cases! { $($remaining_cases)* }
+    };
 }
