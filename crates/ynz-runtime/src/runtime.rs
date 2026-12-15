@@ -1728,6 +1728,8 @@ pub struct YnzCpuResult(pub [i64; 2]);
 /// mutually exclusive and must stay that way: Ready poll drops the box; drop-shim detaches).
 pub(crate) struct CpuJoinHandle {
     inner: tokio::task::JoinHandle<YnzCpuResult>,
+    detachable_result: Option<std::sync::Arc<DetachableCpuResult>>,
+    result_consumed: bool,
     /// Set once Tokio reports the child cancelled by runtime teardown; later polls must not
     /// touch `inner`, whose output has been consumed.
     cancelled_by_shutdown: bool,
@@ -1736,6 +1738,59 @@ pub(crate) struct CpuJoinHandle {
     /// handle so concurrent drops from other tests can never race into the assertion window.
     #[cfg(test)]
     probe: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+}
+
+pub type CpuResultRelease = extern "C" fn(i64, i64);
+
+const CHILD_RUNNING: u8 = 0;
+const HANDLE_DROPPED_FIRST: u8 = 1;
+const CHILD_FINISHED_FIRST: u8 = 2;
+
+pub(crate) struct DetachableCpuResult {
+    state: std::sync::atomic::AtomicU8,
+    result: std::cell::UnsafeCell<YnzCpuResult>,
+    release: CpuResultRelease,
+}
+
+// SAFETY: the child writes `result` once before its release compare-exchange; the handle reads it only after acquiring that state.
+unsafe impl Sync for DetachableCpuResult {}
+
+impl DetachableCpuResult {
+    fn new(release: CpuResultRelease) -> Self {
+        DetachableCpuResult {
+            state: std::sync::atomic::AtomicU8::new(CHILD_RUNNING),
+            result: std::cell::UnsafeCell::new(YnzCpuResult::default()),
+            release,
+        }
+    }
+
+    fn publish_result_from_child(&self, result: YnzCpuResult) {
+        // SAFETY: the child is the only writer and the handle reads only after the compare-exchange below publishes.
+        unsafe { *self.result.get() = result };
+        let published = self.state.compare_exchange(
+            CHILD_RUNNING,
+            CHILD_FINISHED_FIRST,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        );
+        if published.is_err() {
+            (self.release)(result.0[0], result.0[1]);
+        }
+    }
+
+    fn release_if_child_already_finished(&self) {
+        let detached = self.state.compare_exchange(
+            CHILD_RUNNING,
+            HANDLE_DROPPED_FIRST,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        );
+        if detached.is_err() {
+            // SAFETY: the failed exchange acquired CHILD_FINISHED_FIRST, so the child's write is visible and final.
+            let result = unsafe { *self.result.get() };
+            (self.release)(result.0[0], result.0[1]);
+        }
+    }
 }
 
 impl CpuJoinHandle {
@@ -1748,10 +1803,17 @@ impl CpuJoinHandle {
         crate::handle_counter_record_alloc();
         CpuJoinHandle {
             inner: h,
+            detachable_result: None,
+            result_consumed: false,
             cancelled_by_shutdown: false,
             #[cfg(test)]
             probe: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn child_is_finished(&self) -> bool {
+        self.inner.is_finished()
     }
 
     /// Test-only: inject a drop probe into this handle.
@@ -1772,6 +1834,11 @@ impl Drop for CpuJoinHandle {
     /// choke point that observes them all for the env-gated handle parity counter.
     fn drop(&mut self) {
         crate::handle_counter_record_free();
+        if !self.result_consumed {
+            if let Some(detachable_result) = &self.detachable_result {
+                detachable_result.release_if_child_already_finished();
+            }
+        }
         #[cfg(test)]
         if let Some(probe) = &self.probe {
             probe.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1822,6 +1889,7 @@ pub unsafe extern "C" fn ynz_rt_spawn_blocking_joinable(
     fn_ptr: extern "C-unwind" fn(*mut u8) -> YnzCpuResult,
     ctx_ptr: *mut u8,
     ctx_size: i64,
+    release_result: Option<CpuResultRelease>,
 ) -> *mut u8 {
     // Resolve the runtime handle using the same ladder as ynz_rt_spawn_blocking:
     // try_current() first (avoids the RUNTIME mutex when already inside Tokio),
@@ -1895,6 +1963,8 @@ pub unsafe extern "C" fn ynz_rt_spawn_blocking_joinable(
     // See PendingBlockingGuard's doc comment (ynz_rt_spawn_blocking, above) — same
     // confirmed-under-TSan task-loss race applies here; the guard must survive the
     // `resume_unwind` panic path below, which it does since Drop still runs on unwind.
+    let detachable_result = release_result.map(|release| std::sync::Arc::new(DetachableCpuResult::new(release)));
+    let detachable_result_for_child = detachable_result.clone();
     let join_handle = handle.spawn_blocking(move || {
         // Drop `_pending` FIRST — see the identical rationale in `ynz_rt_spawn_blocking`,
         // above. This is exactly the mechanism the recursion-chain spike-cancellation
@@ -1913,15 +1983,21 @@ pub unsafe extern "C" fn ynz_rt_spawn_blocking_joinable(
             fn_ptr(ctx_for_call)
         }));
         match result {
-            Ok(v) => v,
+            Ok(v) => {
+                if let Some(detachable_result) = &detachable_result_for_child {
+                    detachable_result.publish_result_from_child(v);
+                }
+                v
+            }
             Err(payload) => std::panic::resume_unwind(payload),
         }
-        // YnzCpuResult is Copy/trivially-movable — no special drop needed.
     });
 
     // Box the JoinHandle to give it a stable heap address. The codegen stores the
     // returned pointer in the parent frame's handle slot.
-    let boxed = Box::new(CpuJoinHandle::new(join_handle));
+    let mut cpu_handle = CpuJoinHandle::new(join_handle);
+    cpu_handle.detachable_result = detachable_result;
+    let boxed = Box::new(cpu_handle);
     Box::into_raw(boxed) as *mut u8
 }
 
@@ -2027,6 +2103,7 @@ pub unsafe extern "C-unwind" fn ynz_rt_join_poll(
             // SAFETY: result_out is valid for 16 bytes (caller guarantee from frame layout).
             let out = result_out as *mut [i64; 2];
             *out = result.0;
+            join_box.result_consumed = true;
             // Drop the Box (frees the JoinHandle) — safe because we've already read the result.
             drop(Box::from_raw(handle_ptr as *mut CpuJoinHandle));
             0i32

@@ -11220,20 +11220,29 @@ fn release_unclaimed_cpu_result<'ctx>(
         frame_ptr,
         cpu_member.result_offset - ynz_abi::FRAME_OFFSET_RETURN_SLOT,
     )?;
-    match &cpu_member.result {
+    release_cpu_result_in_frame(cg, synthetic_frame, &cpu_member.result)?;
+    cg.builder
+        .build_unconditional_branch(joined_bb)
+        .map_err(|e| format!("drop cpu join: {e}"))?;
+    cg.builder.position_at_end(joined_bb);
+    Ok(())
+}
+
+fn release_cpu_result_in_frame<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    synthetic_frame: PointerValue<'ctx>,
+    result: &CpuDropResult,
+) -> Result<(), String> {
+    match result {
         CpuDropResult::Value(result_type) => {
             cg.release_returned_value(synthetic_frame, result_type)?;
         }
         CpuDropResult::NumberCell => {
             let (error_bits, ok_bits) =
-                state_machine::load_return_value_errors(ctx, &cg.builder, synthetic_frame)?;
+                state_machine::load_return_value_errors(cg.ctx, &cg.builder, synthetic_frame)?;
             cg.free_number_ok_cell_if_ok(error_bits, ok_bits, "drop_cpu_number")?;
         }
     }
-    cg.builder
-        .build_unconditional_branch(joined_bb)
-        .map_err(|e| format!("drop cpu join: {e}"))?;
-    cg.builder.position_at_end(joined_bb);
     Ok(())
 }
 
@@ -11333,18 +11342,85 @@ fn cpu_drop_members(cg: &Cg<'_, '_>, callees: &[&str], slots: &[(u64, u64)]) -> 
         .iter()
         .zip(slots)
         .filter_map(|(callee, (handle_offset, result_offset))| {
-            let result = if is_number_errors_callee(cg.typed, cg.imported_fns, callee) {
-                Some(CpuDropResult::NumberCell)
-            } else {
-                callee_result_type(cg, callee).map(CpuDropResult::Value)
-            };
-            result.map(|result| CpuDropMember {
+            cpu_result_release_kind(cg, callee).map(|result| CpuDropMember {
                 handle_offset: *handle_offset,
                 result_offset: *result_offset,
                 result,
             })
         })
         .collect()
+}
+
+fn cpu_result_release_kind(cg: &Cg<'_, '_>, callee: &str) -> Option<CpuDropResult> {
+    if is_number_errors_callee(cg.typed, cg.imported_fns, callee) {
+        Some(CpuDropResult::NumberCell)
+    } else {
+        callee_result_type(cg, callee).map(CpuDropResult::Value)
+    }
+}
+
+fn build_cpu_result_release<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    trampoline_fn: FunctionValue<'ctx>,
+    callee: &str,
+) -> Result<Option<FunctionValue<'ctx>>, String> {
+    let Some(result) = cpu_result_release_kind(cg, callee) else {
+        return Ok(None);
+    };
+    let ctx = cg.ctx;
+    let i64_ty = ctx.i64_type();
+    let release_name = format!("{}_release", trampoline_fn.get_name().to_string_lossy());
+    let release_fn = cg.module.add_function(
+        &release_name,
+        ctx.void_type().fn_type(&[i64_ty.into(), i64_ty.into()], false),
+        None,
+    );
+    let entry = ctx.append_basic_block(release_fn, "entry");
+    let spawning_block = cg.builder.get_insert_block();
+    let spawning_fn = std::mem::replace(&mut cg.current_fn, release_fn);
+    cg.builder.position_at_end(entry);
+    let released = emit_cpu_result_release_body(cg, release_fn, &result);
+    cg.current_fn = spawning_fn;
+    if let Some(block) = spawning_block {
+        cg.builder.position_at_end(block);
+    }
+    released?;
+    Ok(Some(release_fn))
+}
+
+fn emit_cpu_result_release_body<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    release_fn: FunctionValue<'ctx>,
+    result: &CpuDropResult,
+) -> Result<(), String> {
+    let i64_ty = cg.ctx.i64_type();
+    let synthetic_frame_bytes = cg
+        .ctx
+        .i8_type()
+        .array_type((ynz_abi::FRAME_OFFSET_RETURN_SLOT + 16) as u32);
+    let synthetic_frame = cg.alloca_in_entry_llvm(synthetic_frame_bytes, "released_result_frame")?;
+    for (word_index, parameter) in release_fn.get_param_iter().enumerate() {
+        let offset = ynz_abi::FRAME_OFFSET_RETURN_SLOT + 8 * word_index as u64;
+        // SAFETY: the offset is inside the synthetic frame allocated above.
+        let word_slot = unsafe {
+            cg.builder
+                .build_gep(
+                    cg.ctx.i8_type(),
+                    synthetic_frame,
+                    &[i64_ty.const_int(offset, false)],
+                    "released_result_word_slot",
+                )
+                .map_err(|e| format!("cpu result release gep: {e}"))?
+        };
+        cg.builder
+            .build_store(word_slot, parameter)
+            .map_err(|e| format!("cpu result release store: {e}"))?;
+    }
+    release_cpu_result_in_frame(cg, synthetic_frame, result)?;
+    cg.builder
+        .build_return(None)
+        .map_err(|e| format!("cpu result release ret: {e}"))?;
+    Ok(())
 }
 
 /// Return Ready (0) from a resume function: mark the frame returned
@@ -16440,6 +16516,11 @@ fn emit_cpu_member_spawn<'ctx, 'g>(
         .build_store(ctx_alloca, arg_llvm)
         .map_err(|e| format!("{name_prefix} ctx store {idx}: {e}"))?;
 
+    let release_fn = build_cpu_result_release(cg, trampoline_fn, callee)?;
+    let release_arg = match release_fn {
+        Some(release_fn) => release_fn.as_global_value().as_pointer_value(),
+        None => cg.ptr().const_null(),
+    };
     let handle = cg
         .builder
         .build_call(
@@ -16448,6 +16529,7 @@ fn emit_cpu_member_spawn<'ctx, 'g>(
                 trampoline_fn.as_global_value().as_pointer_value().into(),
                 ctx_alloca.into(),
                 i64_ty.const_int(8, false).into(),
+                release_arg.into(),
             ],
             &format!("{name_prefix}_handle_{idx}"),
         )
