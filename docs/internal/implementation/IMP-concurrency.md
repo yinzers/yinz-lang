@@ -792,7 +792,7 @@ A top-level group is admitted for fusion (`admitted_fused_group`) when:
    same-callee-I/O restriction (above) still applies within a fused group; `Cpu` members are
    unaffected (the Same-Callee Amendment already lifted it for them).
 5. **No member's argument references an earlier member's bind name** — the same independence
-   check `cpu_group_member_indices` already applies.
+   check `admitted_cpu_group` already applies to CPU members.
 6. **No pre-group or post-group statement suspends, and no post-group statement assigns a
    member's bind name** — mirrors the pure-CPU path's existing post-group gates. In practice this
    means a fused-admitted function contains NO suspending call anywhere outside the fused range

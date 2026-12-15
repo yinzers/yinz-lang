@@ -1031,6 +1031,7 @@ pub struct TypedModule {
     /// C1h (#433): the return type of each function whose return type is a `fixed` without a
     /// written length, with the length worked out from its `return` statements.
     pub inferred_return_types: std::collections::BTreeMap<String, Type>,
+    pub cpu_supported_callees: HashSet<String>,
 }
 
 impl TypedModule {
@@ -1084,6 +1085,7 @@ impl TypedModule {
             callable_fns: self.callable_fns.clone(),
             fixed_instances: self.fixed_instances.clone(),
             inferred_return_types: self.inferred_return_types.clone(),
+            cpu_supported_callees: self.cpu_supported_callees.clone(),
         })
     }
 
@@ -1327,6 +1329,10 @@ fn check_one_pass(
         callable_fns: callable_fns_of(&checker.local_fn_names, checker.imported_fn_names),
         fixed_instances,
         inferred_return_types: std::collections::BTreeMap::new(),
+        cpu_supported_callees: crate::independence::cpu_supported_callees(
+            module,
+            checker.sig_table,
+        ),
     };
     (
         typed,
@@ -1481,6 +1487,10 @@ pub fn check_with_kernel_mode(
         callable_fns: callable_fns_of(&checker.local_fn_names, checker.imported_fn_names),
         fixed_instances: FixedInstances::default(),
         inferred_return_types: std::collections::BTreeMap::new(),
+        cpu_supported_callees: crate::independence::cpu_supported_callees(
+            module,
+            checker.sig_table,
+        ),
     };
     (typed, checker.mono_table, checker.diags)
 }
@@ -14757,7 +14767,7 @@ pub fn crossing_local_names_with_provenance(
     // existing crossing-local slot machinery. The name is deterministic and collision-free
     // (user code cannot declare names starting with `__ynz_`).
     // Only `wait`/may-block loop bodies suspend here: a CPU spike-group inside a loop body
-    // DECLINES to sequential lowering (the codegen `spike_nested_blocks` excludes loop
+    // DECLINES to sequential lowering (`cpu_admission::nested_blocks` excludes loop
     // bodies), so it is never a suspension point and needs no synthetic iteration slot.
     collect_for_loop_synthetic_crossings(
         stmts,
@@ -15586,7 +15596,7 @@ pub fn locals_crossing_wait(
 /// A spike group member is `let x = callee(...)` (or a bare `callee(...)`) where `callee`
 /// is NOT in `suspending` (it is pure CPU, not a state machine) and IS in `cpu_supported`
 /// (its return class fits the join's 16-byte result ABI). Mirrors the codegen eligibility
-/// filter in `spike_pair_in_block` so the two sides recognize the same members.
+/// filter in `cpu_admission::admitted_cpu_group` so the two sides recognize the same members.
 ///
 /// Time: O(1)  Space: O(1)
 fn stmt_is_cpu_spike_member(
@@ -15611,7 +15621,7 @@ fn stmt_is_cpu_spike_member(
 /// Index of the first member of an adjacent CPU spike pair in `stmts`, or `None`.
 ///
 /// The M3d codegen spike-hosts the FIRST adjacent pair of eligible CPU members in a block
-/// (`spike_pair_in_block`); the join after that pair is the block's suspension point. Returns
+/// (`cpu_admission::admitted_cpu_group`); the join after that pair is the block's suspension point. Returns
 /// the index of the first member so the crossing analysis can mark every prior local as
 /// crossing and treat the two member binds as result-bindings (safe across their own join).
 ///

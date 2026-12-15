@@ -260,14 +260,31 @@ fn stmt_cpu_callee(
     Some(callee_name.to_string())
 }
 
+pub fn cpu_supported_callees(
+    module: &ynz_ast::nodes::Module,
+    sig_table: &SignatureTable,
+) -> HashSet<String> {
+    module
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            ynz_ast::nodes::Item::Function(function) => Some(function),
+            _ => None,
+        })
+        .filter(|function| {
+            sig_table
+                .fns
+                .get(&function.name)
+                .is_some_and(|signature| cpu_result_abi_supports(&signature.ret))
+        })
+        .map(|function| function.name.clone())
+        .collect()
+}
+
 /// THE single source of truth for which return classes a CPU-parallel group member may
-/// have. Both the typeck promotion path (this crate) and codegen's join-bind path
-/// (`return_type_fits_cpu_result_abi` in `ynz-codegen/src/emit.rs`, which mirrors this over
-/// the un-resolved AST `Type`) MUST admit/decline the IDENTICAL set, so the IDE
-/// `parallel_groups` hint (driven by this promotion query) and the emitted binary (driven by
-/// codegen's gate) never disagree on which calls overlap. That equivalence is locked by the
-/// `cpu_result_abi_gate_parity_*` tests in `ynz-codegen` — a divergence there is a build
-/// failure, not a silent miscompile.
+/// have. Typeck's promotion path, the codegen spike gates (through
+/// [`cpu_supported_callees`]) and the `parallel_groups` hint pass all read this one verdict, so
+/// the IDE hint and the emitted binary never disagree on which calls overlap.
 ///
 /// **ADMITS** (the value, or a heap-stable pointer to it, fits the 16-byte `YnzCpuResult`
 /// ABI and survives the worker thread that produced it):
