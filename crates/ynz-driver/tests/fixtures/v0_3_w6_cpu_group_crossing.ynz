@@ -1,0 +1,62 @@
+// v0.3-W6 (#622): a nested shape, a `maybe`, `fixed` lists and a union bound before two independent
+// heavy calls (the compiler runs them as a CPU group and joins them) are read after the join. The join
+// is a suspension point, so the values cross it in the frame.
+// Correct behavior: prints the lines below; alloc == free; clean under AddressSanitizer at both
+// optimization levels.
+
+function fib(n: Int) -> Int {
+  if (n < 2) { return n }
+  return fib(n - 1) + fib(n - 2)
+}
+
+shape Circle {
+  label: String
+  radius: Float
+}
+shape Square {
+  side: Int
+}
+shape Figure = Circle | Square
+
+shape Inner {
+  v: Int
+  name: String
+}
+shape Outer {
+  inner: Inner
+  tag: Int
+}
+
+function describe(share figure: Figure) -> String {
+  if (figure) {
+    is Circle => {
+      return `circle ${figure.label}`
+    }
+    is Square => {
+      return `square ${figure.side.toString()}`
+    }
+  }
+  return `none`
+}
+
+function entrypoint() -> Nothing {
+  let i: Inner = { v: 1, name: `in` }
+  let w: Outer = { inner: i, tag: 2 }
+  let names: Array<String> = [`ann`, `bob`]
+  let maybeName: Maybe<String> = names.get(1)
+  let counts: Fixed<Int> = [4, 5, 6]
+  let strs: Fixed<String> = [`x`.toUpperCase(), `y`.toUpperCase()]
+  let circle: Circle = { label: `ring`, radius: 1.0 }
+  let figure: Figure = circle
+  let a = fib(24)
+  let b = fib(25)
+  print(a)
+  print(b)
+  print(w.inner.name)
+  print(w.inner.v)
+  print(w.tag)
+  print(maybeName.or(`?`))
+  print(counts[2].or(0))
+  print(strs[1].or(`?`))
+  print(describe(figure))
+}

@@ -9,7 +9,7 @@ use lsp_server::Message;
 use lsp_types::Location;
 
 use crate::{
-    goto_definition::span_to_range,
+    position::LineTable,
     progress::ProgressTracker,
     state::{uri_for_source_file, ServerState},
 };
@@ -59,14 +59,19 @@ pub fn references_response(
     // Map (SourceFile, SourceSpan) → LSP Location.
     let locations: Vec<Location> = raw
         .into_iter()
-        .filter_map(|(origin_sf, span)| {
+        .map(|(origin_sf, span)| {
             let origin_uri = uri_for_source_file(&state.db, origin_sf);
             let origin_text = origin_sf.text(&state.db);
-            let range = span_to_range(&origin_text, &span, state.encoding);
-            range.map(|r| Location {
+            let range = LineTable::new(&origin_text).span_to_range(
+                &origin_text,
+                span.start,
+                span.end,
+                state.encoding,
+            );
+            Location {
                 uri: origin_uri,
-                range: r,
-            })
+                range,
+            }
         })
         .collect();
 

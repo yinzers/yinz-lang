@@ -1,6 +1,6 @@
 // Spike admission fixture (l): CPU calls have arity != 1 — spike must be declined.
 //
-// The args_lowerable closure in spike_extract_cpu_group requires call.args.len() == 1.
+// `ynz_typeck::cpu_admission::admitted_cpu_group` requires call.args.len() == 1 per member.
 // A two-argument call like add(10, 20) or a zero-argument call like getval() fails this
 // check and is not extracted as a CPU group member. The function runs sequentially.
 //

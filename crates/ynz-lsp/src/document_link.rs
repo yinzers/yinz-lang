@@ -7,7 +7,7 @@
 //! In single-file mode (`state.project_root` is `None`) the handler returns an
 //! empty list — there is no project root to resolve relative import paths against.
 
-use lsp_types::{DocumentLink, Range};
+use lsp_types::DocumentLink;
 use ynz_ast::nodes::Item;
 
 use crate::{capabilities::PositionEncoding, position::LineTable, state::ServerState};
@@ -81,9 +81,7 @@ fn make_link(
     project_root: &std::path::Path,
     encoding: PositionEncoding,
 ) -> DocumentLink {
-    let start = table.byte_offset_to_position(text, source_span.start, encoding);
-    let end = table.byte_offset_to_position(text, source_span.end.min(text.len()), encoding);
-    let range = Range { start, end };
+    let range = table.span_to_range(text, source_span.start, source_span.end, encoding);
 
     let abs_path = project_root.join(format!("{source}.ynz"));
     let target = if abs_path.exists() {

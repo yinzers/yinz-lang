@@ -15,7 +15,7 @@
 use lsp_types::{FoldingRange, FoldingRangeKind};
 use ynz_ast::nodes::Item;
 
-use crate::{position::LineTable, state::ServerState};
+use crate::{capabilities::PositionEncoding, position::LineTable, state::ServerState};
 
 /// Build the `textDocument/foldingRange` response for `uri`.
 ///
@@ -46,19 +46,19 @@ pub fn folding_range_response(state: &ServerState, uri: &lsp_types::Url) -> Vec<
             Item::Function(f) => {
                 // Fold the body block (the `{...}`) so the signature stays visible
                 // when the function is collapsed.
-                let fold = span_to_fold(&f.body.span, text, &table);
+                let fold = span_to_fold(&f.body.span, text, &table, state.encoding);
                 if let Some(fr) = fold {
                     ranges.push(fr);
                 }
             }
             Item::ShapeDecl(s) => {
-                let fold = span_to_fold(&s.span, text, &table);
+                let fold = span_to_fold(&s.span, text, &table, state.encoding);
                 if let Some(fr) = fold {
                     ranges.push(fr);
                 }
             }
             Item::OptionsDecl(o) => {
-                let fold = span_to_fold(&o.span, text, &table);
+                let fold = span_to_fold(&o.span, text, &table, state.encoding);
                 if let Some(fr) = fold {
                     ranges.push(fr);
                 }
@@ -78,20 +78,12 @@ fn span_to_fold(
     span: &ynz_diagnostics::SourceSpan,
     text: &str,
     table: &LineTable,
+    encoding: PositionEncoding,
 ) -> Option<FoldingRange> {
-    let start_pos = table.byte_offset_to_position(
-        text,
-        span.start,
-        crate::capabilities::PositionEncoding::Utf8,
-    );
-    let end_pos = table.byte_offset_to_position(
-        text,
-        span.end.min(text.len()),
-        crate::capabilities::PositionEncoding::Utf8,
-    );
+    let range = table.span_to_range(text, span.start, span.end, encoding);
 
-    let start_line = start_pos.line;
-    let end_line = end_pos.line;
+    let start_line = range.start.line;
+    let end_line = range.end.line;
 
     // Single-line spans are not foldable.
     if start_line >= end_line {

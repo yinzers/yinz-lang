@@ -1,0 +1,27 @@
+// A `for` over an array of shapes that hold a shape, with a `wait` in the body: the loop variable
+// keeps its nested field.
+// Correct behavior: prints `ann`, `1`, `bob`, `3`; alloc == free; clean under AddressSanitizer.
+shape Point {
+  x: Int
+  y: Int
+}
+
+shape Nested {
+  name: String
+  location: Point
+}
+
+function entrypoint() -> Nothing {
+  let things: Array<Nested> = []
+  let firstPoint: Point = { x: 1, y: 2 }
+  let first: Nested = { name: `ann`, location: firstPoint }
+  things.add(first)
+  let secondPoint: Point = { x: 3, y: 4 }
+  let second: Nested = { name: `bob`, location: secondPoint }
+  things.add(second)
+  for (t in things) {
+    wait sleep(5)
+    print(t.name)
+    print(t.location.x.toString())
+  }
+}
