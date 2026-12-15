@@ -32650,11 +32650,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 ynz_typeck::temporaries::InFlightKind::LiteralField
                 | ynz_typeck::temporaries::InFlightKind::CollectionLiteral
                 | ynz_typeck::temporaries::InFlightKind::CallArgument => {
-                    let ty = self
-                        .typed
-                        .expr_types
-                        .get(&in_flight.span)
-                        .cloned()
+                    let coerced_slot = self
+                        .coercion_at(in_flight.span)
+                        .map(|coercion| coercion.slot.clone());
+                    let ty = coerced_slot
+                        .or_else(|| self.typed.expr_types.get(&in_flight.span).cloned())
                         .ok_or_else(|| {
                             format!(
                                 "internal: the in-flight value at {}..{} has no recorded type",

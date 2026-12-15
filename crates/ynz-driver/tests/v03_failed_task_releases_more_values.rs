@@ -36,6 +36,18 @@ const UNION: FieldKind = FieldKind {
     setup: "let tag: Tag = { name: `u`.toUpperCase() }\n  ",
     made: "tag.copy()",
 };
+const COERCED_SHAPE_UNION: FieldKind = FieldKind {
+    declared: "Tag | Ring",
+    local: "Tag",
+    setup: "",
+    made: "{ name: `u`.toUpperCase() }",
+};
+const COERCED_TEXT_UNION: FieldKind = FieldKind {
+    declared: "String | Int",
+    local: "String",
+    setup: "",
+    made: "`u`.toUpperCase()",
+};
 const FIXED: FieldKind = FieldKind {
     declared: "Fixed<String, 2>",
     local: "Fixed<String>",
@@ -110,6 +122,14 @@ field_cases! {
     high_2541_failed_state_machine_task_leaks_channel_moved_into_half_built_shape_literal, CHANNEL, true, 0, "still running\n";
     high_2541_finished_cpu_task_releases_channel_field_of_shape_literal_once, CHANNEL, false, 1, "5\nstill running\n";
     high_2541_finished_state_machine_task_releases_channel_field_of_shape_literal_once, CHANNEL, true, 1, "5\nstill running\n";
+    high_2541_failed_cpu_task_leaks_shape_coerced_into_union_field_of_half_built_shape_literal, COERCED_SHAPE_UNION, false, 0, "still running\n";
+    high_2541_failed_state_machine_task_leaks_shape_coerced_into_union_field_of_half_built_shape_literal, COERCED_SHAPE_UNION, true, 0, "still running\n";
+    high_2541_finished_cpu_task_releases_shape_coerced_into_union_field_of_half_built_shape_literal_once, COERCED_SHAPE_UNION, false, 1, "5\nstill running\n";
+    high_2541_finished_state_machine_task_releases_shape_coerced_into_union_field_of_half_built_shape_literal_once, COERCED_SHAPE_UNION, true, 1, "5\nstill running\n";
+    high_2541_failed_cpu_task_leaks_text_coerced_into_union_field_of_half_built_shape_literal, COERCED_TEXT_UNION, false, 0, "still running\n";
+    high_2541_failed_state_machine_task_leaks_text_coerced_into_union_field_of_half_built_shape_literal, COERCED_TEXT_UNION, true, 0, "still running\n";
+    high_2541_finished_cpu_task_releases_text_coerced_into_union_field_of_half_built_shape_literal_once, COERCED_TEXT_UNION, false, 1, "5\nstill running\n";
+    high_2541_finished_state_machine_task_releases_text_coerced_into_union_field_of_half_built_shape_literal_once, COERCED_TEXT_UNION, true, 1, "5\nstill running\n";
 }
 
 fn literal_program(form: &str, suspends: bool, seed: i64) -> String {

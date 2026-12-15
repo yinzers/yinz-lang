@@ -710,7 +710,8 @@ impl Walk<'_> {
                     .find(|declared| declared.name == field.name)
                     .map(|declared| &declared.ty);
                 declared.is_some_and(|declared| self.literal_field_owns_heap(declared))
-                    && declared == self.type_of(&field.value)
+                    && (declared == self.type_of(&field.value)
+                        || self.facts.union_coercions.contains_key(&span_of(&field.value)))
                     && !matches!(field.value, Expr::StringLit(..))
                     && fields[position + 1..]
                         .iter()
