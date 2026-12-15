@@ -36,6 +36,7 @@ usage: pascalcase-codemod [--dry-run] [--leftovers] [--lenient] [--mode ynz|mark
                `fn` declaration) keeps its old spellings; fix those by hand.
   --mode markdown  rewrite fenced ynz/yinz blocks that parse as a whole file; snippet blocks
                (a bare `let`) are listed as unparseable and left alone
+               a block opened as ```ynz error is a deliberate wrong-spelling example and is left alone
   --mode rust  rewrite string literals that parse as a whole Yinz file; fragments, format!
                templates and expected-diagnostic text are skipped, byte strings are never touched
 

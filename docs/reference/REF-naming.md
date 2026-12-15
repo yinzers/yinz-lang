@@ -74,7 +74,7 @@ A name can exist in both casings. `Date` is the type, `date` is the module. `Res
 
 Writing a built-in type in lowercase is a compile error:
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let health: int = 100
 }

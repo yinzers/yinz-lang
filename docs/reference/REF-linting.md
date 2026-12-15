@@ -192,7 +192,7 @@ A `background` task can outlive the function that started it. Take the parameter
 
 **A lowercase built-in type name:**
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let health: int = 100
 }
