@@ -4,25 +4,12 @@
 //! cursor position through local scope → file-level declarations → imports.
 //! Cross-file jumps return a `Location` pointing to the origin file's URI.
 
-use lsp_types::{GotoDefinitionResponse, Location, Range};
-use ynz_diagnostics::SourceSpan;
+use lsp_types::{GotoDefinitionResponse, Location};
 
 use crate::{
-    capabilities::PositionEncoding,
     position::LineTable,
     state::{uri_for_source_file, ServerState},
 };
-
-/// Convert a `SourceSpan` byte range to an LSP `Range` using the given encoding.
-///
-/// Returns `None` only when `text` is empty AND the span starts at 0 AND ends at 0
-/// (degenerate zero-length span with no text to index into — extremely rare).
-pub fn span_to_range(text: &str, span: &SourceSpan, encoding: PositionEncoding) -> Option<Range> {
-    let table = LineTable::new(text);
-    let start = table.byte_offset_to_position(text, span.start, encoding);
-    let end = table.byte_offset_to_position(text, span.end.min(text.len()), encoding);
-    Some(Range { start, end })
-}
 
 /// Compute the go-to-definition response for a cursor position.
 ///
@@ -50,17 +37,12 @@ pub fn definition_response(
     let origin_text = origin_sf.text(&state.db);
     let origin_table = LineTable::new(&origin_text);
 
-    // Use the session-negotiated encoding so UTF-16 clients get correct character offsets.
-    let start = origin_table.byte_offset_to_position(&origin_text, decl_span.start, state.encoding);
-    let end = origin_table.byte_offset_to_position(
-        &origin_text,
-        decl_span.end.min(origin_text.len()),
-        state.encoding,
-    );
+    let range =
+        origin_table.span_to_range(&origin_text, decl_span.start, decl_span.end, state.encoding);
 
     let location = Location {
         uri: origin_uri,
-        range: Range { start, end },
+        range,
     };
     Some(GotoDefinitionResponse::Scalar(location))
 }

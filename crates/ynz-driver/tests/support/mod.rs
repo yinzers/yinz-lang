@@ -161,10 +161,23 @@ fn stage_fixture(directory: &Path, fixture_name: &str) -> PathBuf {
 /// `.ynz` files): it is copied whole and built as a project, whose binary is `bin` and whose IR
 /// is `bin.ll`, one `; file: <path>` section per module.
 pub fn build(fixture_name: &str, no_optimize: bool) -> Built {
-    build_fixture(fixture_name, no_optimize, false)
+    build_fixture(fixture_name, no_optimize, &[], &[])
 }
 
-fn build_fixture(fixture_name: &str, no_optimize: bool, sequential: bool) -> Built {
+pub fn build_with_environment(
+    fixture_name: &str,
+    no_optimize: bool,
+    environment: &[(&str, &str)],
+) -> Built {
+    build_fixture(fixture_name, no_optimize, &[], environment)
+}
+
+fn build_fixture(
+    fixture_name: &str,
+    no_optimize: bool,
+    extra_arguments: &[&str],
+    environment: &[(&str, &str)],
+) -> Built {
     let directory = tempfile::tempdir().expect("create temp directory");
     let is_project = fixture_path(fixture_name).is_dir();
     let source = stage_fixture(directory.path(), fixture_name);
@@ -174,17 +187,39 @@ fn build_fixture(fixture_name: &str, no_optimize: bool, sequential: bool) -> Bui
         is_project,
         fixture_name,
         no_optimize,
-        sequential,
+        extra_arguments,
+        environment,
     )
 }
 
 /// [`build`] for a program given as text: for the suites that generate a family of programs from
 /// a template (one per spawn count, say) rather than keeping a file for each.
 pub fn build_source(program: &str, label: &str, no_optimize: bool) -> Built {
+    build_source_with_arguments(program, label, no_optimize, &[])
+}
+
+pub fn build_source_no_auto_parallel(program: &str, label: &str, no_optimize: bool) -> Built {
+    build_source_with_arguments(program, label, no_optimize, &["--no-auto-parallel"])
+}
+
+fn build_source_with_arguments(
+    program: &str,
+    label: &str,
+    no_optimize: bool,
+    extra_arguments: &[&str],
+) -> Built {
     let directory = tempfile::tempdir().expect("create temp directory");
     let source = directory.path().join("program.ynz");
     std::fs::write(&source, program).expect("write generated program");
-    build_staged(directory, source, false, label, no_optimize, false)
+    build_staged(
+        directory,
+        source,
+        false,
+        label,
+        no_optimize,
+        extra_arguments,
+        &[],
+    )
 }
 
 fn build_staged(
@@ -193,13 +228,13 @@ fn build_staged(
     is_project: bool,
     fixture_name: &str,
     no_optimize: bool,
-    sequential: bool,
+    extra_arguments: &[&str],
+    environment: &[(&str, &str)],
 ) -> Built {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ynz"));
+    command.envs(environment.iter().copied());
     command.arg("build").arg(&source).arg("--emit-ir");
-    if sequential {
-        command.arg("--no-auto-parallel");
-    }
+    command.args(extra_arguments);
     if no_optimize {
         command.arg("--no-optimize");
     }
@@ -858,7 +893,7 @@ pub fn assert_source_asan_and_leaks_clean(label: &str, source: &str, expected: &
 }
 
 pub fn build_sequential(fixture_name: &str, no_optimize: bool) -> Built {
-    build_fixture(fixture_name, no_optimize, true)
+    build_fixture(fixture_name, no_optimize, &["--no-auto-parallel"], &[])
 }
 
 pub fn run_built(built: &Built) -> RunOutput {
