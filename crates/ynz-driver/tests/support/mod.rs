@@ -382,17 +382,19 @@ pub fn run_counted_with_drain_budget(
     (output, counters)
 }
 
-fn counter_value(file_text: &str, key: &str) -> u64 {
+pub fn read_counter(file_text: &str, key: &str) -> Result<u64, String> {
     let prefix = format!("{key}=");
     file_text
         .lines()
         .find_map(|line| line.strip_prefix(prefix.as_str()))
-        .unwrap_or_else(|| panic!("counter key `{key}` missing from:\n{file_text}"))
+        .ok_or_else(|| format!("counter key `{key}` missing from:\n{file_text}"))?
         .trim()
         .parse()
-        .unwrap_or_else(|err| {
-            panic!("counter key `{key}` is not a number ({err}) in:\n{file_text}")
-        })
+        .map_err(|err| format!("counter key `{key}` is not a number ({err}) in:\n{file_text}"))
+}
+
+fn counter_value(file_text: &str, key: &str) -> u64 {
+    read_counter(file_text, key).unwrap_or_else(|message| panic!("{message}"))
 }
 
 /// Add `sanitize_address` to every function definition in `ir`. O(n) time, O(n) memory.
