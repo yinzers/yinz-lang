@@ -1,3 +1,4 @@
+#![allow(clippy::undocumented_unsafe_blocks)]
 //! v0.3-M9 C2: the heap-string alloc/free counter sees EVERY string allocator, byte-exact.
 //!
 //! Tier: Medium (test instrumentation that every later string-leak assertion stands on).
@@ -69,6 +70,7 @@ fn check_allocator(
     );
 }
 
+// bug: a string allocator bypasses the heap-string counter, or is counted at the wrong byte cost, so a leak assertion built on string_alloc == string_free passes vacuously | tier: Medium
 #[test]
 fn every_string_allocator_is_counted_and_balanced_by_ynz_string_release() {
     // Latched once by `ynz_rt_init`, exactly as a compiled program does (`YNZ_ALLOC_COUNTER`).

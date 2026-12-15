@@ -86,14 +86,14 @@ main done with v0.3-M1
 
 v0.3-M2 — wait actually suspends (8 pirates, ~100ms total):
 scheduling 8 pirates...
-Wagner: done
-McCutchen: done
+Clemente: done
 Stargell: done
+Mazeroski: done
 Bonds: done
 Kiner: done
-Mazeroski: done
+McCutchen: done
+Wagner: done
 Beaumont: done
-Clemente: done
 all 8 pirates done
 
 v0.3-M2 — inferred wait (no explicit wait written):

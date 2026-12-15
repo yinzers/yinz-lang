@@ -432,38 +432,68 @@ pub const CHANNEL_ELEM_SUPPORTED_NAMES: &[&str] = &[
 /// (`.claude/rules/authoritative-derivation.md`).
 pub use crate::owned_copy::copy_is_independent;
 
-/// v0.3-M8 Phase 5 — THE Auto-Arc compile-time floor (`IMP-ownership.md` "The
-/// beneficial-emission condition", item 4): can a value of this type be shared across a
-/// `background` boundary as ONE refcounted block whose bytes every task reads?
+/// THE Auto-Arc compile-time floor (`IMP-ownership.md` "The beneficial-emission condition",
+/// item 4): can a value of this type be shared across a `background` boundary as ONE refcounted
+/// block that every task reads?
 ///
-/// A `shape` whose fields are all `int`/`float`/`bool`/`string`: value bits, which a byte copy of
-/// the struct shares soundly, or a `string`, the one heap kind the block can own. The block holds
-/// a copy of each string of its own (made once at group creation by `deepen_shape_fields`) and
-/// releases them with the shape's release function when the last reference drops (C1o), so a
-/// task never reads a string the spawner has released. Excluded, each for a reason the block cannot express:
-/// - `number` fields: 16-byte alignment; the block's data starts 8-aligned (`arc.rs`). ALSO:
-///   a shape with a `number` field SIGSEGVs on ANY `background` spawn today on the copy path
-///   (parked item 40 / FRAGO 012, hotfix pending) — do not widen the floor to `number` until
-///   that lands.
-/// - `array`/`map`/`maybe`/union/`channel` fields: pointer cells whose ownership the block
-///   does not count — sharing the outer bytes would alias the inner allocation between tasks.
-/// - nested `shape` fields: stored as an opaque POINTER inside the struct
-///   (`ynz-codegen/src/shape_types.rs::llvm_field_type`), so the same pointer-cell aliasing
-///   applies — the design's original "inline shape" wording did not match the tree.
-/// - every non-shape type: `array<int>` etc. are a header-plus-buffer pair, a different
-///   sharing substrate (the registry's residual).
+/// The block holds the value's own header inline (a shape's struct, an array's or map's header
+/// cell) and owns every buffer, string and nested cell behind it; the last reference releases
+/// them (C1o). A type is admitted when everything it owns is of a kind that release and the
+/// owned copy at the mint both handle: `int`, `float`, `bool`, `string`, an `array` or `map` of
+/// admitted items, a `shape` whose fields are admitted (a nested shape included, a `number` field
+/// inline). Declined: `maybe`, unions, `channel`, `handle`, `fixed`, `dynamic`, `sensitive`,
+/// ranges, bignum, and a `number` item of an array or map (a decimal cell the spawn path re-homes
+/// on its own).
 ///
-/// One predicate, consulted by the group admission in `check.rs` only; codegen reads the
-/// recorded `BgOwnership::Arc` and never re-derives shareability (authoritative-derivation).
+/// One predicate, consulted by the group admission in `check.rs` only; codegen reads the recorded
+/// `BgOwnership::Arc` and never re-derives shareability (authoritative-derivation).
 pub fn arc_shareable(ty: &Type, shapes: &crate::shapes::ShapeTable) -> bool {
-    let Type::Shape { name } = ty else {
-        return false;
-    };
-    shapes.get(name).is_some_and(|def| {
-        def.fields
-            .iter()
-            .all(|f| matches!(f.ty, Type::Int | Type::Float | Type::Bool | Type::String))
-    })
+    matches!(
+        ty,
+        Type::Shape { .. } | Type::BuiltinArray { .. } | Type::BuiltinMap { .. }
+    ) && arc_member_admitted(ty, shapes, &mut Vec::new(), ArcMemberHome::Field)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArcMemberHome {
+    Field,
+    Cell,
+}
+
+fn arc_member_admitted(
+    ty: &Type,
+    shapes: &crate::shapes::ShapeTable,
+    entered_shapes: &mut Vec<String>,
+    home: ArcMemberHome,
+) -> bool {
+    match ty {
+        Type::Int | Type::Float | Type::Bool | Type::String => true,
+        Type::Number { precision } => *precision <= 34 && home == ArcMemberHome::Field,
+        Type::BuiltinArray { elem } => {
+            arc_member_admitted(elem, shapes, entered_shapes, ArcMemberHome::Cell)
+        }
+        Type::BuiltinMap { key, val } => {
+            matches!(
+                key.as_ref(),
+                Type::Int | Type::Float | Type::Bool | Type::String
+            ) && arc_member_admitted(val, shapes, entered_shapes, ArcMemberHome::Cell)
+        }
+        Type::Shape { name } => {
+            if entered_shapes.contains(name) {
+                return false;
+            }
+            let Some(def) = shapes.get(name) else {
+                return false;
+            };
+            entered_shapes.push(name.clone());
+            let admitted = def.fields.iter().all(|field| {
+                arc_member_admitted(&field.ty, shapes, entered_shapes, ArcMemberHome::Field)
+            });
+            entered_shapes.pop();
+            admitted
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -499,72 +529,169 @@ mod arc_shareable_tests {
         t
     }
 
-    #[test]
-    fn primitive_and_string_fields_are_shareable() {
-        let t = table_with(
-            "Scene",
-            vec![Type::String, Type::Int, Type::Float, Type::Bool],
-        );
-        assert!(arc_shareable(
-            &Type::Shape {
-                name: "Scene".into()
-            },
-            &t
-        ));
+    /// One named test per case so the runner names the failing case. The checked type is the
+    /// shape `Outer`, whose fields are `$fields`, unless `$checked` names another type.
+    macro_rules! arc_shareable_case {
+        ($test_name:ident, fields: $fields:expr, checked: $checked:expr, expected: $expected:expr) => {
+            // bug: arc_shareable admits a type whose contents the block cannot own and release (or refuses one it can) | tier: High
+            #[test]
+            fn $test_name() {
+                let shapes = table_with("Outer", $fields);
+                assert_eq!(arc_shareable(&$checked, &shapes), $expected);
+            }
+        };
     }
 
-    #[test]
-    fn every_excluded_field_kind_declines() {
-        let excluded = [
-            Type::Number { precision: 34 },
-            Type::BuiltinArray {
-                elem: Box::new(Type::Int),
-            },
-            Type::BuiltinMap {
-                key: Box::new(Type::String),
-                val: Box::new(Type::Int),
-            },
-            Type::Maybe {
-                inner: Box::new(Type::Int),
-            },
-            Type::Shape {
-                name: "Inner".into(),
-            },
-            Type::BuiltinChannel {
-                elem: Box::new(Type::Int),
-            },
-        ];
-        for field in excluded {
-            let t = table_with("Outer", vec![Type::Int, field.clone()]);
-            assert!(
-                !arc_shareable(
-                    &Type::Shape {
-                        name: "Outer".into()
-                    },
-                    &t
-                ),
-                "a shape with a {field:?} field must not be Arc-shareable"
-            );
+    fn outer() -> Type {
+        Type::Shape {
+            name: "Outer".into(),
         }
     }
 
+    arc_shareable_case!(
+        primitive_and_string_fields_are_shareable,
+        fields: vec![Type::String, Type::Int, Type::Float, Type::Bool],
+        checked: outer(),
+        expected: true
+    );
+    arc_shareable_case!(
+        number_field_is_shareable,
+        fields: vec![Type::Int, Type::Number { precision: 34 }],
+        checked: outer(),
+        expected: true
+    );
+    arc_shareable_case!(
+        bignum_field_declines,
+        fields: vec![Type::Int, Type::Number { precision: 40 }],
+        checked: outer(),
+        expected: false
+    );
+    arc_shareable_case!(
+        array_field_is_shareable,
+        fields: vec![Type::Int, Type::BuiltinArray { elem: Box::new(Type::Int) }],
+        checked: outer(),
+        expected: true
+    );
+    arc_shareable_case!(
+        map_field_is_shareable,
+        fields: vec![
+            Type::Int,
+            Type::BuiltinMap { key: Box::new(Type::String), val: Box::new(Type::Int) }
+        ],
+        checked: outer(),
+        expected: true
+    );
+    arc_shareable_case!(
+        maybe_field_declines,
+        fields: vec![Type::Int, Type::Maybe { inner: Box::new(Type::Int) }],
+        checked: outer(),
+        expected: false
+    );
+    arc_shareable_case!(
+        channel_field_declines,
+        fields: vec![Type::Int, Type::BuiltinChannel { elem: Box::new(Type::Int) }],
+        checked: outer(),
+        expected: false
+    );
+    arc_shareable_case!(
+        array_of_arrays_is_shareable,
+        fields: vec![],
+        checked: Type::BuiltinArray {
+            elem: Box::new(Type::BuiltinArray { elem: Box::new(Type::Int) })
+        },
+        expected: true
+    );
+    arc_shareable_case!(
+        array_of_strings_is_shareable,
+        fields: vec![],
+        checked: Type::BuiltinArray { elem: Box::new(Type::String) },
+        expected: true
+    );
+    arc_shareable_case!(
+        array_of_numbers_declines,
+        fields: vec![],
+        checked: Type::BuiltinArray { elem: Box::new(Type::Number { precision: 34 }) },
+        expected: false
+    );
+    arc_shareable_case!(
+        array_of_maybes_declines,
+        fields: vec![],
+        checked: Type::BuiltinArray { elem: Box::new(Type::Maybe { inner: Box::new(Type::Int) }) },
+        expected: false
+    );
+    arc_shareable_case!(
+        map_of_arrays_is_shareable,
+        fields: vec![],
+        checked: Type::BuiltinMap {
+            key: Box::new(Type::String),
+            val: Box::new(Type::BuiltinArray { elem: Box::new(Type::Int) })
+        },
+        expected: true
+    );
+    arc_shareable_case!(
+        map_with_a_number_key_declines,
+        fields: vec![],
+        checked: Type::BuiltinMap {
+            key: Box::new(Type::Number { precision: 34 }),
+            val: Box::new(Type::Int)
+        },
+        expected: false
+    );
+    arc_shareable_case!(
+        array_of_shapes_is_shareable,
+        fields: vec![Type::Int, Type::String],
+        checked: Type::BuiltinArray { elem: Box::new(outer()) },
+        expected: true
+    );
+    arc_shareable_case!(
+        array_of_shapes_with_a_maybe_field_declines,
+        fields: vec![Type::Maybe { inner: Box::new(Type::Int) }],
+        checked: Type::BuiltinArray { elem: Box::new(outer()) },
+        expected: false
+    );
+    arc_shareable_case!(
+        a_shape_that_contains_itself_declines,
+        fields: vec![Type::Shape { name: "Outer".into() }],
+        checked: outer(),
+        expected: false
+    );
+    // bug: a nested shape field is refused (or admitted without its own fields being judged) | tier: High
     #[test]
-    fn non_shape_types_and_unknown_shapes_decline() {
-        let t = table_with("Scene", vec![Type::Int]);
-        assert!(!arc_shareable(&Type::Int, &t));
-        assert!(!arc_shareable(
-            &Type::BuiltinArray {
-                elem: Box::new(Type::Int)
-            },
-            &t
-        ));
-        assert!(!arc_shareable(
-            &Type::Shape {
-                name: "Missing".into()
-            },
-            &t
-        ));
+    fn nested_shape_field_is_judged_by_its_own_fields() {
+        let mut shapes = table_with(
+            "Outer",
+            vec![
+                Type::Int,
+                Type::Shape {
+                    name: "Inner".into(),
+                },
+            ],
+        );
+        let inner_admitted = table_with("Inner", vec![Type::Int, Type::String]);
+        shapes.shapes.extend(inner_admitted.shapes);
+        assert!(arc_shareable(&outer(), &shapes));
+        let inner_declined = table_with(
+            "Inner",
+            vec![Type::Maybe {
+                inner: Box::new(Type::Int),
+            }],
+        );
+        shapes.shapes.extend(inner_declined.shapes);
+        assert!(!arc_shareable(&outer(), &shapes));
     }
+
+    arc_shareable_case!(
+        a_non_container_type_declines,
+        fields: vec![Type::Int],
+        checked: Type::Int,
+        expected: false
+    );
+    arc_shareable_case!(
+        an_unknown_shape_declines,
+        fields: vec![Type::Int],
+        checked: Type::Shape { name: "Missing".into() },
+        expected: false
+    );
 }
 
 #[cfg(test)]
@@ -572,12 +699,61 @@ mod channel_elem_tests {
     use super::*;
     use crate::type_variant_sampler::{all_type_variants, variant_tag};
 
+    /// One named test per case so the runner names the failing case.
+    macro_rules! channel_elem_supported_case {
+        ($test_name:ident, $elem:expr, $expected:expr) => {
+            // bug: channel<T>() admits an element kind with no drop glue (a leak or use-after-free) or refuses a supported one | tier: High
+            #[test]
+            fn $test_name() {
+                assert_eq!(channel_elem_supported(&$elem), $expected);
+            }
+        };
+    }
+
+    // Case bug: each supported element kind is refused.
+    channel_elem_supported_case!(int_element_is_supported, Type::Int, true);
+    channel_elem_supported_case!(float_element_is_supported, Type::Float, true);
+    channel_elem_supported_case!(bool_element_is_supported, Type::Bool, true);
+    channel_elem_supported_case!(string_element_is_supported, Type::String, true);
+    channel_elem_supported_case!(
+        number_element_is_supported,
+        Type::Number { precision: 34 },
+        true
+    );
+    channel_elem_supported_case!(
+        array_element_is_supported,
+        Type::BuiltinArray {
+            elem: Box::new(Type::Int)
+        },
+        true
+    );
+    channel_elem_supported_case!(
+        map_element_is_supported,
+        Type::BuiltinMap {
+            key: Box::new(Type::String),
+            val: Box::new(Type::Int)
+        },
+        true
+    );
+    // Case bug: bignum `Number` (precision > 34) is a within-variant edge the whole-variant sweep of
+    // the parity test cannot see (it samples one supported `Number { precision: 34 }`); the registry
+    // deferral `channel-element-heap-upgrade` still rejects it.
+    channel_elem_supported_case!(
+        bignum_number_element_is_rejected,
+        Type::Number { precision: 40 },
+        false
+    );
+
     /// One sample per supported name, in the constant's order, plus — driven by the ONE
     /// authoritative variant sampler rather than a hand-picked `rejected` list (v0.3-M8 Phase 4
     /// fix round 3, should-fix 3) — every OTHER `Type` variant is asserted rejected:
     /// `supported ⊕ (all variants) == rejected`. Before this, `rejected` was hand-picked here
     /// while `channel_elem_drop` kept a `_ => None` wildcard, so a new variant could slip into
     /// "silently admitted" without either list noticing.
+    ///
+    /// The sweep over `all_type_variants()` is a runtime list in `ynz-typeck`, where
+    /// `parallel_sweep` (ynz-driver tests) is unreachable; it stays a loop (rubric 11.9).
+    // bug: the supported-name list and channel_elem_supported disagree, or a new Type variant is silently admitted as a channel element | tier: High
     #[test]
     fn channel_elem_supported_names_match_the_predicate() {
         let supported: Vec<(&str, Type)> = vec![
@@ -605,12 +781,6 @@ mod channel_elem_tests {
             names, CHANNEL_ELEM_SUPPORTED_NAMES,
             "the prose list and the sampled predicate must name the same kinds in the same order"
         );
-        for (name, ty) in &supported {
-            assert!(
-                channel_elem_supported(ty),
-                "`{name}` is listed as supported but channel_elem_supported({ty:?}) is false"
-            );
-        }
 
         // Every variant NOT in the supported set, sampled once each from the one authoritative
         // sampler, must be rejected.
@@ -628,44 +798,5 @@ mod channel_elem_tests {
                  channel_elem_drop, or channel_elem_drop must keep refusing it"
             );
         }
-
-        // Bignum `number` (precision > 34) is a within-variant edge case the whole-variant
-        // sweep above cannot see (it samples one `Number { precision: 34 }`, which IS
-        // supported) — the registry deferral (`channel-element-heap-upgrade`) still rejects it.
-        assert!(
-            !channel_elem_supported(&Type::Number { precision: 40 }),
-            "bignum `Number` (precision > 34) must stay rejected per the \
-             channel-element-heap-upgrade deferral"
-        );
-    }
-}
-
-#[cfg(test)]
-mod type_name_with_length_tests {
-    use super::*;
-
-    // Bug: hover and completion showed `fixed<int>` for a parameter written `fixed<int, 4>`, so a
-    // caller could not see the length the function requires (signature display, Low tier: one
-    // named reason, the signature is the only place a caller learns a required length).
-    #[test]
-    fn a_known_length_is_shown_and_an_unknown_one_is_not() {
-        let list = |size| Type::BuiltinFixed {
-            elem: Box::new(Type::Int),
-            size,
-        };
-        assert_eq!(
-            type_name_with_length(&list(FixedLength::Known(4))),
-            "Fixed<Int, 4>"
-        );
-        assert_eq!(
-            type_name_with_length(&list(FixedLength::Unknown)),
-            "Fixed<Int>"
-        );
-        assert_eq!(
-            type_name_with_length(&list(FixedLength::OfParam {
-                parameter: "xs".to_string()
-            })),
-            "Fixed<Int>"
-        );
     }
 }

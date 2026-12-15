@@ -1,0 +1,41 @@
+// Card #2029: a function returns an element of the list of rows it owns, with no name in between.
+// The row is taken out of the list, so it is not copied: `rows` frees what is left, the caller
+// frees the row. Covers `get`, `first`, `last`, a missing index and rows of strings.
+// Expected output: `3`, `3`, `1`, `false`, `2`, `true`.
+
+function firstRow() -> Maybe<Array<Int>> {
+  let row: Array<Int> = [1, 2, 3]
+  let rows: Array<Array<Int>> = [row]
+  return rows.get(0)
+}
+
+function firstOf() -> Maybe<Array<Int>> {
+  let rows: Array<Array<Int>> = [[1, 2, 3], [4]]
+  return rows.first()
+}
+
+function lastOf() -> Maybe<Array<Int>> {
+  let rows: Array<Array<Int>> = [[1, 2, 3], [4]]
+  return rows.last()
+}
+
+function missing() -> Maybe<Array<Int>> {
+  let rows: Array<Array<Int>> = [[1, 2, 3]]
+  return rows.get(5)
+}
+
+function wordsOf() -> Maybe<Array<String>> {
+  let rows: Array<Array<String>> = [[`a`, `b`], [`c`]]
+  return rows.get(0)
+}
+
+function entrypoint() -> Nothing {
+  let fallback: Array<Int> = []
+  print(firstRow().or(fallback).count())
+  print(firstOf().or(fallback).count())
+  print(lastOf().or(fallback).count())
+  print(missing().exists())
+  let noWords: Array<String> = []
+  print(wordsOf().or(noWords).count())
+  print(wordsOf().exists())
+}

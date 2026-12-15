@@ -1,0 +1,26 @@
+// P18 W2 (P4): a `return` inside a `for` loop of a function that waits releases the copy the loop
+// made for its variable. The body writes the iterated array, so the loop variable owns a copy of
+// each string; the body has no `wait`, but the function does (the sleep above the loop).
+// Heap strings built and released must match on the first pass, the last pass and no match.
+// Expected output: abcdef-2, xyz-3, none.
+
+function firstMatch(target: String) -> String {
+  wait sleep(1)
+  let names: Array<String> = [`ab-${1}`, `abcdef-${2}`, `xyz-${3}`]
+  for (name in names) {
+    names[0] = `touched`
+    if (name == target) {
+      return name
+    }
+  }
+  return `none`
+}
+
+function entrypoint() -> Nothing {
+  let middle = firstMatch(`abcdef-2`)
+  print(middle)
+  let last = firstMatch(`xyz-3`)
+  print(last)
+  let missing = firstMatch(`nothing`)
+  print(missing)
+}

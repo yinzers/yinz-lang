@@ -14,7 +14,7 @@ trigger: relevance
 Ask once at design time: "could the user have typed something to make this explicit?" The answer fixes the surface. Why: one renderer per category stays learnable, so never mix surfaces within a category.
 
 - **Addition** (a specific position): muted text appears at that position, and click types it into source. Examples: `: Int` after a variable name, `wait` before a call, the capacity `64` inside empty `Channel<T>()` parens. Why: it has zero source-versus-render ambiguity and is visible without hovering.
-- **Replacement** (replaces existing text): the existing token gets the lesson underline (the extension's own colour `yinz.lessonUnderline`, which users can override). The alternative form is in the hover, and a rewrite action titled like "Write 'const' instead of 'let'" converts it. Never add an end-of-line comment for a replacement. Examples: `let` to `const`, `Array<T>` to `Fixed<T>`. Why: inline replacement breaks cursor position and makes the screen differ from the file.
+- **Replacement** (replaces existing text): the existing token gets the lesson underline. The alternative form is in the hover, and a rewrite action titled like "Write 'const' instead of 'let'" converts it. Never add an end-of-line comment for a replacement. Examples: `let` to `const`, `Array<T>` to `Fixed<T>`. Why: inline replacement breaks cursor position and makes the screen differ from the file.
 - **Informational** (no source form): a muted comment-style annotation near the expression. Examples: static dispatch, scheduler routing, call-site `share`/`lend`/`give`, auto-`Arc`. Why: these carry multi-clause reasoning that a hover would hide.
 
 ## Styling
@@ -25,7 +25,7 @@ Ask once at design time: "could the user have typed something to make this expli
 
 ## Hover and call sites
 
-- **Give every hover three parts:** WHAT is happening, WHAT INSTEAD the developer could write, and WHY the compiler chose it, tied to this call site. The registry carries them as `hover_what`, `hover_what_instead` and `hover_why`. Why: a generic reason teaches nothing.
+- **Give every hover three parts:** WHAT is happening, WHAT INSTEAD the developer could write, and WHY the compiler chose it, tied to this call site. Why: a generic reason teaches nothing.
 - **Never require an annotation at a call site that the signature already settles** (explicit `share` at every call, types on every variable, typed wait points). Signatures do declare `share`, `lend` and `give`. Why: the contract is stated once at the definition, and repeating it at every call is noise.
 
 ## Wording

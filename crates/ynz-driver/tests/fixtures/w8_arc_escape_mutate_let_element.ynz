@@ -1,0 +1,22 @@
+function worker(rows: Array<Array<Int>>, results: Channel<Int>) -> Nothing {
+  wait sleep(1)
+  let empty: Array<Int> = []
+  let row = rows[0].or(empty)
+  row.add(99)
+  results.send(row.count())
+}
+
+function entrypoint() -> Nothing {
+  let results: Channel<Int> = Channel<Int>()
+  let rows: Array<Array<Int>> = [[1, 2, 3], [4, 5]]
+  background worker(rows, results)
+  background worker(rows, results)
+  let total = 0
+  for (k in range(0, 2)) {
+    let got = results.receive()
+    if (got.exists()) {
+      total = total + got.value
+    }
+  }
+  print(`${total} ${rows[0].or([]).count()}`)
+}

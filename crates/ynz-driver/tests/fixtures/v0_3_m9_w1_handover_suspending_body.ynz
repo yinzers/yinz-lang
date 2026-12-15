@@ -1,0 +1,40 @@
+// v0.3-M9 W1 (#572 case 1): the loop body itself waits (a `send` into a one-slot channel that
+// the reader drains), so the row is held across the wait and handed over after the resume: no
+// `.copy()`, no row copy. The `if` hands over only some rows; `matrix` releases the rest.
+// Correct behavior: prints 2, then 6.
+
+function collect(ticks: Channel<Int>, done: Channel<Int>) -> Nothing {
+  let matrix: Array<Array<Int>> = [[1, 2], [3, 4], [5, 6]]
+  let kept: Array<Array<Int>> = []
+  let seen = 0
+  for (row in matrix) {
+    seen = seen + 1
+    ticks.send(seen)
+    if (seen != 2) {
+      kept.add(row)
+    }
+  }
+  let total = 0
+  for (row in kept) {
+    total = total + row[0].or(0)
+  }
+  done.send(kept.count())
+  done.send(total)
+}
+
+function entrypoint() -> Nothing {
+  let ticks: Channel<Int> = Channel<Int>(1)
+  let done: Channel<Int> = Channel<Int>(4)
+  background collect(ticks, done)
+  let drained = 0
+  while (drained < 3) {
+    let tick = ticks.receive()
+    drained = drained + 1
+  }
+  let first = done.receive()
+  let count = first.or(0)
+  let second = done.receive()
+  let total = second.or(0)
+  print(count)
+  print(total)
+}

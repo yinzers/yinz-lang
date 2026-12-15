@@ -1,0 +1,17 @@
+// #470: an imported `Fixed<T, N> errors` result keeps its length and items, sync and suspending.
+// Before: the ok word pointed into the callee's dead stack frame, so `count()` read 0 and every
+// item read `none`.
+// Expected output: 3, 60, 3, 30.
+import { fetchInts, fetchIntsSlowly } from `data_ops`
+
+function entrypoint() -> Nothing {
+  let slow = fetchIntsSlowly(1)
+  let quick = fetchInts(1)
+  let numbers: Fixed<Int> = [1, 2, 3]
+  let slowInts = slow.or(numbers)
+  print(slowInts.count())
+  print(slowInts[2].or(-1))
+  let quickInts = quick.or(numbers)
+  print(quickInts.count())
+  print(quickInts[2].or(-1))
+}

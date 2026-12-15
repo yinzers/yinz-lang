@@ -1,0 +1,12 @@
+// P18 W5 (#500): a call of a suspending generic function inside a larger expression is refused with
+// the same teaching error as a call of a suspending function that is not generic.
+
+function pause<T>(item: T) -> T {
+  wait sleep(1)
+  return item
+}
+
+function entrypoint() -> Nothing {
+  let total = pause(7) + 1
+  print(`${total}`)
+}

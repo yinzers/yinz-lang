@@ -1,0 +1,33 @@
+options Mode {
+  fast
+  slow
+}
+
+function describe(mode: Mode) -> String {
+  wait sleep(1)
+  if (mode == Mode.fast) {
+    return `fast-${1}`
+  }
+  return `slow-${2}`
+}
+
+function flip(mode: Mode) -> Mode {
+  wait sleep(1)
+  if (mode == Mode.fast) {
+    return Mode.slow
+  }
+  return Mode.fast
+}
+
+function entrypoint() -> Nothing {
+  let first = describe(Mode.fast)
+  print(first)
+  let second = describe(Mode.slow)
+  print(second)
+  let flipped = flip(Mode.fast)
+  let third = describe(flipped)
+  print(third)
+  let again = flip(flipped)
+  let fourth = describe(again)
+  print(fourth)
+}
