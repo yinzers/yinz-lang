@@ -223,11 +223,11 @@ The IDE warns on large copies so developers can restructure if needed.
 
 ## Scope Exit and `background` Tasks — What Is Released and When a Task Stops
 
-Every function, a `background` task's included, releases its heap locals at every exit edge by ownership: typeck lists each binding's fate per edge (`ReleasePlan`, `crates/ynz-typeck/src/release_plan.rs:1229-1240`; `Fate`, `:160-167`) and codegen emits the list (`emit_release_edge`, `crates/ynz-codegen/src/emit.rs:30830-30836`, and `emit_release_edge_with`, `:30841-30871`). The one rule for what is released there, the transfer rule at an exit edge, lives in [`IMP-ownership.md`](IMP-ownership.md) "The transfer rule at an exit edge"; this section states only what it means across a `background` boundary.
+Every function, a `background` task's included, releases its heap locals at every exit edge by ownership: typeck lists each binding's fate per edge (`ReleasePlan`, `crates/ynz-typeck/src/release_plan.rs:1283-1294`; `Fate`, `release_plan.rs:160-167`) and codegen emits the list (`emit_release_edge`, `crates/ynz-codegen/src/emit.rs:32161-32167`, and `emit_release_edge_with`, `emit.rs:32172-32202`). The one rule for what is released there, the transfer rule at an exit edge, lives in [`IMP-ownership.md`](IMP-ownership.md) "The transfer rule at an exit edge"; this section states only what it means across a `background` boundary.
 
-- **A value given, sent or stored is not released by the giver.** A `give` argument of a `background` call is owned by the task, and the task releases it at its own scope exits (or the spawn ladder does, at a position the worker does not release). A value sent on a channel belongs to the receiver from the `send`; the channel's element drop glue frees one nobody received (`channel_drop_glue`, `emit.rs:22239-22294`; the element kinds are `ChannelElemDrop`, `crates/ynz-typeck/src/types.rs:356-389`, chosen by `channel_elem_drop`, `types.rs:393-401`). A value given on only some paths is released by the paths that kept it (`Fate::ReleaseIfLive`, `release_plan.rs:160-167`; the take nulls the founder's slot, `MoveSite`, `release_plan.rs:200-209`).
-- **A channel binding's reference is released at its scope exit** (`ReleaseStep::Channel` calls `ynz_channel_free`, `emit.rs:29565-29569`). The spawner's reference and each task's reference are counted holders of one channel; a release says a holder left, never which end it was ("Channel Close" below).
-- **A `background` task handle leaving scope stops its task.** The handle local's release is `ynz_handle_free` (`ReleaseStep::Handle`, `emit.rs:29570-29574`, in `emit_release_body`, `emit.rs:29484-29583`; the runtime entry, `crates/ynz-runtime/src/handle.rs:511-548`), which aborts the task at its next suspension point: a task parked in `wait` does not resume, and what it would have done afterwards never runs. There is no detach and no join rule. A task that must finish keeps its handle live until then (`handle.receive()`). The frame, the argument copies and an unreceived result are each freed exactly once. [`IMP-no-function-coloring.md`](IMP-no-function-coloring.md) "Task Cancellation" owns the semantics, and `examples/pirates-roster/entrypoint.ynz` shows it running.
+- **A value given, sent or stored is not released by the giver.** A `give` argument of a `background` call is owned by the task, and the task releases it at its own scope exits (or the spawn ladder does, at a position the worker does not release). A value sent on a channel belongs to the receiver from the `send`; the channel's element drop glue frees one nobody received (`channel_drop_glue`, `emit.rs:22775-22830`; the element kinds are `ChannelElemDrop`, `crates/ynz-typeck/src/types.rs:360-373`, chosen by `channel_elem_drop`, `types.rs:393-401`). A value given on only some paths is released by the paths that kept it (`Fate::ReleaseIfLive`, `release_plan.rs:160-167`; the take nulls the founder's slot, `MoveSite`, `release_plan.rs:200-209`).
+- **A channel binding's reference is released at its scope exit** (`ReleaseStep::Channel` calls `ynz_channel_free`, `emit.rs:30642-30646`). The spawner's reference and each task's reference are counted holders of one channel; a release says a holder left, never which end it was ("Channel Close" below).
+- **A `background` task handle leaving scope stops its task.** The handle local's release is `ynz_handle_free` (`ReleaseStep::Handle`, `emit.rs:30647-30651`, in `emit_release_body`, `emit.rs:30550-30660`; the runtime entry, `crates/ynz-runtime/src/handle.rs:544-573`), which aborts the task at its next suspension point: a task parked in `wait` does not resume, and what it would have done afterwards never runs. There is no detach and no join rule. A task that must finish keeps its handle live until then (`handle.receive()`). The frame, the argument copies and an unreceived result are each freed exactly once. [`IMP-no-function-coloring.md`](IMP-no-function-coloring.md) "Task Cancellation" owns the semantics, and `examples/pirates-roster/entrypoint.ynz` shows it running.
 - **A fire-and-forget `background f()` has no handle**, so nothing leaves a scope: it runs to its end, or until `entrypoint` returns and the runtime stops every task still running at its next suspension point.
 - **A CPU task cannot be stopped.** It has no suspension point, so a handle dropped over a running CPU task lets it finish and keeps its argument context until it ends ([`IMP-no-function-coloring.md`](IMP-no-function-coloring.md) "Task Cancellation", the CPU-bound edge case).
 
@@ -299,7 +299,7 @@ Full database stdlib design (connection pooling, transactions, query builder, mi
 
 ## Scope Boundaries — Deliberate Constraints and Deferrals
 
-Scalars, shapes, strings and arrays can cross a `wait` (the `LocalCrossesWait` guard is lifted for them). The cases below stay deliberate compile errors.
+Every local type has a frame home except a `dynamic Contract` value, a stored range and an `errors` result of a `Fixed` list of unknown length, so every other local can cross a `wait` (`frame_home`, `crates/ynz-typeck/src/frame_home.rs:7-58`; the refusal, `unsupported_crossing_type`, `crates/ynz-typeck/src/check.rs:12994-13004`). The cases below stay deliberate compile errors.
 
 ### `ShadowsCrossingLocal` — same name re-declared around a suspension (deferred, clean compile error today)
 
@@ -388,38 +388,36 @@ A suspending function (one whose body contains a `wait`) returns a `Shape`, a sh
 
 ---
 
-### `UnsupportedCrossingLocalType` — types that cannot yet cross a `wait` (deferred, clean compile error today)
+### `UnsupportedCrossingLocalType` — the types that cannot cross a `wait` (clean compile error)
 
-Several types cannot yet cross a `wait` boundary. The type classifier is complete for the supported set; any unhandled type produces a clean WHAT/WHAT-INSTEAD/WHY compile error rather than a silent miscompile, UAF, or SIGSEGV.
+Three kinds of local have no frame home and cannot cross a `wait`; every other type does. One verdict decides it, `unsupported_crossing_type` (`crates/ynz-typeck/src/check.rs:12994-13004`), which `check_function` reports (`check.rs:2454-2535`) and `suspension_guards_fire_for_fn` probes before promotion and back-edge yields (`check.rs:16775-16897`), so the error and the probes cannot disagree. Each refusal is a clean WHAT/WHAT-INSTEAD/WHY compile error rather than a silent miscompile, UAF, or SIGSEGV.
 
-**Why each variant fails without the guard**:
-
-The frame-slot classifier in codegen handles Int, Boolean, Float, Number, String, Array, Map, Shape, and ErrorsCapable crossing locals. All others fall into buckets with safety problems:
+**What cannot cross, and why**:
 
 - **`dynamic Contract`**: a fat pointer on the resume function's stack. Flushing it to the frame slot and reloading it after the next resume re-reads a dangling stack address, and no frame region holds one yet, so the crossing local is refused.
 
-- **`Maybe<T>`, an envelope union, and an `errors` result of either**: held in a frame region of their own (the `maybe` pair, the union's view and slot inline; [`IMP-unions.md`](IMP-unions.md) "Stored union slot"). A bind persists the value into the region and every resume rebuilds the view from it, so no stack pointer is flushed (`crossing_local_slot_count`, `flush_crossing_union`, `Cg::move_errors_maybe_ok_into_region`).
+- **A stored `range` binding** (`let r = range(0,3)`): stored on the resume function's stack as a pair of bounds (i64 lo, i64 hi). When the function suspends the stack frame is freed; the crossing-local frame slot holds a dangling pointer on the next resume. Iterating that dangling range produces zero iterations — silent wrong output. The wait-inside-body form is caught separately by `StoredRangeWithWait`; this guard catches the case where the wait is at the TOP LEVEL before the loop. Registry entry: `range-crossing-local-with-wait`.
 
-- **`Fixed<T, N>` and `Fixed<T, N> errors`**: the cells live in a frame region (`FrameHome::Fixed`, `FrameHome::ErrorsFixed`); a `for` over a `fixed` list with a `wait` in its body walks every cell. An `errors` result of a `fixed` list of unknown length has no region to size and stays refused.
+- **An `errors` result of a `Fixed<T>` of unknown length** (`is_errors_of_unsized_fixed`, `check.rs:13008-13017`): the cells of a sized `Fixed<T, N> errors` live in a frame region sized from `N`, and an unsized one has no region to size.
 
-- **`Fixed<T, N>` in a function that waits or may run as a task**: such a function is built once, so a `fixed` parameter without a written length has no length for its body. It is refused where the body asks for the length (`FixedLengthMissingInTaskFunction`, `unsized_lengths_of_once_only_functions`, `crates/ynz-typeck/src/check.rs:1463-1517`; pinned by the `a_function_built_once_is_refused_an_unsized_list_it_*` and `a_function_built_once_is_refused_an_owned_unsized_list_with_heap_items` cases, `crates/ynz-typeck/tests/fixed_length_signatures.rs:199-231`); a function that never asks for it is not refused (the `a_function_built_once_that_*_is_not_refused` cases, `crates/ynz-typeck/tests/fixed_length_signatures.rs:232-245`). A `Fixed<String>` (or any `fixed` whose items own heap) received from a task and kept across a later `wait` is a `cannot yet cross a `wait`` error, because its release would walk cells in a dead resume-function stack frame (`is_errors_of_fixed_with_heap_items`, `check.rs:12398-12408`; the guard, `check.rs:2568-2579`; `a_received_fixed_of_strings_cannot_cross_a_later_wait`, `crates/ynz-typeck/tests/fixed_length_signatures.rs:251-278`). **Both are refused, undecided.**
+**Not a crossing type but a read after a `wait`: a map entry's fields.** `entry.key` and `entry.value` of `for (entry in map)` read after a `wait` inside the loop body are refused (`MapEntryFieldAfterWait`, `find_map_entry_field_after_wait`, `check.rs:15584-15635`, reported at `check.rs:2537-2566`). The state-machine map loop rebinds the `{key, value}` entry struct from the runtime on each body entry, and the struct lives on the resume function's stack. The entry variable is deliberately not a crossing local, so the program that reads both before the `wait` into their own `let` bindings crosses fine. Registry entry: `map-entry-fields-after-wait`.
 
-- **`range` binding (crossing local)**: a range binding (`let r = range(0,3)`) is stored on the resume function's stack as a pair of bounds (i64 lo, i64 hi). When the function suspends the stack frame is freed; the crossing-local frame slot holds a dangling pointer on the next resume. Iterating that dangling range produces zero iterations — silent wrong output. The wait-inside-body form is caught separately by `StoredRangeWithWait`; this guard catches the case where the wait is at the TOP LEVEL before the loop. Registry entry: `range-crossing-local-with-wait`.
+**`Fixed<T, N>` in a function that waits or may run as a task**: such a function is built once, so a `fixed` parameter without a written length has no length for its body. It is refused where the body asks for the length (`FixedLengthMissingInTaskFunction`, `unsized_lengths_of_once_only_functions`, `crates/ynz-typeck/src/check.rs:1559-1613`; pinned by the `a_function_built_once_is_refused_an_unsized_list_it_*` and `a_function_built_once_is_refused_an_owned_unsized_list_with_heap_items` cases, `crates/ynz-typeck/tests/fixed_length_signatures.rs:191-224`); a function that never asks for it is not refused (the `a_function_built_once_that_*_is_not_refused` cases, `fixed_length_signatures.rs:227-240`). A `Fixed<String>` a task returned and the caller keeps across a later `wait` is accepted: its cells sit in a frame region (`a_received_fixed_of_strings_may_be_followed_by_a_wait`, `fixed_length_signatures.rs:243-270`).
 
-- **`MapEntry<K,V>` (for-loop var over a map)**: the loop variable in `for (entry in m)` is a `{key, value}` struct pair. The current frame-slot mechanism assigns ONE i64 slot per crossing local — fine for scalar/pointer types, but only covers `entry.key` (field[0]). `entry.value` (field[1]) has no slot and reads garbage after resume. Registry entry: `map-entry-fields-after-wait`.
+**What crosses** (each type's home is one `FrameHome` arm; `crossing_local_slot_count`, `crates/ynz-codegen/src/emit.rs:15643-15697`, sizes it, and pinned by `v03_w6_wait_crossing_types`):
 
-**What IS supported** (crossing locals that work correctly):
-
-| Type | Status | Frame strategy |
-|---|---|---|
-| `Int`, `Boolean`, `Float` | CLEAN | scalar i64/i1/f64 slot |
-| `Number` (decimal128) | CLEAN | 2 consecutive i64 slots (lo+hi) |
-| `string`, `Array<T>`, `Map<K,V>` | CLEAN | heap-stable pointer stored as i64 |
-| `Shape` (primitive fields only) | CLEAN | frame-embedded struct bytes, region rounded up to 16 bytes |
-| `T errors` (ErrorsCapable) | CLEAN | 2-slot {err, ok} struct |
-| `Maybe<T>`, envelope unions | CLEAN | moved flag, then the `maybe` pair and union slot in a frame region |
-| `Fixed<T, N>` | CLEAN | moved flag, then the cells in a frame region |
-| `Maybe<union> errors`, `Fixed<T, N> errors` | CLEAN | `{err, ok}` slots, then a frame region the `ok` word names |
+| Type | Frame strategy |
+|---|---|
+| `Int`, `Boolean`, `Float` | scalar i64/i1/f64 slot |
+| `options` | the i8 tag, zero-extended into one slot (`FrameHome::Options`) |
+| `Number` (decimal128) | 2 consecutive i64 slots (lo+hi) |
+| `string`, `Array<T>`, `Map<K,V>` | heap-stable pointer stored as i64 |
+| `Shape`, a shape holding shapes | frame-embedded struct bytes, region rounded up to 16 bytes |
+| `T errors` (ErrorsCapable) | 2-slot {err, ok} struct |
+| `Maybe<T>`, envelope unions | moved flag, then the `maybe` pair and union slot in a frame region |
+| `Fixed<T, N>` | moved flag, then the cells in a frame region |
+| `Maybe<union> errors`, `Fixed<T, N> errors` | `{err, ok}` slots, then a frame region the `ok` word names |
+| `Channel<T>` | counted pointer in one slot |
 
 **Frame-embedded shape regions are 16-byte aligned at runtime.** The composed frame lays
 crossing locals out at 8-byte slot granularity, but a shape's LLVM struct carries the
@@ -441,22 +439,21 @@ compile-time link between the constant and the TargetData truth). Locked by the
 frame region made optimized ISel emit `movaps` and SIGSEGV; `--no-optimize` hid it
 because `-O0` lowers i128 ops alignment-indifferently.
 
-**Blocked types and workarounds**:
+**Workarounds for what stays refused**:
 
 | Type | Workaround |
 |---|---|
-| `Maybe<T>` / `dynamic Contract`, and a `union` used after the `wait` other than as an argument to a suspending call | Extract the inner value before `wait`; use the primitive after |
-| `Fixed<T>` binding (crossing `wait`) | Redeclare as `Array<T>` — heap-allocated, pointer survives suspension |
+| `dynamic Contract` | Extract the inner value before `wait`; use the primitive after |
 | `range` binding (crossing `wait`) | Inline the range in the `for` header: `for (i in range(0,n))` |
-| `MapEntry<K,V>` after `wait` | Read `entry.key`/`entry.value` before `wait`, bind to separate `let k`/`let v`, use those after |
+| A map entry's `key`/`value` after `wait` | Read `entry.key`/`entry.value` before `wait`, bind to separate `let k`/`let v`, use those after |
+| `Fixed<T> errors` of unknown length | Give the function that returns it a `Fixed<T, N>` return type with its length |
 
 **What it costs to lift each**:
-- `maybe`/`dynamic`: per-type flush/reload strategies (store tag + payload fields to separate frame slots). ~half a session each. (`union` as a call argument already holds its slot in a frame region.)
-- `Fixed<T>` crossing local: embed the fixed-array bytes directly in the composed heap frame (similar to Shape frame-embedding), using compile-time size to compute slot count. ~1 session.
+- `dynamic`: a per-type flush/reload strategy. ~half a session.
 - `range` crossing local: store lo/hi bounds as two consecutive i64 frame slots and reconstruct the range alloca on reload. ~half a session.
-- `MapEntry<K,V>`: two consecutive frame slots (mirroring the ErrorsCapable 2-slot path). ~half a session.
+- Map entry fields: two consecutive frame slots (mirroring the ErrorsCapable 2-slot path). ~half a session.
 
-**Trigger**: a local of any blocked type that is declared before a `wait` and read after it.
+**Trigger**: a local of a refused type that is declared before a `wait` and read after it.
 
 ---
 
@@ -653,35 +650,26 @@ The compiler declines to promote when ANY of the following hold:
 
 ### Panic Re-Raise
 
-If any spawned task panics, the panic is re-raised on the driving coroutine after all tasks
-are joined.  The first panic wins; subsequent panics from other tasks are discarded.
-
-The user sees a normal panic (same message, same backtrace from the panicking task) — no
-special concurrency error type.
+A CPU member that fails is re-raised into the function that joins the group, at the join poll that sees it: `ynz_rt_join_poll` frees the handle box, then `resume_unwind`s the member's failure (`crates/ynz-runtime/src/runtime.rs:2073-2138`). The joiner then fails like any other task ("Runtime Errors Inside Tasks" below). The `RUNTIME ERROR` text is the member's own, printed where it failed; the join adds none and there is no special concurrency error type. The join does not wait for the other members: it releases them on the unwind, so a second failure is never observed.
 
 ### Runtime Errors Inside Tasks
 
 A runtime error (division by zero, overflow) unwinds to the task boundary of the task it happens
-in (`C-unwind`; the runtime marks task threads with a `TaskScope`). Only that
+in (`C-unwind`; the runtime marks task threads with a `TaskScope`; `raise`, `crates/ynz-runtime/src/task_failure.rs:48-53`; the catch, `SpawnStateFnFuture::poll`, `crates/ynz-runtime/src/runtime.rs:1307-1350`). Only that
 task ends, and it releases what it holds (see "A failed task releases its values" in
 [`IMP-ownership.md`](IMP-ownership.md)). A task with a handle delivers the failure through `h.receive()` as the error arm
-(`T errors`), carrying the cause; a fire-and-forget task leaves the `RUNTIME ERROR` text on stderr.
+(`T errors`), carrying the cause (`deliver_failure`, `crates/ynz-runtime/src/handle.rs:264-280`); a fire-and-forget task leaves the `RUNTIME ERROR` text on stderr.
 A CPU group member's failure is re-raised into whoever joins the group, as above. Outside any
-task the failing site prints the `RUNTIME ERROR` text, flushes stdout and aborts. A group
+task the failing site prints the `RUNTIME ERROR` text, flushes stdout and aborts (`stop_program`, `task_failure.rs:43-46`; `ynz_rt_run_entrypoint`, `runtime.rs:1622-1675`). A group
 whose member fails (CPU, I/O or fused) releases its other members on the unwind: a live CPU join handle,
-a finished CPU member's unclaimed result, a parked I/O member's `Sleep` box and frame.
+a finished CPU member's unclaimed result, a parked I/O member's `Sleep` box and frame
+(`release_group_io_member`, `crates/ynz-codegen/src/emit.rs:11354-11443`; `release_unclaimed_cpu_result`, `emit.rs:11601-11614`).
 
 ### Cancellation Detach Constraint
 
-Spawned tasks cannot be cancelled once dispatched.  If the driving function returns early
-(e.g., a return inside an if-arm that runs before the join), the tasks run to completion
-and their results are discarded.  This matches Tokio `spawn_blocking` semantics: tasks are
-detached from the caller's lifecycle.
+A CPU member cannot be cancelled once dispatched. If the driving function leaves early (a `return` before the join, or a failing sibling), the join handle is freed, which detaches the child (`ynz_rt_join_handle_free`, `crates/ynz-runtime/src/runtime.rs:2171-2178`): the child runs to completion and its result is released exactly once, by whichever of the child and the freed handle finishes second (`DetachableCpuResult`, `runtime.rs:1749-1793`). This matches Tokio `spawn_blocking` semantics: the task is detached from the caller's lifecycle.
 
-Design rationale: cancellation tracking requires per-task abort handles and a drop-guard
-protocol that would surface a new primitive to the user.  The detach behavior is always
-safe (tasks finish, results are dropped); the only cost is wasted CPU on the early-exit
-path.
+Tracking per-task abort handles and a drop-guard protocol would surface a new primitive to the user, and the detach behavior is always safe; the only cost is wasted CPU on the early-exit path.
 
 ### Worth-It Proxy
 
