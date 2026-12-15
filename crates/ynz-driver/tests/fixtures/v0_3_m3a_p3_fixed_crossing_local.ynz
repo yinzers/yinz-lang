@@ -1,0 +1,9 @@
+// A `Fixed<Int>` local declared before a `wait` and walked after it.
+// Correct behavior: prints `10`, `20`, `30`; alloc == free; clean under AddressSanitizer.
+function entrypoint() -> Nothing {
+  let arr: Fixed<Int> = [10, 20, 30]
+  wait sleep(5)
+  for (v in arr) {
+    print(v.toString())
+  }
+}

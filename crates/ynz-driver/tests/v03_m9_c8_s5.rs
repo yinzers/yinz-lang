@@ -532,7 +532,7 @@ function entrypoint() -> Nothing {{
 /// spawner never reads the string again, reads it after the spawn (still its own, copied once), and
 /// the callee suspends. Only the two suspending programs fail without the fix; the plain-callee ones
 /// pin the path that already released the copy.
-fn borrowed_string_program(suspending: bool, after_spawn: &str) -> String {
+fn borrowed_string_program(suspending: bool) -> String {
     format!(
         "function worker(give rows: Array<Int>, label: String) -> Nothing {{
   {pause}
@@ -543,7 +543,6 @@ function launch() -> Nothing {{
   let rows: Array<Int> = [1, 2]
   let label = `abcdefghij`.toUpperCase()
   background worker(rows, label)
-  {after_spawn}
 }}
 
 function entrypoint() -> Nothing {{
@@ -553,6 +552,53 @@ function entrypoint() -> Nothing {{
 ",
         pause = if suspending { "wait sleep(1)" } else { "" },
     )
+}
+
+fn borrowed_string_read_again_after_plain_spawn_program() -> String {
+    "function worker(give rows: Array<Int>, label: String) -> Nothing {
+  print(`${rows.count()}${label}`)
+}
+
+function launch() -> Nothing {
+  let rows: Array<Int> = [1, 2]
+  let label = `abcdefghij`.toUpperCase()
+  background worker(rows, label)
+  let size: Int = label.count()
+  if (size == 0) {
+    print(0)
+  }
+}
+
+function entrypoint() -> Nothing {
+  launch()
+  wait sleep(300)
+}
+"
+    .to_string()
+}
+
+fn borrowed_string_read_again_after_suspending_spawn_program() -> String {
+    "function worker(give rows: Array<Int>, label: String, lend ready: Channel<Int>) -> Nothing {
+  let signal = ready.receive()
+  let signalValue = signal.or(0)
+  print(`${rows.count()}${label}`)
+}
+
+function launch() -> Nothing {
+  let ready: Channel<Int> = Channel<Int>(1)
+  let rows: Array<Int> = [1, 2]
+  let label = `abcdefghij`.toUpperCase()
+  background worker(rows, label, ready)
+  print(label)
+  ready.send(1)
+}
+
+function entrypoint() -> Nothing {
+  launch()
+  wait sleep(300)
+}
+"
+    .to_string()
 }
 
 /// A program whose `entrypoint` is a resume function (it waits) that binds `pick()`, a `maybe` of
@@ -1306,33 +1352,33 @@ function entrypoint() -> Nothing {
         );
     }
     a_borrowed_string_the_spawner_never_reads_again_is_released_once => {
-        let source = borrowed_string_program(false, "");
+        let source = borrowed_string_program(false);
         assert_source_balanced(
             "a_borrowed_string_the_spawner_never_reads_again_is_released_once",
             &source,
             "2ABCDEFGHIJ\n",
         );
     }
-    a_borrowed_string_the_spawner_reads_again_is_copied_and_released_once => {
-        let source = borrowed_string_program(false, "print(label)");
+    high_leak_a_borrowed_string_the_spawner_reads_again_is_copied_and_released_once => {
+        let source = borrowed_string_read_again_after_plain_spawn_program();
         assert_source_balanced(
-            "a_borrowed_string_the_spawner_reads_again_is_copied_and_released_once",
+            "high_leak_a_borrowed_string_the_spawner_reads_again_is_copied_and_released_once",
             &source,
-            "ABCDEFGHIJ\n2ABCDEFGHIJ\n",
+            "2ABCDEFGHIJ\n",
         );
     }
     a_borrowed_string_given_to_a_suspending_callee_is_released_once => {
-        let source = borrowed_string_program(true, "");
+        let source = borrowed_string_program(true);
         assert_source_balanced(
             "a_borrowed_string_given_to_a_suspending_callee_is_released_once",
             &source,
             "2ABCDEFGHIJ\n",
         );
     }
-    a_borrowed_string_read_again_after_a_suspending_spawn_is_released_once => {
-        let source = borrowed_string_program(true, "print(label)");
+    high_leak_a_borrowed_string_read_again_after_a_suspending_spawn_is_released_once => {
+        let source = borrowed_string_read_again_after_suspending_spawn_program();
         assert_source_balanced(
-            "a_borrowed_string_read_again_after_a_suspending_spawn_is_released_once",
+            "high_leak_a_borrowed_string_read_again_after_a_suspending_spawn_is_released_once",
             &source,
             "ABCDEFGHIJ\n2ABCDEFGHIJ\n",
         );

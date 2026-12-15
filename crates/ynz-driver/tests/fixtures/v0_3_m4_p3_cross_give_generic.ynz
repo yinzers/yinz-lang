@@ -1,21 +1,21 @@
 // R3 matrix — CROSS-SAFELY cell: a `give`-param GENERIC callee. The closed silent-skip
 // gap must NOT over-reject: a generic `give` (ownership transfer) is safe and stays legal.
-// The spawner prints the label itself and the task prints nothing, so the output order never
-// depends on how fast the task runs (a fixed sleep raced the task's print under load). The task
-// cannot signal back through a channel: a generic callee that suspends fails in codegen
-// (`sm bg: resume fn not found`), so the task only reads the value it was given.
+// The task prints the label and then sends on a channel; the spawner reads that message before
+// it prints, so the output order never depends on how fast the task runs.
 shape Report {
   label: String
   total: Int
 }
 
-function stash<T>(give item: Report) -> Nothing {
-  let total = item.total
+function stash<T>(give item: Report, printed: Channel<Int>) -> Nothing {
+  print(item.label)
+  printed.send(1)
 }
 
 function entrypoint() -> Nothing {
   let r: Report = { label: `q3`, total: 42 }
-  print(r.label)
-  background stash<Report>(r)
+  let printed: Channel<Int> = Channel<Int>(1)
+  background stash<Report>(r, printed)
+  let signal = printed.receive()
   print(`cross-give-generic-done`)
 }

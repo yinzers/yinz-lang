@@ -1,0 +1,23 @@
+// v0.3-W6 (#622): a `for` loop over a `fixed` list whose body holds a `wait` walks every cell once, in
+// order, and the list is read again after the loop. The loop keeps its position and the list's cells in
+// the frame, not in the resume function's stack.
+// Correct behavior: prints the lines below; alloc == free; clean under AddressSanitizer at both
+// optimization levels.
+
+function entrypoint() -> Nothing {
+  let counts: Fixed<Int> = [1, 2, 3]
+  let names: Fixed<String> = [`amy`.toUpperCase(), `bob`.toUpperCase()]
+  let total = 0
+  for (count in counts) {
+    wait sleep(1)
+    total = total + count
+    print(count)
+  }
+  for (name in names) {
+    wait sleep(1)
+    print(name)
+  }
+  print(total)
+  print(counts[2].or(-1))
+  print(names[0].or(`?`))
+}
