@@ -1,0 +1,26 @@
+function inner(row: Array<Int>, results: Channel<Int>) -> Nothing {
+  wait sleep(1)
+  results.send(row.count())
+}
+
+function outer(rows: Array<Array<Int>>, results: Channel<Int>) -> Nothing {
+  wait sleep(1)
+  for (row in rows) {
+    background inner(row, results)
+  }
+}
+
+function entrypoint() -> Nothing {
+  let results: Channel<Int> = Channel<Int>()
+  let rows: Array<Array<Int>> = [[1, 2, 3], [4, 5]]
+  background outer(rows, results)
+  background outer(rows, results)
+  let total = 0
+  for (k in range(0, 4)) {
+    let got = results.receive()
+    if (got.exists()) {
+      total = total + got.value
+    }
+  }
+  print(`${total} ${rows.count()}`)
+}

@@ -2289,7 +2289,8 @@ struct Cg<'ctx, 'g> {
     // Transients whose group's last member was just prepared; drained (ynz_arc_free) by the
     // spawn-site lowering immediately after the spawn call — never by the drop ladder,
     // which frees only the TASKS' references.
-    arc_pending_release: Vec<(PointerValue<'ctx>, u64)>,
+    arc_pending_release: Vec<(u32, PointerValue<'ctx>, u64)>,
+    arc_group_sizes: HashMap<u32, u64>,
     // v0.3-M9 C3b: the string values the expression that produced them says a store may take
     // by move (typeck's `TypedModule::string_moves`), keyed by the LLVM value. Written by
     // `lower_expr` and read by `own_string_for_store`; a string absent from it is copied.
@@ -8900,6 +8901,7 @@ fn plain_cg<'ctx, 'g>(
         bg_uid: 0,
         arc_transients: HashMap::new(),
         arc_pending_release: Vec::new(),
+        arc_group_sizes: HashMap::new(),
         owned_string_values: std::collections::HashSet::new(),
         temporary_frames: Vec::new(),
         open_loop_copies: Vec::new(),
@@ -9397,6 +9399,7 @@ fn lower_function_with_waits<'ctx, 'g>(
         bg_uid: 0,
         arc_transients: HashMap::new(),
         arc_pending_release: Vec::new(),
+        arc_group_sizes: HashMap::new(),
         owned_string_values: std::collections::HashSet::new(),
         temporary_frames: Vec::new(),
         open_loop_copies: Vec::new(),
@@ -11305,6 +11308,7 @@ fn register_drop_state<'ctx, 'g>(
     cg.release_open_temporaries("drop_temporary", true)?;
     let entries = frame_backed_drop_entries(cg, entries, &f.name)?;
     cg.emit_release_edge_with(&entries, "drop", true)?;
+    release_parked_arc_transients(cg, frame_ptr)?;
     for held in cg.loop_held.iter().rev() {
         cg.release_loop_held(held)?;
     }
@@ -12556,7 +12560,8 @@ fn lower_sm_stmt_with_wait<'ctx, 'g>(
         current_state,
     )?;
     cg.leave_statement_unwind();
-    cg.close_temporaries(opened)
+    cg.close_temporaries(opened)?;
+    release_move_in_windows(cg, stmt)
 }
 
 /// The lowering of a statement that suspends, inside the temporary frame `lower_sm_stmt_with_wait`
@@ -12908,6 +12913,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
             let locals_snapshot = cg.locals.clone();
             cg.sm_scope_depth += 1;
 
+            let hoisted = begin_arc_loop_hoists(cg, span)?;
             let while_header_bb = cg.append_block("sm_while_header");
             let while_body_bb = cg.append_block("sm_while_body");
             let while_exit_bb = cg.append_block("sm_while_exit");
@@ -12973,6 +12979,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
             }
 
             cg.builder.position_at_end(while_exit_bb);
+            end_arc_loop_hoists(cg, &hoisted)?;
         }
 
         // `for (var in iter) { ...wait/suspending_call... }` — frame-backed for-loop.
@@ -13005,6 +13012,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
         } => {
             let locals_snapshot = cg.locals.clone();
             cg.sm_scope_depth += 1;
+            let hoisted = begin_arc_loop_hoists(cg, span)?;
             lower_sm_for(
                 cg,
                 var,
@@ -13021,6 +13029,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
                 shape_table,
                 current_state,
             )?;
+            end_arc_loop_hoists(cg, &hoisted)?;
             cg.sm_scope_depth -= 1;
             // Restore ALL snapshot entries — same lexical-scoping rationale as Stmt::While arm.
             // sm_entry allocas for crossing locals stay active; shadow bindings introduced
@@ -20287,7 +20296,8 @@ fn lower_stmt<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), String> {
     cg.enter_statement_unwind(stmt, span);
     lower_stmt_body(cg, stmt)?;
     cg.leave_statement_unwind();
-    cg.close_temporaries(opened)
+    cg.close_temporaries(opened)?;
+    release_move_in_windows(cg, stmt)
 }
 
 fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), String> {
@@ -20567,10 +20577,14 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
             r?;
         }
 
-        Stmt::While { cond, body, .. } => {
+        Stmt::While { cond, body, span } => {
             let locals_snapshot = cg.locals.clone();
             cg.sm_scope_depth += 1;
+            let hoisted = begin_arc_loop_hoists(cg, span)?;
             let r = lower_stmt_while(cg, cond, body);
+            if r.is_ok() {
+                end_arc_loop_hoists(cg, &hoisted)?;
+            }
             cg.sm_scope_depth -= 1;
             // Restore ALL snapshot entries — same lexical-scoping rationale as Stmt::If.
             for (name, &outer_alloca) in &locals_snapshot {
@@ -20584,6 +20598,7 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
             var_span,
             iter,
             body,
+            span,
             ..
         } => {
             let locals_snapshot = cg.locals.clone();
@@ -20592,7 +20607,11 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                 .typed
                 .loop_row_handovers
                 .is_handover_loop(var_span.start, var_span.end);
+            let hoisted = begin_arc_loop_hoists(cg, span)?;
             let r = lower_stmt_for(cg, var, iter, body, hands_rows_over);
+            if r.is_ok() {
+                end_arc_loop_hoists(cg, &hoisted)?;
+            }
             cg.sm_scope_depth -= 1;
             // Restore ALL snapshot entries — same lexical-scoping rationale as Stmt::If.
             for (name, &outer_alloca) in &locals_snapshot {
@@ -24958,8 +24977,8 @@ enum BgArgFreeKind {
     HeapMaybeEnv { byte_size: u64 },
     /// v0.3-M8 Phase 5 Auto-Arc: the task's counted reference to a shared shape block
     /// (`ynz_arc_clone` at the spawn site): release with `ynz_arc_free(ptr, byte_size)`
-    /// after the call (CPU arm) or at retire via `BG_ARG_KIND_ARC_SHAPE` (SM ladder).
-    ArcShape { byte_size: u64 },
+    /// after the call (CPU arm) or at retire via `BG_ARG_KIND_ARC_BLOCK` (SM ladder).
+    ArcBlock { byte_size: u64 },
     /// v0.3-M9 C3c/C6: the task's own value, released by the type's release glue (the module
     /// function named here, `Cg::release_fn`): it frees the value's items, entries and fields and
     /// the value itself. CPU arm: called after the call; SM ladder: `BG_ARG_KIND_RELEASE_GLUE`.
@@ -25131,65 +25150,33 @@ fn prepare_bg_arg_for_ctx<'ctx>(
     // struct bytes, then a copy of each heap field it owns) into the caller-side transient; EVERY member (the first included — the
     // transient's own reference is separate) takes the task's reference with
     // `ynz_arc_clone`; `last` queues the transient for release right after this spawn call.
-    // The task's reference rides the drop ladder as `BG_ARG_KIND_ARC_SHAPE`. The transient is
+    // The task's reference rides the drop ladder as `BG_ARG_KIND_ARC_BLOCK`. The transient is
     // what keeps the block alive between the spawns: without it, task 1 could retire and free
     // the block before spawn 2 clones it. When the record is anything but `Arc`, this arm is
     // not entered and the pre-existing paths below run byte-for-byte unchanged.
     {
         let s = arg.span();
-        if let Some(ynz_typeck::check::BgOwnership::Arc { group, first, last }) = cg
+        if let Some(ynz_typeck::check::BgOwnership::Arc {
+            group,
+            first,
+            last,
+            move_in,
+        }) = cg
             .typed
             .background_arg_inferred_ownership
             .get(&(s.start, s.end))
         {
-            let (group, first, last) = (*group, *first, *last);
+            let (group, first, last, move_in) = (*group, *first, *last, *move_in);
             let arc = arc_decls(cg.ctx, cg.module);
-            let resolved_shape = cg.resolve_type(ty);
-            let Type::Shape { name } = &resolved_shape else {
-                return Err(format!(
-                    "auto-arc: typeck admitted a non-shape argument ({}) to an Arc group",
-                    ynz_typeck::types::type_name(ty)
-                ));
-            };
-            let struct_ty = cg
-                .shape_types
-                .get(name)
-                .ok_or_else(|| format!("auto-arc: LLVM type for `{name}` not found"))?;
-            let abi_size =
-                cg.shape_abi_sizes.get(name).copied().ok_or_else(|| {
-                    format!("auto-arc: shape `{name}` missing from shape_abi_sizes")
-                })?;
             if first {
-                let size_val = cg.i64().const_int(abi_size, false);
-                // The block owns what the shape's heap fields point at (C1o): `deepen_shape_fields`
-                // below gives it a copy of each, and the block's drop glue is the shape's own
-                // release function (`release_fn`, the one release helper), which the LAST
-                // `ynz_arc_free` runs. A shape that owns no heap has no release function: null glue.
-                let drop_glue = match cg.release_fn(&resolved_shape, false)? {
-                    Some(release) => release.as_global_value().as_pointer_value(),
-                    None => cg.ptr().const_null(),
+                let moved_binding = match (move_in, arg) {
+                    (true, ynz_ast::nodes::Expr::Ident(name, _)) => Some(name.as_str()),
+                    _ => None,
                 };
-                let block = cg
-                    .builder
-                    .build_call(arc.new, &[size_val.into(), drop_glue.into()], "arc_new")
-                    .map_err(|e| format!("auto-arc: ynz_arc_new call: {e}"))?
-                    .try_as_basic_value()
-                    .basic()
-                    .ok_or_else(|| "auto-arc: ynz_arc_new returned void".to_string())?
-                    .into_pointer_value();
-                let struct_val = cg
-                    .builder
-                    .build_load(struct_ty, val.into_pointer_value(), "arc_src")
-                    .map_err(|e| format!("auto-arc: load src: {e}"))?;
-                cg.builder
-                    .build_store(block, struct_val)
-                    .map_err(|e| format!("auto-arc: store to block: {e}"))?;
-                cg.deepen_shape_fields(block, name)?;
-                cg.arc_transients.insert(group, (block, abi_size));
+                let (block, size) = mint_arc_block(cg, Some(arg), ty, val, moved_binding)?;
+                arc_transient_set(cg, group, block, size)?;
             }
-            let (transient, size) = cg.arc_transients.get(&group).copied().ok_or_else(|| {
-                format!("auto-arc: group {group} member lowered before its first member")
-            })?;
+            let (transient, size) = arc_transient_get(cg, group)?;
             let task_ref = cg
                 .builder
                 .build_call(arc.clone, &[transient.into()], "arc_clone")
@@ -25197,11 +25184,11 @@ fn prepare_bg_arg_for_ctx<'ctx>(
                 .try_as_basic_value()
                 .basic()
                 .ok_or_else(|| "auto-arc: ynz_arc_clone returned void".to_string())?;
-            if last {
+            if last && !move_in {
                 cg.arc_transients.remove(&group);
-                cg.arc_pending_release.push((transient, size));
+                cg.arc_pending_release.push((group, transient, size));
             }
-            return Ok((task_ref, BgArgFreeKind::ArcShape { byte_size: size }));
+            return Ok((task_ref, BgArgFreeKind::ArcBlock { byte_size: size }));
         }
     }
 
@@ -25703,8 +25690,8 @@ fn emit_bg_arg_frees<'ctx>(
                 );
             }
             // v0.3-M8 Phase 5 Auto-Arc: release the task's counted reference to the shared
-            // block (the CPU-arm twin of the SM ladder's `BG_ARG_KIND_ARC_SHAPE` arm).
-            BgArgFreeKind::ArcShape { byte_size } => {
+            // block (the CPU-arm twin of the SM ladder's `BG_ARG_KIND_ARC_BLOCK` arm).
+            BgArgFreeKind::ArcBlock { byte_size } => {
                 let slot = unsafe {
                     cg_builder
                         .build_gep(
@@ -25724,7 +25711,7 @@ fn emit_bg_arg_frees<'ctx>(
                     .map_err(|e| format!("bg arc free inttoptr: {e}"))?;
                 let size_val = i64_ty.const_int(*byte_size, false);
                 let arc = arc.ok_or_else(|| {
-                    "bg arc free: ArcShape slot with no arc declarations".to_string()
+                    "bg arc free: ArcBlock slot with no arc declarations".to_string()
                 })?;
                 cg_builder
                     .build_call(arc.free, &[arc_ptr.into(), size_val.into()], "bg_arc_free")
@@ -25751,6 +25738,33 @@ struct ArcDecls<'ctx> {
     free: FunctionValue<'ctx>,
 }
 
+struct BlockContentsDecls<'ctx> {
+    array: FunctionValue<'ctx>,
+    map: FunctionValue<'ctx>,
+}
+
+fn block_contents_decls<'ctx>(
+    ctx: &'ctx Context,
+    module: &Module<'ctx>,
+) -> BlockContentsDecls<'ctx> {
+    let ptr = ctx.ptr_type(inkwell::AddressSpace::default());
+    let i32 = ctx.i32_type();
+    BlockContentsDecls {
+        array: crate::runtime_decls::declare_fn(
+            module,
+            "ynz_array_release_contents",
+            ctx.void_type()
+                .fn_type(&[ptr.into(), ptr.into(), i32.into()], false),
+        ),
+        map: crate::runtime_decls::declare_fn(
+            module,
+            "ynz_map_release_contents",
+            ctx.void_type()
+                .fn_type(&[ptr.into(), ptr.into(), ptr.into(), i32.into()], false),
+        ),
+    }
+}
+
 fn arc_decls<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) -> ArcDecls<'ctx> {
     let ptr = ctx.ptr_type(inkwell::AddressSpace::default());
     let i64 = ctx.i64_type();
@@ -25773,6 +25787,258 @@ fn arc_decls<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) -> ArcDecls<'ctx> 
     }
 }
 
+fn mint_arc_block<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    receiver: Option<&Expr>,
+    ty: &Type,
+    val: inkwell::values::BasicValueEnum<'ctx>,
+    moved_binding: Option<&str>,
+) -> Result<(PointerValue<'ctx>, u64), String> {
+    let arc = arc_decls(cg.ctx, cg.module);
+    let resolved = cg.resolve_type(ty);
+    let header_bytes = match &resolved {
+        Type::Shape { name } => cg
+            .shape_abi_sizes
+            .get(name)
+            .copied()
+            .ok_or_else(|| format!("auto-arc: shape `{name}` missing from shape_abi_sizes"))?,
+        Type::BuiltinArray { .. } => ynz_abi::ARRAY_HEADER_BYTES,
+        Type::BuiltinMap { .. } => ynz_abi::MAP_HEADER_BYTES,
+        other => {
+            return Err(format!(
+                "auto-arc: typeck admitted a `{}` argument to an Arc group",
+                ynz_typeck::types::type_name(other)
+            ))
+        }
+    };
+    let size_val = cg.i64().const_int(header_bytes, false);
+    let drop_glue = match &resolved {
+        Type::Shape { .. } => cg.release_fn(&resolved, false)?,
+        _ => cg.block_release_fn(&resolved)?,
+    }
+    .map_or_else(
+        || cg.ptr().const_null(),
+        |release| release.as_global_value().as_pointer_value(),
+    );
+    let block = cg
+        .builder
+        .build_call(arc.new, &[size_val.into(), drop_glue.into()], "arc_new")
+        .map_err(|e| format!("auto-arc: ynz_arc_new call: {e}"))?
+        .try_as_basic_value()
+        .basic()
+        .ok_or_else(|| "auto-arc: ynz_arc_new returned void".to_string())?
+        .into_pointer_value();
+    match &resolved {
+        Type::Shape { name } => {
+            let struct_ty = cg
+                .shape_types
+                .get(name)
+                .ok_or_else(|| format!("auto-arc: LLVM type for `{name}` not found"))?;
+            let struct_val = cg
+                .builder
+                .build_load(struct_ty, val.into_pointer_value(), "arc_src")
+                .map_err(|e| format!("auto-arc: load src: {e}"))?;
+            cg.builder
+                .build_store(block, struct_val)
+                .map_err(|e| format!("auto-arc: store to block: {e}"))?;
+            if moved_binding.is_none() {
+                cg.deepen_shape_fields(block, name)?;
+            }
+        }
+        _ if moved_binding.is_some() => {
+            let header = val.into_pointer_value();
+            cg.builder
+                .build_memcpy(block, 8, header, 8, size_val)
+                .map_err(|e| format!("auto-arc: header move: {e}"))?;
+            cg.builder
+                .build_call(cg.rt.ynz_free, &[header.into(), size_val.into()], "")
+                .map_err(|e| format!("auto-arc: free moved header: {e}"))?;
+            if let Some(binding) = moved_binding {
+                rebind_moved_binding(cg, binding, block)?;
+            }
+        }
+        _ => {
+            let (fresh, _) =
+                emit_owned_copy(cg, receiver, val, &resolved, CopyMode::SpawnArg, "arc_mint")?;
+            let fresh = fresh.into_pointer_value();
+            cg.builder
+                .build_memcpy(block, 8, fresh, 8, size_val)
+                .map_err(|e| format!("auto-arc: header memcpy: {e}"))?;
+            cg.builder
+                .build_call(cg.rt.ynz_free, &[fresh.into(), size_val.into()], "")
+                .map_err(|e| format!("auto-arc: free copy header: {e}"))?;
+        }
+    }
+    Ok((block, header_bytes))
+}
+
+fn rebind_moved_binding<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    binding: &str,
+    block: PointerValue<'ctx>,
+) -> Result<(), String> {
+    if cg.soa_bindings.contains_key(binding) {
+        return Err(format!(
+            "auto-arc: typeck moved the SoA binding `{binding}` into a shared block"
+        ));
+    }
+    let slot = cg
+        .release_slot(binding)
+        .ok_or_else(|| format!("auto-arc: moved binding `{binding}` has no slot"))?;
+    cg.builder
+        .build_store(slot, block)
+        .map_err(|e| format!("auto-arc: rebind moved binding: {e}"))?;
+    if let (Some(frame_slot), Some(frame_ptr)) = (cg.frame_slot_of(binding), cg.sm_frame_ptr) {
+        let bits = cg
+            .builder
+            .build_ptr_to_int(block, cg.i64(), "arc_moved_bits")
+            .map_err(|e| format!("auto-arc: moved binding bits: {e}"))?;
+        state_machine::store_local_slot(cg.ctx, &cg.builder, frame_ptr, frame_slot, bits)?;
+    }
+    Ok(())
+}
+
+fn arc_frame_slot(cg: &Cg<'_, '_>, group: u32) -> Option<usize> {
+    cg.frame_slot_of(&ynz_typeck::frame_home::arc_transient_name(group))
+}
+
+fn arc_transient_set<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    group: u32,
+    block: PointerValue<'ctx>,
+    size: u64,
+) -> Result<(), String> {
+    cg.arc_transients.insert(group, (block, size));
+    cg.arc_group_sizes.insert(group, size);
+    if let (Some(slot), Some(frame_ptr)) = (arc_frame_slot(cg, group), cg.sm_frame_ptr) {
+        let bits = cg
+            .builder
+            .build_ptr_to_int(block, cg.i64(), "arc_transient_bits")
+            .map_err(|e| format!("auto-arc: transient bits: {e}"))?;
+        state_machine::store_local_slot(cg.ctx, &cg.builder, frame_ptr, slot, bits)?;
+    }
+    Ok(())
+}
+
+fn arc_transient_get<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    group: u32,
+) -> Result<(PointerValue<'ctx>, u64), String> {
+    let (held, size) =
+        cg.arc_transients.get(&group).copied().ok_or_else(|| {
+            format!("auto-arc: group {group} member lowered before its first member")
+        })?;
+    match (arc_frame_slot(cg, group), cg.sm_frame_ptr) {
+        (Some(slot), Some(frame_ptr)) => {
+            let bits = state_machine::load_local_slot(
+                cg.ctx,
+                &cg.builder,
+                frame_ptr,
+                slot,
+                "arc_transient_load",
+            )?;
+            let block = cg
+                .builder
+                .build_int_to_ptr(bits, cg.ptr(), "arc_transient")
+                .map_err(|e| format!("auto-arc: transient pointer: {e}"))?;
+            Ok((block, size))
+        }
+        _ => Ok((held, size)),
+    }
+}
+
+fn free_arc_reference(
+    cg: &Cg<'_, '_>,
+    block: PointerValue<'_>,
+    size: u64,
+    name: &str,
+) -> Result<(), String> {
+    let arc = arc_decls(cg.ctx, cg.module);
+    let size_val = cg.i64().const_int(size, false);
+    cg.builder
+        .build_call(arc.free, &[block.into(), size_val.into()], name)
+        .map_err(|e| format!("auto-arc: {name}: {e}"))?;
+    Ok(())
+}
+
+fn begin_arc_loop_hoists(
+    cg: &mut Cg<'_, '_>,
+    loop_span: &ynz_diagnostics::SourceSpan,
+) -> Result<Vec<u32>, String> {
+    let hoists = cg
+        .typed
+        .arc_loop_hoists
+        .get(&(loop_span.start, loop_span.end))
+        .cloned()
+        .unwrap_or_default();
+    let mut groups = Vec::with_capacity(hoists.len());
+    for hoist in hoists {
+        let binding =
+            ynz_ast::nodes::Expr::Ident(hoist.binding.clone(), hoist.first_member.clone());
+        let ty = cg.expr_type(&binding);
+        let val = lower_expr(cg, &binding)?;
+        let moved_binding = hoist.move_in.then_some(hoist.binding.as_str());
+        let (block, size) = mint_arc_block(cg, Some(&binding), &ty, val, moved_binding)?;
+        arc_transient_set(cg, hoist.group, block, size)?;
+        if !hoist.move_in {
+            groups.push(hoist.group);
+        }
+    }
+    Ok(groups)
+}
+
+fn release_move_in_windows(cg: &mut Cg<'_, '_>, stmt: &Stmt) -> Result<(), String> {
+    let span = ynz_typeck::release_plan::stmt_span(stmt);
+    let groups = cg
+        .typed
+        .arc_move_in_releases
+        .get(&span)
+        .cloned()
+        .unwrap_or_default();
+    end_arc_loop_hoists(cg, &groups)
+}
+
+fn end_arc_loop_hoists(cg: &mut Cg<'_, '_>, groups: &[u32]) -> Result<(), String> {
+    for group in groups {
+        let (block, size) = arc_transient_get(cg, *group)?;
+        free_arc_reference(cg, block, size, "arc_loop_free")?;
+        cg.arc_transients.remove(group);
+        cg.null_frame_slot(arc_frame_slot(cg, *group))?;
+    }
+    Ok(())
+}
+
+fn release_parked_arc_transients(
+    cg: &Cg<'_, '_>,
+    frame_ptr: PointerValue<'_>,
+) -> Result<(), String> {
+    let mut groups: Vec<(u32, u64)> = cg
+        .arc_group_sizes
+        .iter()
+        .map(|(group, size)| (*group, *size))
+        .collect();
+    groups.sort_unstable();
+    for (group, size) in groups {
+        let Some(slot) = arc_frame_slot(cg, group) else {
+            continue;
+        };
+        let bits = state_machine::load_local_slot(
+            cg.ctx,
+            &cg.builder,
+            frame_ptr,
+            slot,
+            "drop_arc_transient_bits",
+        )?;
+        let block = cg
+            .builder
+            .build_int_to_ptr(bits, cg.ptr(), "drop_arc_transient")
+            .map_err(|e| format!("auto-arc: parked transient pointer: {e}"))?;
+        free_arc_reference(cg, block, size, "drop_arc_transient_free")?;
+        cg.null_frame_slot(Some(slot))?;
+    }
+    Ok(())
+}
+
 /// v0.3-M8 Phase 5 Auto-Arc: release the caller-side transient of every group whose LAST
 /// member was prepared for the spawn just emitted (`ynz_arc_free(transient, size)`). Called
 /// by both spawn-site lowerings right after their spawn call — the statically placed release
@@ -25780,19 +26046,9 @@ fn arc_decls<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) -> ArcDecls<'ctx> 
 /// ladder frees only the tasks' references. Empty for every non-group spawn.
 fn release_pending_arc_transients(cg: &mut Cg<'_, '_>) -> Result<(), String> {
     let pending = std::mem::take(&mut cg.arc_pending_release);
-    if pending.is_empty() {
-        return Ok(());
-    }
-    let arc = arc_decls(cg.ctx, cg.module);
-    for (transient, size) in pending {
-        let size_val = cg.i64().const_int(size, false);
-        cg.builder
-            .build_call(
-                arc.free,
-                &[transient.into(), size_val.into()],
-                "arc_transient_free",
-            )
-            .map_err(|e| format!("auto-arc: transient release: {e}"))?;
+    for (group, transient, size) in pending {
+        free_arc_reference(cg, transient, size, "arc_transient_free")?;
+        cg.null_frame_slot(arc_frame_slot(cg, group))?;
     }
     Ok(())
 }
@@ -26072,7 +26328,7 @@ fn lower_expr_background<'ctx>(
         .any(|kind| !matches!(kind, BgArgFreeKind::None));
     let arc = free_kinds
         .iter()
-        .any(|k| matches!(k, BgArgFreeKind::ArcShape { .. }))
+        .any(|k| matches!(k, BgArgFreeKind::ArcBlock { .. }))
         .then(|| arc_decls(cg.ctx, cg.module));
     if heap_args_to_free {
         let returned = cg.ctx.append_basic_block(closure_fn, "bg_returned");
@@ -26355,7 +26611,7 @@ fn lower_sm_background_spawn<'ctx>(
             }
             // v0.3-M8 Phase 5 Auto-Arc: the task's reference — `ynz_arc_free(ptr, size)` at
             // retire (kind 4); size = the block's data byte count (the `ynz_arc_new` size).
-            BgArgFreeKind::ArcShape { byte_size } => {
+            BgArgFreeKind::ArcBlock { byte_size } => {
                 let byte_offset = state_machine::FRAME_OFFSET_LOCALS_START + (slot_idx as u64) * 8;
                 Some((slot_idx, byte_offset, *byte_size))
             }
@@ -26450,7 +26706,7 @@ fn lower_sm_background_spawn<'ctx>(
                 }
                 BgArgFreeKind::HeapArrayPrimitive => ynz_abi::BG_ARG_KIND_HEAP_ARRAY,
                 BgArgFreeKind::SharedChannel => ynz_abi::BG_ARG_KIND_SHARED_CHANNEL,
-                BgArgFreeKind::ArcShape { .. } => ynz_abi::BG_ARG_KIND_ARC_SHAPE,
+                BgArgFreeKind::ArcBlock { .. } => ynz_abi::BG_ARG_KIND_ARC_BLOCK,
                 BgArgFreeKind::ReleaseGlue { .. } => ynz_abi::BG_ARG_KIND_RELEASE_GLUE,
                 BgArgFreeKind::OwnedCell { .. } | BgArgFreeKind::OwnedMaybeCells { .. } => {
                     ynz_abi::BG_ARG_KIND_OWNED_CELL
@@ -29696,6 +29952,7 @@ enum ReleaseForm {
     /// whose shape and number payloads sit in entry-block slots too (never a heap cell) and whose
     /// array and map payloads the binding owns; a union VIEW of a slot the binding owns.
     Local,
+    BlockContents,
     StringBuilder,
 }
 
@@ -29997,6 +30254,10 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// release call.
     ///
     /// Time: as `release_fn`  Space: O(1)
+    fn block_release_fn(&self, ty: &Type) -> Result<Option<FunctionValue<'ctx>>, String> {
+        self.release_form_fn(ty, ReleaseForm::BlockContents)
+    }
+
     fn local_release_fn(&self, ty: &Type) -> Result<Option<FunctionValue<'ctx>>, String> {
         self.release_form_fn(ty, ReleaseForm::Local)
     }
@@ -30024,6 +30285,8 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             ));
         let local = form == ReleaseForm::Local
             && matches!(step, ReleaseStep::Maybe { .. } | ReleaseStep::Union { .. });
+        let block_contents = form == ReleaseForm::BlockContents
+            && matches!(step, ReleaseStep::Array { .. } | ReleaseStep::Map { .. });
         let name = format!(
             "ynz_release_{}{}",
             mangle_type(&resolved),
@@ -30031,6 +30294,8 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 "_cell"
             } else if local {
                 "_local"
+            } else if block_contents {
+                "_block"
             } else {
                 ""
             }
@@ -30088,7 +30353,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 .map_err(|err| format!("release cell taken return {name}: {err}"))?;
             self.builder.position_at_end(release_cell);
         }
-        self.emit_release_body(release, &step, local, value, &name)?;
+        self.emit_release_body(release, &step, local, block_contents, value, &name)?;
         if owns_cell {
             let size = self.release_cell_size(&step)?;
             self.builder
@@ -30136,6 +30401,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         function: FunctionValue<'ctx>,
         step: &ReleaseStep,
         local: bool,
+        block_contents: bool,
         value: PointerValue<'ctx>,
         site: &str,
     ) -> Result<(), String> {
@@ -30148,9 +30414,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             }
             ReleaseStep::Array { elem } => {
                 let (glue, inline) = self.element_release_arguments(elem)?;
+                let release = if block_contents {
+                    block_contents_decls(self.ctx, self.module).array
+                } else {
+                    self.rt.ynz_array_release
+                };
                 self.builder
                     .build_call(
-                        self.rt.ynz_array_release,
+                        release,
                         &[
                             value.into(),
                             glue.into(),
@@ -30173,9 +30444,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                     _ => null,
                 };
                 let (value_glue, value_inline) = self.element_release_arguments(value_ty)?;
+                let release = if block_contents {
+                    block_contents_decls(self.ctx, self.module).map
+                } else {
+                    self.rt.ynz_map_release
+                };
                 self.builder
                     .build_call(
-                        self.rt.ynz_map_release,
+                        release,
                         &[
                             value.into(),
                             key_glue.into(),

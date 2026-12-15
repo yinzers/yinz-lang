@@ -1,0 +1,27 @@
+shape Crate {
+  weight: Int
+  label: String
+}
+
+function weigh(item: Crate, out: Channel<Int>) -> Nothing {
+  out.send(item.weight + 8)
+}
+
+function entrypoint() -> Nothing {
+  let crate: Crate = { weight: 1, label: `primanti` }
+  let wire: Channel<Int> = Channel<Int>(4)
+  background weigh(crate, wire)
+  background weigh(crate, wire)
+  let total = 0
+  let first = wire.receive()
+  if (first.exists()) {
+    total = total + first.value
+  }
+  let second = wire.receive()
+  if (second.exists()) {
+    total = total + second.value
+  }
+  print(total.toString())
+  let weight = crate.weight
+  print(weight.toString())
+}

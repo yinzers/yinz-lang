@@ -1,0 +1,22 @@
+function joined(names: Array<String>, results: Channel<String>) -> Nothing {
+  wait sleep(1)
+  let text = ``
+  for (name in names) {
+    text = `${text}${name};`
+  }
+  results.send(text)
+}
+
+function entrypoint() -> Nothing {
+  let results: Channel<String> = Channel<String>()
+  let names: Array<String> = [`Mazeroski`, `Clemente`, `Stargell`]
+  background joined(names, results)
+  background joined(names, results)
+  for (k in range(0, 2)) {
+    let got = results.receive()
+    if (got.exists()) {
+      print(got.value)
+    }
+  }
+  print(`caller keeps ${names.count()} names`)
+}

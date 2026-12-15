@@ -1,0 +1,27 @@
+function eat(rows: Array<Array<Int>>, results: Channel<Int>) -> Nothing {
+  wait sleep(1)
+  let total = 0
+  for (row in rows) {
+    for (cell in row) {
+      total = total + cell
+    }
+  }
+  results.send(total)
+}
+
+function entrypoint() -> Nothing {
+  let results: Channel<Int> = Channel<Int>()
+  let rows: Array<Array<Int>> = [[1, 2, 3], [4, 5], [6]]
+  for (k in range(0, 5)) {
+    background eat(rows, results)
+  }
+  let total = 0
+  for (k in range(0, 5)) {
+    let got = results.receive()
+    if (got.exists()) {
+      total = total + got.value
+    }
+  }
+  print(`tasks total ${total}`)
+  print(`caller keeps ${rows.count()} rows`)
+}
