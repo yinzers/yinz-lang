@@ -11268,7 +11268,7 @@ fn register_drop_state<'ctx, 'g>(
         free_parked_sleep_handle(cg, frame_ptr)?;
     }
     reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, state != 0)?;
-    cg.release_open_temporaries("drop_temporary")?;
+    cg.release_open_temporaries("drop_temporary", true)?;
     let entries = frame_backed_drop_entries(cg, entries, &f.name)?;
     cg.emit_release_edge_with(&entries, "drop", true)?;
     for held in cg.loop_held.iter().rev() {
@@ -15183,6 +15183,7 @@ fn wait_temporary_slot_count(
                         .map(|&span| temporary_slots(span, typed, sizes))
                         .sum();
                     temporaries
+                        + typed.temporaries.in_flight_at(start, end).len()
                         + copy_slot_count(stmt, typed)
                         + staged_argument_slot_count(stmt, typed, suspend_set, sizes)
                 } else {
@@ -24715,6 +24716,11 @@ fn lower_expr_node<'ctx>(
                     .basic()
                     .ok_or("ynz_string_builder_new void")?
                     .into_pointer_value();
+                cg.hold_in_flight(
+                    expr.span(),
+                    ynz_typeck::temporaries::InFlightKind::InterpolationBuffer,
+                    builder,
+                )?;
 
                 for part in parts.iter() {
                     match part {
@@ -24775,6 +24781,10 @@ fn lower_expr_node<'ctx>(
                     .try_as_basic_value()
                     .basic()
                     .ok_or("ynz_string_builder_finalize void")?;
+                cg.clear_in_flight(
+                    expr.span(),
+                    ynz_typeck::temporaries::InFlightKind::InterpolationBuffer,
+                )?;
                 Ok(result)
             }
         }
@@ -28410,6 +28420,10 @@ fn lower_struct_lit<'ctx>(
 
         let val = lower_expr(cg, &lit_field.value)?;
         store_field(cg, val, &field_ty, gep)?;
+        cg.hold_in_flight_field(&lit_field.value, gep)?;
+    }
+    for lit_field in fields {
+        cg.clear_in_flight_field(&lit_field.value)?;
     }
 
     // Write the hidden-field defaults: ONE initializer per shape, defined by the module that
@@ -29558,6 +29572,7 @@ enum ReleaseForm {
     /// whose shape and number payloads sit in entry-block slots too (never a heap cell) and whose
     /// array and map payloads the binding owns; a union VIEW of a slot the binding owns.
     Local,
+    StringBuilder,
 }
 
 /// Where a released value is stored: an array or map cell holds a shape's bytes inline, but a
@@ -29870,6 +29885,9 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         ty: &Type,
         form: ReleaseForm,
     ) -> Result<Option<FunctionValue<'ctx>>, String> {
+        if form == ReleaseForm::StringBuilder {
+            return Ok(Some(self.rt.ynz_string_builder_drop));
+        }
         let resolved = self.resolve_type(ty);
         let step = release_step(&resolved);
         let owns_cell = form == ReleaseForm::Cell
@@ -30589,6 +30607,7 @@ struct TemporarySlot<'ctx> {
     /// suspending statement's shape, `fixed` list, `maybe` envelope or union): `bind_temporary` moves
     /// the value in and points the slot at it.
     region: Option<TemporaryRegion>,
+    in_flight: Option<ynz_typeck::temporaries::InFlightKind>,
 }
 
 /// The frame region of a temporary of a suspending statement.
@@ -32521,10 +32540,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         frame_backed: bool,
     ) -> Result<bool, String> {
         let spans = self.typed.temporaries.released_at(key.0, key.1).to_vec();
-        if spans.is_empty() && !frame_backed {
+        let in_flight_entries = self.typed.temporaries.in_flight_at(key.0, key.1).to_vec();
+        if spans.is_empty() && in_flight_entries.is_empty() && !frame_backed {
             return Ok(false);
         }
-        let mut frame = Vec::with_capacity(spans.len());
+        let mut frame = Vec::with_capacity(spans.len() + in_flight_entries.len());
         for span in spans {
             let ty = self.typed.expr_types.get(&span).cloned().ok_or_else(|| {
                 format!(
@@ -32620,6 +32640,46 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 ty,
                 form,
                 region,
+                in_flight: None,
+            });
+        }
+        for in_flight in in_flight_entries {
+            let (ty, form) = match in_flight.kind {
+                ynz_typeck::temporaries::InFlightKind::InterpolationBuffer => {
+                    (Type::String, ReleaseForm::StringBuilder)
+                }
+                ynz_typeck::temporaries::InFlightKind::LiteralField => {
+                    let ty = self
+                        .typed
+                        .expr_types
+                        .get(&in_flight.span)
+                        .cloned()
+                        .ok_or_else(|| {
+                            format!(
+                                "internal: the in-flight field at {}..{} has no recorded type",
+                                in_flight.span.0, in_flight.span.1
+                            )
+                        })?;
+                    (self.resolve_type(&ty), ReleaseForm::Local)
+                }
+            };
+            let (slot, frame_slot) = if frame_backed {
+                let index = self.take_wait_temporary_slots(1)?;
+                (self.frame_slot_ptr_in_entry(index)?, Some(index))
+            } else {
+                (self.alloca_in_entry_llvm(self.ptr(), "in_flight")?, None)
+            };
+            self.builder
+                .build_store(slot, self.ptr().const_null())
+                .map_err(|err| format!("null an in-flight slot: {err}"))?;
+            frame.push(TemporarySlot {
+                span: in_flight.span,
+                slot,
+                frame_slot,
+                ty,
+                form,
+                region: None,
+                in_flight: Some(in_flight.kind),
             });
         }
         self.temporary_frames.push(frame);
@@ -32879,7 +32939,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         if is_block_terminated(self) {
             return Ok(());
         }
-        self.release_temporary_frame(&frame, "statement_end")
+        self.release_temporary_frame(&frame, "statement_end", false)
     }
 
     /// Open an empty frame of heap-frame slots for one iteration of a suspending loop: the copies
@@ -32899,7 +32959,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .iter()
             .rev()
             .flat_map(|frame| frame.iter())
-            .find(|temporary| temporary.span == span && temporary.frame_slot.is_some())
+            .find(|temporary| {
+                temporary.span == span
+                    && temporary.in_flight.is_none()
+                    && temporary.frame_slot.is_some()
+            })
             .map(|temporary| temporary.slot)
     }
 
@@ -32937,16 +33001,74 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             ty: ty.clone(),
             form,
             region: None,
+            in_flight: None,
         });
         Ok(true)
+    }
+
+    fn in_flight_slot(
+        &self,
+        span: &ynz_diagnostics::SourceSpan,
+        kind: ynz_typeck::temporaries::InFlightKind,
+    ) -> Option<PointerValue<'ctx>> {
+        self.temporary_frames
+            .iter()
+            .rev()
+            .flat_map(|frame| frame.iter())
+            .find(|temporary| {
+                temporary.span == (span.start, span.end) && temporary.in_flight == Some(kind)
+            })
+            .map(|temporary| temporary.slot)
+    }
+
+    fn hold_in_flight(
+        &self,
+        span: &ynz_diagnostics::SourceSpan,
+        kind: ynz_typeck::temporaries::InFlightKind,
+        value: PointerValue<'ctx>,
+    ) -> Result<(), String> {
+        if let Some(slot) = self.in_flight_slot(span, kind) {
+            self.builder
+                .build_store(slot, value)
+                .map_err(|err| format!("hold an in-flight value: {err}"))?;
+        }
+        Ok(())
+    }
+
+    fn clear_in_flight(
+        &self,
+        span: &ynz_diagnostics::SourceSpan,
+        kind: ynz_typeck::temporaries::InFlightKind,
+    ) -> Result<(), String> {
+        self.hold_in_flight(span, kind, self.ptr().const_null())
+    }
+
+    fn hold_in_flight_field(&self, value: &Expr, field: PointerValue<'ctx>) -> Result<(), String> {
+        let kind = ynz_typeck::temporaries::InFlightKind::LiteralField;
+        if self.in_flight_slot(value.span(), kind).is_none() {
+            return Ok(());
+        }
+        let stored = self
+            .builder
+            .build_load(self.ptr(), field, "in_flight_field")
+            .map_err(|err| format!("load an in-flight field: {err}"))?
+            .into_pointer_value();
+        self.hold_in_flight(value.span(), kind, stored)
+    }
+
+    fn clear_in_flight_field(&self, value: &Expr) -> Result<(), String> {
+        self.clear_in_flight(
+            value.span(),
+            ynz_typeck::temporaries::InFlightKind::LiteralField,
+        )
     }
 
     /// Release every live temporary of every open statement, innermost first: what a `return` and
     /// an auto-propagation do before the scope entries, since the statements they leave never
     /// reach their own end.
-    fn release_open_temporaries(&self, site: &str) -> Result<(), String> {
+    fn release_open_temporaries(&self, site: &str, in_flight: bool) -> Result<(), String> {
         for frame in self.temporary_frames.iter().rev() {
-            self.release_temporary_frame(frame, site)?;
+            self.release_temporary_frame(frame, site, in_flight)?;
         }
         Ok(())
     }
@@ -32977,8 +33099,12 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         &self,
         frame: &[TemporarySlot<'ctx>],
         site: &str,
+        in_flight: bool,
     ) -> Result<(), String> {
         for (index, temporary) in frame.iter().enumerate().rev() {
+            if temporary.in_flight.is_some() && !in_flight {
+                continue;
+            }
             self.emit_slot_release(
                 temporary.slot,
                 &temporary.ty,
@@ -33107,7 +33233,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .iter()
             .rev()
             .flat_map(|frame| frame.iter())
-            .find(|temporary| temporary.span == key)
+            .find(|temporary| temporary.span == key && temporary.in_flight.is_none())
         else {
             return Ok(value);
         };
@@ -33823,7 +33949,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         copies: &CallCopies<'ctx>,
         entries: &[ynz_typeck::release_plan::ReleaseEntry],
     ) -> Result<(), String> {
-        self.release_open_temporaries("unwind_temporary")?;
+        self.release_open_temporaries("unwind_temporary", true)?;
         release_call_copies(self, copies)?;
         self.release_open_loop_copies()?;
         self.emit_release_edge_with(entries, "unwind", true)
@@ -33938,7 +34064,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
 
     /// The release at the `return` whose statement span is `span`.
     fn release_at_return(&self, span: &ynz_diagnostics::SourceSpan) -> Result<(), String> {
-        self.release_open_temporaries("return_temporary")?;
+        self.release_open_temporaries("return_temporary", false)?;
         self.release_open_loop_copies()?;
         let entries = self.typed.release_plan.return_edge(span).ok_or_else(|| {
             format!(
@@ -33951,7 +34077,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
 
     /// The release at the auto-propagation fired by the identifier read at `span`.
     fn release_at_propagation(&self, span: &ynz_diagnostics::SourceSpan) -> Result<(), String> {
-        self.release_open_temporaries("propagation_temporary")?;
+        self.release_open_temporaries("propagation_temporary", true)?;
         self.release_open_loop_copies()?;
         let entries = self
             .typed
@@ -33978,7 +34104,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         match self.typed.release_plan.propagation_edge(span) {
             Some(_) => self.release_at_propagation(span),
             None => {
-                self.release_open_temporaries("narrowed_error_temporary")?;
+                self.release_open_temporaries("narrowed_error_temporary", true)?;
                 self.release_open_loop_copies()
             }
         }

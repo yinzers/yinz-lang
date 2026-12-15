@@ -268,3 +268,52 @@ given_kind_high_case! {
     high_n4_failed_cpu_task_releases_channel_passed_to_callee_once, CHANNEL_KIND, "given_cpu";
     high_n4_failed_state_machine_task_releases_channel_passed_to_callee_once, CHANNEL_KIND, "given_sm";
 }
+
+fn half_built_program(form: &str, suspends: bool, seed: i64) -> String {
+    let built = match form {
+        "literal" => "
+  let name: String = `ab`.toUpperCase()
+  let pair: Pair = { a: name, b: 5 / seed }
+  let built = `${pair.a}${pair.b.toString()}`"
+            .to_string(),
+        _ => "
+  let name: String = `ab`.toUpperCase()
+  let built = `${name} ${`x`.toUpperCase()} ${(5 / seed).toString()}`"
+            .to_string(),
+    };
+    let pause = if suspends { "\n  wait sleep(10)" } else { "" };
+    let entrypoint = background_failing_task_entrypoint("", &format!("task({seed})"));
+    format!(
+        "
+shape Pair {{
+  a: String
+  b: Int
+}}
+function task(seed: Int) -> Nothing {{{pause}{built}
+  print(built)
+}}{entrypoint}"
+    )
+}
+
+macro_rules! half_built_high_case {
+    ($($case_name:ident, $form:literal, $suspends:literal, $seed:literal, $expected_stdout:literal;)+) => { $(
+        #[test]
+        fn $case_name() {
+            let label = stringify!($case_name);
+            let source = half_built_program($form, $suspends, $seed);
+            assert_source_balanced_and_asan_clean(label, &source, $expected_stdout);
+            assert_source_asan_and_leaks_clean(label, &source, $expected_stdout);
+        }
+    )+ };
+}
+
+half_built_high_case! {
+    high_2538_failed_cpu_task_leaks_string_moved_into_half_built_shape_literal, "literal", false, 0, "still running\n";
+    high_2538_failed_state_machine_task_leaks_string_moved_into_half_built_shape_literal, "literal", true, 0, "still running\n";
+    high_2538_failed_cpu_task_leaks_partial_string_interpolation_buffer, "interpolation", false, 0, "still running\n";
+    high_2538_failed_state_machine_task_leaks_partial_string_interpolation_buffer, "interpolation", true, 0, "still running\n";
+    high_2538_finished_cpu_task_releases_shape_literal_field_once, "literal", false, 1, "AB5\nstill running\n";
+    high_2538_finished_state_machine_task_releases_shape_literal_field_once, "literal", true, 1, "AB5\nstill running\n";
+    high_2538_finished_cpu_task_releases_string_interpolation_buffer_once, "interpolation", false, 1, "AB X 5\nstill running\n";
+    high_2538_finished_state_machine_task_releases_string_interpolation_buffer_once, "interpolation", true, 1, "AB X 5\nstill running\n";
+}
