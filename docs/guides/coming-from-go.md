@@ -368,7 +368,7 @@ function entrypoint() -> Nothing {
 }
 ```
 
-The Go version returns an error when `atBats` is zero, and the caller sets `average` to 0. Yinz does not work that way. Dividing by zero is not a failure you can catch: it stops the program with `RUNTIME ERROR: division by zero (Int)`. Check the number before you divide.
+The Go version returns an error when `atBats` is zero, and the caller sets `average` to 0. Yinz does not work that way. Dividing by zero is not a failure you can catch: it stops the program with `RUNTIME ERROR: division by zero (Int)`. Check the number before you divide. Inside a `background` task, the same runtime error ends only that task, and the waiting `.receive()` gives it back as an error (see [Concurrency](../reference/REF-concurrency.md)).
 
 To look at the failure yourself, use `.failed()`:
 
@@ -1039,7 +1039,7 @@ function entrypoint() -> Nothing {
 
 The two fetches have nothing to do with each other, so they overlap: the wait is about 60 milliseconds, not 120. The `sleep` takes milliseconds, as `60 * time.Millisecond` does.
 
-Your editor shows a muted `wait` hint where a call pauses. Write `wait` yourself only when two calls must finish in a set order and the compiler cannot see why. Write `background` to start a task that keeps running after your function returns. That is the closest match to `go`.
+Your editor shows a muted `wait` hint where a call pauses. Write `wait` yourself only when two calls must finish in a set order and the compiler cannot see why. Write `background` to start a task that runs alongside your function. That is the closest match to `go`. A task started without a handle can still be running after that function returns.
 
 Channels carry values from one task to another, as in Go. You create one with `Channel<T>()`, where the number is how many values it holds at once, and you use `.send()` and `.receive()` in place of `<-`. `.receive()` gives a `Maybe`, because a channel can be closed. Each `.send()` and `.receive()` goes on its own line.
 

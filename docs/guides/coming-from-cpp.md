@@ -387,7 +387,7 @@ function entrypoint() -> Nothing {
 }
 ```
 
-The C++ version throws when `atBats` is zero, and the `catch` sets `average` to 0. Yinz does not work that way. Dividing by zero is not a failure you can catch: it stops the program with `RUNTIME ERROR: division by zero (Int)`. Check the number before you divide.
+The C++ version throws when `atBats` is zero, and the `catch` sets `average` to 0. Yinz does not work that way. Dividing by zero is not a failure you can catch: it stops the program with `RUNTIME ERROR: division by zero (Int)`. Check the number before you divide. Inside a `background` task, the same runtime error ends only that task, and the waiting `.receive()` gives it back as an error (see [Concurrency](../reference/REF-concurrency.md)).
 
 To look at the failure yourself, use `.failed()`:
 
@@ -1027,7 +1027,7 @@ function entrypoint() -> Nothing {
 
 The two fetches have nothing to do with each other, so they overlap: the wait is about 60 milliseconds, not 120. The `sleep` takes milliseconds, as `std::chrono::milliseconds(60)` does.
 
-Your editor shows a muted `wait` hint where a call pauses. Write `wait` yourself only when two calls must finish in a set order and the compiler cannot see why. Write `background` to start a task that keeps running after your function returns, which is the closest match to `std::thread`. A value you hand to a background task must be given away or copied, so two tasks never write the same value. A `Channel<T>` is the one value both sides can use, and it takes care of the waiting for you. See [Concurrency](../reference/REF-concurrency.md).
+Your editor shows a muted `wait` hint where a call pauses. Write `wait` yourself only when two calls must finish in a set order and the compiler cannot see why. Write `background` to start a task that runs alongside your function, which is the closest match to `std::thread`. A task started without a handle can still be running after that function returns. A value you hand to a background task is given away or copied, so two tasks never write the same value. When several tasks only read one value, the compiler shares it through one counted block instead of copying it. A `Channel<T>` is the one value both sides can hold and change, and it takes care of the waiting for you. See [Concurrency](../reference/REF-concurrency.md).
 
 The C++ words are not valid. `std::thread` gives only general errors, so remember the rule: write `background fetchLowerBowlPrice()`. Writing `std::async(...)` gives errors, and among them this warning:
 

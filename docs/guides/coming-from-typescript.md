@@ -473,7 +473,7 @@ import { Player } from `external/legacy`
 
 You do not mark functions as `async`. When a call has to pause, such as a network call, the compiler pauses your function by itself, and your editor shows that as a muted `wait` hint. Independent calls run at the same time without any extra code.
 
-Write `wait` only when two calls must finish in a set order and the compiler cannot see why. Write `background` to start a task that keeps running after your function returns.
+Write `wait` only when two calls must finish in a set order and the compiler cannot see why. Write `background` to start a task that runs alongside your function. A task started without a handle can still be running after that function returns.
 
 ### Copies: `const backup = scores` hands the value over
 

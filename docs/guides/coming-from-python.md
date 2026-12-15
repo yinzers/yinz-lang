@@ -299,7 +299,7 @@ function entrypoint() -> Nothing {
 }
 ```
 
-Python's `ZeroDivisionError` is an exception you can catch with `except`. Yinz has no such catch. Dividing by zero is not a failure you can catch: it stops the program with `RUNTIME ERROR: division by zero (Int)`. Check the number before you divide.
+Python's `ZeroDivisionError` is an exception you can catch with `except`. Yinz has no such catch. Dividing by zero is not a failure you can catch: it stops the program with `RUNTIME ERROR: division by zero (Int)`. Check the number before you divide. Inside a `background` task, the same runtime error ends only that task, and the waiting `.receive()` gives it back as an error (see [Concurrency](../reference/REF-concurrency.md)).
 
 To look at the failure yourself, use `.failed()`:
 
@@ -746,7 +746,7 @@ function entrypoint() -> Nothing {
 
 The two fetches have nothing to do with each other, so they overlap: the wait is about 60 milliseconds, not 120. The `sleep` takes milliseconds, where Python's `asyncio.sleep` takes seconds.
 
-Your editor shows a muted `wait` hint where a call pauses. Write `wait` yourself only when two calls must finish in a set order and the compiler cannot see why. Write `background` to start a task that keeps running after your function returns.
+Your editor shows a muted `wait` hint where a call pauses. Write `wait` yourself only when two calls must finish in a set order and the compiler cannot see why. Write `background` to start a task that runs alongside your function. A task started without a handle can still be running after that function returns.
 
 Writing the Python words gives errors, and among them you also get these warnings:
 
