@@ -3021,6 +3021,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         let resolved = self.resolve_type(ty);
         match &resolved {
             Type::Int => Ok(val.into()),
+            Type::Options { .. } => self
+                .builder
+                .build_int_truncate(val, self.ctx.i8_type(), "i_to_options")
+                .map(|v| v.into())
+                .map_err(|e| format!("{e}")),
             Type::Bool => self
                 .builder
                 .build_int_truncate(val, self.bool(), "i_to_b")
@@ -10321,6 +10326,21 @@ fn lower_function_with_waits<'ctx, 'g>(
                 builder
                     .build_return(Some(&as_i1))
                     .map_err(|e| format!("wrapper bool ret: {e}"))?;
+            }
+            Type::Options { .. } => {
+                let as_i64 = state_machine::load_return_value_i64(
+                    ctx,
+                    &builder,
+                    frame_ptr,
+                    "ret_options_i64",
+                )?;
+                state_machine::free_frame(ctx, &builder, rt, frame_ptr, frame_bytes)?;
+                let as_i8 = builder
+                    .build_int_truncate(as_i64, ctx.i8_type(), "ret_options_i8")
+                    .map_err(|e| format!("wrapper options trunc: {e}"))?;
+                builder
+                    .build_return(Some(&as_i8))
+                    .map_err(|e| format!("wrapper options ret: {e}"))?;
             }
             Type::Float => {
                 // Float: the resume fn stored the f64 as i64 bits (bitcast) in the slot.
@@ -20067,6 +20087,9 @@ fn value_to_i64_bits<'ctx>(
 ) -> Result<inkwell::values::IntValue<'ctx>, String> {
     match resolved {
         Type::Int | Type::Bool => Ok(val.into_int_value()),
+        Type::Options { .. } => builder
+            .build_int_z_extend(val.into_int_value(), i64_ty, "options_to_i")
+            .map_err(|e| format!("{e}")),
         Type::Float => builder
             .build_bit_cast(val.into_float_value(), i64_ty, "f_to_i")
             .map(|v| v.into_int_value())
@@ -22068,7 +22091,7 @@ fn lower_stmt_return<'ctx>(
                                 }
                             }
                         }
-                        Type::Int | Type::Bool => {
+                        Type::Int | Type::Bool | Type::Options { .. } => {
                             let i64v = val.into_int_value();
                             let wide = if i64v.get_type() != cg.ctx.i64_type() {
                                 cg.builder
