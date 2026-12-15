@@ -4027,7 +4027,7 @@ mod m3d_join_shims {
         fn_ptr: extern "C-unwind" fn(*mut u8) -> YnzCpuResult,
     ) -> AlignedResultSlot {
         unsafe {
-            let handle_ptr = ynz_rt_spawn_blocking_joinable(fn_ptr, std::ptr::null_mut(), 0);
+            let handle_ptr = ynz_rt_spawn_blocking_joinable(fn_ptr, std::ptr::null_mut(), 0, None);
             assert!(!handle_ptr.is_null(), "spawn must return a non-null handle");
 
             let mut slot = AlignedResultSlot([0i64; 2]);
@@ -4127,6 +4127,7 @@ mod m3d_join_shims {
                 sets_flag_and_returns,
                 ctx_data.as_mut_ptr() as *mut u8,
                 std::mem::size_of_val(&ctx_data) as i64,
+                None,
             );
             assert!(!handle_ptr.is_null());
 
@@ -4201,6 +4202,155 @@ mod m3d_join_shims {
         }
     }
 
+    use std::sync::atomic::AtomicI64;
+
+    fn wait_until(mut condition: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !condition() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "condition not met within 20s"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    static RUNNING_GATE_OPEN: AtomicBool = AtomicBool::new(false);
+    static RUNNING_RELEASE_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static RUNNING_RELEASED_WORDS: AtomicI64 = AtomicI64::new(0);
+
+    extern "C" fn release_after_running_detach(low_word: i64, high_word: i64) {
+        RUNNING_RELEASED_WORDS.fetch_add(low_word * 1000 + high_word, Ordering::SeqCst);
+        RUNNING_RELEASE_COUNT.fetch_add(1, Ordering::SeqCst);
+    }
+
+    extern "C-unwind" fn returns_after_gate_opens(_ctx: *mut u8) -> YnzCpuResult {
+        wait_until(|| RUNNING_GATE_OPEN.load(Ordering::SeqCst));
+        YnzCpuResult([42, 7])
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn high_detached_cpu_child_result_leaks_when_the_handle_is_freed_while_the_child_runs() {
+        let handle_ptr = unsafe {
+            ynz_rt_spawn_blocking_joinable(
+                returns_after_gate_opens,
+                std::ptr::null_mut(),
+                0,
+                Some(release_after_running_detach),
+            )
+        };
+        assert!(!handle_ptr.is_null());
+        unsafe { ynz_rt_join_handle_free(handle_ptr) };
+        assert_eq!(RUNNING_RELEASE_COUNT.load(Ordering::SeqCst), 0);
+
+        RUNNING_GATE_OPEN.store(true, Ordering::SeqCst);
+        wait_until(|| RUNNING_RELEASE_COUNT.load(Ordering::SeqCst) >= 1);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+
+        assert_eq!(RUNNING_RELEASE_COUNT.load(Ordering::SeqCst), 1);
+        assert_eq!(RUNNING_RELEASED_WORDS.load(Ordering::SeqCst), 42_007);
+    }
+
+    static FINISHED_RELEASE_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static FINISHED_RELEASED_WORDS: AtomicI64 = AtomicI64::new(0);
+
+    extern "C" fn release_after_finished_detach(low_word: i64, high_word: i64) {
+        FINISHED_RELEASED_WORDS.fetch_add(low_word * 1000 + high_word, Ordering::SeqCst);
+        FINISHED_RELEASE_COUNT.fetch_add(1, Ordering::SeqCst);
+    }
+
+    extern "C-unwind" fn returns_at_once(_ctx: *mut u8) -> YnzCpuResult {
+        YnzCpuResult([42, 7])
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn high_unclaimed_cpu_child_result_leaks_when_the_handle_is_freed_after_the_child_finished(
+    ) {
+        let handle_ptr = unsafe {
+            ynz_rt_spawn_blocking_joinable(
+                returns_at_once,
+                std::ptr::null_mut(),
+                0,
+                Some(release_after_finished_detach),
+            )
+        };
+        assert!(!handle_ptr.is_null());
+        wait_until(|| unsafe {
+            (*(handle_ptr as *mut runtime::CpuJoinHandle)).child_is_finished()
+        });
+        assert_eq!(FINISHED_RELEASE_COUNT.load(Ordering::SeqCst), 0);
+
+        unsafe { ynz_rt_join_handle_free(handle_ptr) };
+
+        assert_eq!(FINISHED_RELEASE_COUNT.load(Ordering::SeqCst), 1);
+        assert_eq!(FINISHED_RELEASED_WORDS.load(Ordering::SeqCst), 42_007);
+    }
+
+    static CONSUMED_RELEASE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+    extern "C" fn release_after_consumed_poll(_low_word: i64, _high_word: i64) {
+        CONSUMED_RELEASE_COUNT.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[tokio::test]
+    async fn high_cpu_child_result_claimed_by_the_join_poll_is_released_by_the_runtime_too() {
+        unsafe {
+            let handle_ptr = ynz_rt_spawn_blocking_joinable(
+                returns_at_once,
+                std::ptr::null_mut(),
+                0,
+                Some(release_after_consumed_poll),
+            );
+            assert!(!handle_ptr.is_null());
+            let mut slot = AlignedResultSlot([0i64; 2]);
+            let result_ptr = slot.0.as_mut_ptr() as *mut u8;
+            loop {
+                let status = with_cx(|cx| {
+                    let waker_ctx = cx as *mut std::task::Context<'_> as *mut u8;
+                    ynz_rt_join_poll(handle_ptr, waker_ctx, result_ptr)
+                })
+                .await;
+                if status == 0 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(slot.0, [42, 7]);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(CONSUMED_RELEASE_COUNT.load(Ordering::SeqCst), 0);
+    }
+
+    static RACED_RELEASE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+    extern "C" fn release_after_raced_detach(_low_word: i64, _high_word: i64) {
+        RACED_RELEASE_COUNT.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn high_cpu_child_result_is_released_twice_or_never_when_the_handle_is_freed_as_the_child_finishes(
+    ) {
+        const RACES: usize = 400;
+        for round in 0..RACES {
+            let handle_ptr = unsafe {
+                ynz_rt_spawn_blocking_joinable(
+                    returns_at_once,
+                    std::ptr::null_mut(),
+                    0,
+                    Some(release_after_raced_detach),
+                )
+            };
+            assert!(!handle_ptr.is_null());
+            for _ in 0..(round % 40) * 50 {
+                std::hint::spin_loop();
+            }
+            unsafe { ynz_rt_join_handle_free(handle_ptr) };
+        }
+        wait_until(|| RACED_RELEASE_COUNT.load(Ordering::SeqCst) >= RACES);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(RACED_RELEASE_COUNT.load(Ordering::SeqCst), RACES);
+    }
+
     // bug: ynz_rt_spawn_blocking_joinable leaks its ctx copy, frees it twice, or hands the child a ctx whose bytes differ from the parent's | tier: High
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     // Time: O(n) where n = number of Pending polls before the blocking task completes  Space: O(1) — single result slot.
@@ -4241,6 +4391,7 @@ mod m3d_join_shims {
                 echo_ctx_words,
                 ctx_ptr,
                 std::mem::size_of_val(&ctx_words) as i64,
+                None,
             )
         };
         assert!(!handle_ptr.is_null(), "spawn must return a non-null handle");
@@ -4291,7 +4442,7 @@ mod m3d_join_shims {
             YnzCpuResult([1, 0])
         }
         let handle_ptr =
-            unsafe { ynz_rt_spawn_blocking_joinable(never_runs, std::ptr::null_mut(), 0) };
+            unsafe { ynz_rt_spawn_blocking_joinable(never_runs, std::ptr::null_mut(), 0, None) };
         assert!(
             handle_ptr.is_null(),
             "spawn before ynz_rt_init (no Tokio context) must return a null handle (discard), \
@@ -4460,7 +4611,7 @@ mod m3d_join_shims {
             for i in 0..JOIN_COUNT {
                 ctx_data.push(i as i64);
                 let ctx_ptr = ctx_data.as_mut_ptr().add(i) as *mut u8;
-                let handle = ynz_rt_spawn_blocking_joinable(double_seq, ctx_ptr, 8);
+                let handle = ynz_rt_spawn_blocking_joinable(double_seq, ctx_ptr, 8, None);
                 assert!(
                     !handle.is_null(),
                     "spawn {i}: expected non-null handle from live Tokio context"
