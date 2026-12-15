@@ -1,11 +1,3 @@
-//! The parser must terminate on malformed input. A recovery loop that re-enters on a
-//! token it never consumed hangs the whole process, so every case parses on its own
-//! thread and fails by timeout instead of hanging CI.
-//!
-//! One generated table, one named test per source: the four reproducers of the
-//! `parse_block` infinite loop and the two gallery files that reproducibly hung it
-//! (a gallery case reads its file at run time; the harness is the same).
-
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -37,13 +29,8 @@ fn gallery_source(file_name: &str) -> String {
         .unwrap_or_else(|read_error| panic!("could not read {}: {read_error}", path.display()))
 }
 
-// WHY: Regression for the parse_block infinite-loop bug. Token::Function and
-// Token::Options inside a function body caused parse_atom to return Expr::Error
-// without consuming the token; parse_block re-entered the loop on the same token
-// forever. Fixed by a forward-progress guarantee in parse_block's default arm.
 macro_rules! terminating_parse_cases {
     ($($case:ident: $source:expr;)+) => {$(
-        // bug: a parser recovery loop re-enters on a token it never consumed and hangs the process | tier: High
         #[test]
         fn $case() {
             assert_parse_terminates("test.ynz".to_string(), $source.to_string());
@@ -52,19 +39,19 @@ macro_rules! terminating_parse_cases {
 }
 
 terminating_parse_cases! {
-    function_declared_inside_function_body_terminates:
+    high_parse_block_loops_forever_on_a_function_declared_inside_a_function_body:
         "function outer() -> Nothing {\n  function inner() -> Nothing { }\n}";
-    options_declared_inside_function_body_terminates:
+    high_parse_block_loops_forever_on_options_declared_inside_a_function_body:
         "function test() -> Nothing {\n  options Foo { a, b }\n}";
-    function_declared_inside_nested_block_terminates:
+    high_parse_block_loops_forever_on_a_function_declared_inside_a_nested_block:
         "function test() -> Nothing {\n  if (true) {\n    function nested() -> Nothing { }\n  }\n}";
-    banned_async_keyword_before_inner_function_terminates:
+    high_parse_block_loops_forever_on_the_banned_async_keyword_before_an_inner_function:
         "function asyncExample() -> Nothing {\n  async function inner() -> Nothing { }\n}";
 }
 
 terminating_parse_cases! {
-    gallery_m1_errors_terminates: gallery_source("m1_errors.ynz");
-    gallery_v0_2_m1_errors_terminates: gallery_source("v0_2_m1_errors.ynz");
+    high_parse_block_loops_forever_on_the_m1_errors_gallery_file: gallery_source("m1_errors.ynz");
+    high_parse_block_loops_forever_on_the_v0_2_m1_errors_gallery_file: gallery_source("v0_2_m1_errors.ynz");
 }
 
 /// Parse `source` on a fresh thread under `PARSE_DEADLINE` and return each diagnostic as
@@ -93,9 +80,9 @@ fn parse_diagnostic_texts(source: String) -> Vec<(String, String, String)> {
         .expect("the parser hung: it did not finish within the deadline")
 }
 
-// bug: `{{` in an array literal made the parser re-parse one `{` until memory ran out (4.5 GB), then report nothing useful | tier: High
 #[test]
-fn doubled_open_brace_in_array_literal_gives_one_teaching_diagnostic() {
+fn high_doubled_open_brace_in_an_array_literal_reparses_one_brace_until_memory_runs_out_instead_of_giving_one_teaching_diagnostic(
+) {
     let diagnostics = parse_diagnostic_texts(
         "function main() -> Nothing {\n  let players = [{{ id: 1 }}, { id: 2 }]\n}".to_string(),
     );
@@ -112,10 +99,10 @@ fn doubled_open_brace_in_array_literal_gives_one_teaching_diagnostic() {
 }
 
 terminating_parse_cases! {
-    doubled_open_brace_with_unclosed_array_terminates:
+    high_doubled_open_brace_with_an_unclosed_array_loops_the_parser_forever:
         "function main() -> Nothing {\n  let players = [{{ id: 1 }}, { id: 2 }\n}";
-    doubled_open_brace_run_terminates:
+    high_run_of_doubled_open_braces_loops_the_parser_forever:
         "function main() -> Nothing {\n  let players = [{{{{{{ id: 1 }}}}}}]\n}";
-    doubled_open_brace_as_call_argument_terminates:
+    high_doubled_open_brace_as_a_call_argument_loops_the_parser_forever:
         "function main() -> Nothing {\n  show({{ id: 1 }})\n}";
 }

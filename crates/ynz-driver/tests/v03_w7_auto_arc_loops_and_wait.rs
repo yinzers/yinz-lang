@@ -49,7 +49,8 @@ fn frame_offset_named(ir: &str, slot_name: &str) -> u64 {
 }
 
 #[test]
-fn the_arc_slot_and_the_for_index_slot_are_distinct_slots_inside_the_frame() {
+fn high_arc_slot_aliases_the_for_index_slot_or_the_frame_reserves_less_than_the_resume_function_touches(
+) {
     let built = build("m8_arc_loop_one_site.ynz", true);
     let ir = std::fs::read_to_string(&built.ir).expect("the emitted .ll is readable");
     let arc_slot = frame_offset_named(&ir, "__ynz_arc_0");
@@ -110,7 +111,7 @@ fn counted_allocations(trips: u32, spawned_argument: &str, no_optimize: bool) ->
 }
 
 #[test]
-fn allocations_per_extra_trip_exclude_the_shape_copy_at_both_levels() {
+fn high_each_loop_trip_copies_the_shape_instead_of_sharing_the_block_at_either_level() {
     at_both_optimization_levels(|no_optimize| {
         let shared = counted_allocations(30, "scene", no_optimize)
             - counted_allocations(3, "scene", no_optimize);

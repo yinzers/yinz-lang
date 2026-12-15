@@ -55,7 +55,7 @@ fn assert_whole_and_sequential_identical(fixture: &str, accepted: &[&str]) {
     });
 }
 
-macro_rules! generic_wait_high_case {
+macro_rules! generic_wait_cases {
     ($($case_name:ident, $fixture:literal, $accepted:expr;)+) => { $(
         #[test]
         fn $case_name() {
@@ -64,19 +64,20 @@ macro_rules! generic_wait_high_case {
     )+ };
 }
 
-generic_wait_high_case! {
-    bug_500_high_generic_function_with_a_wait_returns_its_argument_for_int_float_bool_number_string_and_array_type_arguments, "p18_w5_generic_wait_returns_value.ynz", ["7\n2.5\ntrue\n1.5\nhello-1\na-1\nb-2\n"];
-    bug_500_high_generic_function_keeps_a_string_local_across_a_wait_for_int_string_array_and_shape_type_arguments, "p18_w5_generic_wait_holds_locals.ynz", ["tag-1-5\ntag-2-5\ntag-3-5\ntag-4-5\n"];
-    bug_500_high_generic_function_releases_a_given_parameter_and_a_local_of_type_parameter_type_across_a_wait, "p18_w5_generic_wait_give_and_local.ynz", ["one-x\n7\ntwo-x\nstr-2\nthree-x\na-1\nb-2\nfour-x\n8\n5\n5\n"];
-    bug_500_high_generic_function_with_a_wait_joins_an_independent_group_beside_a_plain_suspending_call, "p18_w5_generic_wait_independent_group.ynz", ["5\n6\n2.5\n"];
-    bug_500_high_suspending_generic_instance_returning_a_shape_is_refused_instead_of_returning_it, "p18_w5_generic_wait_shape_return.ynz", ["3\n"];
-    bug_704_high_background_of_a_generic_function_with_a_wait_runs_the_instance_of_each_type_argument, "p18_w5_generic_wait_background.ynz", BACKGROUND_ORDERS;
-    bug_704_high_handle_form_background_of_a_generic_function_collects_its_int_for_int_string_array_and_shape_type_arguments, "p18_w5_generic_handle_counts.ynz", ["1\n2\n3\n4\n"];
-    bug_704_high_handle_form_background_of_a_generic_function_collects_a_value_of_the_type_argument_for_int_string_and_array_type_arguments, "p18_w5_generic_handle_returns_item.ynz", ["7\nhello-1\na-1\nb-2\n"];
+generic_wait_cases! {
+    high_bug_500_generic_function_with_a_wait_loses_or_leaks_its_argument_for_int_float_bool_number_string_and_array_type_arguments, "p18_w5_generic_wait_returns_value.ynz", ["7\n2.5\ntrue\n1.5\nhello-1\na-1\nb-2\n"];
+    high_bug_500_generic_function_loses_a_string_local_across_a_wait_for_int_string_array_and_shape_type_arguments, "p18_w5_generic_wait_holds_locals.ynz", ["tag-1-5\ntag-2-5\ntag-3-5\ntag-4-5\n"];
+    high_bug_500_generic_function_leaks_a_given_parameter_or_a_local_of_type_parameter_type_across_a_wait, "p18_w5_generic_wait_give_and_local.ynz", ["one-x\n7\ntwo-x\nstr-2\nthree-x\na-1\nb-2\nfour-x\n8\n5\n5\n"];
+    high_bug_500_generic_function_with_a_wait_misjoins_an_independent_group_beside_a_plain_suspending_call, "p18_w5_generic_wait_independent_group.ynz", ["5\n6\n2.5\n"];
+    high_bug_500_suspending_generic_instance_returning_a_shape_is_refused_instead_of_returning_it, "p18_w5_generic_wait_shape_return.ynz", ["3\n"];
+    high_bug_704_background_of_a_generic_function_with_a_wait_runs_the_wrong_instance_for_a_type_argument, "p18_w5_generic_wait_background.ynz", BACKGROUND_ORDERS;
+    high_bug_704_handle_form_background_of_a_generic_function_collects_the_wrong_int_for_int_string_array_and_shape_type_arguments, "p18_w5_generic_handle_counts.ynz", ["1\n2\n3\n4\n"];
+    high_bug_704_handle_form_background_of_a_generic_function_collects_the_wrong_value_for_int_string_and_array_type_arguments, "p18_w5_generic_handle_returns_item.ynz", ["7\nhello-1\na-1\nb-2\n"];
 }
 
 #[test]
-fn bug_500_high_suspending_generic_call_inside_a_larger_expression_is_refused() {
+fn high_bug_500_suspending_generic_call_inside_a_larger_expression_is_accepted_instead_of_refused()
+{
     assert_refused_with(
         "p18_w5_generic_wait_nested_call_refused.ynz",
         &["`pause` is a suspending call inside a larger expression."],
