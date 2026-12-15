@@ -342,8 +342,7 @@ pub fn run_counted(built: &Built) -> (RunOutput, Counters) {
 /// cancels the rest, so a task still spinning at that cut-off prints nothing: with the default,
 /// such a test passes or fails by how loaded the machine is. Here the exit itself is the
 /// completion signal, and only [`RUN_WATCHDOG`] bounds the wait. Decided (search history for
-/// "shutdown budget"): this is not a loosened timeout. The C6 spawn tests and
-/// [`assert_background_group_host_balanced_and_asan_clean`] call it.
+/// "shutdown budget"): not a loosened timeout; the C6 spawn tests and the group helpers call it.
 pub fn run_counted_until_tasks_finish(built: &Built) -> (RunOutput, Counters) {
     run_counted_with_drain_budget(built, Some(TASK_DRAIN_BUDGET_MS))
 }
