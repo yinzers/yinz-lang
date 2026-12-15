@@ -24465,6 +24465,21 @@ fn lower_expr_node<'ctx>(
                         cg.builder
                             .build_store(gep, bits)
                             .map_err(|e| format!("{e}"))?;
+                        let held = cg
+                            .builder
+                            .build_int_to_ptr(bits, cg.ptr(), "fixed_lit_held")
+                            .map_err(|e| format!("fixed literal held cell: {e}"))?;
+                        cg.hold_in_flight(
+                            elem_expr.span(),
+                            ynz_typeck::temporaries::InFlightKind::LiteralField,
+                            held,
+                        )?;
+                    }
+                    for elem_expr in elements.iter() {
+                        cg.clear_in_flight(
+                            elem_expr.span(),
+                            ynz_typeck::temporaries::InFlightKind::LiteralField,
+                        )?;
                     }
                     let _ = elem;
                     Ok(slot.into())

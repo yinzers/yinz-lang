@@ -171,6 +171,18 @@ fn literal_program(form: &str, suspends: bool, seed: i64) -> String {
             "",
             "let xs: Map<String, String> = { first: `ab`.toUpperCase(), second: (5 / seed).toString() }\n  print(xs.count().toString())",
         ),
+        "fixed_strings" => (
+            "",
+            "let xs: Fixed<String> = [`ab`.toUpperCase(), (5 / seed).toString()]\n  print(xs.count().toString())",
+        ),
+        "fixed_shapes" => (
+            "",
+            "let xs: Fixed<Tag> = [{ name: `ab`.toUpperCase() }, { name: (5 / seed).toString() }]\n  print(xs.count().toString())",
+        ),
+        "fixed_local_string" => (
+            "",
+            "let text: String = `ab`.toUpperCase()\n  let xs: Fixed<String> = [text, (5 / seed).toString()]\n  print(xs.count().toString())",
+        ),
         _ => unreachable!(),
     };
     format!(
@@ -233,4 +245,16 @@ literal_cases! {
     high_2541_failed_state_machine_task_leaks_owned_value_before_raising_value_of_named_key_map_literal, "map_named_keys", true, 0, "still running\n";
     high_2541_finished_cpu_task_releases_owned_value_before_raising_value_of_named_key_map_literal_once, "map_named_keys", false, 1, "2\nstill running\n";
     high_2541_finished_state_machine_task_releases_owned_value_before_raising_value_of_named_key_map_literal_once, "map_named_keys", true, 1, "2\nstill running\n";
+    high_2541_failed_cpu_task_leaks_owned_string_element_before_raising_element_of_fixed_literal, "fixed_strings", false, 0, "still running\n";
+    high_2541_failed_state_machine_task_leaks_owned_string_element_before_raising_element_of_fixed_literal, "fixed_strings", true, 0, "still running\n";
+    high_2541_finished_cpu_task_releases_owned_string_element_before_raising_element_of_fixed_literal_once, "fixed_strings", false, 1, "2\nstill running\n";
+    high_2541_finished_state_machine_task_releases_owned_string_element_before_raising_element_of_fixed_literal_once, "fixed_strings", true, 1, "2\nstill running\n";
+    high_2541_failed_cpu_task_leaks_shape_element_before_raising_element_of_fixed_literal, "fixed_shapes", false, 0, "still running\n";
+    high_2541_failed_state_machine_task_leaks_shape_element_before_raising_element_of_fixed_literal, "fixed_shapes", true, 0, "still running\n";
+    high_2541_finished_cpu_task_releases_shape_element_before_raising_element_of_fixed_literal_once, "fixed_shapes", false, 1, "2\nstill running\n";
+    high_2541_finished_state_machine_task_releases_shape_element_before_raising_element_of_fixed_literal_once, "fixed_shapes", true, 1, "2\nstill running\n";
+    high_2541_failed_cpu_task_leaks_local_string_element_before_raising_element_of_fixed_literal, "fixed_local_string", false, 0, "still running\n";
+    high_2541_failed_state_machine_task_leaks_local_string_element_before_raising_element_of_fixed_literal, "fixed_local_string", true, 0, "still running\n";
+    high_2541_finished_cpu_task_releases_local_string_element_before_raising_element_of_fixed_literal_once, "fixed_local_string", false, 1, "2\nstill running\n";
+    high_2541_finished_state_machine_task_releases_local_string_element_before_raising_element_of_fixed_literal_once, "fixed_local_string", true, 1, "2\nstill running\n";
 }

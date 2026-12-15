@@ -711,7 +711,10 @@ impl Walk<'_> {
                     .map(|declared| &declared.ty);
                 declared.is_some_and(|declared| self.literal_field_owns_heap(declared))
                     && (declared == self.type_of(&field.value)
-                        || self.facts.union_coercions.contains_key(&span_of(&field.value)))
+                        || self
+                            .facts
+                            .union_coercions
+                            .contains_key(&span_of(&field.value)))
                     && !matches!(field.value, Expr::StringLit(..))
                     && fields[position + 1..]
                         .iter()
@@ -790,6 +793,28 @@ impl Walk<'_> {
                 && args[position + 1..].iter().any(|later| may_raise(later));
             if held {
                 self.record_in_flight(span_of(arg), InFlightKind::CallArgument, key);
+            }
+        }
+    }
+
+    fn record_in_flight_fixed_elements(&mut self, literal: &Expr, elements: &[Expr], key: Span) {
+        if !matches!(self.type_of(literal), Some(Type::BuiltinFixed { .. })) {
+            return;
+        }
+        for (position, element) in elements.iter().enumerate() {
+            let held = !matches!(element, Expr::StringLit(..))
+                && self.type_of(element).is_some_and(|ty| {
+                    matches!(
+                        ty,
+                        Type::String
+                            | Type::BuiltinArray { .. }
+                            | Type::BuiltinMap { .. }
+                            | Type::Shape { .. }
+                    ) && self.literal_field_owns_heap(ty)
+                })
+                && elements[position + 1..].iter().any(may_raise);
+            if held {
+                self.record_in_flight(span_of(element), InFlightKind::LiteralField, key);
             }
         }
     }
@@ -922,6 +947,7 @@ impl Walk<'_> {
                     self.value(element, Use::Taken, key, suppress);
                 }
                 self.record_in_flight_collection(expr, elements.iter().any(may_raise), key);
+                self.record_in_flight_fixed_elements(expr, elements, key);
             }
             Expr::MapLit { entries, .. } => {
                 for (entry_key, entry_value) in entries {
