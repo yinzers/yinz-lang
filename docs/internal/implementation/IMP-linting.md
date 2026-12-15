@@ -38,7 +38,7 @@ Yinz does NOT ship a separate linter tool. The compiler's third diagnostic tier 
 
 ## Three-Tier Linting
 
-Compiler catches problems at three levels: **errors** (won't compile), **warnings** (compiles, flag the problem), **suggestions** (informational, IDE only by default).
+Compiler catches problems at three levels: **errors** (won't compile), **warnings** (compiles, flag the problem), **suggestions** (informational; `ynz build` prints the lint-rule ones as `SUGGESTION:` lines, the rest show in the IDE).
 
 **Configurable severity per rule** in `yinz.toml` (v1.x):
 

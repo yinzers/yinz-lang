@@ -1,6 +1,6 @@
 ---
 name: "REF-linting"
-description: "The compiler catches problems at three levels. Errors block compilation. Warnings compile but flag something to fix. Suggestions are informational — shown in the IDE, not in the terminal by default."
+description: "The compiler catches problems at three levels. Errors block compilation. Warnings compile but flag something to fix. Suggestions are informational — the build still succeeds, and the terminal prints them as `SUGGESTION:` lines."
 tags:
   - "yinz-compiler"
 created_at: "2026-05-12"
@@ -13,7 +13,7 @@ metadata:
 
 # Linting
 
-The compiler catches problems at three levels. Errors block compilation. Warnings compile but flag something to fix. Suggestions are informational — shown in the IDE, not in the terminal by default.
+The compiler catches problems at three levels. Errors block compilation. Warnings compile but flag something to fix. Suggestions are informational — the build still succeeds, and the terminal prints them as `SUGGESTION:` lines.
 
 Every rule prevents a real problem. Nothing is enforced just because "that's how it's usually done."
 
@@ -272,9 +272,9 @@ The compiler warns each time the word appears, then reads it as an ordinary name
 
 ---
 
-## Suggestions — IDE only by default
+## Suggestions — informational, the build still succeeds
 
-Suggestions are informational. The IDE shows them. The terminal does not.
+Suggestions are informational. The IDE shows all of them. `ynz build` prints the ones that come from a lint rule as `SUGGESTION:` lines, and the build still succeeds. The hint about an `Array` that could be `Fixed`, or a `let` that could be `const`, shows in the IDE only.
 
 **An array that never grows, and a variable that never changes.** When nothing grows an `Array<T>` after it is created, the compiler stores it as `Fixed<T>`. When nothing reassigns a `let`, the compiler treats it as `const`. The IDE underlines the `Array` or the `let` you wrote with a dotted line. Hover for the explanation. The lightbulb action rewrites the word for you. See [REF-ide-hints.md](REF-ide-hints.md).
 
