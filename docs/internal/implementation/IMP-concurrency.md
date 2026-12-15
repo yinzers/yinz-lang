@@ -696,9 +696,9 @@ task ends, and it releases what it holds (see "A failed task releases its values
 [`IMP-ownership.md`](IMP-ownership.md)). A task with a handle delivers the failure through `h.receive()` as the error arm
 (`T errors`), carrying the cause; a fire-and-forget task leaves the `RUNTIME ERROR` text on stderr.
 A CPU group member's failure is re-raised into whoever joins the group, as above. Outside any
-task the failing site prints the `RUNTIME ERROR` text, flushes stdout and aborts. A CPU group
-whose member fails frees its other members' join handles on the unwind. A fused group's CPU handles
-are not covered yet.
+task the failing site prints the `RUNTIME ERROR` text, flushes stdout and aborts. A group
+whose member fails (CPU, I/O or fused) releases its other members on the unwind: a live CPU join handle,
+a finished CPU member's unclaimed result, a parked I/O member's `Sleep` box and frame.
 
 ### Cancellation Detach Constraint
 
