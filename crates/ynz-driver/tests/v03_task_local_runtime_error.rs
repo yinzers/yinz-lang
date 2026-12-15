@@ -1,8 +1,8 @@
 mod support;
 
 use support::{
-    at_both_optimization_levels, build_asan, build_source, run_asan_binary_detecting_leaks,
-    run_built, RunOutput,
+    at_both_optimization_levels, build_asan, build_source, check_named_cases as check_every_case,
+    named_case as case, run_asan_binary_detecting_leaks, run_built, NamedCase as Case, RunOutput,
 };
 
 struct RuntimeError {
@@ -258,74 +258,67 @@ fn assert_program_stops(label: &str, program: &str, error: &RuntimeError) {
     });
 }
 
-macro_rules! runtime_error_table_high_case {
-    ($($case_name:ident => $case_body:block)+) => { $(
-        #[test]
-        fn $case_name() $case_body
-    )+ };
+fn task_fails_alone_cases(
+    program_for: fn(&RuntimeError) -> String,
+    path: &'static str,
+) -> Vec<Case> {
+    [&DIVISION_BY_ZERO, &OVERFLOW]
+        .into_iter()
+        .map(|error| {
+            case(&format!("{path}, {}", error.name), move || {
+                assert_task_fails_alone(error.name, &program_for(error), error);
+            })
+        })
+        .collect()
 }
 
-runtime_error_table_high_case! {
-    high_background_task_division_by_zero_fails_only_that_task => {
-        assert_task_fails_alone(
-            DIVISION_BY_ZERO.name,
-            &background_task_program(&DIVISION_BY_ZERO),
-            &DIVISION_BY_ZERO,
-        );
-    }
-    high_background_task_overflow_fails_only_that_task => {
-        assert_task_fails_alone(
-            OVERFLOW.name,
-            &background_task_program(&OVERFLOW),
-            &OVERFLOW,
-        );
-    }
-    high_cpu_group_member_division_by_zero_fails_only_that_task => {
-        assert_task_fails_alone(
-            DIVISION_BY_ZERO.name,
-            &cpu_group_member_program(&DIVISION_BY_ZERO),
-            &DIVISION_BY_ZERO,
-        );
-    }
-    high_cpu_group_member_overflow_fails_only_that_task => {
-        assert_task_fails_alone(
-            OVERFLOW.name,
-            &cpu_group_member_program(&OVERFLOW),
-            &OVERFLOW,
-        );
-    }
-    high_fire_and_forget_state_machine_task_division_by_zero_fails_only_that_task => {
-        assert_fire_and_forget_task_fails_alone(
-            DIVISION_BY_ZERO.name,
-            &fire_and_forget_state_machine_program(&DIVISION_BY_ZERO),
-            &DIVISION_BY_ZERO,
-        );
-    }
-    high_fire_and_forget_cpu_task_overflow_fails_only_that_task => {
-        assert_fire_and_forget_task_fails_alone(
-            OVERFLOW.name,
-            &fire_and_forget_cpu_program(&OVERFLOW),
-            &OVERFLOW,
-        );
-    }
-    high_main_chain_division_by_zero_stops_program_after_flush => {
-        assert_program_stops(
-            DIVISION_BY_ZERO.name,
-            &main_chain_program(&DIVISION_BY_ZERO),
-            &DIVISION_BY_ZERO,
-        );
-    }
-    high_main_chain_overflow_stops_program_after_flush => {
-        assert_program_stops(OVERFLOW.name, &main_chain_program(&OVERFLOW), &OVERFLOW);
-    }
-    high_main_cpu_group_division_by_zero_stops_program_after_flush => {
-        assert_program_stops(
-            DIVISION_BY_ZERO.name,
-            &main_cpu_group_program(&DIVISION_BY_ZERO),
-            &DIVISION_BY_ZERO,
-        );
-    }
-    high_main_cpu_group_overflow_stops_program_after_flush => {
-        assert_program_stops(OVERFLOW.name, &main_cpu_group_program(&OVERFLOW), &OVERFLOW);
-    }
+fn program_stops_cases(program_for: fn(&RuntimeError) -> String, path: &'static str) -> Vec<Case> {
+    [&DIVISION_BY_ZERO, &OVERFLOW]
+        .into_iter()
+        .map(|error| {
+            case(&format!("{path}, {}", error.name), move || {
+                assert_program_stops(error.name, &program_for(error), error);
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn high_runtime_error_in_background_task_kills_whole_program_instead_of_only_that_task() {
+    let mut cases = task_fails_alone_cases(background_task_program, "background task");
+    cases.extend(task_fails_alone_cases(
+        cpu_group_member_program,
+        "cpu group member",
+    ));
+    check_every_case(cases);
+}
+
+#[test]
+fn high_runtime_error_in_fire_and_forget_task_kills_whole_program_instead_of_only_that_task() {
+    check_every_case(vec![
+        case("state machine task, division by zero", || {
+            assert_fire_and_forget_task_fails_alone(
+                DIVISION_BY_ZERO.name,
+                &fire_and_forget_state_machine_program(&DIVISION_BY_ZERO),
+                &DIVISION_BY_ZERO,
+            );
+        }),
+        case("cpu task, overflow", || {
+            assert_fire_and_forget_task_fails_alone(
+                OVERFLOW.name,
+                &fire_and_forget_cpu_program(&OVERFLOW),
+                &OVERFLOW,
+            );
+        }),
+    ]);
+}
+
+#[test]
+fn high_runtime_error_on_main_path_drops_buffered_stdout_or_keeps_program_running() {
+    let mut cases = program_stops_cases(main_chain_program, "main chain");
+    cases.extend(program_stops_cases(
+        main_cpu_group_program,
+        "main cpu group",
+    ));
+    check_every_case(cases);
 }

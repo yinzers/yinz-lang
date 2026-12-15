@@ -943,6 +943,81 @@ pub fn sweep_in_parallel<'items, Result: Send>(
     results
 }
 
+pub fn check_cases_in_parallel<Case: Sync>(
+    cases: &[Case],
+    case_name: impl Fn(&Case) -> String + Sync,
+    check: impl Fn(&Case) + Sync,
+) {
+    let names: Vec<String> = cases.iter().map(&case_name).collect();
+    let results = sweep_in_parallel(&names, |name| {
+        let position = names
+            .iter()
+            .position(|candidate| candidate == name)
+            .expect("case name is in the table");
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(&cases[position])))
+            .err()
+            .map(|payload| {
+                payload
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| payload.downcast_ref::<&str>().map(|text| text.to_string()))
+                    .unwrap_or_else(|| "panicked with a non-text payload".to_string())
+            })
+    });
+    let failures: Vec<String> = results
+        .into_iter()
+        .filter_map(|(name, failure)| failure.map(|message| format!("--- case {name}:\n{message}")))
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "{} of {} cases failed:\n{}",
+        failures.len(),
+        cases.len(),
+        failures.join("\n")
+    );
+}
+
+pub struct NamedCase {
+    pub name: String,
+    pub run: Box<dyn Fn() + Send + Sync>,
+}
+
+pub fn named_case(name: &str, run: impl Fn() + Send + Sync + 'static) -> NamedCase {
+    NamedCase {
+        name: name.to_string(),
+        run: Box::new(run),
+    }
+}
+
+pub fn check_named_cases(cases: Vec<NamedCase>) {
+    check_cases_in_parallel(&cases, |case| case.name.clone(), |case| (case.run)());
+}
+
+pub struct SourceCase {
+    pub name: String,
+    pub source: String,
+    pub expected: String,
+}
+
+pub fn source_case(name: &str, source: impl Into<String>, expected: &str) -> SourceCase {
+    SourceCase {
+        name: name.to_string(),
+        source: source.into(),
+        expected: expected.to_string(),
+    }
+}
+
+pub fn check_source_cases_balanced_and_leak_free(cases: Vec<SourceCase>) {
+    check_cases_in_parallel(
+        &cases,
+        |case| case.name.clone(),
+        |case| {
+            assert_source_balanced_and_asan_clean(&case.name, &case.source, &case.expected);
+            assert_source_asan_and_leaks_clean(&case.name, &case.source, &case.expected);
+        },
+    );
+}
+
 /// Build `program`, run it under AddressSanitizer with LeakSanitizer on and check it exits 0,
 /// prints `expected` and reports nothing. For what the alloc counters cannot see: a box the Tokio
 /// runtime owns (a `Sleep`), a counted `Arc` a channel shares (a reference nobody gives back is a
