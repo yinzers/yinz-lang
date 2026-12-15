@@ -1,0 +1,18 @@
+function failIo0(n: Int) -> Int {
+  wait sleep(100)
+  let broken = 100 / n
+  return broken
+}
+function nap0(n: Int) -> Int {
+  wait sleep(50)
+  return n + 1
+}
+function host0() -> Nothing {
+  let wire7: Channel<Array<Int>> = Channel<Array<Int>>(3)
+  let grp12 = failIo0(0)
+  let grp13 = nap0(2)
+}
+function entrypoint() -> Nothing {
+  background host0()
+  wait sleep(2000)
+}

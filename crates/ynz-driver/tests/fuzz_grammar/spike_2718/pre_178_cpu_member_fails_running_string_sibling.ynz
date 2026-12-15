@@ -1,0 +1,25 @@
+function failCpu0(n: Int) -> Int {
+  let total = 0
+  let i = 0
+  while (i < 593039) {
+    i = i + 1
+  }
+  let broken = total / n
+  return broken
+}
+function slowText0(n: Int) -> String {
+  let name: String = `ab`.toUpperCase()
+  let i = 0
+  while (i < 9438359) {
+    i = i + 1
+  }
+  return name
+}
+function host0() -> Nothing {
+  let grp9 = failCpu0(0)
+  let grp10 = slowText0(4)
+}
+function entrypoint() -> Nothing {
+  background host0()
+  wait sleep(2000)
+}

@@ -1,0 +1,25 @@
+function label0(n: Int) -> String {
+  let out = `n${n.toString()}`
+  let i = 0
+  while (i < 11) {
+    i = i + 1
+  }
+  return out
+}
+function failCpu0(n: Int) -> Int {
+  let total = 0
+  let i = 0
+  while (i < 273520) {
+    i = i + 1
+  }
+  let broken = total / n
+  return broken
+}
+function host0() -> Nothing {
+  let grp4 = failCpu0(0)
+  let grp5 = label0(1)
+}
+function entrypoint() -> Nothing {
+  background host0()
+  wait sleep(4000)
+}

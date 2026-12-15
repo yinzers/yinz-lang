@@ -1,0 +1,25 @@
+function failCpu(n: Int) -> Int {
+  let total = 0
+  let i = 0
+  while (i < 3000000) {
+    total = (total * 31 + i) % 1000003
+    i = i + 1
+  }
+  let cpuBroken = total / n
+  return cpuBroken
+}
+function failIo(n: Int) -> Int {
+  wait sleep(1)
+  let ioBroken = 100 / n
+  return ioBroken
+}
+function host0() -> Nothing {
+  let first = failCpu(0)
+  let second = failIo(0)
+  print(first.toString())
+  print(second.toString())
+}
+function entrypoint() -> Nothing {
+  background host0()
+  wait sleep(1500)
+}

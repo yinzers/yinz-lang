@@ -1,0 +1,24 @@
+function failSlow(n: Int) -> Int {
+  let total = 0
+  let i = 0
+  while (i < 3000000) {
+    total = (total * 31 + i) % 1000003
+    i = i + 1
+  }
+  let slowBroken = total / n
+  return slowBroken
+}
+function failFast(n: Int) -> Int {
+  let fastBroken = 100 / n
+  return fastBroken
+}
+function host0() -> Nothing {
+  let first = failSlow(0)
+  let second = failFast(0)
+  print(first.toString())
+  print(second.toString())
+}
+function entrypoint() -> Nothing {
+  background host0()
+  wait sleep(1500)
+}

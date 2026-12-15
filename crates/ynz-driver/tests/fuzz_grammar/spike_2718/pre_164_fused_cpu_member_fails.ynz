@@ -1,0 +1,17 @@
+function fetch0(n: Int) -> Int {
+  wait sleep(1)
+  return n + 3
+}
+function failCpu0(n: Int) -> Int {
+  let total = 0
+  let broken = total / n
+  return broken
+}
+function host0() -> Nothing {
+  let grp4 = fetch0(5)
+  let grp5 = failCpu0(0)
+}
+function entrypoint() -> Nothing {
+  background host0()
+  wait sleep(300)
+}
