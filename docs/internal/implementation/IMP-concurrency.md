@@ -691,12 +691,14 @@ special concurrency error type.
 ### Runtime Errors Inside Tasks
 
 A runtime error (division by zero, overflow) unwinds to the task boundary of the task it happens
-in (`C-unwind`, no codegen change; the runtime marks task threads with a `TaskScope`). Only that
-task ends. A task with a handle delivers the failure through `h.receive()` as the error arm
+in (`C-unwind`; the runtime marks task threads with a `TaskScope`). Only that
+task ends, and it releases what it holds (see "A failed task releases its values" in
+[`IMP-ownership.md`](IMP-ownership.md)). A task with a handle delivers the failure through `h.receive()` as the error arm
 (`T errors`), carrying the cause; a fire-and-forget task leaves the `RUNTIME ERROR` text on stderr.
 A CPU group member's failure is re-raised into whoever joins the group, as above. Outside any
-task the failing site prints the `RUNTIME ERROR` text, flushes stdout and aborts. A pure-CPU group
-inside a failed task leaves its other members' join handles unfreed (card #630).
+task the failing site prints the `RUNTIME ERROR` text, flushes stdout and aborts. A CPU group
+whose member fails frees its other members' join handles on the unwind. A fused group's CPU handles
+are not covered yet.
 
 ### Cancellation Detach Constraint
 
@@ -792,7 +794,7 @@ A top-level group is admitted for fusion (`admitted_fused_group`) when:
    same-callee-I/O restriction (above) still applies within a fused group; `Cpu` members are
    unaffected (the Same-Callee Amendment already lifted it for them).
 5. **No member's argument references an earlier member's bind name** — the same independence
-   check `cpu_group_member_indices` already applies.
+   check `admitted_cpu_group` already applies to CPU members.
 6. **No pre-group or post-group statement suspends, and no post-group statement assigns a
    member's bind name** — mirrors the pure-CPU path's existing post-group gates. In practice this
    means a fused-admitted function contains NO suspending call anywhere outside the fused range
