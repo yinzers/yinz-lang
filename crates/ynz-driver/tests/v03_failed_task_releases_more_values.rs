@@ -1,8 +1,8 @@
 mod support;
 
 use support::{
-    assert_source_asan_and_leaks_clean, assert_source_balanced_and_asan_clean,
-    background_task_source,
+    background_task_source, check_source_cases_balanced_and_leak_free as check_every_case,
+    source_case, SourceCase,
 };
 
 const PRELUDE: &str = "
@@ -15,6 +15,7 @@ shape Ring {
 ";
 
 struct FieldKind {
+    name: &'static str,
     declared: &'static str,
     local: &'static str,
     setup: &'static str,
@@ -22,42 +23,49 @@ struct FieldKind {
 }
 
 const NESTED_SHAPE: FieldKind = FieldKind {
+    name: "nested shape",
     declared: "Tag",
     local: "Tag",
     setup: "",
     made: "{ name: `t`.toUpperCase() }",
 };
 const MAYBE: FieldKind = FieldKind {
+    name: "maybe",
     declared: "Maybe<String>",
     local: "Maybe<String>",
     setup: "let labels: Array<String> = [`m`.toUpperCase()]\n  ",
     made: "labels.get(0)",
 };
 const UNION: FieldKind = FieldKind {
+    name: "union",
     declared: "Tag | Ring",
     local: "Tag | Ring",
     setup: "let tag: Tag = { name: `u`.toUpperCase() }\n  ",
     made: "tag.copy()",
 };
 const COERCED_SHAPE_UNION: FieldKind = FieldKind {
+    name: "shape coerced into union field",
     declared: "Tag | Ring",
     local: "Tag",
     setup: "",
     made: "{ name: `u`.toUpperCase() }",
 };
 const COERCED_TEXT_UNION: FieldKind = FieldKind {
+    name: "text coerced into union field",
     declared: "String | Int",
     local: "String",
     setup: "",
     made: "`u`.toUpperCase()",
 };
 const FIXED: FieldKind = FieldKind {
+    name: "fixed",
     declared: "Fixed<String, 2>",
     local: "Fixed<String>",
     setup: "",
     made: "[`a`.toUpperCase(), `b`.toUpperCase()]",
 };
 const CHANNEL: FieldKind = FieldKind {
+    name: "channel",
     declared: "Channel<Int>",
     local: "Channel<Int>",
     setup: "",
@@ -84,49 +92,47 @@ shape Holder {{
     background_task_source(&declarations, suspends, &task_body, seed)
 }
 
-fn check(label: &str, source: &str, expected: &str) {
-    assert_source_balanced_and_asan_clean(label, source, expected);
-    assert_source_asan_and_leaks_clean(label, source, expected);
+fn failing_and_finishing_cases(
+    name: &str,
+    finished_stdout: &str,
+    program: impl Fn(bool, i64) -> String,
+) -> Vec<SourceCase> {
+    let mut cases = Vec::new();
+    for (path, suspends) in [("cpu", false), ("state machine", true)] {
+        cases.push(source_case(
+            &format!("{name}, failed {path} task"),
+            program(suspends, 0),
+            "still running\n",
+        ));
+        cases.push(source_case(
+            &format!("{name}, finished {path} task"),
+            program(suspends, 1),
+            &format!("{finished_stdout}still running\n"),
+        ));
+    }
+    cases
 }
 
-macro_rules! field_cases {
-    ($($case_name:ident, $kind:expr, $suspends:literal, $seed:literal, $expected:literal;)+) => { $(
-        #[test]
-        fn $case_name() {
-            check(stringify!($case_name), &field_program(&$kind, $suspends, $seed), $expected);
-        }
-    )+ };
-}
-
-field_cases! {
-    high_2541_failed_cpu_task_leaks_nested_shape_moved_into_half_built_shape_literal, NESTED_SHAPE, false, 0, "still running\n";
-    high_2541_failed_state_machine_task_leaks_nested_shape_moved_into_half_built_shape_literal, NESTED_SHAPE, true, 0, "still running\n";
-    high_2541_finished_cpu_task_releases_nested_shape_field_of_shape_literal_once, NESTED_SHAPE, false, 1, "5\nstill running\n";
-    high_2541_finished_state_machine_task_releases_nested_shape_field_of_shape_literal_once, NESTED_SHAPE, true, 1, "5\nstill running\n";
-    high_2541_failed_cpu_task_leaks_maybe_moved_into_half_built_shape_literal, MAYBE, false, 0, "still running\n";
-    high_2541_failed_state_machine_task_leaks_maybe_moved_into_half_built_shape_literal, MAYBE, true, 0, "still running\n";
-    high_2541_finished_cpu_task_releases_maybe_field_of_shape_literal_once, MAYBE, false, 1, "5\nstill running\n";
-    high_2541_finished_state_machine_task_releases_maybe_field_of_shape_literal_once, MAYBE, true, 1, "5\nstill running\n";
-    high_2541_failed_cpu_task_leaks_union_moved_into_half_built_shape_literal, UNION, false, 0, "still running\n";
-    high_2541_failed_state_machine_task_leaks_union_moved_into_half_built_shape_literal, UNION, true, 0, "still running\n";
-    high_2541_finished_cpu_task_releases_union_field_of_shape_literal_once, UNION, false, 1, "5\nstill running\n";
-    high_2541_finished_state_machine_task_releases_union_field_of_shape_literal_once, UNION, true, 1, "5\nstill running\n";
-    high_2541_failed_cpu_task_leaks_fixed_moved_into_half_built_shape_literal, FIXED, false, 0, "still running\n";
-    high_2541_failed_state_machine_task_leaks_fixed_moved_into_half_built_shape_literal, FIXED, true, 0, "still running\n";
-    high_2541_finished_cpu_task_releases_fixed_field_of_shape_literal_once, FIXED, false, 1, "5\nstill running\n";
-    high_2541_finished_state_machine_task_releases_fixed_field_of_shape_literal_once, FIXED, true, 1, "5\nstill running\n";
-    high_2541_failed_cpu_task_leaks_channel_moved_into_half_built_shape_literal, CHANNEL, false, 0, "still running\n";
-    high_2541_failed_state_machine_task_leaks_channel_moved_into_half_built_shape_literal, CHANNEL, true, 0, "still running\n";
-    high_2541_finished_cpu_task_releases_channel_field_of_shape_literal_once, CHANNEL, false, 1, "5\nstill running\n";
-    high_2541_finished_state_machine_task_releases_channel_field_of_shape_literal_once, CHANNEL, true, 1, "5\nstill running\n";
-    high_2541_failed_cpu_task_leaks_shape_coerced_into_union_field_of_half_built_shape_literal, COERCED_SHAPE_UNION, false, 0, "still running\n";
-    high_2541_failed_state_machine_task_leaks_shape_coerced_into_union_field_of_half_built_shape_literal, COERCED_SHAPE_UNION, true, 0, "still running\n";
-    high_2541_finished_cpu_task_releases_shape_coerced_into_union_field_of_half_built_shape_literal_once, COERCED_SHAPE_UNION, false, 1, "5\nstill running\n";
-    high_2541_finished_state_machine_task_releases_shape_coerced_into_union_field_of_half_built_shape_literal_once, COERCED_SHAPE_UNION, true, 1, "5\nstill running\n";
-    high_2541_failed_cpu_task_leaks_text_coerced_into_union_field_of_half_built_shape_literal, COERCED_TEXT_UNION, false, 0, "still running\n";
-    high_2541_failed_state_machine_task_leaks_text_coerced_into_union_field_of_half_built_shape_literal, COERCED_TEXT_UNION, true, 0, "still running\n";
-    high_2541_finished_cpu_task_releases_text_coerced_into_union_field_of_half_built_shape_literal_once, COERCED_TEXT_UNION, false, 1, "5\nstill running\n";
-    high_2541_finished_state_machine_task_releases_text_coerced_into_union_field_of_half_built_shape_literal_once, COERCED_TEXT_UNION, true, 1, "5\nstill running\n";
+#[test]
+fn high_2541_failed_task_leaks_value_moved_into_field_of_half_built_shape_literal() {
+    let kinds = [
+        NESTED_SHAPE,
+        MAYBE,
+        UNION,
+        FIXED,
+        CHANNEL,
+        COERCED_SHAPE_UNION,
+        COERCED_TEXT_UNION,
+    ];
+    let cases = kinds
+        .iter()
+        .flat_map(|kind| {
+            failing_and_finishing_cases(kind.name, "5\n", |suspends, seed| {
+                field_program(kind, suspends, seed)
+            })
+        })
+        .collect();
+    check_every_case(cases);
 }
 
 const MAYBE_AND_EITHER_HELPERS: &str = "shape Either = Tag | Ring
@@ -210,78 +216,56 @@ fn literal_program(form: &str, suspends: bool, seed: i64) -> String {
     background_task_source(&format!("{PRELUDE}{helpers}"), suspends, built, seed)
 }
 
-macro_rules! literal_cases {
-    ($($case_name:ident, $form:literal, $suspends:literal, $seed:literal, $expected:literal;)+) => { $(
-        #[test]
-        fn $case_name() {
-            check(stringify!($case_name), &literal_program($form, $suspends, $seed), $expected);
-        }
-    )+ };
+fn literal_cases(forms: &[(&str, &str)]) -> Vec<SourceCase> {
+    forms
+        .iter()
+        .flat_map(|(form, finished_stdout)| {
+            failing_and_finishing_cases(form, finished_stdout, |suspends, seed| {
+                literal_program(form, suspends, seed)
+            })
+        })
+        .collect()
 }
 
-literal_cases! {
-    high_2541_failed_cpu_task_leaks_owned_element_before_raising_element_of_array_literal, "array", false, 0, "still running\n";
-    high_2541_failed_state_machine_task_leaks_owned_element_before_raising_element_of_array_literal, "array", true, 0, "still running\n";
-    high_2541_finished_cpu_task_releases_owned_element_before_raising_element_of_array_literal_once, "array", false, 1, "AB\nstill running\n";
-    high_2541_finished_state_machine_task_releases_owned_element_before_raising_element_of_array_literal_once, "array", true, 1, "AB\nstill running\n";
-    high_2541_failed_cpu_task_leaks_shape_element_before_raising_element_of_array_literal, "array_of_shapes", false, 0, "still running\n";
-    high_2541_failed_state_machine_task_leaks_shape_element_before_raising_element_of_array_literal, "array_of_shapes", true, 0, "still running\n";
-    high_2541_finished_cpu_task_releases_shape_element_before_raising_element_of_array_literal_once, "array_of_shapes", false, 1, "2\nstill running\n";
-    high_2541_finished_state_machine_task_releases_shape_element_before_raising_element_of_array_literal_once, "array_of_shapes", true, 1, "2\nstill running\n";
-    high_2541_failed_cpu_task_leaks_owned_value_before_raising_value_of_map_literal, "map", false, 0, "still running\n";
-    high_2541_failed_state_machine_task_leaks_owned_value_before_raising_value_of_map_literal, "map", true, 0, "still running\n";
-    high_2541_finished_cpu_task_releases_owned_value_before_raising_value_of_map_literal_once, "map", false, 1, "2\nstill running\n";
-    high_2541_finished_state_machine_task_releases_owned_value_before_raising_value_of_map_literal_once, "map", true, 1, "2\nstill running\n";
-    high_2541_failed_cpu_task_leaks_given_string_argument_before_raising_argument, "call_given", false, 0, "still running\n";
-    high_2541_failed_state_machine_task_leaks_given_string_argument_before_raising_argument, "call_given", true, 0, "still running\n";
-    high_2541_finished_cpu_task_releases_given_string_argument_before_raising_argument_once, "call_given", false, 1, "5\nstill running\n";
-    high_2541_finished_state_machine_task_releases_given_string_argument_before_raising_argument_once, "call_given", true, 1, "5\nstill running\n";
-    high_2541_failed_cpu_task_leaks_given_shape_argument_before_raising_argument, "call_given_shape", false, 0, "still running\n";
-    high_2541_failed_state_machine_task_leaks_given_shape_argument_before_raising_argument, "call_given_shape", true, 0, "still running\n";
-    high_2541_finished_cpu_task_releases_given_shape_argument_before_raising_argument_once, "call_given_shape", false, 1, "5\nstill running\n";
-    high_2541_finished_state_machine_task_releases_given_shape_argument_before_raising_argument_once, "call_given_shape", true, 1, "5\nstill running\n";
-    high_2541_failed_cpu_task_leaks_given_local_argument_before_raising_argument, "call_given_local", false, 0, "still running\n";
-    high_2541_failed_state_machine_task_leaks_given_local_argument_before_raising_argument, "call_given_local", true, 0, "still running\n";
-    high_2541_finished_cpu_task_releases_given_local_argument_before_raising_argument_once, "call_given_local", false, 1, "5\nstill running\n";
-    high_2541_finished_state_machine_task_releases_given_local_argument_before_raising_argument_once, "call_given_local", true, 1, "5\nstill running\n";
-    high_2541_failed_cpu_task_leaks_given_maybe_argument_before_raising_argument, "call_given_maybe", false, 0, "still running\n";
-    high_2541_failed_state_machine_task_leaks_given_maybe_argument_before_raising_argument, "call_given_maybe", true, 0, "still running\n";
-    high_2541_finished_cpu_task_releases_given_maybe_argument_before_raising_argument_once, "call_given_maybe", false, 1, "5\nstill running\n";
-    high_2541_finished_state_machine_task_releases_given_maybe_argument_before_raising_argument_once, "call_given_maybe", true, 1, "5\nstill running\n";
-    high_2541_failed_cpu_task_leaks_given_union_argument_before_raising_argument, "call_given_union", false, 0, "still running\n";
-    high_2541_failed_state_machine_task_leaks_given_union_argument_before_raising_argument, "call_given_union", true, 0, "still running\n";
-    high_2541_finished_cpu_task_releases_given_union_argument_before_raising_argument_once, "call_given_union", false, 1, "5\nstill running\n";
-    high_2541_finished_state_machine_task_releases_given_union_argument_before_raising_argument_once, "call_given_union", true, 1, "5\nstill running\n";
-    high_2541_failed_cpu_task_leaks_owned_value_before_raising_value_of_named_key_map_literal, "map_named_keys", false, 0, "still running\n";
-    high_2541_failed_state_machine_task_leaks_owned_value_before_raising_value_of_named_key_map_literal, "map_named_keys", true, 0, "still running\n";
-    high_2541_finished_cpu_task_releases_owned_value_before_raising_value_of_named_key_map_literal_once, "map_named_keys", false, 1, "2\nstill running\n";
-    high_2541_finished_state_machine_task_releases_owned_value_before_raising_value_of_named_key_map_literal_once, "map_named_keys", true, 1, "2\nstill running\n";
-    high_2541_failed_cpu_task_leaks_owned_string_element_before_raising_element_of_fixed_literal, "fixed_strings", false, 0, "still running\n";
-    high_2541_failed_state_machine_task_leaks_owned_string_element_before_raising_element_of_fixed_literal, "fixed_strings", true, 0, "still running\n";
-    high_2541_finished_cpu_task_releases_owned_string_element_before_raising_element_of_fixed_literal_once, "fixed_strings", false, 1, "2\nstill running\n";
-    high_2541_finished_state_machine_task_releases_owned_string_element_before_raising_element_of_fixed_literal_once, "fixed_strings", true, 1, "2\nstill running\n";
-    high_2541_failed_cpu_task_leaks_shape_element_before_raising_element_of_fixed_literal, "fixed_shapes", false, 0, "still running\n";
-    high_2541_failed_state_machine_task_leaks_shape_element_before_raising_element_of_fixed_literal, "fixed_shapes", true, 0, "still running\n";
-    high_2541_finished_cpu_task_releases_shape_element_before_raising_element_of_fixed_literal_once, "fixed_shapes", false, 1, "2\nstill running\n";
-    high_2541_finished_state_machine_task_releases_shape_element_before_raising_element_of_fixed_literal_once, "fixed_shapes", true, 1, "2\nstill running\n";
-    high_2541_failed_cpu_task_leaks_local_string_element_before_raising_element_of_fixed_literal, "fixed_local_string", false, 0, "still running\n";
-    high_2541_failed_state_machine_task_leaks_local_string_element_before_raising_element_of_fixed_literal, "fixed_local_string", true, 0, "still running\n";
-    high_2541_finished_cpu_task_releases_local_string_element_before_raising_element_of_fixed_literal_once, "fixed_local_string", false, 1, "2\nstill running\n";
-    high_2541_finished_state_machine_task_releases_local_string_element_before_raising_element_of_fixed_literal_once, "fixed_local_string", true, 1, "2\nstill running\n";
-    high_2635_failed_cpu_task_leaks_maybe_string_element_before_raising_element_of_fixed_literal, "fixed_maybe_string", false, 0, "still running\n";
-    high_2635_failed_state_machine_task_leaks_maybe_string_element_before_raising_element_of_fixed_literal, "fixed_maybe_string", true, 0, "still running\n";
-    high_2635_finished_cpu_task_releases_maybe_string_element_before_raising_element_of_fixed_literal_once, "fixed_maybe_string", false, 1, "2\nstill running\n";
-    high_2635_finished_state_machine_task_releases_maybe_string_element_before_raising_element_of_fixed_literal_once, "fixed_maybe_string", true, 1, "2\nstill running\n";
-    high_2635_failed_cpu_task_leaks_local_maybe_string_element_before_raising_element_of_fixed_literal, "fixed_local_maybe_string", false, 0, "still running\n";
-    high_2635_failed_state_machine_task_leaks_local_maybe_string_element_before_raising_element_of_fixed_literal, "fixed_local_maybe_string", true, 0, "still running\n";
-    high_2635_finished_cpu_task_releases_local_maybe_string_element_before_raising_element_of_fixed_literal_once, "fixed_local_maybe_string", false, 1, "2\nstill running\n";
-    high_2635_finished_state_machine_task_releases_local_maybe_string_element_before_raising_element_of_fixed_literal_once, "fixed_local_maybe_string", true, 1, "2\nstill running\n";
-    high_2635_failed_cpu_task_leaks_call_union_element_before_raising_element_of_fixed_literal, "fixed_call_union", false, 0, "still running\n";
-    high_2635_failed_state_machine_task_leaks_call_union_element_before_raising_element_of_fixed_literal, "fixed_call_union", true, 0, "still running\n";
-    high_2635_finished_cpu_task_releases_call_union_element_before_raising_element_of_fixed_literal_once, "fixed_call_union", false, 1, "2\nstill running\n";
-    high_2635_finished_state_machine_task_releases_call_union_element_before_raising_element_of_fixed_literal_once, "fixed_call_union", true, 1, "2\nstill running\n";
-    high_2635_failed_cpu_task_leaks_local_union_element_before_raising_element_of_fixed_literal, "fixed_local_union", false, 0, "still running\n";
-    high_2635_failed_state_machine_task_leaks_local_union_element_before_raising_element_of_fixed_literal, "fixed_local_union", true, 0, "still running\n";
-    high_2635_finished_cpu_task_releases_local_union_element_before_raising_element_of_fixed_literal_once, "fixed_local_union", false, 1, "2\nstill running\n";
-    high_2635_finished_state_machine_task_releases_local_union_element_before_raising_element_of_fixed_literal_once, "fixed_local_union", true, 1, "2\nstill running\n";
+#[test]
+fn high_2541_failed_task_leaks_owned_element_before_raising_element_of_array_literal() {
+    check_every_case(literal_cases(&[
+        ("array", "AB\n"),
+        ("array_of_shapes", "2\n"),
+    ]));
+}
+
+#[test]
+fn high_2541_failed_task_leaks_owned_value_before_raising_value_of_map_literal() {
+    check_every_case(literal_cases(&[("map", "2\n"), ("map_named_keys", "2\n")]));
+}
+
+#[test]
+fn high_2541_failed_task_leaks_given_argument_before_raising_later_argument() {
+    check_every_case(literal_cases(&[
+        ("call_given", "5\n"),
+        ("call_given_shape", "5\n"),
+        ("call_given_local", "5\n"),
+        ("call_given_maybe", "5\n"),
+        ("call_given_union", "5\n"),
+    ]));
+}
+
+#[test]
+fn high_2541_failed_task_leaks_owned_element_before_raising_element_of_fixed_literal() {
+    check_every_case(literal_cases(&[
+        ("fixed_strings", "2\n"),
+        ("fixed_shapes", "2\n"),
+        ("fixed_local_string", "2\n"),
+    ]));
+}
+
+#[test]
+fn high_2635_failed_task_leaks_maybe_or_union_element_before_raising_element_of_fixed_literal() {
+    check_every_case(literal_cases(&[
+        ("fixed_maybe_string", "2\n"),
+        ("fixed_local_maybe_string", "2\n"),
+        ("fixed_call_union", "2\n"),
+        ("fixed_local_union", "2\n"),
+    ]));
 }
