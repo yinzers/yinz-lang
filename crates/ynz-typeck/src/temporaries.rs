@@ -810,6 +810,8 @@ impl Walk<'_> {
                             | Type::BuiltinArray { .. }
                             | Type::BuiltinMap { .. }
                             | Type::Shape { .. }
+                            | Type::Maybe { .. }
+                            | Type::Union { .. }
                     ) && self.literal_field_owns_heap(ty)
                 })
                 && elements[position + 1..].iter().any(may_raise);
