@@ -111,6 +111,18 @@ impl Builder {
 
     pub(super) fn draw_group_plan(&mut self) {
         let kind = *self.rng.pick(&GroupKind::ALL);
+        if super::failing::failing_axis_enabled() {
+            let kind = if self.rng.one_in(2) {
+                GroupKind::PureCpu
+            } else {
+                GroupKind::Fused
+            };
+            self.planted = Some(PlantedGroup {
+                kind,
+                scope: GroupScope::Host,
+            });
+            return;
+        }
         let scope = match self.rng.below(20) {
             0..=5 => return,
             6..=12 => GroupScope::Entrypoint,
@@ -155,6 +167,10 @@ impl Builder {
         self.ints.push(seed_name);
         for _ in 0..self.rng.below(4) {
             self.emit_statement();
+        }
+        if super::failing::failing_axis_enabled() {
+            self.plant_failing_group(kind);
+            return;
         }
         self.plant_group(kind);
         for _ in 0..self.rng.below(4) {

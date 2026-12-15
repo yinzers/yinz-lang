@@ -17,6 +17,7 @@
 use std::collections::BTreeSet;
 
 pub mod findings;
+mod failing;
 mod groups;
 pub mod known_findings;
 
@@ -249,6 +250,8 @@ struct Builder {
     /// see `Program::fired_pool_reuse`.
     fired_pool_reuse: bool,
     group_fns: Vec<GroupFn>,
+    extra_fns: Vec<String>,
+    settle_ms: u32,
     hosts: Vec<HostFn>,
     planted: Option<PlantedGroup>,
     allow_wait_io: bool,
@@ -283,6 +286,8 @@ impl Builder {
             fired_owned_heap_channel: false,
             fired_pool_reuse: false,
             group_fns: Vec::new(),
+            extra_fns: Vec::new(),
+            settle_ms: 0,
             hosts: Vec::new(),
             planted: None,
             allow_wait_io: true,
@@ -339,6 +344,9 @@ impl Builder {
             });
         }
         self.declare_group_fns();
+        if failing::failing_axis_enabled() {
+            self.declare_failing_fns();
+        }
         // A reader per declared shape (needs a shape to read).
         for (i, s) in self.shapes.iter().enumerate() {
             self.reader_fns.push(ReaderFn {
@@ -477,6 +485,13 @@ impl Builder {
     fn stmt_host_call(&mut self) {
         let host = self.rng.below(self.hosts.len());
         let name = self.hosts[host].name.clone();
+        if failing::failing_axis_enabled() {
+            self.uses_background = true;
+            let settle = self.settle_ms;
+            self.push(format!("background {name}()"));
+            self.push(format!("wait sleep({settle})"));
+            return;
+        }
         self.push(format!("{name}()"));
     }
 
@@ -1005,6 +1020,9 @@ impl Builder {
         }
         for group_fn in &self.group_fns {
             out.push_str(&group_fn.render());
+        }
+        for extra in &self.extra_fns {
+            out.push_str(extra);
         }
         for host in &self.hosts {
             out.push_str(&format!("function {}() -> Nothing {{\n", host.name));
