@@ -74,11 +74,7 @@ function failAfterShortPause(count: Int) -> Int {
 }
 ";
 
-fn assert_failed_group_host_releases_everything(
-    label: &str,
-    host_body: &str,
-    group_marker: &str,
-) {
+fn assert_failed_group_host_releases_everything(label: &str, host_body: &str, group_marker: &str) {
     let source = format!(
         "{GROUP_MEMBERS}
 function host() -> Nothing {{
