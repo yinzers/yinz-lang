@@ -628,6 +628,10 @@ impl Expr {
     pub fn is_error(&self) -> bool {
         matches!(self, Expr::Error(_))
     }
+
+    pub fn is_implicit_wait(&self) -> bool {
+        matches!(self, Expr::Wait(inner, span) if span == inner.span())
+    }
 }
 
 /// A call expression: `callee(args)` or `callee<types>(args)`.

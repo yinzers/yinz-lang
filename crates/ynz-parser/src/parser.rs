@@ -1489,7 +1489,7 @@ impl<'a> Parser<'a> {
                     let _ = self.parse_expr(0); // consume RHS for recovery
                     return Some(Stmt::Expr(Expr::Error(span)));
                 }
-                Some(Stmt::Expr(expr))
+                Some(Stmt::Expr(wrap_bare_sleep_in_implicit_wait(expr)))
             }
         }
     }
@@ -4493,4 +4493,16 @@ fn token_display(tok: &Token) -> &str {
         Token::Background => "background",
         Token::DocComment { .. } => "doc comment",
     }
+}
+
+fn wrap_bare_sleep_in_implicit_wait(statement_expr: Expr) -> Expr {
+    let is_bare_sleep_call = matches!(
+        &statement_expr,
+        Expr::Call(call) if matches!(&call.callee, Expr::Ident(name, _) if name == "sleep")
+    );
+    if !is_bare_sleep_call {
+        return statement_expr;
+    }
+    let call_span = statement_expr.span().clone();
+    Expr::Wait(Box::new(statement_expr), call_span)
 }

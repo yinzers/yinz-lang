@@ -632,6 +632,7 @@ fn expr_source_text(expr: &Expr) -> String {
         Expr::BoolLit(b, _) => b.to_string(),
         Expr::StringLit(bytes, _) => format!("`{}`", String::from_utf8_lossy(bytes)),
         Expr::NoneLit { .. } => "none".to_string(),
+        Expr::Wait(inner, _) if expr.is_implicit_wait() => expr_source_text(inner),
         Expr::Wait(inner, _) => format!("wait {}", expr_source_text(inner)),
         Expr::Background(inner, _) => format!("background {}", expr_source_text(inner)),
         Expr::InterpolatedString(parts, _) => {
@@ -6019,6 +6020,7 @@ impl<'b> Checker<'b> {
             }
             // `wait expr` — kernel-mode rejects `wait` (no scheduler runtime).
             // M2: adds non-call-expression error + may-block warning.
+            Expr::Wait(inner, _) if expr.is_implicit_wait() => self.infer_expr(inner, hint),
             Expr::Wait(inner, span) => {
                 if self.kernel_mode {
                     self.diags.push(Diagnostic::error(
