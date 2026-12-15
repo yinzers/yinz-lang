@@ -23,9 +23,8 @@ fn run_markdown_codemod_on(document: &str, test_name: &str) -> String {
     rewritten
 }
 
-// bug: the codemod rewrites a deliberate lowercase-type error example in the docs, so the example stops showing the mistake | tier: Medium
 #[test]
-fn error_marked_block_is_left_alone_and_the_same_unmarked_block_is_rewritten() {
+fn medium_codemod_rewrites_deliberate_lowercase_type_error_example_unless_fence_is_marked_error() {
     let document = format!(
         "```ynz error\n{WRONG_SPELLING_BLOCK_BODY}```\n\n```ynz\n{WRONG_SPELLING_BLOCK_BODY}```\n"
     );
