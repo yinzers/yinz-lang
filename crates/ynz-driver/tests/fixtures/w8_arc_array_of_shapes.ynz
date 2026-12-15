@@ -1,0 +1,30 @@
+shape Player {
+  name: String
+  points: Int
+}
+
+function score(roster: Array<Player>, results: Channel<Int>) -> Nothing {
+  wait sleep(1)
+  let total = 0
+  for (player in roster) {
+    total = total + player.points
+  }
+  results.send(total)
+}
+
+function entrypoint() -> Nothing {
+  let results: Channel<Int> = Channel<Int>()
+  let roster: Array<Player> = [{ name: `Ann`, points: 3 }, { name: `Bo`, points: 5 }]
+  for (k in range(0, 4)) {
+    background score(roster, results)
+  }
+  let total = 0
+  for (k in range(0, 4)) {
+    let got = results.receive()
+    if (got.exists()) {
+      total = total + got.value
+    }
+  }
+  print(`tasks total ${total}`)
+  print(`caller keeps ${roster.count()} players`)
+}

@@ -16,6 +16,8 @@
 //! timing-independent proof of the chain-child handle cleanup is the ynz-runtime unit test
 //! `recursion_chain_child_spike_handles_freed_on_drop`.
 
+mod support;
+
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -32,19 +34,6 @@ fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(name)
-}
-
-/// A counter the runtime wrote, matched on the whole `key=` prefix so `free=` never matches
-/// `handle_free=`. Panics when absent: a silent `0` would turn "the counter did not report" into
-/// "the program balanced".
-fn counter_value(file_text: &str, prefix: &str) -> u64 {
-    file_text
-        .lines()
-        .find_map(|line| line.strip_prefix(prefix))
-        .unwrap_or_else(|| panic!("counter `{prefix}` missing from:\n{file_text}"))
-        .trim()
-        .parse()
-        .unwrap_or_else(|err| panic!("counter `{prefix}` is not a number ({err}) in:\n{file_text}"))
 }
 
 /// Run the recursive-spike-cancel fixture with the alloc counter enabled.
@@ -86,11 +75,14 @@ fn run_recursive_spike_cancel() -> Counters {
         )
     });
     let _ = std::fs::remove_file(&count_file);
+    let counter_value = |text: &str, key: &str| {
+        support::read_counter(text, key).unwrap_or_else(|message| panic!("{message}"))
+    };
     Counters {
-        alloc: counter_value(&content, "alloc="),
-        free: counter_value(&content, "free="),
-        handle_alloc: counter_value(&content, "handle_alloc="),
-        handle_free: counter_value(&content, "handle_free="),
+        alloc: counter_value(&content, "alloc"),
+        free: counter_value(&content, "free"),
+        handle_alloc: counter_value(&content, "handle_alloc"),
+        handle_free: counter_value(&content, "handle_free"),
     }
 }
 

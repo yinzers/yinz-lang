@@ -164,6 +164,10 @@ pub fn build(fixture_name: &str, no_optimize: bool) -> Built {
     build_fixture(fixture_name, no_optimize, &[], &[])
 }
 
+pub fn build_without_auto_parallel(fixture_name: &str, no_optimize: bool) -> Built {
+    build_fixture(fixture_name, no_optimize, &["--no-auto-parallel"], &[])
+}
+
 pub fn build_with_environment(
     fixture_name: &str,
     no_optimize: bool,
@@ -378,17 +382,19 @@ pub fn run_counted_with_drain_budget(
     (output, counters)
 }
 
-fn counter_value(file_text: &str, key: &str) -> u64 {
+pub fn read_counter(file_text: &str, key: &str) -> Result<u64, String> {
     let prefix = format!("{key}=");
     file_text
         .lines()
         .find_map(|line| line.strip_prefix(prefix.as_str()))
-        .unwrap_or_else(|| panic!("counter key `{key}` missing from:\n{file_text}"))
+        .ok_or_else(|| format!("counter key `{key}` missing from:\n{file_text}"))?
         .trim()
         .parse()
-        .unwrap_or_else(|err| {
-            panic!("counter key `{key}` is not a number ({err}) in:\n{file_text}")
-        })
+        .map_err(|err| format!("counter key `{key}` is not a number ({err}) in:\n{file_text}"))
+}
+
+fn counter_value(file_text: &str, key: &str) -> u64 {
+    read_counter(file_text, key).unwrap_or_else(|message| panic!("{message}"))
 }
 
 /// Add `sanitize_address` to every function definition in `ir`. O(n) time, O(n) memory.
@@ -568,7 +574,10 @@ pub fn run_plain_with_env(
     no_optimize: bool,
     environment: &[(&str, &str)],
 ) -> RunOutput {
-    let built = build(fixture_name, no_optimize);
+    run_built_with_env(&build(fixture_name, no_optimize), environment)
+}
+
+pub fn run_built_with_env(built: &Built, environment: &[(&str, &str)]) -> RunOutput {
     let mut command = Command::new(&built.binary);
     command.envs(environment.iter().copied());
     run_with_watchdog(command)
@@ -834,6 +843,27 @@ pub fn assert_source_balanced_and_asan_clean(label: &str, source: &str, expected
     });
 }
 
+pub fn background_task_source(
+    declarations: &str,
+    suspends: bool,
+    task_body: &str,
+    seed: i64,
+) -> String {
+    let pause = if suspends { "\n  wait sleep(10)" } else { "" };
+    format!(
+        "{declarations}
+function task(seed: Int) -> Nothing {{{pause}
+  {task_body}
+}}
+function entrypoint() -> Nothing {{
+  background task({seed})
+  wait sleep(100)
+  print(`still running`)
+}}
+"
+    )
+}
+
 /// The fixture names under `tests/fixtures` that contain `filter` (all of them when it is empty),
 /// sorted.
 pub fn fixture_names(filter: &str) -> Vec<String> {
@@ -926,4 +956,96 @@ pub fn run_asan_binary_detecting_leaks(sanitized_binary: &Path) -> RunOutput {
     command.arg("-o0").arg(sanitized_binary);
     command.env("ASAN_OPTIONS", "detect_leaks=1:free_fill_byte=0");
     run_with_watchdog(command)
+}
+
+pub fn assert_prints_what_the_no_auto_parallel_build_prints(fixture: &str, expected: &str) {
+    at_both_optimization_levels(|no_optimize| {
+        let shared = run_plain(fixture, no_optimize);
+        let reference = run_built_with_env(&build_without_auto_parallel(fixture, no_optimize), &[]);
+        assert_eq!(reference.exit_code, 0, "{fixture}: reference must exit 0");
+        assert_eq!(
+            shared.stdout, reference.stdout,
+            "{fixture} (no_optimize={no_optimize}): output differs from --no-auto-parallel"
+        );
+        assert_eq!(shared.stdout, expected, "{fixture}");
+    });
+}
+
+pub fn ir_call_count(ir: &str, symbol: &str) -> usize {
+    let needle = format!("@{symbol}(");
+    ir.lines()
+        .filter(|line| line.contains("call ") && line.contains(&needle))
+        .count()
+}
+
+pub fn unoptimized_ir(fixture: &str) -> String {
+    let built = build(fixture, true);
+    std::fs::read_to_string(&built.ir).expect("the emitted .ll is readable")
+}
+
+pub fn counted_allocations_of_trip_program(
+    program: &str,
+    label: &str,
+    trips: u32,
+    stdout_total_per_trip: u64,
+    no_optimize: bool,
+) -> u64 {
+    let built = build_source(program, label, no_optimize);
+    let (run, counters) = run_counted(&built);
+    assert_eq!(run.exit_code, 0, "stderr:\n{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        format!("tasks total {}\n", u64::from(trips) * stdout_total_per_trip),
+        "{trips} trips"
+    );
+    assert_eq!(counters.alloc, counters.free, "{trips} trips: {counters:?}");
+    counters.alloc
+}
+
+pub fn trip_program(
+    declarations: &str,
+    binding_declaration: &str,
+    callee: &str,
+    spawned_argument: &str,
+    trips: u32,
+) -> String {
+    format!(
+        "{declarations}
+function entrypoint() -> Nothing {{
+  let results: Channel<Int> = Channel<Int>()
+  {binding_declaration}
+  for (k in range(0, {trips})) {{
+    background {callee}({spawned_argument}, results)
+  }}
+  let total = 0
+  for (k in range(0, {trips})) {{
+    let got = results.receive()
+    if (got.exists()) {{
+      total = total + got.value
+    }}
+  }}
+  print(`tasks total ${{total}}`)
+}}
+"
+    )
+}
+
+#[macro_export]
+macro_rules! shared_block_high_cases {
+    ($($case_name:ident, $fixture:literal, $expected_stdout:literal;)+) => { $(
+        mod $case_name {
+            #[test]
+            fn high_shared_block_leaks_tears_or_double_frees_and_is_not_asan_clean() {
+                $crate::support::assert_fixture_balanced_and_asan_clean($fixture, $expected_stdout);
+            }
+
+            #[test]
+            fn high_shared_build_prints_something_other_than_the_no_auto_parallel_build() {
+                $crate::support::assert_prints_what_the_no_auto_parallel_build_prints(
+                    $fixture,
+                    $expected_stdout,
+                );
+            }
+        }
+    )+ };
 }

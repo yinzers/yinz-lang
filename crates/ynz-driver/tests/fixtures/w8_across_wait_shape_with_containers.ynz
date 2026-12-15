@@ -1,0 +1,47 @@
+shape Stadium {
+  name: String
+  gates: Array<Int>
+  sections: Map<String, Int>
+  city: String
+  ratio: Number
+}
+
+function describe(stadium: Stadium, results: Channel<Int>) -> Nothing {
+  wait sleep(2)
+  let total = stadium.gates.count()
+  for (gate in stadium.gates) {
+    total = total + gate
+  }
+  for ((section, seats) in stadium.sections) {
+    total = total + seats
+  }
+  results.send(total)
+}
+
+function launch(results: Channel<Int>) -> Nothing {
+  wait sleep(1)
+  let stadium: Stadium = {
+    name: `Three Rivers`,
+    gates: [1, 2, 3],
+    sections: { `field`: 100, `upper`: 200 },
+    city: `Pittsburgh`,
+    ratio: 1.5
+  }
+  background describe(stadium, results)
+  wait sleep(1)
+  background describe(stadium, results)
+  print(`caller keeps ${stadium.name} ${stadium.city} ${stadium.gates.count()} ${stadium.ratio}`)
+}
+
+function entrypoint() -> Nothing {
+  let results: Channel<Int> = Channel<Int>()
+  launch(results)
+  let total = 0
+  for (k in range(0, 2)) {
+    let got = results.receive()
+    if (got.exists()) {
+      total = total + got.value
+    }
+  }
+  print(`tasks total ${total}`)
+}

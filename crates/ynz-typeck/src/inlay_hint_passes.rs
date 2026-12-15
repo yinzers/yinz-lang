@@ -962,25 +962,48 @@ pub fn auto_arc_hints(db: &dyn SourceFileRegistry, source: SourceFile) -> Vec<Au
     if bg_inferred.is_empty() {
         return Vec::new();
     }
-    // Group id → member count, from the one record.
+    let group_labels = auto_arc_group_labels(bg_inferred, &check.typed_module.arc_loop_hoists);
+    if group_labels.is_empty() {
+        return Vec::new();
+    }
+    let mut hints = Vec::new();
+    for item in &parse.module.items {
+        if let Item::Function(f) = item {
+            collect_auto_arc_hints_block(&f.body, bg_inferred, &group_labels, &mut hints);
+        }
+    }
+    hints.sort_by_key(|h| h.position);
+    hints.dedup();
+    hints
+}
+
+fn auto_arc_group_labels(
+    bg_inferred: &HashMap<(usize, usize), crate::check::BgOwnership>,
+    loop_hoists: &HashMap<(usize, usize), Vec<crate::check::ArcLoopHoist>>,
+) -> HashMap<u32, String> {
+    let loop_groups: HashSet<u32> = loop_hoists
+        .values()
+        .flatten()
+        .map(|hoist| hoist.group)
+        .collect();
     let mut group_sizes: HashMap<u32, usize> = HashMap::new();
     for own in bg_inferred.values() {
         if let crate::check::BgOwnership::Arc { group, .. } = own {
             *group_sizes.entry(*group).or_insert(0) += 1;
         }
     }
-    if group_sizes.is_empty() {
-        return Vec::new();
-    }
-    let mut hints = Vec::new();
-    for item in &parse.module.items {
-        if let Item::Function(f) = item {
-            collect_auto_arc_hints_block(&f.body, bg_inferred, &group_sizes, &mut hints);
-        }
-    }
-    hints.sort_by_key(|h| h.position);
-    hints.dedup();
-    hints
+    group_sizes
+        .into_iter()
+        .map(|(group, tasks)| {
+            let label = if loop_groups.contains(&group) {
+                "// shared by reference count with every task this loop starts — read-only"
+                    .to_string()
+            } else {
+                format!("// shared by reference count with {tasks} tasks — read-only")
+            };
+            (group, label)
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1010,7 +1033,7 @@ pub fn element_taken_out_hints(
 fn collect_auto_arc_hints_block(
     block: &Block,
     bg_inferred: &HashMap<(usize, usize), crate::check::BgOwnership>,
-    group_sizes: &HashMap<u32, usize>,
+    group_labels: &HashMap<u32, String>,
     out: &mut Vec<AutoArcHint>,
 ) {
     for stmt in &block.stmts {
@@ -1035,25 +1058,24 @@ fn collect_auto_arc_hints_block(
                     if let Some(crate::check::BgOwnership::Arc { group, .. }) =
                         bg_inferred.get(&(sp.start, sp.end))
                     {
-                        let n = group_sizes.get(group).copied().unwrap_or(0);
-                        out.push(AutoArcHint {
-                            position: bg_span.end,
-                            label: format!(
-                                "// shared by reference count with {n} tasks — read-only"
-                            ),
-                        });
+                        if let Some(label) = group_labels.get(group) {
+                            out.push(AutoArcHint {
+                                position: bg_span.end,
+                                label: label.clone(),
+                            });
+                        }
                     }
                 }
             }
             Stmt::If { body, .. } | Stmt::While { body, .. } | Stmt::For { body, .. } => {
-                collect_auto_arc_hints_block(body, bg_inferred, group_sizes, out);
+                collect_auto_arc_hints_block(body, bg_inferred, group_labels, out);
             }
             Stmt::Match { arms, else_arm, .. } => {
                 for arm in arms {
-                    collect_auto_arc_hints_block(&arm.body, bg_inferred, group_sizes, out);
+                    collect_auto_arc_hints_block(&arm.body, bg_inferred, group_labels, out);
                 }
                 if let Some(eb) = else_arm {
-                    collect_auto_arc_hints_block(eb, bg_inferred, group_sizes, out);
+                    collect_auto_arc_hints_block(eb, bg_inferred, group_labels, out);
                 }
             }
             _ => {}

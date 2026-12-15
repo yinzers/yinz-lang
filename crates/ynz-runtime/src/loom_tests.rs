@@ -800,7 +800,7 @@ const ARC_SIZE: usize = 8;
 /// mints the block (`ynz_arc_new`, count 1), and for each of the N tasks takes the task's
 /// reference (`ynz_arc_clone`) BEFORE spawning it; right after the last spawn the caller
 /// releases its transient (`ynz_arc_free`); each task reads the shared bytes and then releases
-/// its own reference (the drop ladder's `BG_ARG_KIND_ARC_SHAPE` arm / the closure-body free).
+/// its own reference (the drop ladder's `BG_ARG_KIND_ARC_BLOCK` arm / the closure-body free).
 /// Loom schedules every interleaving of the two tasks' reads and releases against the
 /// transient's release. Under all of them: no task ever observes the block freed while it holds
 /// a reference (the count is what keeps it alive across the spawn gap), the bytes it reads are
