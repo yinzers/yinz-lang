@@ -1,6 +1,9 @@
 mod support;
 
-use support::{assert_source_asan_and_leaks_clean, assert_source_balanced_and_asan_clean};
+use support::{
+    assert_source_asan_and_leaks_clean, assert_source_balanced_and_asan_clean,
+    background_task_source,
+};
 
 const PRELUDE: &str = "
 shape Tag {
@@ -62,29 +65,23 @@ const CHANNEL: FieldKind = FieldKind {
 };
 
 fn field_program(kind: &FieldKind, suspends: bool, seed: i64) -> String {
-    let pause = if suspends { "\n  wait sleep(10)" } else { "" };
-    format!(
+    let declarations = format!(
         "{PRELUDE}
 shape Holder {{
   held: {declared}
   count: Int
-}}
-function task(seed: Int) -> Nothing {{{pause}
-  {setup}let value: {local} = {made}
-  let holder: Holder = {{ held: value, count: 5 / seed }}
-  print(holder.count.toString())
-}}
-function entrypoint() -> Nothing {{
-  background task({seed})
-  wait sleep(100)
-  print(`still running`)
-}}
-",
+}}",
         declared = kind.declared,
+    );
+    let task_body = format!(
+        "{setup}let value: {local} = {made}
+  let holder: Holder = {{ held: value, count: 5 / seed }}
+  print(holder.count.toString())",
         local = kind.local,
         made = kind.made,
         setup = kind.setup,
-    )
+    );
+    background_task_source(&declarations, suspends, &task_body, seed)
 }
 
 fn check(label: &str, source: &str, expected: &str) {
@@ -133,7 +130,6 @@ field_cases! {
 }
 
 fn literal_program(form: &str, suspends: bool, seed: i64) -> String {
-    let pause = if suspends { "\n  wait sleep(10)" } else { "" };
     let (helpers, built) = match form {
         "array" => (
             "",
@@ -185,18 +181,7 @@ fn literal_program(form: &str, suspends: bool, seed: i64) -> String {
         ),
         _ => unreachable!(),
     };
-    format!(
-        "{PRELUDE}{helpers}
-function task(seed: Int) -> Nothing {{{pause}
-  {built}
-}}
-function entrypoint() -> Nothing {{
-  background task({seed})
-  wait sleep(100)
-  print(`still running`)
-}}
-"
-    )
+    background_task_source(&format!("{PRELUDE}{helpers}"), suspends, built, seed)
 }
 
 macro_rules! literal_cases {
