@@ -3012,8 +3012,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         value_to_i64_bits(&self.builder, self.i64(), val, &resolved)
     }
 
-    /// `to_i64_bits` for a suspending function's frame slot: a type with no slot conversion is a
-    /// codegen error naming the site and the type, never a placeholder value.
     fn frame_slot_bits(
         &self,
         val: BasicValueEnum<'ctx>,
