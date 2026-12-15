@@ -342,7 +342,7 @@ pub fn run_counted(built: &Built) -> (RunOutput, Counters) {
 /// cancels the rest, so a task still spinning at that cut-off prints nothing: with the default,
 /// such a test passes or fails by how loaded the machine is. Here the exit itself is the
 /// completion signal, and only [`RUN_WATCHDOG`] bounds the wait. Decided (search history for
-/// "shutdown budget"): this is not a loosened timeout, and only the C6 spawn tests call it.
+/// "shutdown budget"): not a loosened timeout; the C6 spawn tests and the group helpers call it.
 pub fn run_counted_until_tasks_finish(built: &Built) -> (RunOutput, Counters) {
     run_counted_with_drain_budget(built, Some(TASK_DRAIN_BUDGET_MS))
 }
@@ -757,7 +757,32 @@ pub fn assert_built_balanced_and_asan_clean_printing_one_of(
     accepted: &[&str],
     no_optimize: bool,
 ) {
-    let (run, counters) = run_counted(built);
+    assert_built_balanced_and_asan_clean_with_exit(
+        label,
+        built,
+        accepted,
+        no_optimize,
+        ExitWait::Bounded,
+    );
+}
+
+#[derive(Clone, Copy)]
+enum ExitWait {
+    Bounded,
+    UntilTasksFinish,
+}
+
+fn assert_built_balanced_and_asan_clean_with_exit(
+    label: &str,
+    built: &Built,
+    accepted: &[&str],
+    no_optimize: bool,
+    exit_wait: ExitWait,
+) {
+    let (run, counters) = match exit_wait {
+        ExitWait::Bounded => run_counted(built),
+        ExitWait::UntilTasksFinish => run_counted_until_tasks_finish(built),
+    };
     assert_eq!(
         run.exit_code, 0,
         "{label} (no_optimize={no_optimize}) must exit 0; stderr:\n{}",
@@ -780,7 +805,15 @@ pub fn assert_built_balanced_and_asan_clean_printing_one_of(
         counters.string_free, counters.string_alloc,
         "{label} (no_optimize={no_optimize}): every string must be freed: {counters:?}"
     );
-    assert_built_asan_clean(label, built, no_optimize);
+    let sanitized = match exit_wait {
+        ExitWait::Bounded => run_asan_binary(&build_asan(built)),
+        ExitWait::UntilTasksFinish => run_asan_binary_until_tasks_finish(&build_asan(built)),
+    };
+    assert!(
+        !sanitized.stderr.contains("AddressSanitizer") && sanitized.exit_code == 0,
+        "{label} (no_optimize={no_optimize}): AddressSanitizer reported an error:\n{}",
+        sanitized.stderr
+    );
 }
 
 /// Run `built` under AddressSanitizer and check it exits 0 and reports nothing.
@@ -925,8 +958,27 @@ pub fn assert_built_asan_and_leaks_clean(
     expected: &str,
     no_optimize: bool,
 ) {
+    assert_built_asan_and_leaks_clean_with_exit(
+        label,
+        built,
+        expected,
+        no_optimize,
+        ExitWait::Bounded,
+    );
+}
+
+fn assert_built_asan_and_leaks_clean_with_exit(
+    label: &str,
+    built: &Built,
+    expected: &str,
+    no_optimize: bool,
+    exit_wait: ExitWait,
+) {
     let mut command = Command::new(build_asan(built));
     command.env("ASAN_OPTIONS", "detect_leaks=1:free_fill_byte=0");
+    if matches!(exit_wait, ExitWait::UntilTasksFinish) {
+        command.env("YNZ_SHUTDOWN_TIMEOUT_MS", TASK_DRAIN_BUDGET_MS);
+    }
     let run = run_with_watchdog(command);
     assert!(
         run.exit_code == 0 && !run.stderr.contains("Sanitizer"),
@@ -1001,8 +1053,20 @@ function entrypoint() -> Nothing {{
             formed_the_group,
             "{label}: the program must form the group this test is about, or it proves nothing"
         );
-        assert_built_balanced_and_asan_clean(label, &built, "start\nstill running\n", no_optimize);
-        assert_built_asan_and_leaks_clean(label, &built, "start\nstill running\n", no_optimize);
+        assert_built_balanced_and_asan_clean_with_exit(
+            label,
+            &built,
+            &["start\nstill running\n"],
+            no_optimize,
+            ExitWait::UntilTasksFinish,
+        );
+        assert_built_asan_and_leaks_clean_with_exit(
+            label,
+            &built,
+            "start\nstill running\n",
+            no_optimize,
+            ExitWait::UntilTasksFinish,
+        );
     });
 }
 pub fn assert_prints_what_the_no_auto_parallel_build_prints(fixture: &str, expected: &str) {
