@@ -694,7 +694,7 @@ In Python, a second `from ... import Player` quietly replaces the first. Yinz st
 import { Player } from `models/game`
 import { Player } from `external/legacy`
 // COMPILE ERROR: Import name `Player` is already bound by a previous import.
-// Use a different local name: `import { Player as otherName } from "..."`
+// Use a different local name: `import { Player as otherName } from `...``
 ```
 
 ### Slow work: no `async def`, no `await`
@@ -727,12 +727,12 @@ Yinz:
 
 ```
 function fetchLowerBowlPrice() -> Number {
-  wait sleep(60)
+  sleep(60)
   return 24.50
 }
 
 function fetchUpperDeckPrice() -> Number {
-  wait sleep(60)
+  sleep(60)
   return 31.75
 }
 

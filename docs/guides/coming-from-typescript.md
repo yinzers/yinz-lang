@@ -466,7 +466,7 @@ Two imports cannot use the same name. Yinz stops you and asks you to rename one:
 import { Player } from `models/game`
 import { Player } from `external/legacy`
 // COMPILE ERROR: Import name `Player` is already bound by a previous import.
-// Use a different local name: `import { Player as otherName } from "..."`
+// Use a different local name: `import { Player as otherName } from `...``
 ```
 
 ### Slow work: no `async`, no `await`

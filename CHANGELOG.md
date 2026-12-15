@@ -13,6 +13,10 @@
 - Runtime messages use the new names: `Int overflow in '+'`, `division by zero (Int)`, `division by zero (Number)`.
 - The VS Code grammar highlights built-in type names (scope `support.type.builtin.ynz`) and no longer highlights `nothing` as a keyword.
 
+### Fixed
+
+- A `sleep(ms)` statement written without `wait` now pauses for `ms` milliseconds, as the concurrency reference says it does. Before, it returned at once and leaked 8 bytes. `wait sleep(ms)` is unchanged.
+
 ## [0.3.4] — 2026-11-19 — M8 Concurrency Completion + M9 Concurrency Foundations
 
 Commit range: v0.3.3..v0.3.4.

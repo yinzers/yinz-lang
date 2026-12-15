@@ -42,7 +42,8 @@ fn spawn_after_shutdown_returns_null() {
         );
         // SAFETY: never_runs is a valid extern "C" fn; null ctx with size 0 is the documented
         // no-ctx form. The spawn is expected to discard (return null) post-shutdown.
-        let ptr = unsafe { ynz_rt_spawn_blocking_joinable(never_runs, std::ptr::null_mut(), 0) };
+        let ptr =
+            unsafe { ynz_rt_spawn_blocking_joinable(never_runs, std::ptr::null_mut(), 0, None) };
         ptr as usize
     })
     .join()
