@@ -22,8 +22,8 @@ use inkwell::{
     targets::FileType,
     types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum},
     values::{
-        AsValueRef, BasicMetadataValueEnum, BasicValue, BasicValueEnum, FunctionValue, GlobalValue,
-        PointerValue,
+        AsValueRef, BasicMetadataValueEnum, BasicValue, BasicValueEnum, CallSiteValue,
+        FunctionValue, GlobalValue, PointerValue,
     },
     AddressSpace, IntPredicate,
 };
@@ -961,14 +961,6 @@ fn build_module<'ctx, 'g>(
     layout: &'g ynz_typeck::soa::LayoutDecisions,
     effective_ownership: &'g ynz_typeck::EffectiveOwnershipReport,
 ) -> Result<(), String> {
-    // E5 compile-time-adjacent link (should-fix, cumulative M3g review): cross-check codegen's
-    // AST-level CPU-ABI-support gate against typeck's resolved-level gate for every function in
-    // this module, once per compile. See `debug_assert_cpu_abi_gate_parity`'s doc for why the
-    // two predicates stay independently written (genuinely different type representations)
-    // rather than merged into one.
-    #[cfg(debug_assertions)]
-    debug_assert_cpu_abi_gate_parity(typed, sig_table);
-
     // v0.3-M5 P5 step 3 — belt-verify the ONE Phase 4 entry gate (never a second
     // derivation, E3): under `--no-auto-parallel` the analysis core is bypassed
     // entirely (`layout_decisions_query` reads the same one predicate), so no
@@ -2297,7 +2289,8 @@ struct Cg<'ctx, 'g> {
     // Transients whose group's last member was just prepared; drained (ynz_arc_free) by the
     // spawn-site lowering immediately after the spawn call — never by the drop ladder,
     // which frees only the TASKS' references.
-    arc_pending_release: Vec<(PointerValue<'ctx>, u64)>,
+    arc_pending_release: Vec<(u32, PointerValue<'ctx>, u64)>,
+    arc_group_sizes: HashMap<u32, u64>,
     // v0.3-M9 C3b: the string values the expression that produced them says a store may take
     // by move (typeck's `TypedModule::string_moves`), keyed by the LLVM value. Written by
     // `lower_expr` and read by `own_string_for_store`; a string absent from it is copied.
@@ -2315,6 +2308,14 @@ struct Cg<'ctx, 'g> {
     /// The collections the plain `for` loops around the code being lowered walk while their own body
     /// reassigns the iterated binding, outermost first (`Cg::begin_loop_held`).
     loop_held: Vec<LoopHeld<'ctx>>,
+    unwind_statements: Vec<StatementUnwind<'g>>,
+    unwind_pads: HashMap<UnwindPadKey, BasicBlock<'ctx>>,
+    unwinds_enabled: bool,
+    unwind_items: std::cell::RefCell<Option<Vec<UnwindRelease<'ctx>>>>,
+    unwind_helpers: std::cell::Cell<usize>,
+    unwind_reload: Option<(Vec<String>, &'g FunctionDecl)>,
+    unwind_group: Option<UnwindGroup<'ctx>>,
+    unwind_group_failure: Option<GroupMemberFailure>,
     // C1f round 2: the heap values (a shape, union or `maybe` that may own boxes) the expression
     // that produced them says a store takes by MOVE (typeck's `TypedModule::heap_moves`), keyed by
     // the LLVM value: the pointer an identifier read loads (a fresh `load` per read), a literal's
@@ -3012,6 +3013,20 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         value_to_i64_bits(&self.builder, self.i64(), val, &resolved)
     }
 
+    fn frame_slot_bits(
+        &self,
+        val: BasicValueEnum<'ctx>,
+        ty: &Type,
+        site: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        self.to_i64_bits(val, ty).map_err(|reason| {
+            format!(
+                "codegen: {site}: a `{:?}` value has no conversion to a frame slot ({reason})",
+                self.resolve_type(ty)
+            )
+        })
+    }
+
     /// Convert an i64-bit pattern back to the concrete type representation.
     fn i64_bits_to(
         &self,
@@ -3021,6 +3036,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         let resolved = self.resolve_type(ty);
         match &resolved {
             Type::Int => Ok(val.into()),
+            Type::Options { .. } => self
+                .builder
+                .build_int_truncate(val, self.ctx.i8_type(), "i_to_options")
+                .map(|v| v.into())
+                .map_err(|e| format!("{e}")),
             Type::Bool => self
                 .builder
                 .build_int_truncate(val, self.bool(), "i_to_b")
@@ -7154,6 +7174,21 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .build_load(self.i64(), ok_ptr, &format!("{site}_ok"))
             .map_err(|err| format!("{site}: load ok: {err}"))?
             .into_int_value();
+        let new_ok = self.move_errors_fixed_cells_into(err, ok_bits, region, bytes, &site)?;
+        self.builder
+            .build_store(ok_ptr, new_ok)
+            .map_err(|err| format!("{site}: store ok: {err}"))?;
+        Ok(())
+    }
+
+    fn move_errors_fixed_cells_into(
+        &self,
+        err: inkwell::values::IntValue<'ctx>,
+        ok_bits: inkwell::values::IntValue<'ctx>,
+        region: PointerValue<'ctx>,
+        bytes: u64,
+        site: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
         let succeeded = self
             .builder
             .build_int_compare(
@@ -7180,16 +7215,15 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .build_unconditional_branch(done_bb)
             .map_err(|err| format!("{site}: cells join: {err}"))?;
         self.builder.position_at_end(done_bb);
-        let region_ok = self.crossing_errors_fixed_ok_word(name, err)?;
-        let new_ok = self
+        let region_bits = self
             .builder
-            .build_select(succeeded, region_ok, ok_bits, &format!("{site}_new_ok"))
+            .build_ptr_to_int(region, self.i64(), &format!("{site}_region_bits"))
+            .map_err(|err| format!("{site}: region bits: {err}"))?;
+        Ok(self
+            .builder
+            .build_select(succeeded, region_bits, ok_bits, &format!("{site}_new_ok"))
             .map_err(|err| format!("{site}: select ok: {err}"))?
-            .into_int_value();
-        self.builder
-            .build_store(ok_ptr, new_ok)
-            .map_err(|err| format!("{site}: store ok: {err}"))?;
-        Ok(())
+            .into_int_value())
     }
 
     fn crossing_errors_fixed_region(
@@ -8561,6 +8595,7 @@ fn lower_function<'ctx, 'g>(
     cg.instance_lengths = version
         .map(|version| version.lengths.clone())
         .unwrap_or_default();
+    cg.unwinds_enabled = !is_main;
 
     let entry = ctx.append_basic_block(fn_val, "entry");
     cg.builder.position_at_end(entry);
@@ -8866,10 +8901,19 @@ fn plain_cg<'ctx, 'g>(
         bg_uid: 0,
         arc_transients: HashMap::new(),
         arc_pending_release: Vec::new(),
+        arc_group_sizes: HashMap::new(),
         owned_string_values: std::collections::HashSet::new(),
         temporary_frames: Vec::new(),
         open_loop_copies: Vec::new(),
         loop_held: Vec::new(),
+        unwind_statements: Vec::new(),
+        unwind_pads: HashMap::new(),
+        unwind_items: std::cell::RefCell::new(None),
+        unwind_helpers: std::cell::Cell::new(0),
+        unwind_reload: None,
+        unwind_group: None,
+        unwind_group_failure: None,
+        unwinds_enabled: false,
         moved_cell_values: std::collections::HashSet::new(),
         minted_maybe_copies: std::collections::HashSet::new(),
         fresh_payload_maybes: std::collections::HashSet::new(),
@@ -9355,10 +9399,19 @@ fn lower_function_with_waits<'ctx, 'g>(
         bg_uid: 0,
         arc_transients: HashMap::new(),
         arc_pending_release: Vec::new(),
+        arc_group_sizes: HashMap::new(),
         owned_string_values: std::collections::HashSet::new(),
         temporary_frames: Vec::new(),
         open_loop_copies: Vec::new(),
         loop_held: Vec::new(),
+        unwind_statements: Vec::new(),
+        unwind_pads: HashMap::new(),
+        unwind_items: std::cell::RefCell::new(None),
+        unwind_helpers: std::cell::Cell::new(0),
+        unwind_reload: Some((param_names.clone(), f)),
+        unwind_group: None,
+        unwind_group_failure: None,
+        unwinds_enabled: !is_main,
         moved_cell_values: std::collections::HashSet::new(),
         minted_maybe_copies: std::collections::HashSet::new(),
         fresh_payload_maybes: std::collections::HashSet::new(),
@@ -10322,6 +10375,21 @@ fn lower_function_with_waits<'ctx, 'g>(
                     .build_return(Some(&as_i1))
                     .map_err(|e| format!("wrapper bool ret: {e}"))?;
             }
+            Type::Options { .. } => {
+                let as_i64 = state_machine::load_return_value_i64(
+                    ctx,
+                    &builder,
+                    frame_ptr,
+                    "ret_options_i64",
+                )?;
+                state_machine::free_frame(ctx, &builder, rt, frame_ptr, frame_bytes)?;
+                let as_i8 = builder
+                    .build_int_truncate(as_i64, ctx.i8_type(), "ret_options_i8")
+                    .map_err(|e| format!("wrapper options trunc: {e}"))?;
+                builder
+                    .build_return(Some(&as_i8))
+                    .map_err(|e| format!("wrapper options ret: {e}"))?;
+            }
             Type::Float => {
                 // Float: the resume fn stored the f64 as i64 bits (bitcast) in the slot.
                 // Load the i64 and bitcast back to f64 before returning — the declared
@@ -11070,6 +11138,7 @@ enum DropChild {
 /// for a member of a group, the type of the value it hands back. A group member may have returned
 /// already, with its result still in its return slot because the group binds results only once every
 /// member is done: the drop state then releases that value instead of re-entering the member.
+#[derive(Clone)]
 struct DropMember<'ctx> {
     child: DropChild,
     resume: FunctionValue<'ctx>,
@@ -11080,6 +11149,7 @@ struct DropMember<'ctx> {
 /// member's join handle (the runtime detaches it with the frame) until the member is polled Ready,
 /// which nulls the handle slot and leaves the result in its result slot until the group binds
 /// it. A null handle therefore means "finished, result unclaimed": the drop state releases that value.
+#[derive(Clone)]
 struct CpuDropMember {
     handle_offset: u64,
     result_offset: u64,
@@ -11087,6 +11157,7 @@ struct CpuDropMember {
 }
 
 /// What an unclaimed CPU member result holds for a drop state to release.
+#[derive(Clone)]
 enum CpuDropResult {
     /// A value `callee_result_type` names, released through `release_returned_value`.
     Value(Type),
@@ -11115,7 +11186,7 @@ fn innermost_statement(block: &ynz_ast::nodes::Block, offset: usize) -> Option<&
     None
 }
 
-/// The entries of a drop state's suspension edge whose binding the drop entry can read: those kept in
+/// The entries of a drop state's statement edge whose binding the drop entry can read: those kept in
 /// a frame slot (a parameter, a crossing local, a CPU-group result), which `reload_params_from_frame`
 /// restored. Any other binding lives only in a stack slot of the resume call that parked, which the
 /// drop path never writes, so reading it would free a stray pointer.
@@ -11202,8 +11273,8 @@ fn free_parked_sleep_handle<'ctx>(
 /// 2. releases the temporaries of the open statements (`release_open_temporaries`),
 /// 0. frees this frame's own `Sleep` box when the state is a `wait sleep` (`parked_in_sleep`: the
 ///    one free of that box, so no runtime ladder frees it again),
-/// 3. releases what the parked statement's suspension edge lists
-///    (`ReleasePlan::suspension_edge`: typeck's list for exactly this state, each release behind a
+/// 3. releases what the parked statement's statement edge lists
+///    (`ReleasePlan::statement_edge`: typeck's list for exactly this state, each release behind a
 ///    null check because the statement may have taken a value before it parked),
 /// 4. drops the callee frames the state awaits, each by its own resume function the same way, and
 /// 5. returns Ready.
@@ -11245,10 +11316,10 @@ fn register_drop_state<'ctx, 'g>(
     let entries = cg
         .typed
         .release_plan
-        .suspension_edge(ynz_typeck::release_plan::stmt_source_span(parked_in))
+        .statement_edge(ynz_typeck::release_plan::stmt_source_span(parked_in))
         .ok_or_else(|| {
             format!(
-                "internal: the release plan has no suspension edge for the statement of `{}` at \
+                "internal: the release plan has no statement edge for the statement of `{}` at \
                  offset {offset}",
                 f.name
             )
@@ -11259,134 +11330,155 @@ fn register_drop_state<'ctx, 'g>(
         free_parked_sleep_handle(cg, frame_ptr)?;
     }
     reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, state != 0)?;
-    cg.release_open_temporaries("drop_temporary")?;
+    cg.release_open_temporaries("drop_temporary", true)?;
     let entries = frame_backed_drop_entries(cg, entries, &f.name)?;
     cg.emit_release_edge_with(&entries, "drop", true)?;
+    release_parked_arc_transients(cg, frame_ptr)?;
     for held in cg.loop_held.iter().rev() {
         cg.release_loop_held(held)?;
     }
     for member in children {
-        let which = &member.child;
-        let child_resume = &member.resume;
-        let child_frame = match which {
-            DropChild::Embedded { offset } => state_machine::child_frame_ptr(
-                ctx,
-                &cg.builder,
-                frame_ptr,
-                *offset,
-                "drop_child_frame",
-            )?,
-            DropChild::Boxed { offset } => {
-                // SAFETY: the recursion slot is within the parent frame at a layout-fixed offset.
-                let slot = unsafe {
-                    cg.builder
-                        .build_gep(
-                            ctx.i8_type(),
-                            frame_ptr,
-                            &[ctx.i64_type().const_int(*offset, false)],
-                            "drop_rec_slot",
-                        )
-                        .map_err(|e| format!("drop rec slot gep: {e}"))?
-                };
-                cg.builder
-                    .build_load(
-                        ctx.ptr_type(AddressSpace::default()),
-                        slot,
-                        "drop_rec_frame",
-                    )
-                    .map_err(|e| format!("drop rec frame load: {e}"))?
-                    .into_pointer_value()
-            }
-        };
-        let resume_point = state_machine::load_resume_point(ctx, &cg.builder, child_frame)?;
-        let mut after_member = None;
-        if let Some(value_type) = &member.returned_value {
-            let returned_bb = cg.append_block("drop_member_returned");
-            let running_bb = cg.append_block("drop_member_running");
-            let joined_bb = cg.append_block("drop_member_done");
-            let has_returned = cg
-                .builder
-                .build_int_compare(
-                    IntPredicate::EQ,
-                    resume_point,
-                    ctx.i32_type()
-                        .const_int(ynz_abi::FRAME_RESUME_POINT_RETURNED as u64, false),
-                    "drop_member_has_returned",
-                )
-                .map_err(|e| format!("drop member returned cmp: {e}"))?;
-            cg.builder
-                .build_conditional_branch(has_returned, returned_bb, running_bb)
-                .map_err(|e| format!("drop member branch: {e}"))?;
-            cg.builder.position_at_end(returned_bb);
-            cg.release_returned_value(child_frame, value_type)?;
-            cg.builder
-                .build_unconditional_branch(joined_bb)
-                .map_err(|e| format!("drop member returned join: {e}"))?;
-            cg.builder.position_at_end(running_bb);
-            after_member = Some(joined_bb);
-        }
-        let complement = cg
-            .builder
-            .build_not(resume_point, "drop_child_rp")
-            .map_err(|e| format!("drop child rp: {e}"))?;
-        cg.builder
-            .build_store(child_frame, complement)
-            .map_err(|e| format!("drop child rp store: {e}"))?;
-        cg.builder
-            .build_call(
-                *child_resume,
-                &[
-                    child_frame.into(),
-                    ctx.ptr_type(AddressSpace::default()).const_null().into(),
-                ],
-                "",
-            )
-            .map_err(|e| format!("drop child call: {e}"))?;
-        if let Some(joined_bb) = after_member {
-            cg.builder
-                .build_unconditional_branch(joined_bb)
-                .map_err(|e| format!("drop member running join: {e}"))?;
-            cg.builder.position_at_end(joined_bb);
-        }
+        release_group_io_member(cg, frame_ptr, member)?;
     }
     for cpu_member in cpu_members {
-        let handle_slot = cpu_group_slot_ptr(cg, frame_ptr, cpu_member.handle_offset)?;
-        let handle = cg
-            .builder
-            .build_load(
-                ctx.ptr_type(AddressSpace::default()),
-                handle_slot,
-                "drop_cpu_handle",
-            )
-            .map_err(|e| format!("drop cpu handle load: {e}"))?
-            .into_pointer_value();
-        let finished_bb = cg.append_block("drop_cpu_finished");
-        let joined_bb = cg.append_block("drop_cpu_done");
-        let is_finished = cg
-            .builder
-            .build_is_null(handle, "drop_cpu_is_finished")
-            .map_err(|e| format!("drop cpu null check: {e}"))?;
-        cg.builder
-            .build_conditional_branch(is_finished, finished_bb, joined_bb)
-            .map_err(|e| format!("drop cpu branch: {e}"))?;
-        cg.builder.position_at_end(finished_bb);
-        release_unclaimed_cpu_result(
-            cg,
-            frame_ptr,
-            cpu_member.result_offset,
-            &cpu_member.result,
-            "drop_cpu_number",
-        )?;
-        cg.builder
-            .build_unconditional_branch(joined_bb)
-            .map_err(|e| format!("drop cpu join: {e}"))?;
-        cg.builder.position_at_end(joined_bb);
+        release_finished_cpu_member(cg, frame_ptr, cpu_member)?;
     }
     cg.builder
         .build_return(Some(&ctx.i32_type().const_int(0, false)))
         .map_err(|e| format!("drop ret: {e}"))?;
     cg.sm_drop_cases.push((!(state as u32), drop_bb));
     cg.builder.position_at_end(saved);
+    Ok(())
+}
+
+fn release_group_io_member<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    frame_ptr: PointerValue<'ctx>,
+    member: &DropMember<'ctx>,
+) -> Result<(), String> {
+    let ctx = cg.ctx;
+    let which = &member.child;
+    let child_resume = &member.resume;
+    let child_frame = match which {
+        DropChild::Embedded { offset } => state_machine::child_frame_ptr(
+            ctx,
+            &cg.builder,
+            frame_ptr,
+            *offset,
+            "drop_child_frame",
+        )?,
+        DropChild::Boxed { offset } => {
+            // SAFETY: the recursion slot is within the parent frame at a layout-fixed offset.
+            let slot = unsafe {
+                cg.builder
+                    .build_gep(
+                        ctx.i8_type(),
+                        frame_ptr,
+                        &[ctx.i64_type().const_int(*offset, false)],
+                        "drop_rec_slot",
+                    )
+                    .map_err(|e| format!("drop rec slot gep: {e}"))?
+            };
+            cg.builder
+                .build_load(
+                    ctx.ptr_type(AddressSpace::default()),
+                    slot,
+                    "drop_rec_frame",
+                )
+                .map_err(|e| format!("drop rec frame load: {e}"))?
+                .into_pointer_value()
+        }
+    };
+    let resume_point = state_machine::load_resume_point(ctx, &cg.builder, child_frame)?;
+    let mut after_member = None;
+    if let Some(value_type) = &member.returned_value {
+        let returned_bb = cg.append_block("drop_member_returned");
+        let running_bb = cg.append_block("drop_member_running");
+        let joined_bb = cg.append_block("drop_member_done");
+        let has_returned = cg
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                resume_point,
+                ctx.i32_type()
+                    .const_int(ynz_abi::FRAME_RESUME_POINT_RETURNED as u64, false),
+                "drop_member_has_returned",
+            )
+            .map_err(|e| format!("drop member returned cmp: {e}"))?;
+        cg.builder
+            .build_conditional_branch(has_returned, returned_bb, running_bb)
+            .map_err(|e| format!("drop member branch: {e}"))?;
+        cg.builder.position_at_end(returned_bb);
+        cg.release_returned_value(child_frame, value_type)?;
+        cg.builder
+            .build_unconditional_branch(joined_bb)
+            .map_err(|e| format!("drop member returned join: {e}"))?;
+        cg.builder.position_at_end(running_bb);
+        after_member = Some(joined_bb);
+    }
+    let complement = cg
+        .builder
+        .build_not(resume_point, "drop_child_rp")
+        .map_err(|e| format!("drop child rp: {e}"))?;
+    cg.builder
+        .build_store(child_frame, complement)
+        .map_err(|e| format!("drop child rp store: {e}"))?;
+    cg.builder
+        .build_call(
+            *child_resume,
+            &[
+                child_frame.into(),
+                ctx.ptr_type(AddressSpace::default()).const_null().into(),
+            ],
+            "",
+        )
+        .map_err(|e| format!("drop child call: {e}"))?;
+    if let Some(joined_bb) = after_member {
+        cg.builder
+            .build_unconditional_branch(joined_bb)
+            .map_err(|e| format!("drop member running join: {e}"))?;
+        cg.builder.position_at_end(joined_bb);
+    }
+    Ok(())
+}
+
+fn release_finished_cpu_member<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    frame_ptr: PointerValue<'ctx>,
+    cpu_member: &CpuDropMember,
+) -> Result<(), String> {
+    let ctx = cg.ctx;
+    let handle_slot = cpu_group_slot_ptr(cg, frame_ptr, cpu_member.handle_offset)?;
+    let handle = cg
+        .builder
+        .build_load(
+            ctx.ptr_type(AddressSpace::default()),
+            handle_slot,
+            "drop_cpu_handle",
+        )
+        .map_err(|e| format!("drop cpu handle load: {e}"))?
+        .into_pointer_value();
+    let finished_bb = cg.append_block("drop_cpu_finished");
+    let joined_bb = cg.append_block("drop_cpu_done");
+    let is_finished = cg
+        .builder
+        .build_is_null(handle, "drop_cpu_is_finished")
+        .map_err(|e| format!("drop cpu null check: {e}"))?;
+    cg.builder
+        .build_conditional_branch(is_finished, finished_bb, joined_bb)
+        .map_err(|e| format!("drop cpu branch: {e}"))?;
+    cg.builder.position_at_end(finished_bb);
+    release_unclaimed_cpu_result(
+        cg,
+        frame_ptr,
+        cpu_member.result_offset,
+        &cpu_member.result,
+        "drop_cpu_number",
+    )?;
+    cg.builder
+        .build_unconditional_branch(joined_bb)
+        .map_err(|e| format!("drop cpu join: {e}"))?;
+    cg.builder.position_at_end(joined_bb);
     Ok(())
 }
 
@@ -11797,7 +11889,7 @@ fn lower_sm_block_stmts<'ctx, 'g>(
     // it entirely), so the flag never has to arbitrate between two competing groups — the single
     // group-0 slot region is owned by the one admitted group with no aliasing possible.
     if cg.m3d_spike && !cg.m3d_spike_fired {
-        let cpu_group = spike_extract_cpu_group(&block.stmts, cg.suspend_set, cg.typed);
+        let cpu_group = spike_extract_cpu_group(&block.stmts, f, cg.suspend_set, cg.typed);
         if let Some((pre_stmts, cpu_stmts, post_stmts)) = cpu_group {
             // Lower pre-pair statements sequentially before spawning. Any locals they
             // produce (e.g. `let n = 10` before the CPU pair) are allocated to their
@@ -11998,14 +12090,14 @@ fn lower_sm_block_stmts<'ctx, 'g>(
                 // A wait-bearing statement, OR an `if`/`match` statement that wraps a CPU group,
                 // routes through the SM walker: its arm bodies recurse into `lower_sm_block`,
                 // where the depth-agnostic spike path fires the nested group's spawn-join. `for`
-                // and `while` bodies are deliberately NOT detected here (`spike_nested_blocks`,
-                // which `stmt_contains_cpu_group` consults, excludes loop bodies), so a group in a
+                // and `while` bodies are deliberately NOT detected here (`ynz_typeck::cpu_admission::nested_blocks`,
+                // which the admission authority walks, excludes loop bodies), so a group in a
                 // loop body declines to sequential — the loop index and loop-carried locals are
                 // not frame-backed across the join. The plain `lower_stmt` path has no spawn-join
                 // lowering, so a CPU-group-bearing control-flow statement must not take it.
                 // `m3d_spike` gates the extra recursion to promoted functions only.
                 let routes_to_sm = stmt_needs_sm_walker(cg, stmt)
-                    || (cg.m3d_spike && stmt_contains_cpu_group(stmt, cg.suspend_set, cg.typed));
+                    || (cg.m3d_spike && stmt_contains_cpu_group(stmt, f, cg.suspend_set, cg.typed));
                 if routes_to_sm {
                     lower_sm_stmt_with_wait(
                         cg,
@@ -12501,6 +12593,7 @@ fn lower_sm_stmt_with_wait<'ctx, 'g>(
     } else {
         false
     };
+    cg.enter_statement_unwind(stmt, ynz_typeck::release_plan::stmt_span(stmt));
     lower_sm_stmt_with_wait_body(
         cg,
         stmt,
@@ -12513,7 +12606,9 @@ fn lower_sm_stmt_with_wait<'ctx, 'g>(
         shape_table,
         current_state,
     )?;
-    cg.close_temporaries(opened)
+    cg.leave_statement_unwind();
+    cg.close_temporaries(opened)?;
+    release_move_in_windows(cg, stmt)
 }
 
 /// The lowering of a statement that suspends, inside the temporary frame `lower_sm_stmt_with_wait`
@@ -12822,9 +12917,11 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
                     _ => {
                         // Non-errors callee: store the i64/ptr return value.
                         let val_ty = cg.expr_type(inner);
-                        let bits = cg
-                            .to_i64_bits(return_val, &val_ty)
-                            .unwrap_or_else(|_| cg.i64().const_int(0, false));
+                        let bits = cg.frame_slot_bits(
+                            return_val,
+                            &val_ty,
+                            "suspending call result forwarded as return",
+                        )?;
                         state_machine::store_return_value_i64(
                             cg.ctx,
                             &cg.builder,
@@ -12863,6 +12960,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
             let locals_snapshot = cg.locals.clone();
             cg.sm_scope_depth += 1;
 
+            let hoisted = begin_arc_loop_hoists(cg, span)?;
             let while_header_bb = cg.append_block("sm_while_header");
             let while_body_bb = cg.append_block("sm_while_body");
             let while_exit_bb = cg.append_block("sm_while_exit");
@@ -12928,6 +13026,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
             }
 
             cg.builder.position_at_end(while_exit_bb);
+            end_arc_loop_hoists(cg, &hoisted)?;
         }
 
         // `for (var in iter) { ...wait/suspending_call... }` — frame-backed for-loop.
@@ -12960,6 +13059,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
         } => {
             let locals_snapshot = cg.locals.clone();
             cg.sm_scope_depth += 1;
+            let hoisted = begin_arc_loop_hoists(cg, span)?;
             lower_sm_for(
                 cg,
                 var,
@@ -12976,6 +13076,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
                 shape_table,
                 current_state,
             )?;
+            end_arc_loop_hoists(cg, &hoisted)?;
             cg.sm_scope_depth -= 1;
             // Restore ALL snapshot entries — same lexical-scoping rationale as Stmt::While arm.
             // sm_entry allocas for crossing locals stay active; shadow bindings introduced
@@ -13992,13 +14093,14 @@ fn lower_sm_match<'ctx, 'g>(
         // fires; the plain `lower_stmt` path below has none. The arm body is itself a
         // straight-line block, so a direct group there is detected with
         // `stmt_block_has_direct_cpu_group`.
-        let arm_routes_to_sm =
-            function_contains_wait(&arm.body)
-                || arm.body.stmts.iter().any(|s| {
-                    stmt_contains_suspending_call(s, cg.suspend_set, &cg.typed.expr_types)
-                })
-                || (cg.m3d_spike
-                    && stmt_block_has_direct_cpu_group(&arm.body.stmts, cg.suspend_set, cg.typed));
+        let arm_routes_to_sm = function_contains_wait(&arm.body)
+            || arm
+                .body
+                .stmts
+                .iter()
+                .any(|s| stmt_contains_suspending_call(s, cg.suspend_set, &cg.typed.expr_types))
+            || (cg.m3d_spike
+                && stmt_block_has_direct_cpu_group(&arm.body.stmts, f, cg.suspend_set, cg.typed));
         let locals_snapshot = cg.locals.clone();
         // `is Variant =>`: re-point the scrutinee binding at the variant payload for the arm
         // body, the same window typeck's overlay uses. A `wait` inside the arm re-derives the
@@ -14059,7 +14161,7 @@ fn lower_sm_match<'ctx, 'g>(
                 .iter()
                 .any(|s| stmt_contains_suspending_call(s, cg.suspend_set, &cg.typed.expr_types))
             || (cg.m3d_spike
-                && stmt_block_has_direct_cpu_group(&else_body.stmts, cg.suspend_set, cg.typed));
+                && stmt_block_has_direct_cpu_group(&else_body.stmts, f, cg.suspend_set, cg.typed));
         let locals_snapshot = cg.locals.clone();
         cg.sm_scope_depth += 1;
         if else_routes_to_sm {
@@ -15016,6 +15118,7 @@ enum TemporaryRegionKind {
     /// An errors-capable result whose success type is a `maybe` of an envelope union: the pair, the 16-byte
     /// `maybe` pair `ok` names, then the view and the slot behind it.
     ErrorsMaybeUnion(Vec<Type>),
+    ErrorsFixed(u64),
 }
 
 /// The frame home of a temporary of type `ty` (already resolved; `minted_maybe_copy` is typeck's
@@ -15062,6 +15165,13 @@ fn temporary_home(
             16,
             TemporaryRegionKind::ErrorsMaybeUnion(variants.clone()),
         ),
+        FrameHome::ErrorsFixed { elem, count } => {
+            let cell_bytes = fixed_region_bytes(&elem, count);
+            TemporaryHome::Region(
+                TemporaryRegionKind::ErrorsFixed(cell_bytes),
+                maybe_frame_slots(cell_bytes),
+            )
+        }
         FrameHome::ErrorsPlainWord => {
             TemporaryHome::Region(TemporaryRegionKind::Bytes(16), maybe_frame_slots(0))
         }
@@ -15101,7 +15211,6 @@ fn temporary_home(
         | FrameHome::Options
         | FrameHome::Decimal128
         | FrameHome::ErrorsDecimal128
-        | FrameHome::ErrorsFixed { .. }
         | FrameHome::ErrorsOther
         | FrameHome::Unsized
         | FrameHome::Other => TemporaryHome::Skip,
@@ -15170,6 +15279,7 @@ fn wait_temporary_slot_count(
                         .map(|&span| temporary_slots(span, typed, sizes))
                         .sum();
                     temporaries
+                        + typed.temporaries.in_flight_at(start, end).len()
                         + copy_slot_count(stmt, typed)
                         + staged_argument_slot_count(stmt, typed, suspend_set, sizes)
                 } else {
@@ -15739,135 +15849,14 @@ const _: () = assert!(
 /// stored word carry the live CPU-handle count. One shared constant = one format contract.
 const SPIKE_FRAME_TAG: u32 = ynz_abi::SPIKE_FRAME_TAG;
 
-/// Codegen's AST-level mirror of typeck's `cpu_result_abi_supports`
-/// (`ynz-typeck/src/independence.rs`) — THE single source of truth for which return classes a
-/// CPU-parallel group member may have. This function classifies the *un-resolved* AST `Type`
-/// codegen has at its candidacy gates; the typeck predicate classifies the resolved `Type`.
-/// Both MUST admit/decline the IDENTICAL set so the IDE `parallel_groups` hint (driven by
-/// typeck promotion) and the emitted binary (driven by this gate) never disagree on which
-/// calls overlap. That equivalence is not left to inspection alone — it is locked TWO ways:
-/// (1) the `cpu_result_abi_gate_parity` test below, compile-forced-exhaustive over every
-/// resolved `Type` variant; (2) `debug_assert_cpu_abi_gate_parity`, which cross-checks this
-/// predicate against typeck's `cpu_result_abi_supports` for every real function on every debug
-/// build/`cargo test` that reaches `build_module` — not only when the test above is run by
-/// name. The two predicates are kept as separate functions (not merged into one) because they
-/// classify genuinely different type representations — see that function's doc for why.
+/// The module's callee names whose return class the CPU result ABI carries, read from the one
+/// verdict typeck made (`ynz_typeck::independence::cpu_result_abi_supports`, stored on the typed
+/// module). Every spike gate reads this set, and the `parallel_groups` hint pass reads the same
+/// field. Declined classes run sequentially, byte-identical to `--no-auto-parallel`.
 ///
-/// **ADMITS** (value or heap-stable pointer fits the 16-byte `YnzCpuResult` slot and outlives
-/// the worker frame that produced it):
-/// - `int` / `bool` / `float` — scalar word; bare `number` (decimal128) — heap-stable ABI ptr.
-/// - `string` / `array<_>` / `map<_,_>` — a single owning heap pointer.
-/// - `T errors` ONLY when `T` is a safe-to-carry class (int/bool/float/number/string/array/map).
-///   A `number errors` ok word is the counted 16-byte cell the callee's `return` made; the join
-///   copies the decimal out and frees the cell, a drop state frees an unclaimed one.
-///
-/// **DECLINES** (sequential lowering is always correct — declining is a first-class
-/// auto-promotion outcome, never an error):
-/// - bare `Shape` / `Shape errors` — a by-value shape does not fit the 16-byte `YnzCpuResult`
-///   slot. At the AST level a shape is a `Named` that is not `string`.
-/// - `Fixed<_>` — the non-suspending `Fixed`-return path returns a count of 0 (a separate
-///   pre-existing base-codegen bug, byte-identical in both modes so not a parallel divergence);
-///   admitting it would be dead anyway (it never fires), so it declines here to keep both
-///   gates honest. Tracked with the `Fixed`-return bug, not fixed in M3d.
-/// - `Maybe` / `union` / `dynamic` / `Range` / any non-(Array|Map) `Generic` / a `Named` that
-///   is not `String` (shape/options/union-alias) — outside this milestone's carried set.
-/// - `Nothing` — no value to join-bind; `Error` — an earlier type error poisoned the sig.
-fn return_type_fits_cpu_result_abi(ret: &ynz_ast::nodes::Type) -> bool {
-    use ynz_ast::nodes::Type as AstType;
-    match ret {
-        AstType::Int | AstType::Float | AstType::Bool | AstType::Number { .. } => true,
-        // `String` is the only `Named` that fits — every other `Named` is a user shape, an
-        // options type, or a union alias, all declined.
-        AstType::Named(n, _) => n == "String",
-        // Only growable/keyed heap collections return a single owning heap pointer. `Fixed`
-        // declines (see doc above).
-        AstType::Generic { name, .. } => matches!(name.as_str(), "Array" | "Map"),
-        // `T errors` admits only when the success word is a safe-to-carry class. A wide inner
-        // (number → dead-worker-stack pointer; shape → variable-size staging) is declined.
-        AstType::ErrorCapable { inner, .. } => ec_inner_fits_cpu_result_abi(inner),
-        _ => false,
-    }
-}
-
-/// True when `T` in an AST `T errors` return is safe to carry in the 8-byte ok-word of the
-/// `{i64, i64}` errors ABI. Mirrors typeck's `cpu_result_ec_inner_is_safe`. A `number` ok word is a
-/// counted heap cell (`number_to_heap_cell`), stable across the worker boundary. Shapes (`Named` ≠
-/// `string`) and `fixed` are excluded: variable-size values.
-fn ec_inner_fits_cpu_result_abi(inner: &ynz_ast::nodes::Type) -> bool {
-    use ynz_ast::nodes::Type as AstType;
-    match inner {
-        AstType::Int | AstType::Float | AstType::Bool | AstType::Number { .. } => true,
-        AstType::Named(n, _) => n == "String",
-        AstType::Generic { name, .. } => matches!(name.as_str(), "Array" | "Map"),
-        _ => false,
-    }
-}
-
-/// The set of module callee names whose return class the CPU result ABI can safely carry —
-/// exactly the set `return_type_fits_cpu_result_abi` admits (its doc enumerates the admit/decline
-/// set and the shared-truth invariant with typeck's `cpu_result_abi_supports`). Declined classes
-/// run sequentially, byte-identical to `--no-auto-parallel`.
-///
-/// This is the single construction every spike gate consumes (the admission gate, the routing
-/// predicates, the result-name pre-alloc, the group extractor). Routing and admission agree on
-/// callee eligibility because they read the SAME set — a future change to
-/// `return_type_fits_cpu_result_abi` propagates to all callers at once, never to four of five.
-///
-/// Time: O(items)  Space: O(k) where k = CPU-ABI-returning fns.
+/// Time: O(k)  Space: O(k) where k = CPU-ABI-returning fns.
 fn cpu_supported_callees(typed: &TypedModule) -> std::collections::HashSet<String> {
-    typed
-        .module
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            Item::Function(func) if return_type_fits_cpu_result_abi(&func.return_type) => {
-                Some(func.name.clone())
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-/// Debug-build compile-time link between codegen's AST-level CPU-ABI-support predicate
-/// (`return_type_fits_cpu_result_abi`, above) and typeck's resolved-level twin
-/// (`ynz_typeck::independence::cpu_result_abi_supports`) — the two are NOT merged into one
-/// function because they classify genuinely different type representations
-/// (`ynz_ast::nodes::Type`, pre-resolution, vs `ynz_typeck::types::Type`, post name-resolution
-/// and generic substitution) and codegen's existing AST→resolved converter
-/// (`ast_type_to_typeck_type`) is unsuitable here: it deliberately UNWRAPS `T errors` to bare
-/// `T` for its own (materialization) purposes, which would silently erase exactly the
-/// wide-EC-vs-scalar distinction this predicate exists to enforce (the number-errors UAF
-/// class). Reusing it would introduce the bug this check exists to catch.
-///
-/// So both predicates stay independently written, and THIS function is the compile-time-
-/// adjacent link `cpu_result_abi_gate_parity` (the `#[test]`, exhaustive over every resolved
-/// `Type` variant with no `_` arm) does not by itself provide: it fires on every real debug
-/// build/`cargo test` that reaches `build_module` for a module containing at least one
-/// suspending function — not only when a developer remembers to run the parity test. A future
-/// hand-edit to one predicate's admit/decline set that forgets its sibling panics the very
-/// next local build touching real source, closing the "only a test failure IF a fixture
-/// happens to exercise the diverged class" gap.
-///
-/// Time: O(items)  Space: O(1). Compiled out entirely in release builds
-/// (`debug_assert_eq!` is a no-op there) — this is a correctness net, not a runtime feature.
-#[cfg(debug_assertions)]
-fn debug_assert_cpu_abi_gate_parity(typed: &TypedModule, sig_table: &SignatureTable) {
-    for item in &typed.module.items {
-        let Item::Function(func) = item else { continue };
-        let Some(sig) = sig_table.fns.get(&func.name) else {
-            continue;
-        };
-        let codegen_verdict = return_type_fits_cpu_result_abi(&func.return_type);
-        let typeck_verdict = ynz_typeck::independence::cpu_result_abi_supports(&sig.ret);
-        debug_assert_eq!(
-            codegen_verdict, typeck_verdict,
-            "CPU-ABI-support gate divergence for `{}`: codegen(AST)={codegen_verdict} \
-             typeck(resolved)={typeck_verdict} — return_type_fits_cpu_result_abi and \
-             cpu_result_abi_supports must classify every return type identically \
-             (E5: the parallel_groups hint and the emitted binary must never disagree)",
-            func.name
-        );
-    }
+    typed.cpu_supported_callees.clone()
 }
 
 /// The CPU-supported callee set to hand the crossing-local collector for `f`, as borrowed
@@ -15907,9 +15896,9 @@ fn spike_host_cpu_supported<'a>(
 ///
 /// A group fits when it is an adjacent run (N ≥ 2) of `let x = callee(...)` statements whose
 /// callees are NOT suspending (pure CPU) and return a class fitting the `YnzCpuResult` ABI
-/// (`return_type_fits_cpu_result_abi`). The group may be top-level or inside ONE straight-line
+/// (`ynz_typeck::independence::cpu_result_abi_supports`). The group may be top-level or inside ONE straight-line
 /// nested branch block (an `if`/`match` arm); both placements reserve the same group-0
-/// handle/result slots (32/40/48/64). Loop bodies are excluded (`spike_nested_blocks`).
+/// handle/result slots (32/40/48/64). Loop bodies are excluded (`ynz_typeck::cpu_admission::nested_blocks`).
 ///
 /// **Admission envelope** (enforced by the authority; all must hold; sequential fallback is
 /// always correct):
@@ -15979,7 +15968,7 @@ fn spike_cpu_candidates(
         &supported,
         &typed.expr_types,
     )?;
-    spike_group_representative_callee(f, &group, suspend_set, &supported, &typed.expr_types)
+    group.representative_callee(&f.body.stmts)
 }
 
 /// The admitted FUSED (mixed CPU+I/O) top-level group for `f`, or `None` — v0.3-M3g Phase 3.
@@ -16001,190 +15990,57 @@ fn fused_admitted_group(
     ynz_typeck::cpu_admission::admitted_fused_group(f, suspend_set, &supported, &typed.expr_types)
 }
 
-/// Map an admitted CPU group to its representative (first) callee name by navigating the group's
-/// `block_path` to the block that holds it, then reading the first member's callee. This is a
-/// pure extraction over the decision `admitted_cpu_group` already made — it does not re-run any
-/// admission gate. Returns `None` only if the path is malformed (the authority and the navigation
-/// disagree on structure), which cannot happen for a group the authority just produced.
+/// Member count of `f`'s admitted CPU group, or 0 when `admitted_cpu_group` declines `f`.
 ///
-/// Time: O(D + n) where D = nesting depth, n = target block length  Space: O(1).
-fn spike_group_representative_callee(
-    f: &FunctionDecl,
-    group: &ynz_typeck::cpu_admission::AdmittedCpuGroup,
-    suspend_set: &SuspendSet,
-    supported: &std::collections::HashSet<String>,
-    expr_types: &ynz_typeck::cpu_admission::ExprTypes,
-) -> Option<String> {
-    let mut block: &[Stmt] = &f.body.stmts;
-    for step in &group.block_path {
-        let stmt = block.get(step.stmt_index)?;
-        block = *spike_nested_blocks(stmt).get(step.block_index)?;
-    }
-    spike_pair_in_block(block, suspend_set, supported, expr_types)
-}
-
-/// Find the first admissible adjacent CPU pair in a single straight-line statement list and
-/// return its representative (first) callee name. Applies the same adjacency, pre-pair-clean,
-/// rest-assignment, and post-pair-suspending gates the depth-0 path enforces, so block-level
-/// admission matches what `spike_extract_cpu_group` extracts for the same block.
-///
-/// `stmts` is one block's statements (top-level body or a nested arm/iteration body) — the
-/// gates operate within that block; cross-block control flow is the caller's concern.
-///
-/// Time: O(n) where n = stmts length  Space: O(1).
-fn spike_pair_in_block(
-    stmts: &[Stmt],
-    suspend_set: &SuspendSet,
-    cpu_supported_callees: &std::collections::HashSet<String>,
-    expr_types: &ynz_typeck::cpu_admission::ExprTypes,
-) -> Option<String> {
-    ynz_typeck::cpu_admission::pair_representative_callee(
-        stmts,
-        suspend_set,
-        cpu_supported_callees,
-        expr_types,
-    )
-}
-
-/// The statement indices of the single admissible CPU group in one straight-line block, or
-/// `None` if no group is admissible there. A group is a maximal run of N ≥ 2 adjacent eligible
-/// CPU calls (`let x = callee(arg)` / `callee(arg)` where the callee is non-suspending and in
-/// `cpu_supported_callees`) that passes every admission gate. This is the SINGLE source of
-/// truth for "which statements are this block's CPU group" — `spike_pair_in_block` (counting +
-/// representative callee), `count_cpu_groups_all_depths`, and `spike_extract_cpu_group`
-/// (lowering) all derive from it, so the count gate, the admission gate, and the extraction
-/// can never disagree on the member set (a divergence would size the frame for a group that
-/// does not fire, or fire a group the frame did not reserve for).
-///
-/// Admission gates (all must hold; sequential fallback is always correct):
-/// - run length ≥ 2 (a lone eligible call is not a group),
-/// - every member has exactly one literal/ident argument (the 8-byte trampoline ctx),
-/// - no member's argument references an EARLIER member's bind name (independence),
-/// - no pre-group statement suspends (a pre-group wait leaves a terminator-less block),
-/// - no post-group statement assigns a member's bind name (the bind would source a stale slot),
-/// - no post-group statement calls a user-defined suspending callee (its embedded child
-///   sub-frame would alias a joined result slot; intrinsic `wait sleep` is exempt — it has no
-///   embedded child sub-frame).
-///
-/// Time: O(n) where n = stmts length  Space: O(m) where m = group members.
-fn spike_cpu_group_member_indices(
-    stmts: &[Stmt],
-    suspend_set: &SuspendSet,
-    cpu_supported_callees: &std::collections::HashSet<String>,
-    expr_types: &ynz_typeck::cpu_admission::ExprTypes,
-) -> Option<Vec<usize>> {
-    ynz_typeck::cpu_admission::cpu_group_member_indices(
-        stmts,
-        suspend_set,
-        cpu_supported_callees,
-        expr_types,
-    )
-}
-
-/// The nested straight-line blocks (`if`/`match` arm bodies) reachable directly inside `stmts`,
-/// in lowering order. Hosts a CPU group placed one level inside a branch arm.
-///
-/// `for` and `while` bodies are excluded: a CPU group inside any loop body needs the loop index
-/// (and every loop-carried local) frame-backed across the group's poll-yield, because the SM
-/// resumes inside the body without re-running the loop header. The spike host's single-group
-/// reservation does not cover those synthetic-index slots — and nested loop placement needs
-/// multi-level synthetic-index reservation the spike path does not yet provide. A CPU group in a
-/// loop body therefore DECLINES to sequential lowering (it is never detected here, so the spike
-/// never fires there).
-///
-/// Time: O(A) where A = match arms  Space: O(A)
-fn spike_nested_blocks(stmt: &Stmt) -> Vec<&[Stmt]> {
-    ynz_typeck::cpu_admission::nested_blocks(stmt)
-}
-
-/// Count admissible CPU groups across `stmts` and every nested block reachable from it. Used
-/// to enforce the single-group constraint: a function spike-hosts exactly one group (top-level
-/// OR nested) so the group-0 frame slots are never aliased by a second group.
-///
-/// Time: O(N) where N = AST nodes  Space: O(D) recursion depth.
-fn count_cpu_groups_all_depths(
-    stmts: &[Stmt],
-    suspend_set: &SuspendSet,
-    cpu_supported_callees: &std::collections::HashSet<String>,
-    expr_types: &ynz_typeck::cpu_admission::ExprTypes,
-) -> usize {
-    ynz_typeck::cpu_admission::count_cpu_groups_all_depths(
-        stmts,
-        suspend_set,
-        cpu_supported_callees,
-        expr_types,
-    )
-}
-
-/// Member count of `f`'s single admitted CPU group (top-level or one level inside an `if`/`match`
-/// arm). The caller establishes exactly one group exists (`count_cpu_groups_all_depths == 1`), so
-/// the first group found at any depth is THE group. Reads from `spike_cpu_group_member_indices`,
-/// the same source the spawn/join emission iterates, so the frame reserve and the emission agree
-/// on N. Returns 0 if no admissible group exists.
-///
-/// Time: O(N) where N = AST nodes  Space: O(D) recursion depth.
+/// Time: O(N) where N = AST nodes  Space: O(k) where k = CPU-ABI-returning fns.
 fn spike_cpu_group_member_count(
     f: &FunctionDecl,
     typed: &TypedModule,
     suspend_set: &SuspendSet,
 ) -> usize {
     let supported = cpu_supported_callees(typed);
-    fn group_size_in_block(
-        stmts: &[Stmt],
-        suspend_set: &SuspendSet,
-        supported: &std::collections::HashSet<String>,
-        expr_types: &ynz_typeck::cpu_admission::ExprTypes,
-    ) -> Option<usize> {
-        if let Some(members) =
-            spike_cpu_group_member_indices(stmts, suspend_set, supported, expr_types)
-        {
-            return Some(members.len());
-        }
-        for stmt in stmts {
-            for block in spike_nested_blocks(stmt) {
-                if let Some(n) = group_size_in_block(block, suspend_set, supported, expr_types) {
-                    return Some(n);
-                }
-            }
-        }
-        None
-    }
-    group_size_in_block(&f.body.stmts, suspend_set, &supported, &typed.expr_types).unwrap_or(0)
+    ynz_typeck::cpu_admission::admitted_cpu_group(f, suspend_set, &supported, &typed.expr_types)
+        .map_or(0, |group| group.member_indices.len())
 }
 
-/// True when a statement (an `if`/`match` arm) directly contains an admissible CPU group at any
-/// depth inside it. Used at the SM dispatch to route such a statement through the recursive
-/// `lower_sm_block` path (where the spike machinery fires) instead of the plain non-SM
-/// `lower_stmt` path that has no spawn-join lowering. Loop bodies are excluded
-/// (`spike_nested_blocks`), so a CPU group inside a `for`/`while` body is not detected here.
-///
-/// Builds the CPU-ABI callee set from `typed` (via `cpu_supported_callees`) so the routing
-/// predicate and the admission gate (`spike_cpu_candidates`) read the same set and agree on
-/// which callees are CPU members.
+/// True when `stmt` encloses `f`'s admitted CPU group (the group sits in one of its `if`/`match`
+/// blocks), so the statement must route through the SM walker where the spawn-join fires.
 ///
 /// Time: O(N) where N = AST nodes  Space: O(k) where k = CPU-ABI-returning fns.
-fn stmt_contains_cpu_group(stmt: &Stmt, suspend_set: &SuspendSet, typed: &TypedModule) -> bool {
-    let supported = cpu_supported_callees(typed);
-    for block in spike_nested_blocks(stmt) {
-        if count_cpu_groups_all_depths(block, suspend_set, &supported, &typed.expr_types) > 0 {
-            return true;
-        }
-    }
-    false
-}
-
-/// True when the straight-line block `stmts` contains an admissible CPU group at its own top
-/// level (not only inside a deeper nested block). Used where the caller already holds a block
-/// (e.g. a match-arm body) and needs to know whether the spike will fire directly in it.
-///
-/// Time: O(N) where N = AST nodes  Space: O(k) where k = CPU-ABI-returning fns.
-fn stmt_block_has_direct_cpu_group(
-    stmts: &[Stmt],
+fn stmt_contains_cpu_group(
+    stmt: &Stmt,
+    f: &FunctionDecl,
     suspend_set: &SuspendSet,
     typed: &TypedModule,
 ) -> bool {
     let supported = cpu_supported_callees(typed);
-    spike_pair_in_block(stmts, suspend_set, &supported, &typed.expr_types).is_some()
+    ynz_typeck::cpu_admission::stmt_encloses_admitted_group(
+        f,
+        suspend_set,
+        &supported,
+        &typed.expr_types,
+        stmt,
+    )
+}
+
+/// True when `stmts` is the block that directly holds `f`'s admitted CPU group.
+///
+/// Time: O(N) where N = AST nodes  Space: O(k) where k = CPU-ABI-returning fns.
+fn stmt_block_has_direct_cpu_group(
+    stmts: &[Stmt],
+    f: &FunctionDecl,
+    suspend_set: &SuspendSet,
+    typed: &TypedModule,
+) -> bool {
+    let supported = cpu_supported_callees(typed);
+    ynz_typeck::cpu_admission::admitted_group_members_in_block(
+        f,
+        suspend_set,
+        &supported,
+        &typed.expr_types,
+        stmts,
+    )
+    .is_some()
 }
 
 /// Of the functions typeck promoted, the subset codegen will actually spike-HOST in this
@@ -16258,29 +16114,24 @@ pub fn spike_host_subset(
     hosts
 }
 
-/// Extract the single CPU group from `stmts`, returning `(pre_stmts, group_stmts, post_stmts)`.
+/// Split `stmts` around `f`'s admitted CPU group into `(pre_stmts, group_stmts, post_stmts)`.
+/// `None` unless `stmts` is the block that holds the group `admitted_cpu_group` admitted.
 ///
-/// The group is the maximal run of N ≥ 2 ADJACENT non-suspending CPU-result-ABI direct calls
-/// (computed by [`spike_cpu_group_member_indices`], the single source of truth shared with the
-/// count gate and the Step-1c pre-alloc). All N members spawn together as one group.
-///
-/// `pre_stmts`: statements before the group. Lowered sequentially before spawning, so any
-/// locals they produce are in scope at spawn time. `post_stmts`: statements after the group,
-/// lowered after the join. Returns `None` when no admissible group exists (see
-/// `spike_cpu_group_member_indices` for the admission gates).
-///
-/// Time: O(n) where n = stmts length  Space: O(k) where k = CPU-ABI-returning fns in module
+/// Time: O(N) where N = AST nodes  Space: O(k) where k = CPU-ABI-returning fns in module
 fn spike_extract_cpu_group<'s>(
     stmts: &'s [Stmt],
+    f: &FunctionDecl,
     suspend_set: &SuspendSet,
     typed: &TypedModule,
 ) -> Option<(Vec<&'s Stmt>, Vec<&'s Stmt>, Vec<&'s Stmt>)> {
-    // Derive the group from the single source of truth so the count gate
-    // (`count_cpu_groups_all_depths` → `spike_pair_in_block`) and this extraction agree
-    // member-for-member.
     let supported = cpu_supported_callees(typed);
-    let member_indices =
-        spike_cpu_group_member_indices(stmts, suspend_set, &supported, &typed.expr_types)?;
+    let member_indices = ynz_typeck::cpu_admission::admitted_group_members_in_block(
+        f,
+        suspend_set,
+        &supported,
+        &typed.expr_types,
+        stmts,
+    )?;
     let first_idx = member_indices[0];
     let last_idx = member_indices[member_indices.len() - 1];
 
@@ -16408,9 +16259,39 @@ fn build_cpu_trampoline<'ctx, 'g>(
         .module
         .get_function(callee)
         .ok_or_else(|| format!("spike: callee `{callee}` not declared"))?;
-    let call_result = tramp_builder
-        .build_call(callee_fn, &[call_arg], "spike_call")
-        .map_err(|e| format!("trampoline call {trampoline_name}: {e}"))?
+    let call_site = match arg_cell {
+        None => tramp_builder
+            .build_call(callee_fn, &[call_arg], "spike_call")
+            .map_err(|e| format!("trampoline call {trampoline_name}: {e}"))?,
+        Some(cell) => {
+            let personality = cg.eh_personality();
+            trampoline_fn.set_personality_function(personality);
+            let returned = ctx.append_basic_block(trampoline_fn, "spike_returned");
+            let unwind_pad = ctx.append_basic_block(trampoline_fn, "spike_unwind_pad");
+            let invoke_arg = inkwell::values::BasicValueEnum::try_from(call_arg)
+                .map_err(|_| format!("trampoline {trampoline_name}: non-basic call argument"))?;
+            let call_site = tramp_builder
+                .build_invoke(callee_fn, &[invoke_arg], returned, unwind_pad, "spike_call")
+                .map_err(|e| format!("trampoline invoke {trampoline_name}: {e}"))?;
+            tramp_builder.position_at_end(unwind_pad);
+            let exception =
+                build_cleanup_landing_pad(ctx, &tramp_builder, personality, "spike_exception")
+                    .map_err(|e| format!("trampoline landing pad {trampoline_name}: {e}"))?;
+            tramp_builder
+                .build_call(
+                    cg.rt.ynz_free,
+                    &[cell.into(), i64_ty.const_int(16, false).into()],
+                    "spike_unwind_num_free",
+                )
+                .map_err(|e| format!("trampoline unwind free {trampoline_name}: {e}"))?;
+            tramp_builder
+                .build_resume(exception)
+                .map_err(|e| format!("trampoline resume {trampoline_name}: {e}"))?;
+            tramp_builder.position_at_end(returned);
+            call_site
+        }
+    };
+    let call_result = call_site
         .try_as_basic_value()
         .basic()
         .ok_or_else(|| format!("spike callee `{callee}` returned void"))?;
@@ -16734,14 +16615,18 @@ fn emit_cpu_member_poll<'ctx, 'g>(
 
     cg.builder.position_at_end(poll_bb);
     let result_slot = frame_byte_ptr(cg, result_offset, &format!("{name_prefix}_rslot_{idx}"))?;
-    let poll_result = cg
-        .builder
-        .build_call(
-            cg.rt.ynz_rt_join_poll,
-            &[handle.into(), waker_ctx.into(), result_slot.into()],
-            &format!("{name_prefix}_poll_{idx}"),
-        )
-        .map_err(|e| format!("{name_prefix} poll {idx}: {e}"))?
+    cg.unwind_group_failure = cg
+        .unwind_group
+        .as_ref()
+        .map(|_| GroupMemberFailure::CpuMember(idx));
+    let poll_site = cg.call_that_may_raise(
+        cg.rt.ynz_rt_join_poll,
+        &[handle.into(), waker_ctx.into(), result_slot.into()],
+        &Vec::new(),
+        &format!("{name_prefix}_poll_{idx}"),
+    );
+    cg.unwind_group_failure = None;
+    let poll_result = poll_site?
         .try_as_basic_value()
         .basic()
         .ok_or_else(|| format!("{name_prefix} poll {idx}: expected i32 return"))?
@@ -16873,6 +16758,28 @@ fn emit_io_member_init<'ctx, 'g>(
     Ok((child_frame, resume_fn))
 }
 
+fn poll_io_member_that_may_raise<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    resume_fn: FunctionValue<'ctx>,
+    child_frame: PointerValue<'ctx>,
+    waker_ctx: PointerValue<'ctx>,
+    member_index: usize,
+    poll_call_name: &str,
+) -> Result<CallSiteValue<'ctx>, String> {
+    cg.unwind_group_failure = cg
+        .unwind_group
+        .as_ref()
+        .map(|_| GroupMemberFailure::IoMember(member_index));
+    let poll_site = cg.call_that_may_raise(
+        resume_fn,
+        &[child_frame.into(), waker_ctx.into()],
+        &Vec::new(),
+        poll_call_name,
+    );
+    cg.unwind_group_failure = None;
+    poll_site
+}
+
 /// Shared per-member I/O sub-frame poll step (v0.3-M3g Phase 3 should-fix extraction):
 /// idempotent — a Ready child's OWN `resume_point` is set to `ynz_abi::FRAME_RESUME_POINT_RETURNED` so a
 /// later re-entry via that child's `sm_dead` block returns Ready with zero re-execution. Always
@@ -16889,6 +16796,7 @@ fn emit_io_member_poll<'ctx, 'g>(
     f: &FunctionDecl,
     frame_ptr: PointerValue<'ctx>,
     waker_ctx: PointerValue<'ctx>,
+    member_index: usize,
     callee_name: &str,
     resume_fn: FunctionValue<'ctx>,
     any_pending: PointerValue<'ctx>,
@@ -16921,18 +16829,18 @@ fn emit_io_member_poll<'ctx, 'g>(
         child_frame_name,
     )?;
 
-    let poll = cg
-        .builder
-        .build_call(
-            resume_fn,
-            &[child_frame.into(), waker_ctx.into()],
-            poll_call_name,
-        )
-        .map_err(|e| format!("io member poll {callee_name}: {e}"))?
-        .try_as_basic_value()
-        .basic()
-        .ok_or_else(|| format!("io member poll {callee_name} returned void"))?
-        .into_int_value();
+    let poll = poll_io_member_that_may_raise(
+        cg,
+        resume_fn,
+        child_frame,
+        waker_ctx,
+        member_index,
+        poll_call_name,
+    )?
+    .try_as_basic_value()
+    .basic()
+    .ok_or_else(|| format!("io member poll {callee_name} returned void"))?
+    .into_int_value();
 
     let is_pending = cg
         .builder
@@ -17095,6 +17003,7 @@ fn emit_cpu_group_spawn_join<'ctx, 'g>(
         .map(|s| (s.handle_offset, s.result_offset))
         .unzip();
 
+    cg.enter_statement_unwind(stmts[0], ynz_typeck::release_plan::stmt_span(stmts[0]));
     // --- Build trampolines ---
     //
     // Each trampoline has signature `ptr → [i64 × 2]` (i.e. `{i64,i64}` struct
@@ -17140,6 +17049,11 @@ fn emit_cpu_group_spawn_join<'ctx, 'g>(
             .zip(result_offsets.iter().copied())
             .collect();
         let cpu_members = cpu_drop_members(cg, &callees, &slots);
+        cg.unwind_group = Some(UnwindGroup {
+            cpu_handle_offsets: handle_offsets.clone(),
+            cpu_results: cpu_members.clone(),
+            io_members: Vec::new(),
+        });
         register_drop_state(
             cg,
             f,
@@ -17346,6 +17260,8 @@ fn emit_cpu_group_spawn_join<'ctx, 'g>(
         }
     }
 
+    cg.unwind_group = None;
+    cg.leave_statement_unwind();
     *current_state += 2;
     Ok(())
 }
@@ -17405,6 +17321,7 @@ fn emit_independent_group_poll<'ctx, 'g>(
     current_state: &mut usize,
 ) -> Result<(), String> {
     let ctx = cg.ctx;
+    cg.enter_statement_unwind(stmts[0], ynz_typeck::release_plan::stmt_span(stmts[0]));
     // N ≥ 2 by construction (independence.rs only emits Parallel groups with 2+ members).
 
     // --- Step 1 — collect callee info and child frame pointers ---
@@ -17487,6 +17404,11 @@ fn emit_independent_group_poll<'ctx, 'g>(
         &[],
         false,
     )?;
+    cg.unwind_group = Some(UnwindGroup {
+        cpu_handle_offsets: Vec::new(),
+        cpu_results: Vec::new(),
+        io_members: group_drop_children.clone(),
+    });
 
     // --- Step 3 — first-poll pass: poll ALL children before deciding to yield ---
     //
@@ -17514,19 +17436,19 @@ fn emit_independent_group_poll<'ctx, 'g>(
 
     let suspend_bb = ctx.append_basic_block(cg.current_fn, "par_suspend");
 
-    for child in &children {
-        let first_poll = cg
-            .builder
-            .build_call(
-                child.resume_fn,
-                &[child.child_frame.into(), waker_ctx.into()],
-                &format!("par_poll1_{}", child.callee_name),
-            )
-            .map_err(|e| format!("par first poll {}: {e}", child.callee_name))?
-            .try_as_basic_value()
-            .basic()
-            .ok_or_else(|| format!("par resume fn {} returned void", child.callee_name))?
-            .into_int_value();
+    for (member_index, child) in children.iter().enumerate() {
+        let first_poll = poll_io_member_that_may_raise(
+            cg,
+            child.resume_fn,
+            child.child_frame,
+            waker_ctx,
+            member_index,
+            &format!("par_poll1_{}", child.callee_name),
+        )?
+        .try_as_basic_value()
+        .basic()
+        .ok_or_else(|| format!("par resume fn {} returned void", child.callee_name))?
+        .into_int_value();
 
         let is_pending = cg
             .builder
@@ -17630,12 +17552,13 @@ fn emit_independent_group_poll<'ctx, 'g>(
     // (shared with `emit_fused_group_spawn_poll`'s shared poll state, v0.3-M3g Phase 3 should-fix
     // extraction) — every name passed in is a literal reproduction of this call site's exact
     // pre-extraction LLVM names, so this loop's emitted IR is unchanged by the extraction.
-    for child in &children {
+    for (member_index, child) in children.iter().enumerate() {
         emit_io_member_poll(
             cg,
             f,
             parent_frame,
             waker_ctx,
+            member_index,
             &child.callee_name,
             child.resume_fn,
             re_any_pending_alloca,
@@ -17754,6 +17677,8 @@ fn emit_independent_group_poll<'ctx, 'g>(
         cg.close_temporaries(opened)?;
     }
 
+    cg.unwind_group = None;
+    cg.leave_statement_unwind();
     Ok(())
 }
 
@@ -17905,6 +17830,10 @@ fn emit_fused_group_spawn_poll<'ctx, 'g>(
         .map(|s| (s.handle_offset, s.result_offset))
         .unzip();
 
+    cg.enter_statement_unwind(
+        &f.body.stmts[members[0].0],
+        ynz_typeck::release_plan::stmt_span(&f.body.stmts[members[0].0]),
+    );
     // --- Build one trampoline per CPU member (shared packing helper). ---
     let mut trampoline_fns: Vec<FunctionValue<'ctx>> = Vec::with_capacity(cpu_count);
     for (idx, child) in cpu_members.iter().enumerate() {
@@ -18025,6 +17954,11 @@ fn emit_fused_group_spawn_poll<'ctx, 'g>(
             .zip(result_offsets.iter().copied())
             .collect();
         let cpu_drop = cpu_drop_members(cg, &callees, &slots);
+        cg.unwind_group = Some(UnwindGroup {
+            cpu_handle_offsets: handle_offsets.clone(),
+            cpu_results: cpu_drop.clone(),
+            io_members: io_drop_members.clone(),
+        });
         register_drop_state(
             cg,
             f,
@@ -18084,12 +18018,13 @@ fn emit_fused_group_spawn_poll<'ctx, 'g>(
     // which always recomputes the child frame pointer fresh — a GEP built in a predecessor block
     // does not dominate a re-entry landing directly here via the SM dispatch switch. Every name
     // passed in is a literal reproduction of this call site's exact pre-extraction LLVM names.
-    for child in &io_children {
+    for (member_index, child) in io_children.iter().enumerate() {
         emit_io_member_poll(
             cg,
             f,
             frame_ptr,
             waker_ctx,
+            member_index,
             child.callee_name,
             child.resume_fn,
             any_pending,
@@ -18215,6 +18150,8 @@ fn emit_fused_group_spawn_poll<'ctx, 'g>(
         }
     }
 
+    cg.unwind_group = None;
+    cg.leave_statement_unwind();
     *current_state = poll_state_idx + 1;
     Ok(())
 }
@@ -18403,13 +18340,12 @@ fn emit_suspending_call_inline_poll<'ctx, 'g>(
 
     // First poll: call child_resume_fn(child_frame, waker_ctx) → poll_result.
     let first_poll = cg
-        .builder
-        .build_call(
+        .call_that_may_raise(
             child_resume_fn,
             &[child_frame.into(), waker_ctx.into()],
+            &Vec::new(),
             "child_poll_first",
-        )
-        .map_err(|e| format!("child_poll_first call: {e}"))?
+        )?
         .try_as_basic_value()
         .basic()
         .ok_or("child_resume_fn returned void")?
@@ -18470,13 +18406,12 @@ fn emit_suspending_call_inline_poll<'ctx, 'g>(
 
     // Re-poll child (may return Pending again; waker already registered by child's own poll).
     let re_poll = cg
-        .builder
-        .build_call(
+        .call_that_may_raise(
             child_resume_fn,
             &[child_frame_re.into(), waker_ctx.into()],
+            &Vec::new(),
             "child_poll_re",
-        )
-        .map_err(|e| format!("child_poll_re call: {e}"))?
+        )?
         .try_as_basic_value()
         .basic()
         .ok_or("child_resume_fn (re) returned void")?
@@ -18817,13 +18752,12 @@ fn emit_suspending_call_heap_boxed<'ctx, 'g>(
 
     // First poll.
     let first_poll = cg
-        .builder
-        .build_call(
+        .call_that_may_raise(
             child_resume_fn,
             &[child_frame.into(), waker_ctx.into()],
+            &Vec::new(),
             "rec_poll_first",
-        )
-        .map_err(|e| format!("rec_poll_first: {e}"))?
+        )?
         .try_as_basic_value()
         .basic()
         .ok_or("rec resume returned void")?
@@ -18904,13 +18838,12 @@ fn emit_suspending_call_heap_boxed<'ctx, 'g>(
         };
 
     let re_poll = cg
-        .builder
-        .build_call(
+        .call_that_may_raise(
             child_resume_fn,
             &[rec_frame.into(), waker_ctx.into()],
+            &Vec::new(),
             "rec_poll_re",
-        )
-        .map_err(|e| format!("rec_poll_re: {e}"))?
+        )?
         .try_as_basic_value()
         .basic()
         .ok_or("rec resume re returned void")?
@@ -19018,10 +18951,11 @@ fn lower_let_background_handle<'ctx>(
             return Ok(());
         }
     };
-    let callee_name = match &call.callee {
+    let written_callee = match &call.callee {
         Expr::Ident(n, _) => n.clone(),
         _ => return Err("handle spawn: non-ident callee reached codegen".to_string()),
     };
+    let callee_name = cg.suspending_callee_symbol(&written_callee, &call.span)?;
     // Completion-extraction kind from the callee's declared return type (the ynz-abi
     // HANDLE_RET_KIND_* contract shared with ynz-runtime's HandleStateFnFuture).
     let sig_ret = cg.callee_result_type(&callee_name)?;
@@ -20096,6 +20030,9 @@ fn value_to_i64_bits<'ctx>(
 ) -> Result<inkwell::values::IntValue<'ctx>, String> {
     match resolved {
         Type::Int | Type::Bool => Ok(val.into_int_value()),
+        Type::Options { .. } => builder
+            .build_int_z_extend(val.into_int_value(), i64_ty, "options_to_i")
+            .map_err(|e| format!("{e}")),
         Type::Float => builder
             .build_bit_cast(val.into_float_value(), i64_ty, "f_to_i")
             .map(|v| v.into_int_value())
@@ -20433,8 +20370,11 @@ fn lower_soa_construction<'ctx>(
 fn lower_stmt<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), String> {
     let span = ynz_typeck::release_plan::stmt_span(stmt);
     let opened = cg.open_temporaries(span)?;
+    cg.enter_statement_unwind(stmt, span);
     lower_stmt_body(cg, stmt)?;
-    cg.close_temporaries(opened)
+    cg.leave_statement_unwind();
+    cg.close_temporaries(opened)?;
+    release_move_in_windows(cg, stmt)
 }
 
 fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), String> {
@@ -20714,10 +20654,14 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
             r?;
         }
 
-        Stmt::While { cond, body, .. } => {
+        Stmt::While { cond, body, span } => {
             let locals_snapshot = cg.locals.clone();
             cg.sm_scope_depth += 1;
+            let hoisted = begin_arc_loop_hoists(cg, span)?;
             let r = lower_stmt_while(cg, cond, body);
+            if r.is_ok() {
+                end_arc_loop_hoists(cg, &hoisted)?;
+            }
             cg.sm_scope_depth -= 1;
             // Restore ALL snapshot entries — same lexical-scoping rationale as Stmt::If.
             for (name, &outer_alloca) in &locals_snapshot {
@@ -20731,6 +20675,7 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
             var_span,
             iter,
             body,
+            span,
             ..
         } => {
             let locals_snapshot = cg.locals.clone();
@@ -20739,7 +20684,11 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                 .typed
                 .loop_row_handovers
                 .is_handover_loop(var_span.start, var_span.end);
+            let hoisted = begin_arc_loop_hoists(cg, span)?;
             let r = lower_stmt_for(cg, var, iter, body, hands_rows_over);
+            if r.is_ok() {
+                end_arc_loop_hoists(cg, &hoisted)?;
+            }
             cg.sm_scope_depth -= 1;
             // Restore ALL snapshot entries — same lexical-scoping rationale as Stmt::If.
             for (name, &outer_alloca) in &locals_snapshot {
@@ -21900,9 +21849,11 @@ fn lower_stmt_return<'ctx>(
                         }
                         _ => {
                             // Auto-propagated: val is the success value (no error).
-                            let success_bits = cg
-                                .to_i64_bits(val, &val_ty)
-                                .unwrap_or_else(|_| cg.i64().const_int(0, false));
+                            let success_bits = cg.frame_slot_bits(
+                                val,
+                                &val_ty,
+                                "suspending return of an errors success value",
+                            )?;
                             state_machine::store_return_value_errors(
                                 cg.ctx,
                                 &cg.builder,
@@ -22086,9 +22037,11 @@ fn lower_stmt_return<'ctx>(
                                 }
                                 _ => {
                                     // Non-pointer success value (Int/Bool/Float): wrap as {0, bits}.
-                                    let success_bits = cg
-                                        .to_i64_bits(val, inner)
-                                        .unwrap_or_else(|_| cg.i64().const_int(0, false));
+                                    let success_bits = cg.frame_slot_bits(
+                                        val,
+                                        inner,
+                                        "suspending return of an errors success value",
+                                    )?;
                                     state_machine::store_return_value_errors(
                                         cg.ctx,
                                         &cg.builder,
@@ -22099,7 +22052,7 @@ fn lower_stmt_return<'ctx>(
                                 }
                             }
                         }
-                        Type::Int | Type::Bool => {
+                        Type::Int | Type::Bool | Type::Options { .. } => {
                             let i64v = val.into_int_value();
                             let wide = if i64v.get_type() != cg.ctx.i64_type() {
                                 cg.builder
@@ -22373,9 +22326,8 @@ fn lower_stmt_return<'ctx>(
                         }
                         _ => {
                             // Fallback: try to_i64_bits.
-                            let bits = cg
-                                .to_i64_bits(val, &val_ty)
-                                .unwrap_or_else(|_| cg.ctx.i64_type().const_int(0, false));
+                            let bits =
+                                cg.frame_slot_bits(val, &val_ty, "suspending return value")?;
                             state_machine::store_return_value_i64(
                                 cg.ctx,
                                 &cg.builder,
@@ -22488,9 +22440,7 @@ fn lower_stmt_return<'ctx>(
                             .build_ptr_to_int(cell, cg.i64(), "ec_ret_num_bits")
                             .map_err(|e| format!("ec ret num bits: {e}"))?
                     }
-                    _ => cg
-                        .to_i64_bits(val, &val_ty)
-                        .unwrap_or_else(|_| cg.i64().const_int(0, false)),
+                    _ => cg.frame_slot_bits(val, &val_ty, "errors-capable return value")?,
                 };
                 let result_ty = errors_result_type(cg.ctx);
                 let mut result = result_ty.const_zero();
@@ -23322,6 +23272,9 @@ fn release_owned_read<'ctx>(
     let Some(glue) = cg.release_fn(&resolved, false)? else {
         return Ok(());
     };
+    if cg.collect_unwind_release(glue, value.into_pointer_value()) {
+        return Ok(());
+    }
     cg.builder
         .build_call(glue, &[value.into_pointer_value().into()], "")
         .map_err(|err| format!("release_owned_read {site}: {err}"))?;
@@ -24391,7 +24344,7 @@ fn lower_expr_node<'ctx>(
                     let fn_val = cg.module.get_function(&effective_name).ok_or_else(|| {
                         format!("codegen: function `{effective_name}` not found in module")
                     })?;
-                    let mut call_args: Vec<BasicMetadataValueEnum<'ctx>> = Vec::new();
+                    let mut call_args: Vec<BasicValueEnum<'ctx>> = Vec::new();
                     let mut arg_copies: CallCopies<'ctx> = Vec::new();
                     for (arg_index, arg) in call.args.iter().enumerate() {
                         let gives = matches!(
@@ -24402,18 +24355,21 @@ fn lower_expr_node<'ctx>(
                         if gives {
                             val = own_given_maybe(cg, arg, val)?;
                         }
-                        call_args.push(val.into());
+                        if gives {
+                            cg.hold_in_flight_argument(arg, val)?;
+                        }
+                        call_args.push(val);
                     }
+                    let call_arguments: Vec<&Expr> = call.args.iter().collect();
+                    cg.clear_in_flight_arguments(&call_arguments)?;
                     // Phase 6 Step 5 (R6 re-measurement): budget tick before every direct
                     // user call when the experiment toggle is on — see
                     // `callsite_preempt_checks_enabled`.
                     if callsite_preempt_checks_enabled() {
                         emit_loop_preempt(cg)?;
                     }
-                    let call_site = cg
-                        .builder
-                        .build_call(fn_val, &call_args, "call")
-                        .map_err(|e| format!("call {effective_name}: {e}"))?;
+                    let call_site =
+                        cg.call_that_may_raise(fn_val, &call_args, &arg_copies, "call")?;
                     release_call_copies(cg, &arg_copies)?;
 
                     // M7 P4a: if callee is errors-capable, handle the {i64, i64} result.
@@ -24635,6 +24591,11 @@ fn lower_expr_node<'ctx>(
                     ));
                 }
                 let map_ptr = cg.map_new(&key_ty, &val_ty, "map_new")?;
+                cg.hold_in_flight(
+                    expr.span(),
+                    ynz_typeck::temporaries::InFlightKind::CollectionLiteral,
+                    map_ptr,
+                )?;
                 for f in fields {
                     let key_global = build_string_global(cg.ctx, cg.module, &f.name, "imap_key");
                     let key_ptr = key_global.as_pointer_value();
@@ -24648,6 +24609,10 @@ fn lower_expr_node<'ctx>(
                         "imap_set",
                     )?;
                 }
+                cg.clear_in_flight(
+                    expr.span(),
+                    ynz_typeck::temporaries::InFlightKind::CollectionLiteral,
+                )?;
                 Ok(map_ptr.into())
             } else {
                 lower_struct_lit(cg, expr, fields)
@@ -24712,6 +24677,21 @@ fn lower_expr_node<'ctx>(
                         cg.builder
                             .build_store(gep, bits)
                             .map_err(|e| format!("{e}"))?;
+                        let held = cg
+                            .builder
+                            .build_int_to_ptr(bits, cg.ptr(), "fixed_lit_held")
+                            .map_err(|e| format!("fixed literal held cell: {e}"))?;
+                        cg.hold_in_flight(
+                            elem_expr.span(),
+                            ynz_typeck::temporaries::InFlightKind::FixedElement,
+                            held,
+                        )?;
+                    }
+                    for elem_expr in elements.iter() {
+                        cg.clear_in_flight(
+                            elem_expr.span(),
+                            ynz_typeck::temporaries::InFlightKind::FixedElement,
+                        )?;
                     }
                     let _ = elem;
                     Ok(slot.into())
@@ -24720,6 +24700,11 @@ fn lower_expr_node<'ctx>(
                     // BuiltinArray: heap-allocate via the by-value choke point.
                     let elem_ty = elem.as_ref().clone();
                     let arr_ptr = cg.array_new(&elem_ty, "arr_new")?;
+                    cg.hold_in_flight(
+                        expr.span(),
+                        ynz_typeck::temporaries::InFlightKind::CollectionLiteral,
+                        arr_ptr,
+                    )?;
                     for elem_expr in elements.iter() {
                         let elem_ty2 = cg.expr_type(elem_expr);
                         // The element's 16 bytes are copied into the array cell by the runtime
@@ -24731,6 +24716,10 @@ fn lower_expr_node<'ctx>(
                         // reaches this arm.
                         cg.array_elem_push(arr_ptr, elem_val, &elem_ty2, "arr_push", None)?;
                     }
+                    cg.clear_in_flight(
+                        expr.span(),
+                        ynz_typeck::temporaries::InFlightKind::CollectionLiteral,
+                    )?;
                     Ok(arr_ptr.into())
                 }
                 other => Err(format!(
@@ -24887,6 +24876,11 @@ fn lower_expr_node<'ctx>(
             };
 
             let map_ptr = cg.map_new(&key_ty, &val_ty, "map_new")?;
+            cg.hold_in_flight(
+                expr.span(),
+                ynz_typeck::temporaries::InFlightKind::CollectionLiteral,
+                map_ptr,
+            )?;
 
             for (key_expr, val_expr) in entries {
                 let key_val = lower_expr(cg, key_expr)?;
@@ -24896,6 +24890,10 @@ fn lower_expr_node<'ctx>(
                 let key_operand = cg.map_key_operand(key_val, &key_expr_ty, key_kind)?;
                 cg.map_val_set(map_ptr, key_operand, key_kind, val_val, &val_ty, "map_set")?;
             }
+            cg.clear_in_flight(
+                expr.span(),
+                ynz_typeck::temporaries::InFlightKind::CollectionLiteral,
+            )?;
             Ok(map_ptr.into())
         }
 
@@ -24938,6 +24936,11 @@ fn lower_expr_node<'ctx>(
                     .basic()
                     .ok_or("ynz_string_builder_new void")?
                     .into_pointer_value();
+                cg.hold_in_flight(
+                    expr.span(),
+                    ynz_typeck::temporaries::InFlightKind::InterpolationBuffer,
+                    builder,
+                )?;
 
                 for part in parts.iter() {
                     match part {
@@ -24998,6 +25001,10 @@ fn lower_expr_node<'ctx>(
                     .try_as_basic_value()
                     .basic()
                     .ok_or("ynz_string_builder_finalize void")?;
+                cg.clear_in_flight(
+                    expr.span(),
+                    ynz_typeck::temporaries::InFlightKind::InterpolationBuffer,
+                )?;
                 Ok(result)
             }
         }
@@ -25059,8 +25066,8 @@ enum BgArgFreeKind {
     HeapMaybeEnv { byte_size: u64 },
     /// v0.3-M8 Phase 5 Auto-Arc: the task's counted reference to a shared shape block
     /// (`ynz_arc_clone` at the spawn site): release with `ynz_arc_free(ptr, byte_size)`
-    /// after the call (CPU arm) or at retire via `BG_ARG_KIND_ARC_SHAPE` (SM ladder).
-    ArcShape { byte_size: u64 },
+    /// after the call (CPU arm) or at retire via `BG_ARG_KIND_ARC_BLOCK` (SM ladder).
+    ArcBlock { byte_size: u64 },
     /// v0.3-M9 C3c/C6: the task's own value, released by the type's release glue (the module
     /// function named here, `Cg::release_fn`): it frees the value's items, entries and fields and
     /// the value itself. CPU arm: called after the call; SM ladder: `BG_ARG_KIND_RELEASE_GLUE`.
@@ -25232,65 +25239,33 @@ fn prepare_bg_arg_for_ctx<'ctx>(
     // struct bytes, then a copy of each heap field it owns) into the caller-side transient; EVERY member (the first included — the
     // transient's own reference is separate) takes the task's reference with
     // `ynz_arc_clone`; `last` queues the transient for release right after this spawn call.
-    // The task's reference rides the drop ladder as `BG_ARG_KIND_ARC_SHAPE`. The transient is
+    // The task's reference rides the drop ladder as `BG_ARG_KIND_ARC_BLOCK`. The transient is
     // what keeps the block alive between the spawns: without it, task 1 could retire and free
     // the block before spawn 2 clones it. When the record is anything but `Arc`, this arm is
     // not entered and the pre-existing paths below run byte-for-byte unchanged.
     {
         let s = arg.span();
-        if let Some(ynz_typeck::check::BgOwnership::Arc { group, first, last }) = cg
+        if let Some(ynz_typeck::check::BgOwnership::Arc {
+            group,
+            first,
+            last,
+            move_in,
+        }) = cg
             .typed
             .background_arg_inferred_ownership
             .get(&(s.start, s.end))
         {
-            let (group, first, last) = (*group, *first, *last);
+            let (group, first, last, move_in) = (*group, *first, *last, *move_in);
             let arc = arc_decls(cg.ctx, cg.module);
-            let resolved_shape = cg.resolve_type(ty);
-            let Type::Shape { name } = &resolved_shape else {
-                return Err(format!(
-                    "auto-arc: typeck admitted a non-shape argument ({}) to an Arc group",
-                    ynz_typeck::types::type_name(ty)
-                ));
-            };
-            let struct_ty = cg
-                .shape_types
-                .get(name)
-                .ok_or_else(|| format!("auto-arc: LLVM type for `{name}` not found"))?;
-            let abi_size =
-                cg.shape_abi_sizes.get(name).copied().ok_or_else(|| {
-                    format!("auto-arc: shape `{name}` missing from shape_abi_sizes")
-                })?;
             if first {
-                let size_val = cg.i64().const_int(abi_size, false);
-                // The block owns what the shape's heap fields point at (C1o): `deepen_shape_fields`
-                // below gives it a copy of each, and the block's drop glue is the shape's own
-                // release function (`release_fn`, the one release helper), which the LAST
-                // `ynz_arc_free` runs. A shape that owns no heap has no release function: null glue.
-                let drop_glue = match cg.release_fn(&resolved_shape, false)? {
-                    Some(release) => release.as_global_value().as_pointer_value(),
-                    None => cg.ptr().const_null(),
+                let moved_binding = match (move_in, arg) {
+                    (true, ynz_ast::nodes::Expr::Ident(name, _)) => Some(name.as_str()),
+                    _ => None,
                 };
-                let block = cg
-                    .builder
-                    .build_call(arc.new, &[size_val.into(), drop_glue.into()], "arc_new")
-                    .map_err(|e| format!("auto-arc: ynz_arc_new call: {e}"))?
-                    .try_as_basic_value()
-                    .basic()
-                    .ok_or_else(|| "auto-arc: ynz_arc_new returned void".to_string())?
-                    .into_pointer_value();
-                let struct_val = cg
-                    .builder
-                    .build_load(struct_ty, val.into_pointer_value(), "arc_src")
-                    .map_err(|e| format!("auto-arc: load src: {e}"))?;
-                cg.builder
-                    .build_store(block, struct_val)
-                    .map_err(|e| format!("auto-arc: store to block: {e}"))?;
-                cg.deepen_shape_fields(block, name)?;
-                cg.arc_transients.insert(group, (block, abi_size));
+                let (block, size) = mint_arc_block(cg, Some(arg), ty, val, moved_binding)?;
+                arc_transient_set(cg, group, block, size)?;
             }
-            let (transient, size) = cg.arc_transients.get(&group).copied().ok_or_else(|| {
-                format!("auto-arc: group {group} member lowered before its first member")
-            })?;
+            let (transient, size) = arc_transient_get(cg, group)?;
             let task_ref = cg
                 .builder
                 .build_call(arc.clone, &[transient.into()], "arc_clone")
@@ -25298,11 +25273,11 @@ fn prepare_bg_arg_for_ctx<'ctx>(
                 .try_as_basic_value()
                 .basic()
                 .ok_or_else(|| "auto-arc: ynz_arc_clone returned void".to_string())?;
-            if last {
+            if last && !move_in {
                 cg.arc_transients.remove(&group);
-                cg.arc_pending_release.push((transient, size));
+                cg.arc_pending_release.push((group, transient, size));
             }
-            return Ok((task_ref, BgArgFreeKind::ArcShape { byte_size: size }));
+            return Ok((task_ref, BgArgFreeKind::ArcBlock { byte_size: size }));
         }
     }
 
@@ -25631,6 +25606,19 @@ fn copy_map_entry_halves<'ctx>(
     Ok(())
 }
 
+fn build_cleanup_landing_pad<'ctx>(
+    ctx: &'ctx inkwell::context::Context,
+    builder: &inkwell::builder::Builder<'ctx>,
+    personality: FunctionValue<'ctx>,
+    name: &str,
+) -> Result<BasicValueEnum<'ctx>, String> {
+    let ptr_ty = ctx.ptr_type(inkwell::AddressSpace::default());
+    let exception_type = ctx.struct_type(&[ptr_ty.into(), ctx.i32_type().into()], false);
+    builder
+        .build_landing_pad(exception_type, personality, &[], true, name)
+        .map_err(|err| err.to_string())
+}
+
 /// Emit the free calls for heap-copied `background` args inside the closure body.
 ///
 /// After the original function call, each arg that was heap-allocated for the task must be
@@ -25791,8 +25779,8 @@ fn emit_bg_arg_frees<'ctx>(
                 );
             }
             // v0.3-M8 Phase 5 Auto-Arc: release the task's counted reference to the shared
-            // block (the CPU-arm twin of the SM ladder's `BG_ARG_KIND_ARC_SHAPE` arm).
-            BgArgFreeKind::ArcShape { byte_size } => {
+            // block (the CPU-arm twin of the SM ladder's `BG_ARG_KIND_ARC_BLOCK` arm).
+            BgArgFreeKind::ArcBlock { byte_size } => {
                 let slot = unsafe {
                     cg_builder
                         .build_gep(
@@ -25812,7 +25800,7 @@ fn emit_bg_arg_frees<'ctx>(
                     .map_err(|e| format!("bg arc free inttoptr: {e}"))?;
                 let size_val = i64_ty.const_int(*byte_size, false);
                 let arc = arc.ok_or_else(|| {
-                    "bg arc free: ArcShape slot with no arc declarations".to_string()
+                    "bg arc free: ArcBlock slot with no arc declarations".to_string()
                 })?;
                 cg_builder
                     .build_call(arc.free, &[arc_ptr.into(), size_val.into()], "bg_arc_free")
@@ -25839,6 +25827,33 @@ struct ArcDecls<'ctx> {
     free: FunctionValue<'ctx>,
 }
 
+struct BlockContentsDecls<'ctx> {
+    array: FunctionValue<'ctx>,
+    map: FunctionValue<'ctx>,
+}
+
+fn block_contents_decls<'ctx>(
+    ctx: &'ctx Context,
+    module: &Module<'ctx>,
+) -> BlockContentsDecls<'ctx> {
+    let ptr = ctx.ptr_type(inkwell::AddressSpace::default());
+    let i32 = ctx.i32_type();
+    BlockContentsDecls {
+        array: crate::runtime_decls::declare_fn(
+            module,
+            "ynz_array_release_contents",
+            ctx.void_type()
+                .fn_type(&[ptr.into(), ptr.into(), i32.into()], false),
+        ),
+        map: crate::runtime_decls::declare_fn(
+            module,
+            "ynz_map_release_contents",
+            ctx.void_type()
+                .fn_type(&[ptr.into(), ptr.into(), ptr.into(), i32.into()], false),
+        ),
+    }
+}
+
 fn arc_decls<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) -> ArcDecls<'ctx> {
     let ptr = ctx.ptr_type(inkwell::AddressSpace::default());
     let i64 = ctx.i64_type();
@@ -25861,6 +25876,258 @@ fn arc_decls<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) -> ArcDecls<'ctx> 
     }
 }
 
+fn mint_arc_block<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    receiver: Option<&Expr>,
+    ty: &Type,
+    val: inkwell::values::BasicValueEnum<'ctx>,
+    moved_binding: Option<&str>,
+) -> Result<(PointerValue<'ctx>, u64), String> {
+    let arc = arc_decls(cg.ctx, cg.module);
+    let resolved = cg.resolve_type(ty);
+    let header_bytes = match &resolved {
+        Type::Shape { name } => cg
+            .shape_abi_sizes
+            .get(name)
+            .copied()
+            .ok_or_else(|| format!("auto-arc: shape `{name}` missing from shape_abi_sizes"))?,
+        Type::BuiltinArray { .. } => ynz_abi::ARRAY_HEADER_BYTES,
+        Type::BuiltinMap { .. } => ynz_abi::MAP_HEADER_BYTES,
+        other => {
+            return Err(format!(
+                "auto-arc: typeck admitted a `{}` argument to an Arc group",
+                ynz_typeck::types::type_name(other)
+            ))
+        }
+    };
+    let size_val = cg.i64().const_int(header_bytes, false);
+    let drop_glue = match &resolved {
+        Type::Shape { .. } => cg.release_fn(&resolved, false)?,
+        _ => cg.block_release_fn(&resolved)?,
+    }
+    .map_or_else(
+        || cg.ptr().const_null(),
+        |release| release.as_global_value().as_pointer_value(),
+    );
+    let block = cg
+        .builder
+        .build_call(arc.new, &[size_val.into(), drop_glue.into()], "arc_new")
+        .map_err(|e| format!("auto-arc: ynz_arc_new call: {e}"))?
+        .try_as_basic_value()
+        .basic()
+        .ok_or_else(|| "auto-arc: ynz_arc_new returned void".to_string())?
+        .into_pointer_value();
+    match &resolved {
+        Type::Shape { name } => {
+            let struct_ty = cg
+                .shape_types
+                .get(name)
+                .ok_or_else(|| format!("auto-arc: LLVM type for `{name}` not found"))?;
+            let struct_val = cg
+                .builder
+                .build_load(struct_ty, val.into_pointer_value(), "arc_src")
+                .map_err(|e| format!("auto-arc: load src: {e}"))?;
+            cg.builder
+                .build_store(block, struct_val)
+                .map_err(|e| format!("auto-arc: store to block: {e}"))?;
+            if moved_binding.is_none() {
+                cg.deepen_shape_fields(block, name)?;
+            }
+        }
+        _ if moved_binding.is_some() => {
+            let header = val.into_pointer_value();
+            cg.builder
+                .build_memcpy(block, 8, header, 8, size_val)
+                .map_err(|e| format!("auto-arc: header move: {e}"))?;
+            cg.builder
+                .build_call(cg.rt.ynz_free, &[header.into(), size_val.into()], "")
+                .map_err(|e| format!("auto-arc: free moved header: {e}"))?;
+            if let Some(binding) = moved_binding {
+                rebind_moved_binding(cg, binding, block)?;
+            }
+        }
+        _ => {
+            let (fresh, _) =
+                emit_owned_copy(cg, receiver, val, &resolved, CopyMode::SpawnArg, "arc_mint")?;
+            let fresh = fresh.into_pointer_value();
+            cg.builder
+                .build_memcpy(block, 8, fresh, 8, size_val)
+                .map_err(|e| format!("auto-arc: header memcpy: {e}"))?;
+            cg.builder
+                .build_call(cg.rt.ynz_free, &[fresh.into(), size_val.into()], "")
+                .map_err(|e| format!("auto-arc: free copy header: {e}"))?;
+        }
+    }
+    Ok((block, header_bytes))
+}
+
+fn rebind_moved_binding<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    binding: &str,
+    block: PointerValue<'ctx>,
+) -> Result<(), String> {
+    if cg.soa_bindings.contains_key(binding) {
+        return Err(format!(
+            "auto-arc: typeck moved the SoA binding `{binding}` into a shared block"
+        ));
+    }
+    let slot = cg
+        .release_slot(binding)
+        .ok_or_else(|| format!("auto-arc: moved binding `{binding}` has no slot"))?;
+    cg.builder
+        .build_store(slot, block)
+        .map_err(|e| format!("auto-arc: rebind moved binding: {e}"))?;
+    if let (Some(frame_slot), Some(frame_ptr)) = (cg.frame_slot_of(binding), cg.sm_frame_ptr) {
+        let bits = cg
+            .builder
+            .build_ptr_to_int(block, cg.i64(), "arc_moved_bits")
+            .map_err(|e| format!("auto-arc: moved binding bits: {e}"))?;
+        state_machine::store_local_slot(cg.ctx, &cg.builder, frame_ptr, frame_slot, bits)?;
+    }
+    Ok(())
+}
+
+fn arc_frame_slot(cg: &Cg<'_, '_>, group: u32) -> Option<usize> {
+    cg.frame_slot_of(&ynz_typeck::frame_home::arc_transient_name(group))
+}
+
+fn arc_transient_set<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    group: u32,
+    block: PointerValue<'ctx>,
+    size: u64,
+) -> Result<(), String> {
+    cg.arc_transients.insert(group, (block, size));
+    cg.arc_group_sizes.insert(group, size);
+    if let (Some(slot), Some(frame_ptr)) = (arc_frame_slot(cg, group), cg.sm_frame_ptr) {
+        let bits = cg
+            .builder
+            .build_ptr_to_int(block, cg.i64(), "arc_transient_bits")
+            .map_err(|e| format!("auto-arc: transient bits: {e}"))?;
+        state_machine::store_local_slot(cg.ctx, &cg.builder, frame_ptr, slot, bits)?;
+    }
+    Ok(())
+}
+
+fn arc_transient_get<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    group: u32,
+) -> Result<(PointerValue<'ctx>, u64), String> {
+    let (held, size) =
+        cg.arc_transients.get(&group).copied().ok_or_else(|| {
+            format!("auto-arc: group {group} member lowered before its first member")
+        })?;
+    match (arc_frame_slot(cg, group), cg.sm_frame_ptr) {
+        (Some(slot), Some(frame_ptr)) => {
+            let bits = state_machine::load_local_slot(
+                cg.ctx,
+                &cg.builder,
+                frame_ptr,
+                slot,
+                "arc_transient_load",
+            )?;
+            let block = cg
+                .builder
+                .build_int_to_ptr(bits, cg.ptr(), "arc_transient")
+                .map_err(|e| format!("auto-arc: transient pointer: {e}"))?;
+            Ok((block, size))
+        }
+        _ => Ok((held, size)),
+    }
+}
+
+fn free_arc_reference(
+    cg: &Cg<'_, '_>,
+    block: PointerValue<'_>,
+    size: u64,
+    name: &str,
+) -> Result<(), String> {
+    let arc = arc_decls(cg.ctx, cg.module);
+    let size_val = cg.i64().const_int(size, false);
+    cg.builder
+        .build_call(arc.free, &[block.into(), size_val.into()], name)
+        .map_err(|e| format!("auto-arc: {name}: {e}"))?;
+    Ok(())
+}
+
+fn begin_arc_loop_hoists(
+    cg: &mut Cg<'_, '_>,
+    loop_span: &ynz_diagnostics::SourceSpan,
+) -> Result<Vec<u32>, String> {
+    let hoists = cg
+        .typed
+        .arc_loop_hoists
+        .get(&(loop_span.start, loop_span.end))
+        .cloned()
+        .unwrap_or_default();
+    let mut groups = Vec::with_capacity(hoists.len());
+    for hoist in hoists {
+        let binding =
+            ynz_ast::nodes::Expr::Ident(hoist.binding.clone(), hoist.first_member.clone());
+        let ty = cg.expr_type(&binding);
+        let val = lower_expr(cg, &binding)?;
+        let moved_binding = hoist.move_in.then_some(hoist.binding.as_str());
+        let (block, size) = mint_arc_block(cg, Some(&binding), &ty, val, moved_binding)?;
+        arc_transient_set(cg, hoist.group, block, size)?;
+        if !hoist.move_in {
+            groups.push(hoist.group);
+        }
+    }
+    Ok(groups)
+}
+
+fn release_move_in_windows(cg: &mut Cg<'_, '_>, stmt: &Stmt) -> Result<(), String> {
+    let span = ynz_typeck::release_plan::stmt_span(stmt);
+    let groups = cg
+        .typed
+        .arc_move_in_releases
+        .get(&span)
+        .cloned()
+        .unwrap_or_default();
+    end_arc_loop_hoists(cg, &groups)
+}
+
+fn end_arc_loop_hoists(cg: &mut Cg<'_, '_>, groups: &[u32]) -> Result<(), String> {
+    for group in groups {
+        let (block, size) = arc_transient_get(cg, *group)?;
+        free_arc_reference(cg, block, size, "arc_loop_free")?;
+        cg.arc_transients.remove(group);
+        cg.null_frame_slot(arc_frame_slot(cg, *group))?;
+    }
+    Ok(())
+}
+
+fn release_parked_arc_transients(
+    cg: &Cg<'_, '_>,
+    frame_ptr: PointerValue<'_>,
+) -> Result<(), String> {
+    let mut groups: Vec<(u32, u64)> = cg
+        .arc_group_sizes
+        .iter()
+        .map(|(group, size)| (*group, *size))
+        .collect();
+    groups.sort_unstable();
+    for (group, size) in groups {
+        let Some(slot) = arc_frame_slot(cg, group) else {
+            continue;
+        };
+        let bits = state_machine::load_local_slot(
+            cg.ctx,
+            &cg.builder,
+            frame_ptr,
+            slot,
+            "drop_arc_transient_bits",
+        )?;
+        let block = cg
+            .builder
+            .build_int_to_ptr(bits, cg.ptr(), "drop_arc_transient")
+            .map_err(|e| format!("auto-arc: parked transient pointer: {e}"))?;
+        free_arc_reference(cg, block, size, "drop_arc_transient_free")?;
+        cg.null_frame_slot(Some(slot))?;
+    }
+    Ok(())
+}
+
 /// v0.3-M8 Phase 5 Auto-Arc: release the caller-side transient of every group whose LAST
 /// member was prepared for the spawn just emitted (`ynz_arc_free(transient, size)`). Called
 /// by both spawn-site lowerings right after their spawn call — the statically placed release
@@ -25868,19 +26135,9 @@ fn arc_decls<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) -> ArcDecls<'ctx> 
 /// ladder frees only the tasks' references. Empty for every non-group spawn.
 fn release_pending_arc_transients(cg: &mut Cg<'_, '_>) -> Result<(), String> {
     let pending = std::mem::take(&mut cg.arc_pending_release);
-    if pending.is_empty() {
-        return Ok(());
-    }
-    let arc = arc_decls(cg.ctx, cg.module);
-    for (transient, size) in pending {
-        let size_val = cg.i64().const_int(size, false);
-        cg.builder
-            .build_call(
-                arc.free,
-                &[transient.into(), size_val.into()],
-                "arc_transient_free",
-            )
-            .map_err(|e| format!("auto-arc: transient release: {e}"))?;
+    for (group, transient, size) in pending {
+        free_arc_reference(cg, transient, size, "arc_transient_free")?;
+        cg.null_frame_slot(arc_frame_slot(cg, group))?;
     }
     Ok(())
 }
@@ -26087,7 +26344,7 @@ fn lower_expr_background<'ctx>(
         .ok_or_else(|| "closure has no param".to_string())?
         .into_pointer_value();
 
-    let mut call_args: Vec<BasicMetadataValueEnum<'ctx>> = Vec::new();
+    let mut call_args: Vec<BasicValueEnum<'ctx>> = Vec::new();
     for (i, ty) in arg_types.iter().enumerate() {
         let slot = unsafe {
             cg.builder
@@ -26122,7 +26379,7 @@ fn lower_expr_background<'ctx>(
                 .i64_bits_to(bits, ty)
                 .map_err(|err| format!("closure i64_bits_to: {err}"))?,
         };
-        call_args.push(val.into());
+        call_args.push(val);
     }
 
     // Call the original function from within the closure.
@@ -26155,17 +26412,52 @@ fn lower_expr_background<'ctx>(
         .module
         .get_function(&effective_name)
         .ok_or_else(|| format!("background callee `{effective_name}` not in module"))?;
-    cg.builder
-        .build_call(target_fn, &call_args, "bg_call")
-        .map_err(|e| format!("closure call: {e}"))?;
+    let heap_args_to_free = free_kinds
+        .iter()
+        .any(|kind| !matches!(kind, BgArgFreeKind::None));
+    let arc = free_kinds
+        .iter()
+        .any(|k| matches!(k, BgArgFreeKind::ArcBlock { .. }))
+        .then(|| arc_decls(cg.ctx, cg.module));
+    if heap_args_to_free {
+        let returned = cg.ctx.append_basic_block(closure_fn, "bg_returned");
+        let unwind_pad = cg.ctx.append_basic_block(closure_fn, "bg_unwind_pad");
+        cg.builder
+            .build_invoke(target_fn, &call_args, returned, unwind_pad, "bg_call")
+            .map_err(|e| format!("closure invoke: {e}"))?;
+        cg.builder.position_at_end(unwind_pad);
+        let personality = cg.eh_personality();
+        closure_fn.set_personality_function(personality);
+        let exception =
+            build_cleanup_landing_pad(cg.ctx, &cg.builder, personality, "bg_unwind_exception")
+                .map_err(|e| format!("closure landing pad: {e}"))?;
+        emit_bg_arg_frees(
+            &cg.builder,
+            cg.module,
+            cg.rt,
+            arc.as_ref(),
+            cg.i64(),
+            ctx_arg,
+            &free_kinds,
+        )
+        .map_err(|e| format!("bg arg free on unwind: {e}"))?;
+        cg.builder
+            .build_resume(exception)
+            .map_err(|e| format!("closure resume: {e}"))?;
+        cg.builder.position_at_end(returned);
+    } else {
+        let plain_args: Vec<BasicMetadataValueEnum<'ctx>> = call_args
+            .iter()
+            .map(|argument| (*argument).into())
+            .collect();
+        cg.builder
+            .build_call(target_fn, &plain_args, "bg_call")
+            .map_err(|e| format!("closure call: {e}"))?;
+    }
 
     // Free any heap-copied args now that the original fn has returned.
     // Each BgArgFreeKind::HeapShape/HeapArrayPrimitive slot holds a heap pointer that was
     // ynz_alloc'd at spawn time and must be freed exactly once here.
-    let arc = free_kinds
-        .iter()
-        .any(|k| matches!(k, BgArgFreeKind::ArcShape { .. }))
-        .then(|| arc_decls(cg.ctx, cg.module));
     emit_bg_arg_frees(
         &cg.builder,
         cg.module,
@@ -26408,7 +26700,7 @@ fn lower_sm_background_spawn<'ctx>(
             }
             // v0.3-M8 Phase 5 Auto-Arc: the task's reference — `ynz_arc_free(ptr, size)` at
             // retire (kind 4); size = the block's data byte count (the `ynz_arc_new` size).
-            BgArgFreeKind::ArcShape { byte_size } => {
+            BgArgFreeKind::ArcBlock { byte_size } => {
                 let byte_offset = state_machine::FRAME_OFFSET_LOCALS_START + (slot_idx as u64) * 8;
                 Some((slot_idx, byte_offset, *byte_size))
             }
@@ -26503,7 +26795,7 @@ fn lower_sm_background_spawn<'ctx>(
                 }
                 BgArgFreeKind::HeapArrayPrimitive => ynz_abi::BG_ARG_KIND_HEAP_ARRAY,
                 BgArgFreeKind::SharedChannel => ynz_abi::BG_ARG_KIND_SHARED_CHANNEL,
-                BgArgFreeKind::ArcShape { .. } => ynz_abi::BG_ARG_KIND_ARC_SHAPE,
+                BgArgFreeKind::ArcBlock { .. } => ynz_abi::BG_ARG_KIND_ARC_BLOCK,
                 BgArgFreeKind::ReleaseGlue { .. } => ynz_abi::BG_ARG_KIND_RELEASE_GLUE,
                 BgArgFreeKind::OwnedCell { .. } | BgArgFreeKind::OwnedMaybeCells { .. } => {
                     ynz_abi::BG_ARG_KIND_OWNED_CELL
@@ -27089,18 +27381,13 @@ fn int_arith_overflow<'ctx>(
     let file_ptr = cg.globals.source_file.as_pointer_value();
     let offset_val = cg.i32().const_int(span_start as u64, false);
     let zero_col = cg.i32().const_int(0, false);
-    cg.builder
-        .build_call(
-            cg.rt.panic_overflow,
-            &[
-                msg_g.as_pointer_value().into(),
-                file_ptr.into(),
-                offset_val.into(),
-                zero_col.into(),
-            ],
-            "",
-        )
-        .map_err(|e| format!("{e}"))?;
+    let raise_arguments: [BasicValueEnum<'ctx>; 4] = [
+        msg_g.as_pointer_value().into(),
+        file_ptr.into(),
+        offset_val.into(),
+        zero_col.into(),
+    ];
+    cg.call_that_may_raise(cg.rt.panic_overflow, &raise_arguments, &Vec::new(), "raise")?;
     cg.builder.build_unreachable().map_err(|e| format!("{e}"))?;
 
     cg.builder.position_at_end(ok_bb);
@@ -27134,18 +27421,18 @@ fn int_divrem<'ctx>(
     let file_ptr = cg.globals.source_file.as_pointer_value();
     let offset_val = cg.i32().const_int(span_start as u64, false);
     let zero_col = cg.i32().const_int(0, false);
-    cg.builder
-        .build_call(
-            cg.rt.panic_div_by_zero,
-            &[
-                msg.as_pointer_value().into(),
-                file_ptr.into(),
-                offset_val.into(),
-                zero_col.into(),
-            ],
-            "",
-        )
-        .map_err(|e| format!("{e}"))?;
+    let raise_arguments: [BasicValueEnum<'ctx>; 4] = [
+        msg.as_pointer_value().into(),
+        file_ptr.into(),
+        offset_val.into(),
+        zero_col.into(),
+    ];
+    cg.call_that_may_raise(
+        cg.rt.panic_div_by_zero,
+        &raise_arguments,
+        &Vec::new(),
+        "raise",
+    )?;
     cg.builder.build_unreachable().map_err(|e| format!("{e}"))?;
 
     cg.builder.position_at_end(ok_bb);
@@ -27235,18 +27522,18 @@ fn decimal_div<'ctx>(
     cg.builder.position_at_end(pbb);
     let file_ptr = cg.globals.source_file.as_pointer_value();
     let zero32 = cg.i32().const_int(0, false);
-    cg.builder
-        .build_call(
-            cg.rt.panic_div_by_zero,
-            &[
-                cg.globals.panic_dec_div.as_pointer_value().into(),
-                file_ptr.into(),
-                zero32.into(),
-                zero32.into(),
-            ],
-            "",
-        )
-        .map_err(|e| format!("{e}"))?;
+    let raise_arguments: [BasicValueEnum<'ctx>; 4] = [
+        cg.globals.panic_dec_div.as_pointer_value().into(),
+        file_ptr.into(),
+        zero32.into(),
+        zero32.into(),
+    ];
+    cg.call_that_may_raise(
+        cg.rt.panic_div_by_zero,
+        &raise_arguments,
+        &Vec::new(),
+        "raise",
+    )?;
     cg.builder.build_unreachable().map_err(|e| format!("{e}"))?;
     cg.builder.position_at_end(ok_bb);
     decimal_binop(cg, lhs, rhs, cg.rt.decimal_div, "ddiv")
@@ -28225,6 +28512,12 @@ fn lower_ufcs_call<'ctx>(
     } else {
         recv_val
     };
+    if matches!(
+        cg.plain_callee_param_ownership(method, 0),
+        Some(Some(OwnershipModifier::Give))
+    ) {
+        cg.hold_in_flight_argument(receiver, recv_val)?;
+    }
     let mut args: Vec<BasicMetadataValueEnum<'ctx>> = vec![recv_val.into()];
     for (extra_index, arg) in extra_args.iter().enumerate() {
         // The receiver is parameter 0, so the extra arguments start at parameter 1.
@@ -28237,8 +28530,14 @@ fn lower_ufcs_call<'ctx>(
         if gives {
             arg_val = own_given_maybe(cg, arg, arg_val)?;
         }
+        if gives {
+            cg.hold_in_flight_argument(arg, arg_val)?;
+        }
         args.push(arg_val.into());
     }
+    let mut passed_arguments: Vec<&Expr> = vec![receiver];
+    passed_arguments.extend(extra_args.iter());
+    cg.clear_in_flight_arguments(&passed_arguments)?;
 
     let call = cg
         .builder
@@ -28590,6 +28889,10 @@ fn lower_struct_lit<'ctx>(
 
         let val = lower_expr(cg, &lit_field.value)?;
         store_field(cg, val, &field_ty, gep)?;
+        cg.hold_in_flight_field(&lit_field.value, &field_ty, gep)?;
+    }
+    for lit_field in fields {
+        cg.clear_in_flight_field(&lit_field.value)?;
     }
 
     // Write the hidden-field defaults: ONE initializer per shape, defined by the module that
@@ -29738,6 +30041,8 @@ enum ReleaseForm {
     /// whose shape and number payloads sit in entry-block slots too (never a heap cell) and whose
     /// array and map payloads the binding owns; a union VIEW of a slot the binding owns.
     Local,
+    BlockContents,
+    StringBuilder,
 }
 
 /// Where a released value is stored: an array or map cell holds a shape's bytes inline, but a
@@ -30038,6 +30343,10 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// release call.
     ///
     /// Time: as `release_fn`  Space: O(1)
+    fn block_release_fn(&self, ty: &Type) -> Result<Option<FunctionValue<'ctx>>, String> {
+        self.release_form_fn(ty, ReleaseForm::BlockContents)
+    }
+
     fn local_release_fn(&self, ty: &Type) -> Result<Option<FunctionValue<'ctx>>, String> {
         self.release_form_fn(ty, ReleaseForm::Local)
     }
@@ -30050,6 +30359,9 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         ty: &Type,
         form: ReleaseForm,
     ) -> Result<Option<FunctionValue<'ctx>>, String> {
+        if form == ReleaseForm::StringBuilder {
+            return Ok(Some(self.rt.ynz_string_builder_drop));
+        }
         let resolved = self.resolve_type(ty);
         let step = release_step(&resolved);
         let owns_cell = form == ReleaseForm::Cell
@@ -30062,6 +30374,8 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             ));
         let local = form == ReleaseForm::Local
             && matches!(step, ReleaseStep::Maybe { .. } | ReleaseStep::Union { .. });
+        let block_contents = form == ReleaseForm::BlockContents
+            && matches!(step, ReleaseStep::Array { .. } | ReleaseStep::Map { .. });
         let name = format!(
             "ynz_release_{}{}",
             mangle_type(&resolved),
@@ -30069,6 +30383,8 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 "_cell"
             } else if local {
                 "_local"
+            } else if block_contents {
+                "_block"
             } else {
                 ""
             }
@@ -30126,7 +30442,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 .map_err(|err| format!("release cell taken return {name}: {err}"))?;
             self.builder.position_at_end(release_cell);
         }
-        self.emit_release_body(release, &step, local, value, &name)?;
+        self.emit_release_body(release, &step, local, block_contents, value, &name)?;
         if owns_cell {
             let size = self.release_cell_size(&step)?;
             self.builder
@@ -30174,6 +30490,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         function: FunctionValue<'ctx>,
         step: &ReleaseStep,
         local: bool,
+        block_contents: bool,
         value: PointerValue<'ctx>,
         site: &str,
     ) -> Result<(), String> {
@@ -30186,9 +30503,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             }
             ReleaseStep::Array { elem } => {
                 let (glue, inline) = self.element_release_arguments(elem)?;
+                let release = if block_contents {
+                    block_contents_decls(self.ctx, self.module).array
+                } else {
+                    self.rt.ynz_array_release
+                };
                 self.builder
                     .build_call(
-                        self.rt.ynz_array_release,
+                        release,
                         &[
                             value.into(),
                             glue.into(),
@@ -30211,9 +30533,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                     _ => null,
                 };
                 let (value_glue, value_inline) = self.element_release_arguments(value_ty)?;
+                let release = if block_contents {
+                    block_contents_decls(self.ctx, self.module).map
+                } else {
+                    self.rt.ynz_map_release
+                };
                 self.builder
                     .build_call(
-                        self.rt.ynz_map_release,
+                        release,
                         &[
                             value.into(),
                             key_glue.into(),
@@ -30734,6 +31061,38 @@ enum HandoverCell<'ctx> {
     },
 }
 
+struct StatementUnwind<'g> {
+    key: (usize, usize),
+    entries: &'g [ynz_typeck::release_plan::ReleaseEntry],
+}
+
+struct UnwindRelease<'ctx> {
+    glue: FunctionValue<'ctx>,
+    value: PointerValue<'ctx>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum GroupMemberFailure {
+    CpuMember(usize),
+    IoMember(usize),
+}
+
+#[derive(Clone)]
+struct UnwindGroup<'ctx> {
+    cpu_handle_offsets: Vec<u64>,
+    cpu_results: Vec<CpuDropMember>,
+    io_members: Vec<DropMember<'ctx>>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct UnwindPadKey {
+    statement: (usize, usize),
+    temporaries: usize,
+    loop_copies: usize,
+    held_collections: usize,
+    group_failure: Option<GroupMemberFailure>,
+}
+
 /// One temporary of a statement: the entry-block slot that holds the value it builds (null until it
 /// is built) and the type its release is called with (`Cg::open_temporaries`).
 struct TemporarySlot<'ctx> {
@@ -30750,6 +31109,7 @@ struct TemporarySlot<'ctx> {
     /// suspending statement's shape, `fixed` list, `maybe` envelope or union): `bind_temporary` moves
     /// the value in and points the slot at it.
     region: Option<TemporaryRegion>,
+    in_flight: Option<ynz_typeck::temporaries::InFlightKind>,
 }
 
 /// The frame region of a temporary of a suspending statement.
@@ -32003,6 +32363,12 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                     .get(callee)
                     .map(|signature| signature.ret.clone())
             })
+            .or_else(|| {
+                self.globals
+                    .instance_signatures
+                    .get(callee)
+                    .map(|signature| signature.ret_type.clone())
+            })
             .ok_or_else(|| format!("handle spawn: signature for `{callee}` not found"))
     }
 
@@ -32626,6 +32992,9 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .build_load(self.ptr(), slot, &format!("{name}_release_value"))
             .map_err(|err| format!("release load {name}: {err}"))?
             .into_pointer_value();
+        if self.collect_unwind_release(glue, value) {
+            return Ok(());
+        }
         let after = if only_if_live {
             let release_bb = self.append_block(&format!("{site}_release_{name}"));
             let after_bb = self.append_block(&format!("{site}_released_{name}"));
@@ -32689,10 +33058,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         frame_backed: bool,
     ) -> Result<bool, String> {
         let spans = self.typed.temporaries.released_at(key.0, key.1).to_vec();
-        if spans.is_empty() && !frame_backed {
+        let in_flight_entries = self.typed.temporaries.in_flight_at(key.0, key.1).to_vec();
+        if spans.is_empty() && in_flight_entries.is_empty() && !frame_backed {
             return Ok(false);
         }
-        let mut frame = Vec::with_capacity(spans.len());
+        let mut frame = Vec::with_capacity(spans.len() + in_flight_entries.len());
         for span in spans {
             let ty = self.typed.expr_types.get(&span).cloned().ok_or_else(|| {
                 format!(
@@ -32788,6 +33158,51 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 ty,
                 form,
                 region,
+                in_flight: None,
+            });
+        }
+        for in_flight in in_flight_entries {
+            let (ty, form) = match in_flight.kind {
+                ynz_typeck::temporaries::InFlightKind::InterpolationBuffer => {
+                    (Type::String, ReleaseForm::StringBuilder)
+                }
+                ynz_typeck::temporaries::InFlightKind::LiteralField
+                | ynz_typeck::temporaries::InFlightKind::FixedElement
+                | ynz_typeck::temporaries::InFlightKind::CollectionLiteral
+                | ynz_typeck::temporaries::InFlightKind::CallArgument => {
+                    let coerced_slot = self
+                        .coercion_at(in_flight.span)
+                        .map(|coercion| coercion.slot.clone());
+                    let ty = coerced_slot
+                        .or_else(|| self.typed.expr_types.get(&in_flight.span).cloned())
+                        .ok_or_else(|| {
+                            format!(
+                                "internal: the in-flight value at {}..{} has no recorded type",
+                                in_flight.span.0, in_flight.span.1
+                            )
+                        })?;
+                    let ty = self.resolve_type(&ty);
+                    let form = self.in_flight_release_form(&ty, in_flight.kind);
+                    (ty, form)
+                }
+            };
+            let (slot, frame_slot) = if frame_backed {
+                let index = self.take_wait_temporary_slots(1)?;
+                (self.frame_slot_ptr_in_entry(index)?, Some(index))
+            } else {
+                (self.alloca_in_entry_llvm(self.ptr(), "in_flight")?, None)
+            };
+            self.builder
+                .build_store(slot, self.ptr().const_null())
+                .map_err(|err| format!("null an in-flight slot: {err}"))?;
+            frame.push(TemporarySlot {
+                span: in_flight.span,
+                slot,
+                frame_slot,
+                ty,
+                form,
+                region: None,
+                in_flight: Some(in_flight.kind),
             });
         }
         self.temporary_frames.push(frame);
@@ -33047,7 +33462,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         if is_block_terminated(self) {
             return Ok(());
         }
-        self.release_temporary_frame(&frame, "statement_end")
+        self.release_temporary_frame(&frame, "statement_end", false)
     }
 
     /// Open an empty frame of heap-frame slots for one iteration of a suspending loop: the copies
@@ -33067,7 +33482,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .iter()
             .rev()
             .flat_map(|frame| frame.iter())
-            .find(|temporary| temporary.span == span && temporary.frame_slot.is_some())
+            .find(|temporary| {
+                temporary.span == span
+                    && temporary.in_flight.is_none()
+                    && temporary.frame_slot.is_some()
+            })
             .map(|temporary| temporary.slot)
     }
 
@@ -33105,16 +33524,136 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             ty: ty.clone(),
             form,
             region: None,
+            in_flight: None,
         });
         Ok(true)
+    }
+
+    fn in_flight_slot(
+        &self,
+        span: &ynz_diagnostics::SourceSpan,
+        kind: ynz_typeck::temporaries::InFlightKind,
+    ) -> Option<PointerValue<'ctx>> {
+        self.temporary_frames
+            .iter()
+            .rev()
+            .flat_map(|frame| frame.iter())
+            .find(|temporary| {
+                temporary.span == (span.start, span.end) && temporary.in_flight == Some(kind)
+            })
+            .map(|temporary| temporary.slot)
+    }
+
+    fn hold_in_flight(
+        &self,
+        span: &ynz_diagnostics::SourceSpan,
+        kind: ynz_typeck::temporaries::InFlightKind,
+        value: PointerValue<'ctx>,
+    ) -> Result<(), String> {
+        if let Some(slot) = self.in_flight_slot(span, kind) {
+            self.builder
+                .build_store(slot, value)
+                .map_err(|err| format!("hold an in-flight value: {err}"))?;
+        }
+        Ok(())
+    }
+
+    fn clear_in_flight(
+        &self,
+        span: &ynz_diagnostics::SourceSpan,
+        kind: ynz_typeck::temporaries::InFlightKind,
+    ) -> Result<(), String> {
+        self.hold_in_flight(span, kind, self.ptr().const_null())
+    }
+
+    fn in_flight_release_form(
+        &self,
+        ty: &Type,
+        kind: ynz_typeck::temporaries::InFlightKind,
+    ) -> ReleaseForm {
+        use ynz_typeck::temporaries::InFlightKind;
+        let owns_cell = matches!(
+            kind,
+            InFlightKind::LiteralField | InFlightKind::FixedElement
+        ) && matches!(
+            release_step(ty),
+            ReleaseStep::Shape { .. } | ReleaseStep::Maybe { .. }
+        );
+        let is_envelope_view = matches!(
+            kind,
+            InFlightKind::CallArgument | InFlightKind::FixedElement
+        ) && matches!(
+            release_step(ty),
+            ReleaseStep::Maybe { .. } | ReleaseStep::Union { .. }
+        );
+        if owns_cell {
+            ReleaseForm::Cell
+        } else if is_envelope_view {
+            ReleaseForm::Local
+        } else {
+            ReleaseForm::Value
+        }
+    }
+
+    fn hold_in_flight_field(
+        &self,
+        value: &Expr,
+        field_ty: &Type,
+        field: PointerValue<'ctx>,
+    ) -> Result<(), String> {
+        let kind = ynz_typeck::temporaries::InFlightKind::LiteralField;
+        if self.in_flight_slot(value.span(), kind).is_none() {
+            return Ok(());
+        }
+        let held = match self.stored_release(field_ty, ReleaseHome::Field)? {
+            Some((_, true)) => field,
+            _ => self
+                .builder
+                .build_load(self.ptr(), field, "in_flight_field")
+                .map_err(|err| format!("load an in-flight field: {err}"))?
+                .into_pointer_value(),
+        };
+        self.hold_in_flight(value.span(), kind, held)
+    }
+
+    fn hold_in_flight_argument(
+        &self,
+        argument: &Expr,
+        value: BasicValueEnum<'ctx>,
+    ) -> Result<(), String> {
+        if value.is_pointer_value() {
+            self.hold_in_flight(
+                argument.span(),
+                ynz_typeck::temporaries::InFlightKind::CallArgument,
+                value.into_pointer_value(),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn clear_in_flight_arguments(&self, arguments: &[&Expr]) -> Result<(), String> {
+        for argument in arguments {
+            self.clear_in_flight(
+                argument.span(),
+                ynz_typeck::temporaries::InFlightKind::CallArgument,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn clear_in_flight_field(&self, value: &Expr) -> Result<(), String> {
+        self.clear_in_flight(
+            value.span(),
+            ynz_typeck::temporaries::InFlightKind::LiteralField,
+        )
     }
 
     /// Release every live temporary of every open statement, innermost first: what a `return` and
     /// an auto-propagation do before the scope entries, since the statements they leave never
     /// reach their own end.
-    fn release_open_temporaries(&self, site: &str) -> Result<(), String> {
+    fn release_open_temporaries(&self, site: &str, in_flight: bool) -> Result<(), String> {
         for frame in self.temporary_frames.iter().rev() {
-            self.release_temporary_frame(frame, site)?;
+            self.release_temporary_frame(frame, site, in_flight)?;
         }
         Ok(())
     }
@@ -33145,8 +33684,12 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         &self,
         frame: &[TemporarySlot<'ctx>],
         site: &str,
+        in_flight: bool,
     ) -> Result<(), String> {
         for (index, temporary) in frame.iter().enumerate().rev() {
+            if temporary.in_flight.is_some() && !in_flight {
+                continue;
+            }
             self.emit_slot_release(
                 temporary.slot,
                 &temporary.ty,
@@ -33275,7 +33818,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .iter()
             .rev()
             .flat_map(|frame| frame.iter())
-            .find(|temporary| temporary.span == key)
+            .find(|temporary| temporary.span == key && temporary.in_flight.is_none())
         else {
             return Ok(value);
         };
@@ -33336,6 +33879,24 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 let region_ok =
                     self.maybe_union_payload_into(flag, ok, variants, payload, false, &site)?;
                 self.store_errors_pair(region_ptr, err, region_ok, &site)?;
+                region_ptr.into()
+            }
+            TemporaryRegionKind::ErrorsFixed(cell_bytes) => {
+                let (err, ok) = self.load_errors_pair(source, &site)?;
+                // SAFETY: `temporary_home` reserved the pair and the cells behind it.
+                let region_cells = unsafe {
+                    self.builder
+                        .build_in_bounds_gep(
+                            self.ctx.i8_type(),
+                            region_ptr,
+                            &[self.i64().const_int(16, false)],
+                            &format!("{site}_ec_fixed_cells"),
+                        )
+                        .map_err(|err| format!("{site}: errors fixed cells gep: {err}"))?
+                };
+                let held_ok =
+                    self.move_errors_fixed_cells_into(err, ok, region_cells, *cell_bytes, &site)?;
+                self.store_errors_pair(region_ptr, err, held_ok, &site)?;
                 region_ptr.into()
             }
             TemporaryRegionKind::ErrorsMaybeUnion(variants) => {
@@ -33589,6 +34150,20 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             return Ok(());
         };
         let taken_over = self.held_flag_load(held.taken_over)?;
+        if self.unwind_items.borrow().is_some() {
+            let collection = self.held_word(held.collection, "loop_held_collection")?;
+            let live = self
+                .builder
+                .build_select(
+                    taken_over,
+                    collection,
+                    self.ptr().const_null(),
+                    "loop_held_unwind_value",
+                )
+                .map_err(|err| format!("loop held unwind select: {err}"))?;
+            self.collect_unwind_release(glue, live.into_pointer_value());
+            return Ok(());
+        }
         let release_bb = self.append_block("loop_held_release");
         let done_bb = self.append_block("loop_held_released");
         self.builder
@@ -33815,9 +34390,294 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(())
     }
 
+    fn enter_statement_unwind(&mut self, stmt: &Stmt, key: (usize, usize)) {
+        if !self.unwinds_enabled {
+            return;
+        }
+        let Some(entries) = self
+            .typed
+            .release_plan
+            .statement_edge(ynz_typeck::release_plan::stmt_source_span(stmt))
+        else {
+            return;
+        };
+        self.unwind_statements
+            .push(StatementUnwind { key, entries });
+    }
+
+    fn leave_statement_unwind(&mut self) {
+        if self.unwinds_enabled {
+            self.unwind_statements.pop();
+        }
+    }
+
+    fn eh_personality(&self) -> FunctionValue<'ctx> {
+        self.module
+            .get_function("rust_eh_personality")
+            .unwrap_or_else(|| {
+                self.module
+                    .add_function("rust_eh_personality", self.i32().fn_type(&[], true), None)
+            })
+    }
+
+    fn unwind_pad(
+        &mut self,
+        copies: &CallCopies<'ctx>,
+    ) -> Result<Option<BasicBlock<'ctx>>, String> {
+        let Some(statement) = self.unwind_statements.last() else {
+            return Ok(None);
+        };
+        let (key, entries) = (statement.key, statement.entries);
+        let temporaries = self.temporary_frames.iter().map(Vec::len).sum::<usize>();
+        let mut releases_something = !copies.is_empty()
+            || self.unwind_group_failure.is_some()
+            || temporaries > 0
+            || !self.open_loop_copies.is_empty()
+            || !self.loop_held.is_empty();
+        for entry in entries {
+            if releases_something {
+                break;
+            }
+            releases_something = self.plain_release_of(entry)?.is_some();
+        }
+        if !releases_something {
+            return Ok(None);
+        }
+        let pad_key = UnwindPadKey {
+            statement: key,
+            temporaries,
+            loop_copies: self.open_loop_copies.len(),
+            held_collections: self.loop_held.len(),
+            group_failure: self.unwind_group_failure,
+        };
+        let cacheable = copies.is_empty() && !(self.sm_frame_ptr.is_some() && temporaries > 0);
+        if cacheable {
+            if let Some(pad) = self.unwind_pads.get(&pad_key) {
+                return Ok(Some(*pad));
+            }
+        }
+        let resume_point = self
+            .builder
+            .get_insert_block()
+            .ok_or("unwind pad: no insert block")?;
+        let pad = self.append_block("unwind_pad");
+        self.builder.position_at_end(pad);
+        let personality = self.eh_personality();
+        self.current_fn.set_personality_function(personality);
+        let exception =
+            build_cleanup_landing_pad(self.ctx, &self.builder, personality, "unwind_exception")
+                .map_err(|err| format!("unwind landing pad: {err}"))?;
+        self.reload_frame_for_unwind()?;
+        *self.unwind_items.borrow_mut() = Some(Vec::new());
+        let released = self
+            .release_unwind_group_members()
+            .and_then(|()| self.release_unwind_values(copies, entries));
+        let items = self.unwind_items.borrow_mut().take().unwrap_or_default();
+        released?;
+        self.call_unwind_release_helper(&items)?;
+        self.builder
+            .build_resume(exception)
+            .map_err(|err| format!("unwind resume: {err}"))?;
+        self.builder.position_at_end(resume_point);
+        if cacheable {
+            self.unwind_pads.insert(pad_key, pad);
+        }
+        Ok(Some(pad))
+    }
+
+    fn reload_frame_for_unwind(&mut self) -> Result<(), String> {
+        let (Some(frame_ptr), Some((param_names, function))) =
+            (self.sm_frame_ptr, self.unwind_reload.clone())
+        else {
+            return Ok(());
+        };
+        let shape_table = self.shape_table;
+        reload_params_from_frame(self, frame_ptr, &param_names, function, shape_table, true)
+    }
+
+    fn release_unwind_group_members(&self) -> Result<(), String> {
+        let (Some(frame_ptr), Some(group), Some(failure)) = (
+            self.sm_frame_ptr,
+            self.unwind_group.as_ref(),
+            self.unwind_group_failure,
+        ) else {
+            return Ok(());
+        };
+        let collected_items = self.unwind_items.borrow_mut().take();
+        let inline_released = self.release_unwind_group_members_inline(frame_ptr, group, failure);
+        *self.unwind_items.borrow_mut() = collected_items;
+        inline_released?;
+        for (member, offset) in group.cpu_handle_offsets.iter().enumerate() {
+            let slot = unsafe {
+                self.builder
+                    .build_gep(
+                        self.ctx.i8_type(),
+                        frame_ptr,
+                        &[self.i64().const_int(*offset, false)],
+                        "unwind_handle_slot",
+                    )
+                    .map_err(|err| format!("unwind handle slot gep: {err}"))?
+            };
+            if failure != GroupMemberFailure::CpuMember(member) {
+                let handle = self
+                    .builder
+                    .build_load(self.ptr(), slot, "unwind_handle")
+                    .map_err(|err| format!("unwind handle load: {err}"))?
+                    .into_pointer_value();
+                self.collect_unwind_release(self.rt.ynz_rt_join_handle_free, handle);
+            }
+            self.builder
+                .build_store(slot, self.ptr().const_null())
+                .map_err(|err| format!("unwind handle null: {err}"))?;
+        }
+        Ok(())
+    }
+
+    fn release_unwind_group_members_inline(
+        &self,
+        frame_ptr: PointerValue<'ctx>,
+        group: &UnwindGroup<'ctx>,
+        failure: GroupMemberFailure,
+    ) -> Result<(), String> {
+        for (member, io_member) in group.io_members.iter().enumerate() {
+            if failure != GroupMemberFailure::IoMember(member) {
+                release_group_io_member(self, frame_ptr, io_member)?;
+            }
+        }
+        for (member, handle_offset) in group.cpu_handle_offsets.iter().enumerate() {
+            if failure == GroupMemberFailure::CpuMember(member) {
+                continue;
+            }
+            for cpu_result in &group.cpu_results {
+                if cpu_result.handle_offset == *handle_offset {
+                    release_finished_cpu_member(self, frame_ptr, cpu_result)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn release_unwind_values(
+        &self,
+        copies: &CallCopies<'ctx>,
+        entries: &[ynz_typeck::release_plan::ReleaseEntry],
+    ) -> Result<(), String> {
+        self.release_open_temporaries("unwind_temporary", true)?;
+        release_call_copies(self, copies)?;
+        self.release_open_loop_copies()?;
+        self.emit_release_edge_with(entries, "unwind", true)
+    }
+
+    fn collect_unwind_release(&self, glue: FunctionValue<'ctx>, value: PointerValue<'ctx>) -> bool {
+        match self.unwind_items.borrow_mut().as_mut() {
+            Some(items) => {
+                items.push(UnwindRelease { glue, value });
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn call_unwind_release_helper(&self, items: &[UnwindRelease<'ctx>]) -> Result<(), String> {
+        let pop_frame = self.is_errors_capable;
+        if items.is_empty() && !pop_frame {
+            return Ok(());
+        }
+        let parameter_types = vec![self.ptr().into(); items.len()];
+        let index = self.unwind_helpers.get();
+        self.unwind_helpers.set(index + 1);
+        let helper = self.module.add_function(
+            &format!(
+                "{}.unwind_release.{index}",
+                self.current_fn.get_name().to_string_lossy()
+            ),
+            self.ctx.void_type().fn_type(&parameter_types, false),
+            Some(inkwell::module::Linkage::Internal),
+        );
+        for attribute in ["noinline", "cold"] {
+            helper.add_attribute(
+                inkwell::attributes::AttributeLoc::Function,
+                self.ctx.create_enum_attribute(
+                    inkwell::attributes::Attribute::get_named_enum_kind_id(attribute),
+                    0,
+                ),
+            );
+        }
+        let pad_block = self
+            .builder
+            .get_insert_block()
+            .ok_or("unwind release helper: no insert block")?;
+        let entry = self.ctx.append_basic_block(helper, "entry");
+        self.builder.position_at_end(entry);
+        for (position, item) in items.iter().enumerate() {
+            let value = helper
+                .get_nth_param(position as u32)
+                .ok_or("unwind release helper: missing parameter")?
+                .into_pointer_value();
+            let release = self.ctx.append_basic_block(helper, "release");
+            let next = self.ctx.append_basic_block(helper, "next");
+            let live = self
+                .builder
+                .build_is_not_null(value, "is_live")
+                .map_err(|err| format!("unwind helper null check: {err}"))?;
+            self.builder
+                .build_conditional_branch(live, release, next)
+                .map_err(|err| format!("unwind helper branch: {err}"))?;
+            self.builder.position_at_end(release);
+            self.builder
+                .build_call(item.glue, &[value.into()], "")
+                .map_err(|err| format!("unwind helper release: {err}"))?;
+            self.builder
+                .build_unconditional_branch(next)
+                .map_err(|err| format!("unwind helper join: {err}"))?;
+            self.builder.position_at_end(next);
+        }
+        if pop_frame {
+            self.builder
+                .build_call(self.rt.ynz_frame_pop, &[], "")
+                .map_err(|err| format!("unwind frame pop: {err}"))?;
+        }
+        self.builder
+            .build_return(None)
+            .map_err(|err| format!("unwind helper return: {err}"))?;
+        self.builder.position_at_end(pad_block);
+        let arguments: Vec<BasicMetadataValueEnum<'ctx>> =
+            items.iter().map(|item| item.value.into()).collect();
+        self.builder
+            .build_call(helper, &arguments, "")
+            .map_err(|err| format!("unwind helper call: {err}"))?;
+        Ok(())
+    }
+
+    fn call_that_may_raise(
+        &mut self,
+        callee: FunctionValue<'ctx>,
+        arguments: &[BasicValueEnum<'ctx>],
+        copies: &CallCopies<'ctx>,
+        name: &str,
+    ) -> Result<CallSiteValue<'ctx>, String> {
+        let Some(pad) = self.unwind_pad(copies)? else {
+            let metadata_arguments: Vec<BasicMetadataValueEnum<'ctx>> = arguments
+                .iter()
+                .map(|argument| (*argument).into())
+                .collect();
+            return self
+                .builder
+                .build_call(callee, &metadata_arguments, name)
+                .map_err(|err| format!("call {name}: {err}"));
+        };
+        let continuation = self.append_block(&format!("{name}_returned"));
+        let call_site = self
+            .builder
+            .build_invoke(callee, arguments, continuation, pad, name)
+            .map_err(|err| format!("invoke {name}: {err}"))?;
+        self.builder.position_at_end(continuation);
+        Ok(call_site)
+    }
+
     /// The release at the `return` whose statement span is `span`.
     fn release_at_return(&self, span: &ynz_diagnostics::SourceSpan) -> Result<(), String> {
-        self.release_open_temporaries("return_temporary")?;
+        self.release_open_temporaries("return_temporary", false)?;
         self.release_open_loop_copies()?;
         let entries = self.typed.release_plan.return_edge(span).ok_or_else(|| {
             format!(
@@ -33830,7 +34690,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
 
     /// The release at the auto-propagation fired by the identifier read at `span`.
     fn release_at_propagation(&self, span: &ynz_diagnostics::SourceSpan) -> Result<(), String> {
-        self.release_open_temporaries("propagation_temporary")?;
+        self.release_open_temporaries("propagation_temporary", true)?;
         self.release_open_loop_copies()?;
         let entries = self
             .typed
@@ -33857,7 +34717,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         match self.typed.release_plan.propagation_edge(span) {
             Some(_) => self.release_at_propagation(span),
             None => {
-                self.release_open_temporaries("narrowed_error_temporary")?;
+                self.release_open_temporaries("narrowed_error_temporary", true)?;
                 self.release_open_loop_copies()
             }
         }
@@ -37493,101 +38353,15 @@ fn build_decimal_global<'ctx>(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_cpu_group_slots, cpu_slot_reserve_slots, function_contains_wait,
-        return_type_fits_cpu_result_abi, CpuGroupSlot, FrameLayout,
+        build_cpu_group_slots, cpu_slot_reserve_slots, function_contains_wait, CpuGroupSlot,
+        FrameLayout,
     };
-    use std::collections::HashSet;
-    use ynz_ast::nodes::{Block, CallExpr, Expr, MatchArm, MatchPattern, MatchPatternKind, Stmt};
+    use ynz_ast::nodes::{Block, Expr, Stmt};
     use ynz_diagnostics::SourceSpan;
     use ynz_typeck::independence::cpu_result_abi_supports;
 
     fn dummy_span() -> SourceSpan {
         SourceSpan::new("test.ynz", 0, 1)
-    }
-
-    // These exercise the pure block-scan helpers (`spike_pair_in_block`,
-    // `count_cpu_groups_all_depths`, and the authority's `nested_group_representative_callee`)
-    // directly on hand-built statement lists — no TypedModule needed because they take the
-    // CPU-callee set as input.
-
-    /// `let _ = callee(0)` — one admissible CPU-call statement (callee returns a CPU-ABI class
-    /// and is not suspending, as long as `callee` is in the passed cpu-supported set).
-    fn cpu_call_let(bind: &str, callee: &str) -> Stmt {
-        Stmt::Let {
-            is_const: false,
-            name: bind.to_string(),
-            name_span: dummy_span(),
-            ty: None,
-            value: Expr::Call(Box::new(CallExpr {
-                callee: Expr::Ident(callee.to_string(), dummy_span()),
-                type_args: None,
-                args: vec![Expr::IntLit(0, dummy_span())],
-                span: dummy_span(),
-            })),
-            span: dummy_span(),
-        }
-    }
-
-    fn block(stmts: Vec<Stmt>) -> Block {
-        Block {
-            stmts,
-            span: dummy_span(),
-        }
-    }
-
-    fn if_stmt(body: Vec<Stmt>) -> Stmt {
-        Stmt::If {
-            cond: Expr::Ident("flag".to_string(), dummy_span()),
-            body: block(body),
-            span: dummy_span(),
-        }
-    }
-
-    fn match_stmt(arm_body: Vec<Stmt>) -> Stmt {
-        Stmt::Match {
-            scrutinee: Expr::Ident("sel".to_string(), dummy_span()),
-            arms: vec![MatchArm {
-                pattern: MatchPattern {
-                    kind: MatchPatternKind::Value(Expr::IntLit(1, dummy_span())),
-                    span: dummy_span(),
-                },
-                body: block(arm_body),
-                arrow_span: dummy_span(),
-            }],
-            else_arm: None,
-            span: dummy_span(),
-        }
-    }
-
-    fn for_stmt(body: Vec<Stmt>) -> Stmt {
-        Stmt::For {
-            var: "k".to_string(),
-            var_span: dummy_span(),
-            iter: Expr::Call(Box::new(CallExpr {
-                callee: Expr::Ident("range".to_string(), dummy_span()),
-                type_args: None,
-                args: vec![Expr::IntLit(0, dummy_span()), Expr::IntLit(3, dummy_span())],
-                span: dummy_span(),
-            })),
-            body: block(body),
-            span: dummy_span(),
-            destructure_pattern: None,
-            map_destructure_pattern: None,
-        }
-    }
-
-    /// `score` is a CPU-ABI callee; the suspend set is empty (pure CPU).
-    fn cpu_callee_set() -> HashSet<String> {
-        ["score".to_string()].into_iter().collect()
-    }
-    fn empty_suspend() -> HashSet<String> {
-        HashSet::new()
-    }
-
-    /// Empty expr-types map — these unit fixtures exercise Call-based groups only, so the
-    /// UFCS arm (which needs shape receiver types) never fires and an empty map is exact.
-    fn no_types() -> ynz_typeck::cpu_admission::ExprTypes {
-        std::collections::HashMap::new()
     }
 
     /// A bare FrameLayout carrying only the CPU slots under test. The other fields are
@@ -37615,7 +38389,6 @@ mod tests {
     enum ParityCase {
         Reachable {
             label: &'static str,
-            ast: ynz_ast::nodes::Type,
             resolved: ynz_typeck::types::Type,
             /// Expected gate verdict for the bare `-> T` form.
             bare_expected: bool,
@@ -37625,38 +38398,28 @@ mod tests {
         UnreachableAsReturnInner(&'static str),
     }
 
-    /// Classify ONE resolved `Type` variant for the CPU-result-ABI parity invariant.
+    /// Classify ONE resolved `Type` variant for the CPU-result-ABI verdict test.
     ///
-    /// This `match` has NO `_` arm BY DESIGN: it is what makes `cpu_result_abi_gate_parity`
-    /// compile-forced exhaustive. Adding a variant to `ynz_typeck::types::Type` makes this
-    /// function fail to compile (`non-exhaustive patterns: ... not covered`) until someone
-    /// classifies the new variant here — so no return class can ever be silently left
-    /// unpinned by the parity test again. Each `Reachable` row pairs the AST form with the
-    /// EXACT resolved form the typeck resolver emits (verified against `check.rs`'s
-    /// `ast_type_to_type` + `signatures.rs`), so the rows drive the live production paths.
+    /// This `match` has NO `_` arm BY DESIGN: adding a variant to `ynz_typeck::types::Type`
+    /// fails to compile until the new variant is classified here.
     fn parity_case(variant: &ynz_typeck::types::Type) -> ParityCase {
-        use ynz_ast::nodes::Type as Ast;
         use ynz_typeck::types::Type as Resolved;
-        let span = dummy_span();
         match variant {
             // Admitted classes: a value or single owning heap pointer fits the 16-byte slot.
             Resolved::Int => ParityCase::Reachable {
                 label: "Int",
-                ast: Ast::Int,
                 resolved: Resolved::Int,
                 bare_expected: true,
                 ec_expected: true,
             },
             Resolved::Float => ParityCase::Reachable {
                 label: "Float",
-                ast: Ast::Float,
                 resolved: Resolved::Float,
                 bare_expected: true,
                 ec_expected: true,
             },
             Resolved::Bool => ParityCase::Reachable {
                 label: "Boolean",
-                ast: Ast::Bool,
                 resolved: Resolved::Bool,
                 bare_expected: true,
                 ec_expected: true,
@@ -37664,14 +38427,12 @@ mod tests {
             // `string` is the only `Named` that fits at the AST level; resolves to `String`.
             Resolved::String => ParityCase::Reachable {
                 label: "String",
-                ast: Ast::Named("String".to_string(), span.clone()),
                 resolved: Resolved::String,
                 bare_expected: true,
                 ec_expected: true,
             },
             Resolved::Number { .. } => ParityCase::Reachable {
                 label: "Number",
-                ast: Ast::Number { precision: 34 },
                 resolved: Resolved::Number { precision: 34 },
                 bare_expected: true,
                 ec_expected: true,
@@ -37680,12 +38441,6 @@ mod tests {
             // both admit bare and EC (the ok-word is the collection's owning heap pointer).
             Resolved::BuiltinArray { .. } => ParityCase::Reachable {
                 label: "Array<Int>",
-                ast: Ast::Generic {
-                    name: "Array".to_string(),
-                    name_span: span.clone(),
-                    args: vec![Ast::Int],
-                    span: span.clone(),
-                },
                 resolved: Resolved::BuiltinArray {
                     elem: Box::new(Resolved::Int),
                 },
@@ -37694,12 +38449,6 @@ mod tests {
             },
             Resolved::BuiltinMap { .. } => ParityCase::Reachable {
                 label: "Map<Int,Int>",
-                ast: Ast::Generic {
-                    name: "Map".to_string(),
-                    name_span: span.clone(),
-                    args: vec![Ast::Int, Ast::Int],
-                    span: span.clone(),
-                },
                 resolved: Resolved::BuiltinMap {
                     key: Box::new(Resolved::Int),
                     val: Box::new(Resolved::Int),
@@ -37716,12 +38465,6 @@ mod tests {
             // pointer — would extend BOTH gates together, per authoritative-derivation.md.)
             Resolved::BuiltinChannel { .. } => ParityCase::Reachable {
                 label: "Channel<Int>",
-                ast: Ast::Generic {
-                    name: "Channel".to_string(),
-                    name_span: span.clone(),
-                    args: vec![Ast::Int],
-                    span: span.clone(),
-                },
                 resolved: Resolved::BuiltinChannel {
                     elem: Box::new(Resolved::Int),
                 },
@@ -37733,12 +38476,6 @@ mod tests {
             // base bug, so it declines in both positions (admitting it would be dead anyway).
             Resolved::BuiltinFixed { .. } => ParityCase::Reachable {
                 label: "Fixed<Int>",
-                ast: Ast::Generic {
-                    name: "Fixed".to_string(),
-                    name_span: span.clone(),
-                    args: vec![Ast::Int],
-                    span: span.clone(),
-                },
                 resolved: Resolved::BuiltinFixed {
                     elem: Box::new(Resolved::Int),
                     size: ynz_typeck::FixedLength::Unknown,
@@ -37748,7 +38485,6 @@ mod tests {
             },
                         Resolved::Shape { .. } => ParityCase::Reachable {
                 label: "Shape",
-                ast: Ast::Named("Player".to_string(), span.clone()),
                 resolved: Resolved::Shape {
                     name: "Player".to_string(),
                 },
@@ -37757,10 +38493,6 @@ mod tests {
             },
             Resolved::Dynamic { .. } => ParityCase::Reachable {
                 label: "dynamic Damageable",
-                ast: Ast::Dynamic {
-                    contract: "Damageable".to_string(),
-                    span: span.clone(),
-                },
                 resolved: Resolved::Dynamic {
                     contract: "Damageable".to_string(),
                 },
@@ -37771,12 +38503,6 @@ mod tests {
             // built-in `array`/`map` paths above) — declines in both positions.
             Resolved::Generic { .. } => ParityCase::Reachable {
                 label: "user generic Pair<Int,Int>",
-                ast: Ast::Generic {
-                    name: "Pair".to_string(),
-                    name_span: span.clone(),
-                    args: vec![Ast::Int, Ast::Int],
-                    span: span.clone(),
-                },
                 resolved: Resolved::Generic {
                     name: "Pair".to_string(),
                     args: vec![Resolved::Int, Resolved::Int],
@@ -37786,10 +38512,6 @@ mod tests {
             },
             Resolved::Maybe { .. } => ParityCase::Reachable {
                 label: "Maybe<Int>",
-                ast: Ast::Maybe {
-                    inner: Box::new(Ast::Int),
-                    span: span.clone(),
-                },
                 resolved: Resolved::Maybe {
                     inner: Box::new(Resolved::Int),
                 },
@@ -37798,13 +38520,6 @@ mod tests {
             },
             Resolved::Union { .. } => ParityCase::Reachable {
                 label: "union",
-                ast: Ast::Union {
-                    variants: vec![
-                        Ast::Named("Circle".to_string(), span.clone()),
-                        Ast::Named("Square".to_string(), span.clone()),
-                    ],
-                    span: span.clone(),
-                },
                 resolved: Resolved::Union {
                     variants: vec![
                         Resolved::Shape {
@@ -37823,7 +38538,6 @@ mod tests {
             // `Ast::Range` (which resolves to `Error` and is never written in type position).
             Resolved::Range { .. } => ParityCase::Reachable {
                 label: "Range",
-                ast: Ast::Named("Range".to_string(), span.clone()),
                 resolved: Resolved::Range {
                     element: Box::new(Resolved::Int),
                     end_inclusive: false,
@@ -37834,7 +38548,6 @@ mod tests {
             // An `options` type name resolves to `Resolved::Options` (distinct from `Shape`).
             Resolved::Options { .. } => ParityCase::Reachable {
                 label: "options",
-                ast: Ast::Named("Status".to_string(), span.clone()),
                 resolved: Resolved::Options {
                     name: "Status".to_string(),
                 },
@@ -37844,7 +38557,6 @@ mod tests {
             // `sensitive string` — wraps `string`; resolves to `Resolved::Sensitive`. Declines.
             Resolved::Sensitive { .. } => ParityCase::Reachable {
                 label: "sensitive String",
-                ast: Ast::Sensitive(Box::new(Ast::Named("String".to_string(), span.clone()))),
                 resolved: Resolved::Sensitive {
                     inner: Box::new(Resolved::String),
                 },
@@ -37857,7 +38569,6 @@ mod tests {
             // (marking `Nothing` unreachable) is exactly what this row prevents recurring.
             Resolved::Nothing => ParityCase::Reachable {
                 label: "Nothing",
-                ast: Ast::Nothing,
                 resolved: Resolved::Nothing,
                 bare_expected: false,
                 ec_expected: false,
@@ -37869,7 +38580,6 @@ mod tests {
             // EC over `Error` is the same poisoned-sig story — declines.
             Resolved::Error => ParityCase::Reachable {
                 label: "Error (poisoned sig)",
-                ast: Ast::Error,
                 resolved: Resolved::Error,
                 bare_expected: false,
                 ec_expected: false,
@@ -37879,12 +38589,6 @@ mod tests {
             // reachable, not synthetic-only at the gate. Declines in both positions.
             Resolved::MapEntry { .. } => ParityCase::Reachable {
                 label: "MapEntry<Int,Int>",
-                ast: Ast::Generic {
-                    name: "MapEntry".to_string(),
-                    name_span: span.clone(),
-                    args: vec![Ast::Int, Ast::Int],
-                    span: span.clone(),
-                },
                 resolved: Resolved::MapEntry {
                     key: Box::new(Resolved::Int),
                     val: Box::new(Resolved::Int),
@@ -37917,81 +38621,36 @@ mod tests {
         }
     }
 
-    // WHY: the CPU-parallel candidacy gate lives in two places that classify return types over
-    // two DIFFERENT enums — codegen's `return_type_fits_cpu_result_abi` (un-resolved AST `Type`)
-    // and typeck's `cpu_result_abi_supports` (resolved `Type`). Invariant: for every return
-    // class, both gates must reach the IDENTICAL admit/decline verdict, in BOTH the bare and the
-    // `errors`-wrapped form. If they diverge, the IDE `parallel_groups` hint (driven by typeck)
-    // marks a call parallel while the emitted binary runs it sequentially — or worse, codegen
-    // admits a class typeck declined (the number-errors UAF class).
-    //
-    // Coverage is COMPILE-FORCED exhaustive: `parity_case` is a `match` over every resolved
-    // `Type` variant with no `_` arm, so a future-added variant is a BUILD ERROR until it is
-    // classified here. Three prior rounds (R3 map, R4 maybe, R5 nothing) each found one more
-    // variant the old hand-listed `cases` vec had silently omitted; this structure makes that
-    // class of gap impossible. If you change one gate, change the other; do NOT relax this test.
-    // Survives as a private-gate parity (`return_type_fits_cpu_result_abi` is private; the typeck gate is public): a compile-forced exhaustive classifier of every return class, which no source program sweeps.
-    // bug: the codegen AST gate and the typeck resolved-type gate classify a CPU-background return class differently, so the IDE hint marks a call parallel while the binary runs it sequentially, or codegen admits a class typeck declined (the number-errors use-after-free) | tier: High
     #[test]
-    fn cpu_result_abi_gate_parity() {
-        use ynz_ast::nodes::Type as Ast;
+    fn high_number_errors_use_after_free_one_cpu_result_abi_gate_classifies_every_return_class() {
         use ynz_typeck::types::Type as Resolved;
 
-        let span = dummy_span();
-        // One representative per resolved `Type` variant, from the shared sampler (a runtime list
-        // kept complete by `every_declared_variant_is_represented`, so a new variant is swept
-        // without anyone adding it here). The classifier (`parity_case`) is the exhaustiveness
-        // driver — every variant is matched by an arm that has no `_` fallback, so the compiler
-        // rejects any future variant that is not classified.
         let all_variants: Vec<Resolved> = ynz_typeck::type_variant_sampler::all_type_variants();
         for variant in &all_variants {
             match parity_case(variant) {
                 ParityCase::Reachable {
                     label,
-                    ast,
                     resolved,
                     bare_expected,
                     ec_expected,
                 } => {
-                    // Bare `-> T` form: both gates classify the un-wrapped type.
-                    let bare_codegen = return_type_fits_cpu_result_abi(&ast);
-                    let bare_typeck = cpu_result_abi_supports(&resolved);
+                    let bare_verdict = cpu_result_abi_supports(&resolved);
                     assert_eq!(
-                        bare_codegen, bare_typeck,
-                        "gate divergence for bare `{label}`: codegen={bare_codegen}, \
-                         typeck={bare_typeck} — both gates must agree (hint/binary parity)"
-                    );
-                    assert_eq!(
-                        bare_codegen, bare_expected,
-                        "wrong verdict for bare `{label}`: got {bare_codegen}, \
+                        bare_verdict, bare_expected,
+                        "wrong verdict for bare `{label}`: got {bare_verdict}, \
                          expected {bare_expected}"
                     );
 
-                    // `-> T errors` form: wrap both forms and re-run. This drives codegen's
-                    // `ec_inner_fits_cpu_result_abi` and typeck's `cpu_result_ec_inner_is_safe`.
-                    let ec_ast = Ast::ErrorCapable {
-                        inner: Box::new(ast),
-                        span: span.clone(),
-                    };
                     let ec_resolved = Resolved::ErrorsCapable {
                         inner: Box::new(resolved),
                     };
-                    let ec_codegen = return_type_fits_cpu_result_abi(&ec_ast);
-                    let ec_typeck = cpu_result_abi_supports(&ec_resolved);
+                    let ec_verdict = cpu_result_abi_supports(&ec_resolved);
                     assert_eq!(
-                        ec_codegen, ec_typeck,
-                        "gate divergence for `{label} errors`: codegen={ec_codegen}, \
-                         typeck={ec_typeck} — both gates must agree (hint/binary parity)"
-                    );
-                    assert_eq!(
-                        ec_codegen, ec_expected,
-                        "wrong verdict for `{label} errors`: got {ec_codegen}, \
+                        ec_verdict, ec_expected,
+                        "wrong verdict for `{label} errors`: got {ec_verdict}, \
                          expected {ec_expected}"
                     );
                 }
-                // No gate run — the variant cannot appear as a function-return type. It is still
-                // classified by the exhaustive `parity_case` match (the compiler counted it), so
-                // a future variant cannot slip in unclassified.
                 ParityCase::UnreachableAsReturnInner(_why) => {}
             }
         }
@@ -38039,97 +38698,6 @@ mod tests {
         let layout = layout_with_cpu_slots(build_cpu_group_slots(2));
         assert_eq!(cpu_slot_reserve_slots(&layout), 6);
     }
-
-    fn pair() -> Vec<Stmt> {
-        vec![cpu_call_let("lo", "score"), cpu_call_let("hi", "score")]
-    }
-
-    /// One named test per case so the runner names the failing case. Counts the CPU groups of a
-    /// statement list through typeck's public `cpu_admission::count_cpu_groups_all_depths`, the
-    /// authority codegen's wrapper delegates to.
-    macro_rules! cpu_group_count_case {
-        ($test_name:ident, stmts: $stmts:expr, groups: $groups:expr) => {
-            // bug: the CPU-group count is wrong, so a second group aliases the single reserved slot region (a corrupt binary), a lone call is taken for a group, or a loop-body group fires with no reserved index slot | tier: High
-            #[test]
-            fn $test_name() {
-                let stmts: Vec<Stmt> = $stmts;
-                assert_eq!(
-                    ynz_typeck::cpu_admission::count_cpu_groups_all_depths(
-                        &stmts,
-                        &empty_suspend(),
-                        &cpu_callee_set(),
-                        &no_types()
-                    ),
-                    $groups
-                );
-            }
-        };
-    }
-
-    // Seven cases (High guide of 8): the admit/decline matrix of the single-group constraint.
-    // Case bug: a single call is counted as a group.
-    cpu_group_count_case!(a_single_call_is_no_group, stmts: vec![cpu_call_let("lo", "score")], groups: 0);
-    // Case bug: a sole top-level pair is not counted.
-    cpu_group_count_case!(a_top_level_pair_is_one_group, stmts: pair(), groups: 1);
-    // Case bug: a pair inside an `if` arm is not counted.
-    cpu_group_count_case!(a_pair_in_an_if_arm_is_one_group, stmts: vec![if_stmt(pair())], groups: 1);
-    // Case bug: a pair inside a match arm is not counted.
-    cpu_group_count_case!(a_pair_in_a_match_arm_is_one_group, stmts: vec![match_stmt(pair())], groups: 1);
-    // Case bug: a top-level group followed by a nested one is counted as one, so both are admitted.
-    cpu_group_count_case!(
-        a_top_level_group_then_a_nested_group_is_two,
-        stmts: {
-            let mut stmts = pair();
-            stmts.push(if_stmt(pair()));
-            stmts
-        },
-        groups: 2
-    );
-    // Case bug: the count depends on source order (a nested group then a top-level one reads as one).
-    cpu_group_count_case!(
-        a_nested_group_then_a_top_level_group_is_two,
-        stmts: {
-            let mut stmts = vec![if_stmt(pair())];
-            stmts.extend(pair());
-            stmts
-        },
-        groups: 2
-    );
-    // Case bug: a loop body counts as a hosting site (it has no reserved synthetic iteration index).
-    cpu_group_count_case!(a_pair_in_a_for_body_is_no_group, stmts: vec![for_stmt(pair())], groups: 0);
-
-    /// The representative callee of the one nested group (the callee the reservation is sized for).
-    macro_rules! nested_representative_case {
-        ($test_name:ident, stmts: $stmts:expr, representative: $representative:expr) => {
-            // bug: the nested-group authority names a group in a loop body (no reserved iteration index) or misses one in a branch, so the reservation is sized for the wrong callee or not at all | tier: High
-            #[test]
-            fn $test_name() {
-                let stmts: Vec<Stmt> = $stmts;
-                assert_eq!(
-                    ynz_typeck::cpu_admission::nested_group_representative_callee(
-                        &stmts,
-                        &empty_suspend(),
-                        &cpu_callee_set(),
-                        &no_types()
-                    ),
-                    $representative
-                );
-            }
-        };
-    }
-
-    // Case bug: a group in a branch is not found.
-    nested_representative_case!(
-        a_group_in_a_branch_names_its_callee,
-        stmts: vec![if_stmt(pair())],
-        representative: Some("score".to_string())
-    );
-    // Case bug: a group in a loop body is found.
-    nested_representative_case!(
-        a_group_in_a_loop_body_names_no_callee,
-        stmts: vec![for_stmt(pair())],
-        representative: None
-    );
 
     fn wait_expr() -> Expr {
         // A bare `wait` wrapping an integer literal: only the Wait variant matters to the walk.
@@ -38499,5 +39067,52 @@ mod named_type_lookup_tests {
         );
         assert!(declared("Point").is_pointer_type());
         assert!(declared("String").is_pointer_type());
+    }
+}
+
+#[cfg(test)]
+mod frame_slot_conversion_tests {
+    use super::{Cg, CG_PROBE};
+    use std::cell::RefCell;
+    use ynz_parser::{CompilerDb, SourceFile};
+    use ynz_typeck::types::Type;
+
+    thread_local! {
+        static OUTCOME: RefCell<Option<Result<(), String>>> = const { RefCell::new(None) };
+    }
+
+    const PROGRAM: &str = "function entrypoint() -> Nothing {\n  print(`x`)\n}\n";
+
+    fn probe(cg: &Cg<'_, '_>) {
+        let range = Type::Range {
+            element: Box::new(Type::Int),
+            end_inclusive: false,
+        };
+        let outcome = cg
+            .frame_slot_bits(cg.i64().const_int(7, false).into(), &range, "probe site")
+            .map(|_| ());
+        OUTCOME.with(|slot| *slot.borrow_mut() = Some(outcome));
+    }
+
+    #[test]
+    fn high_unconvertible_suspending_return_became_constant_zero_instead_of_a_codegen_error_naming_its_type(
+    ) {
+        OUTCOME.with(|slot| *slot.borrow_mut() = None);
+        CG_PROBE.with(|slot| slot.set(Some(probe)));
+        let db = CompilerDb::default();
+        let source = SourceFile::new(&db, "probe.ynz".to_string(), PROGRAM.to_string());
+        let output = crate::queries::codegen_query(&db, source);
+        CG_PROBE.with(|slot| slot.set(None));
+        assert!(
+            output.diagnostics.is_empty(),
+            "the probe program must compile: {:?}",
+            output.diagnostics
+        );
+        let outcome = OUTCOME.with(|slot| slot.borrow().clone());
+        let message = outcome
+            .expect("the probe ran")
+            .expect_err("a Range has no frame-slot conversion");
+        assert!(message.starts_with("codegen: probe site:"), "{message}");
+        assert!(message.contains("Range"), "{message}");
     }
 }

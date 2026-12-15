@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ynz_ast::nodes::{
     BinOpKind, Block, CallExpr, Expr, FunctionDecl, Item, MatchArm, MatchPatternKind, Module,
@@ -27,7 +27,7 @@ use crate::{
     scope::{BranchKind, ConsumedBy, ConsumedEntry, Origin, Scope, ScopeEntry},
     shapes::ShapeTable,
     signatures::SignatureTable,
-    suspension_source::{is_base_suspension_intrinsic, CHANNEL_SUSPENDING_METHODS},
+    suspension_source::is_base_suspension_intrinsic,
     transfer_record::{Escape, RoleEvidence, ValueSpan},
     types::{
         arc_shareable, channel_elem_drop, fixed_length_fits, type_name, type_names_for_mismatch,
@@ -35,6 +35,7 @@ use crate::{
     },
 };
 
+mod arc_window;
 mod fixed_lengths;
 
 use crate::binding_names::{decl_key, DeclKey};
@@ -899,7 +900,26 @@ pub enum BgOwnership {
     /// caller-side transient), `ynz_arc_clone`s a reference for EVERY member's task, and
     /// releases the transient right after the `last` member's spawn. Recorded by the ONE
     /// group admission (`admit_arc_group_for`); codegen consults no ownership fact of its own.
-    Arc { group: u32, first: bool, last: bool },
+    Arc {
+        group: u32,
+        first: bool,
+        last: bool,
+        move_in: bool,
+    },
+}
+
+struct ArcMoveInWindow {
+    name: String,
+    key: (String, usize, usize),
+    window_end: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArcLoopHoist {
+    pub group: u32,
+    pub binding: String,
+    pub first_member: ynz_diagnostics::SourceSpan,
+    pub move_in: bool,
 }
 
 /// The type-annotated view of a module.
@@ -922,6 +942,8 @@ pub struct TypedModule {
     /// Used by `ownership_call_site_hints` to emit the inferred modifier as a
     /// muted-text hint at the call site.
     pub background_arg_inferred_ownership: std::collections::HashMap<(usize, usize), BgOwnership>,
+    pub arc_loop_hoists: std::collections::HashMap<(usize, usize), Vec<ArcLoopHoist>>,
+    pub arc_move_in_releases: std::collections::HashMap<(usize, usize), Vec<u32>>,
     /// v0.3-M4 Phase 4: shape types the false-sharing transform pads with 64-byte
     /// cache-line field isolation, derived by `false_sharing::finalize_false_sharing`
     /// from the `Expr::Background` boundary record. EMPTY under `--no-auto-parallel`
@@ -1031,6 +1053,7 @@ pub struct TypedModule {
     /// C1h (#433): the return type of each function whose return type is a `fixed` without a
     /// written length, with the length worked out from its `return` statements.
     pub inferred_return_types: std::collections::BTreeMap<String, Type>,
+    pub cpu_supported_callees: HashSet<String>,
 }
 
 impl TypedModule {
@@ -1066,6 +1089,8 @@ impl TypedModule {
             module,
             expr_types: self.expr_types.clone(),
             background_arg_inferred_ownership: self.background_arg_inferred_ownership.clone(),
+            arc_loop_hoists: self.arc_loop_hoists.clone(),
+            arc_move_in_releases: self.arc_move_in_releases.clone(),
             background_arg_sole_holder: self.background_arg_sole_holder.clone(),
             stores_handed_over: self.stores_handed_over.clone(),
             union_coercions: self.union_coercions.clone(),
@@ -1084,6 +1109,7 @@ impl TypedModule {
             callable_fns: self.callable_fns.clone(),
             fixed_instances: self.fixed_instances.clone(),
             inferred_return_types: self.inferred_return_types.clone(),
+            cpu_supported_callees: self.cpu_supported_callees.clone(),
         })
     }
 
@@ -1232,12 +1258,16 @@ fn check_one_pass(
         inside_wait: false,
         inside_background: false,
         current_fn_suspends: false,
+        current_fn_reassigned_names: HashSet::new(),
         possibly_cpu_promoted: crate::queries::possibly_cpu_promoted(
             module,
             sig_table,
             imported_fn_names,
         ),
         bg_inferred: HashMap::new(),
+        arc_loop_hoists: HashMap::new(),
+        arc_move_in_releases: HashMap::new(),
+        arc_moved_in_bindings: HashSet::new(),
         bg_sole_holder: HashMap::new(),
         stores_handed_over: HashMap::new(),
         heap_moves: crate::heap_moves::HeapMoves::default(),
@@ -1309,6 +1339,8 @@ fn check_one_pass(
         module: module.clone(),
         expr_types: checker.expr_types,
         background_arg_inferred_ownership: checker.bg_inferred,
+        arc_loop_hoists: checker.arc_loop_hoists,
+        arc_move_in_releases: checker.arc_move_in_releases,
         background_arg_sole_holder: checker.bg_sole_holder,
         stores_handed_over: checker.stores_handed_over,
         union_coercions: checker.union_coercions,
@@ -1327,6 +1359,10 @@ fn check_one_pass(
         callable_fns: callable_fns_of(&checker.local_fn_names, checker.imported_fn_names),
         fixed_instances,
         inferred_return_types: std::collections::BTreeMap::new(),
+        cpu_supported_callees: crate::independence::cpu_supported_callees(
+            module,
+            checker.sig_table,
+        ),
     };
     (
         typed,
@@ -1402,8 +1438,12 @@ pub fn check_with_kernel_mode(
         inside_wait: false,
         inside_background: false,
         current_fn_suspends: false,
+        current_fn_reassigned_names: HashSet::new(),
         possibly_cpu_promoted: HashSet::new(),
         bg_inferred: HashMap::new(),
+        arc_loop_hoists: HashMap::new(),
+        arc_move_in_releases: HashMap::new(),
+        arc_moved_in_bindings: HashSet::new(),
         bg_sole_holder: HashMap::new(),
         stores_handed_over: HashMap::new(),
         heap_moves: crate::heap_moves::HeapMoves::default(),
@@ -1463,6 +1503,8 @@ pub fn check_with_kernel_mode(
         module: module.clone(),
         expr_types: checker.expr_types,
         background_arg_inferred_ownership: checker.bg_inferred,
+        arc_loop_hoists: checker.arc_loop_hoists,
+        arc_move_in_releases: checker.arc_move_in_releases,
         background_arg_sole_holder: checker.bg_sole_holder,
         stores_handed_over: checker.stores_handed_over,
         union_coercions: checker.union_coercions,
@@ -1481,6 +1523,10 @@ pub fn check_with_kernel_mode(
         callable_fns: callable_fns_of(&checker.local_fn_names, checker.imported_fn_names),
         fixed_instances: FixedInstances::default(),
         inferred_return_types: std::collections::BTreeMap::new(),
+        cpu_supported_callees: crate::independence::cpu_supported_callees(
+            module,
+            checker.sig_table,
+        ),
     };
     (typed, checker.mono_table, checker.diags)
 }
@@ -1924,9 +1970,9 @@ struct Checker<'b> {
     /// (cross-module suspension propagation requires M8 binary package metadata and
     /// ships in M3).
     current_fn_suspends: bool,
+    current_fn_reassigned_names: HashSet<String>,
     /// The functions that may be state machines although they do not suspend: CPU-promotion
-    /// candidates and their callers (`queries::possibly_cpu_promoted`). Their statements record a
-    /// suspension edge too (C8 slice 6).
+    /// candidates and their callers (`queries::possibly_cpu_promoted`).
     possibly_cpu_promoted: HashSet<String>,
 
     /// Inferred ownership modifier for each plain-ident argument at a `background` call site.
@@ -1938,6 +1984,9 @@ struct Checker<'b> {
     /// Only plain `Expr::Ident` args are recorded — explicit `.give`/`.copy()` postfix
     /// args are handled by the postfix-op path; explicit always wins over inferred.
     bg_inferred: HashMap<(usize, usize), BgOwnership>,
+    arc_loop_hoists: HashMap<(usize, usize), Vec<ArcLoopHoist>>,
+    arc_move_in_releases: HashMap<(usize, usize), Vec<u32>>,
+    arc_moved_in_bindings: HashSet<(String, usize, usize)>,
 
     /// Spans whose spawned task is the value's SOLE holder — the record
     /// `TypedModule::background_arg_sole_holder` is moved from. Written by the ONE spawn-arg
@@ -2042,6 +2091,18 @@ struct Checker<'b> {
     /// (`report_consumed_read`): a sink reports a consumed argument unless its read was reported
     /// here, which is how an operand consumed by a LATER operand of the same statement is caught.
     reported_consumed_reads: HashSet<(usize, usize)>,
+}
+
+struct BackgroundCalleeSignature {
+    suspends: bool,
+    ret: Type,
+    params: Vec<(String, Type)>,
+}
+
+enum BackgroundCallee {
+    Resolved(BackgroundCalleeSignature),
+    GenericWithoutInstance,
+    NotUserDefined,
 }
 
 impl<'b> Checker<'b> {
@@ -2177,6 +2238,9 @@ impl<'b> Checker<'b> {
             .get(&f.name)
             .map(|s| s.suspends)
             .unwrap_or(false);
+
+        self.current_fn_reassigned_names.clear();
+        collect_reassigned_names(&f.body.stmts, &mut self.current_fn_reassigned_names);
 
         self.scope.push();
 
@@ -3156,9 +3220,9 @@ impl<'b> Checker<'b> {
 
     /// v0.3-M8 Phase 5: run the Auto-Arc group admission for every whole-binding ident
     /// argument of the spawn statement at `stmts[start]` that no earlier admission covered.
-    fn admit_arc_groups_from(&mut self, stmts: &[Stmt], start: usize) {
+    fn admit_arc_groups_from(&mut self, stmts: &[Stmt], start: usize) -> Vec<ArcMoveInWindow> {
         let Some((_, args)) = self.stmt_spawn_form(&stmts[start]) else {
-            return;
+            return Vec::new();
         };
         let mut names: Vec<String> = Vec::new();
         for arg in args {
@@ -3170,9 +3234,10 @@ impl<'b> Checker<'b> {
                 }
             }
         }
-        for name in names {
-            self.admit_arc_group_for(stmts, start, &name);
-        }
+        names
+            .iter()
+            .filter_map(|name| self.admit_arc_group_for(stmts, start, name))
+            .collect()
     }
 
     /// THE Auto-Arc beneficial-emission condition (`IMP-ownership.md` "The beneficial-
@@ -3184,10 +3249,7 @@ impl<'b> Checker<'b> {
     /// 1. ≥ 2 spawn STATEMENTS in this block pass `name` as a whole binding, with no group
     ///    boundary between the first and the last. A boundary is: a top-level rebinding of
     ///    `name` (`stmt_rebinds` — the group closes; the next spawn opens a new one, judged on
-    ///    its own), a statement that may suspend (the caller-side transient is a straight-line
-    ///    temporary that must never cross a frame boundary — judged CONSERVATIVELY and
-    ///    syntactically by `stmt_may_suspend_conservative`, because expression types of the
-    ///    statements ahead are not yet inferred when this runs), or a statement containing a
+    ///    its own), or a statement containing a
     ///    `return` at any depth (an early exit would skip the transient's release — the one
     ///    boundary this implementation adds beyond the signed text, recorded in the design).
     ///    "Caller + 1 task" is out by construction (one statement is not a group).
@@ -3204,21 +3266,26 @@ impl<'b> Checker<'b> {
     ///    `Writes` for a declared `lend`/`give` position, and the whole-binding positions
     ///    classify `Reads` from the same report the task-side proof read).
     /// 4. `arc_shareable(type)` — the compile-time floor in `types.rs`.
-    fn admit_arc_group_for(&mut self, stmts: &[Stmt], start: usize, name: &str) {
+    fn admit_arc_group_for(
+        &mut self,
+        stmts: &[Stmt],
+        start: usize,
+        name: &str,
+    ) -> Option<ArcMoveInWindow> {
         if self.current_fn_errors_capable {
-            return;
+            return None;
         }
         let shareable = self
             .scope
             .lookup(name)
             .is_some_and(|e| arc_shareable(&e.ty, self.shape_table));
         if !shareable {
-            return;
+            return None;
         }
         // `let v = background f(v)` — the spawn reads the OLD `v`, the statement binds a
         // new one; a later spawn would pass a different value. Not a group opener.
         if stmt_rebinds(&stmts[start], name) {
-            return;
+            return None;
         }
         // (stmt index, arg span key, callee, argument position) per member, in order.
         let mut members: Vec<(usize, (usize, usize), String, usize)> = Vec::new();
@@ -3233,9 +3300,7 @@ impl<'b> Checker<'b> {
                 if let Expr::Ident(n, span) = arg {
                     if n == name {
                         // A spawn whose callee has no name cannot be proven `Reads`.
-                        let Some(callee) = callee else {
-                            return;
-                        };
+                        let callee = callee?;
                         members.push((k, (span.start, span.end), callee.to_string(), position));
                     }
                 }
@@ -3243,12 +3308,12 @@ impl<'b> Checker<'b> {
         }
         let distinct_stmts: HashSet<usize> = members.iter().map(|m| m.0).collect();
         if distinct_stmts.len() < 2 {
-            return;
+            return None;
         }
         let report = self.ownership;
         for (_, _, callee, position) in &members {
             if report.ownership_of(callee, *position) != EffectiveOwnership::Reads {
-                return;
+                return None;
             }
         }
         let first = members[0].0;
@@ -3257,10 +3322,24 @@ impl<'b> Checker<'b> {
         if classify_binding_in_stmts(name, members_and_between, report, self.imported_fn_names)
             != EffectiveOwnership::Reads
         {
-            return;
+            return None;
         }
         let group = self.next_arc_group;
         self.next_arc_group += 1;
+        let window = self.arc_move_in_window(stmts, name, first, last);
+        let mut member_statements: Vec<(usize, usize)> = distinct_stmts
+            .iter()
+            .map(|index| crate::release_plan::stmt_span(&stmts[*index]))
+            .collect();
+        if let Some(window) = &window {
+            member_statements.push(self.note_arc_window_end(stmts, window, group));
+        }
+        self.release
+            .note_arc_transient(crate::release_plan::ArcTransient {
+                name: crate::frame_home::arc_transient_name(group),
+                declared_before: crate::release_plan::stmt_span(&stmts[first]),
+                read_after: member_statements,
+            });
         let n = members.len();
         for (i, (_, key, _, _)) in members.into_iter().enumerate() {
             self.bg_inferred.insert(
@@ -3269,6 +3348,233 @@ impl<'b> Checker<'b> {
                     group,
                     first: i == 0,
                     last: i + 1 == n,
+                    move_in: window.is_some(),
+                },
+            );
+        }
+        window
+    }
+
+    fn admit_arc_loop_hoists(&mut self, stmts: &[Stmt], loop_index: usize) -> Vec<ArcMoveInWindow> {
+        let loop_stmt = &stmts[loop_index];
+        let Some(body) = loop_body_of(loop_stmt) else {
+            return Vec::new();
+        };
+        if self.current_fn_errors_capable || stmt_contains_return(loop_stmt) {
+            return Vec::new();
+        }
+        let mut spawn_statements: Vec<&Stmt> = Vec::new();
+        collect_spawn_statements(body, &mut spawn_statements);
+        let mut candidates: Vec<String> = Vec::new();
+        for stmt in &spawn_statements {
+            let Some((_, args)) = self.stmt_spawn_form(stmt) else {
+                continue;
+            };
+            for arg in args {
+                if let Expr::Ident(name, _) = arg {
+                    if !candidates.contains(name) {
+                        candidates.push(name.clone());
+                    }
+                }
+            }
+        }
+        candidates
+            .iter()
+            .filter_map(|name| {
+                self.admit_arc_loop_hoist_for(stmts, loop_index, &spawn_statements, name)
+            })
+            .collect()
+    }
+
+    fn admit_arc_loop_hoist_for(
+        &mut self,
+        stmts: &[Stmt],
+        loop_index: usize,
+        spawn_statements: &[&Stmt],
+        name: &str,
+    ) -> Option<ArcMoveInWindow> {
+        let loop_stmt = &stmts[loop_index];
+        let shareable = self
+            .scope
+            .lookup(name)
+            .is_some_and(|e| arc_shareable(&e.ty, self.shape_table));
+        if !shareable {
+            return None;
+        }
+        let report = self.ownership;
+        let mut member_keys: Vec<(usize, usize)> = Vec::new();
+        let mut first_member_span: Option<ynz_diagnostics::SourceSpan> = None;
+        let mut member_statement_spans: Vec<(usize, usize)> = Vec::new();
+        for stmt in spawn_statements {
+            let Some((callee, args)) = self.stmt_spawn_form(stmt) else {
+                continue;
+            };
+            for (position, arg) in args.iter().enumerate() {
+                let Expr::Ident(arg_name, span) = arg else {
+                    continue;
+                };
+                if arg_name != name {
+                    continue;
+                }
+                let key = (span.start, span.end);
+                let callee = callee?;
+                if self.bg_inferred.contains_key(&key)
+                    || report.ownership_of(callee, position) != EffectiveOwnership::Reads
+                {
+                    return None;
+                }
+                member_keys.push(key);
+                first_member_span.get_or_insert_with(|| span.clone());
+                let statement_span = crate::release_plan::stmt_span(stmt);
+                if !member_statement_spans.contains(&statement_span) {
+                    member_statement_spans.push(statement_span);
+                }
+            }
+        }
+        let first_member = first_member_span?;
+        if classify_binding_in_stmts(
+            name,
+            std::slice::from_ref(loop_stmt),
+            report,
+            self.imported_fn_names,
+        ) != EffectiveOwnership::Reads
+        {
+            return None;
+        }
+        let group = self.next_arc_group;
+        self.next_arc_group += 1;
+        let window = self.arc_move_in_window(stmts, name, loop_index, loop_index);
+        for key in member_keys {
+            self.bg_inferred.insert(
+                key,
+                BgOwnership::Arc {
+                    group,
+                    first: false,
+                    last: false,
+                    move_in: window.is_some(),
+                },
+            );
+        }
+        let loop_span = crate::release_plan::stmt_span(loop_stmt);
+        self.arc_loop_hoists
+            .entry(loop_span)
+            .or_default()
+            .push(ArcLoopHoist {
+                group,
+                binding: name.to_string(),
+                first_member,
+                move_in: window.is_some(),
+            });
+        member_statement_spans.push(loop_span);
+        if let Some(window) = &window {
+            member_statement_spans.push(self.note_arc_window_end(stmts, window, group));
+        }
+        self.release
+            .note_arc_transient(crate::release_plan::ArcTransient {
+                name: crate::frame_home::arc_transient_name(group),
+                declared_before: loop_span,
+                read_after: member_statement_spans,
+            });
+        window
+    }
+
+    fn arc_move_in_window(
+        &mut self,
+        stmts: &[Stmt],
+        name: &str,
+        first: usize,
+        last: usize,
+    ) -> Option<ArcMoveInWindow> {
+        if self.current_fn_errors_capable {
+            return None;
+        }
+        if self.current_fn_reassigned_names.contains(name) {
+            return None;
+        }
+        let entry = self.scope.lookup(name)?;
+        let owns_whole_value = !entry.is_const
+            && !entry.is_param
+            && entry.consumed.is_none()
+            && matches!(entry.origin, Origin::Owned)
+            && self.scope.frame_of(name) == Some(self.scope.innermost_frame());
+        if !owns_whole_value {
+            return None;
+        }
+        let defined_at = entry.defined_at.clone();
+        let members = self.scope.visible_members_of(entry.alias_class);
+        if members.len() != 1 {
+            return None;
+        }
+        let extent = arc_window::move_in_extent(stmts, name, first, last);
+        let window_end = extent.window_end;
+        let window = &stmts[first..=window_end];
+        let reads_only = |tracked: &str, from: usize| {
+            classify_binding_in_stmts(
+                tracked,
+                &stmts[from..=window_end],
+                self.ownership,
+                self.imported_fn_names,
+            ) == EffectiveOwnership::Reads
+        };
+        let mut tracked_names = members;
+        tracked_names.extend(extent.derived.iter().map(|alias| alias.name.clone()));
+        if window.iter().any(stmt_contains_return)
+            || !reads_only(name, first)
+            || !extent
+                .derived
+                .iter()
+                .all(|alias| reads_only(&alias.name, alias.declared_at + 1))
+            || self.class_used_after(name, &tracked_names, &[], &stmts[window_end + 1..])
+        {
+            return None;
+        }
+        let key = (name.to_string(), defined_at.start, defined_at.end);
+        self.arc_moved_in_bindings.insert(key.clone());
+        Some(ArcMoveInWindow {
+            name: name.to_string(),
+            key,
+            window_end,
+        })
+    }
+
+    fn note_arc_window_end(
+        &mut self,
+        stmts: &[Stmt],
+        window: &ArcMoveInWindow,
+        group: u32,
+    ) -> (usize, usize) {
+        let window_end_span = crate::release_plan::stmt_span(&stmts[window.window_end]);
+        self.arc_move_in_releases
+            .entry(window_end_span)
+            .or_default()
+            .push(group);
+        window_end_span
+    }
+
+    fn finish_arc_move_ins(&mut self, windows: &mut Vec<ArcMoveInWindow>, next_index: usize) {
+        let (finished, open): (Vec<_>, Vec<_>) = std::mem::take(windows)
+            .into_iter()
+            .partition(|window| window.window_end < next_index);
+        *windows = open;
+        for window in &finished {
+            self.finish_arc_move_in(window);
+        }
+    }
+
+    fn finish_arc_move_in(&mut self, window: &ArcMoveInWindow) {
+        self.arc_moved_in_bindings.remove(&window.key);
+        let declaration = self.declaration_of(&window.name);
+        let cause = ConsumedBy::Given {
+            callee: "the shared block".to_string(),
+            given: window.name.clone(),
+            missed_revive: None,
+        };
+        self.scope.consume(&window.name, cause);
+        if let Some(declaration) = declaration {
+            self.transfers.escape(
+                &declaration,
+                Escape::Given {
+                    callee: "the shared block".to_string(),
                 },
             );
         }
@@ -3276,9 +3582,7 @@ impl<'b> Checker<'b> {
 
     /// Does `stmt` end an Auto-Arc spawn group for `name`? See `admit_arc_group_for` item 1.
     fn stmt_breaks_arc_group(&self, stmt: &Stmt, name: &str) -> bool {
-        stmt_rebinds(stmt, name)
-            || stmt_contains_return(stmt)
-            || stmt_may_suspend_conservative(stmt, self.sig_table, self.generic_fn_table)
+        stmt_rebinds(stmt, name) || stmt_contains_return(stmt)
     }
 
     fn check_stmts(&mut self, stmts: &[Stmt]) {
@@ -3287,22 +3591,17 @@ impl<'b> Checker<'b> {
         // `if (!m.exists()) { panic(...) }` is detected, mark `m` as non-none for all
         // subsequent statements in this block.
         let mut early_return_narrowed: Vec<String> = Vec::new();
+        let mut move_ins: Vec<ArcMoveInWindow> = Vec::new();
 
         // Indexed iteration so that `background` inference can look at stmts[i+1..].
         for (i, stmt) in stmts.iter().enumerate() {
-            // A function that suspends may park in this statement: record what a task dropped there
-            // still owns (the scope as it is before the statement runs). A function that never
-            // suspends records nothing (C8 slice 6).
-            if self.current_fn_suspends
-                || self.possibly_cpu_promoted.contains(&self.current_fn_name)
-            {
-                self.record_exit(
-                    EdgeKind::Suspension,
-                    crate::release_plan::stmt_source_span(stmt),
-                    group_reach_end(stmts, i),
-                    Vec::new(),
-                );
-            }
+            self.finish_arc_move_ins(&mut move_ins, i);
+            self.record_exit(
+                EdgeKind::Statement,
+                crate::release_plan::stmt_source_span(stmt),
+                group_reach_end(stmts, i),
+                Vec::new(),
+            );
             // Apply any early-return narrowing facts from previous `if (!x.exists()) { return }`.
             for name in &early_return_narrowed {
                 self.maybe_non_none.insert(name.clone());
@@ -3319,7 +3618,11 @@ impl<'b> Checker<'b> {
                         ..
                     }
             ) {
-                self.admit_arc_groups_from(stmts, i);
+                move_ins.extend(self.admit_arc_groups_from(stmts, i));
+            }
+
+            if matches!(stmt, Stmt::While { .. } | Stmt::For { .. }) {
+                move_ins.extend(self.admit_arc_loop_hoists(stmts, i));
             }
 
             // The statements after a compound statement are read after everything inside it.
@@ -3445,6 +3748,7 @@ impl<'b> Checker<'b> {
                 self.enclosing_remaining.pop();
             }
         }
+        self.finish_arc_move_ins(&mut move_ins, stmts.len());
         // Clean up early-return narrowing facts when leaving the block.
         for name in &early_return_narrowed {
             self.maybe_non_none.remove(name.as_str());
@@ -4256,11 +4560,16 @@ impl<'b> Checker<'b> {
             // `Type::Error` so later uses of the handle do not cascade.
             return Type::Error;
         };
-        let Some((suspends, signature_ret, params)) = self
-            .sig_table
-            .fns
-            .get(&callee_name)
-            .map(|sig| (sig.suspends, sig.ret.clone(), sig.params.clone()))
+        let resolved = match self.background_callee_instance_signature(&callee_name, inner) {
+            BackgroundCallee::Resolved(signature) => Some(signature),
+            BackgroundCallee::GenericWithoutInstance => return Type::Error,
+            BackgroundCallee::NotUserDefined => None,
+        };
+        let Some(BackgroundCalleeSignature {
+            suspends,
+            ret: signature_ret,
+            params,
+        }) = resolved
         else {
             self.diags.push(Diagnostic::error(
                 bg_span.clone(),
@@ -4331,6 +4640,46 @@ impl<'b> Checker<'b> {
         self.expr_types
             .insert((vspan.start, vspan.end), handle_ty.clone());
         handle_ty
+    }
+
+    fn background_callee_instance_signature(
+        &self,
+        callee_name: &str,
+        spawn: &Expr,
+    ) -> BackgroundCallee {
+        if let Some(sig) = self.sig_table.fns.get(callee_name) {
+            return BackgroundCallee::Resolved(BackgroundCalleeSignature {
+                suspends: sig.suspends,
+                ret: sig.ret.clone(),
+                params: sig.params.clone(),
+            });
+        }
+        let Some(generic) = self.generic_fn_table.fns.get(callee_name) else {
+            return BackgroundCallee::NotUserDefined;
+        };
+        let span = spawn.span();
+        let Ok(type_args) = self
+            .generic_call_instances
+            .type_args_at((span.start, span.end))
+        else {
+            return BackgroundCallee::GenericWithoutInstance;
+        };
+        let substitution: Substitution = generic
+            .type_params
+            .iter()
+            .cloned()
+            .zip(type_args.iter().cloned())
+            .collect();
+        let params = generic
+            .params
+            .iter()
+            .map(|(name, ty)| (name.clone(), apply_substitution(ty, &substitution)))
+            .collect();
+        BackgroundCallee::Resolved(BackgroundCalleeSignature {
+            suspends: generic.suspends,
+            ret: apply_substitution(&generic.ret, &substitution),
+            params,
+        })
     }
 
     fn check_assign(
@@ -6156,11 +6505,12 @@ impl<'b> Checker<'b> {
         let innermost = self.scope.innermost_frame();
         let frames: Vec<usize> = match kind {
             EdgeKind::BlockEnd => vec![innermost],
-            EdgeKind::Return | EdgeKind::Propagation | EdgeKind::Suspension => {
+            EdgeKind::Return | EdgeKind::Propagation | EdgeKind::Statement => {
                 (0..=innermost).rev().collect()
             }
         };
         let mut entries: Vec<RawEntry> = Vec::new();
+        let mut moved_into_arc_classes: BTreeSet<u64> = BTreeSet::new();
         for frame_index in frames {
             for (name, entry) in self.scope.frame_entries(frame_index).into_iter().rev() {
                 let heap = heap_class_of(
@@ -6173,7 +6523,16 @@ impl<'b> Checker<'b> {
                 if matches!(heap, HeapClass::NoHeap) {
                     continue;
                 }
+                let moved_into_arc = self.arc_moved_in_bindings.contains(&(
+                    name.to_string(),
+                    entry.defined_at.start,
+                    entry.defined_at.end,
+                ));
+                if moved_into_arc {
+                    moved_into_arc_classes.insert(entry.alias_class);
+                }
                 let moved = match (&entry.consumed, entry.consumed_on_every_path) {
+                    (None, _) if moved_into_arc => Moved::EveryPath,
                     (None, _) => Moved::No,
                     (Some(_), true) => Moved::EveryPath,
                     (Some(_), false) => Moved::SomePaths,
@@ -6199,7 +6558,8 @@ impl<'b> Checker<'b> {
                 });
             }
         }
-        let consumed_classes = self.scope.consumed_classes();
+        let mut consumed_classes = self.scope.consumed_classes();
+        consumed_classes.extend(moved_into_arc_classes);
         self.release.note_exit(
             kind,
             span,
@@ -13709,7 +14069,7 @@ pub(crate) fn param_has_nested_let_shadow(stmts: &[Stmt], target: &str) -> bool 
 /// and, when it is a call statement, the run of call statements after it. Codegen overlaps such a
 /// run as one group (independent I/O, CPU or fused) that parks once for all its members, so a read
 /// inside any of them may have handed a value over before the park
-/// (`ReleasePlan::suspension_edge`). O(run length) time.
+/// (`ReleasePlan::statement_edge`). O(run length) time.
 fn group_reach_end(stmts: &[Stmt], index: usize) -> usize {
     let mut end = crate::release_plan::stmt_span(&stmts[index]).1;
     if !stmt_is_call_statement(&stmts[index]) {
@@ -13736,6 +14096,42 @@ fn stmt_is_call_statement(stmt: &Stmt) -> bool {
     )
 }
 
+fn collect_reassigned_names(stmts: &[Stmt], out: &mut HashSet<String>) {
+    for stmt in stmts {
+        if let Stmt::Assign { target, .. } = stmt {
+            out.insert(target.clone());
+        }
+        for nested in crate::release_plan::nested_blocks(stmt) {
+            collect_reassigned_names(&nested.stmts, out);
+        }
+    }
+}
+
+fn loop_body_of(stmt: &Stmt) -> Option<&Block> {
+    match stmt {
+        Stmt::While { body, .. } | Stmt::For { body, .. } => Some(body),
+        _ => None,
+    }
+}
+
+fn collect_spawn_statements<'s>(block: &'s Block, out: &mut Vec<&'s Stmt>) {
+    for stmt in &block.stmts {
+        if matches!(
+            stmt,
+            Stmt::Expr(Expr::Background(..))
+                | Stmt::Let {
+                    value: Expr::Background(..),
+                    ..
+                }
+        ) {
+            out.push(stmt);
+        }
+        for nested in crate::release_plan::nested_blocks(stmt) {
+            collect_spawn_statements(nested, out);
+        }
+    }
+}
+
 fn stmt_contains_return(stmt: &Stmt) -> bool {
     let block = |b: &Block| b.stmts.iter().any(stmt_contains_return);
     match stmt {
@@ -13749,116 +14145,6 @@ fn stmt_contains_return(stmt: &Stmt) -> bool {
         | Stmt::Assign { .. }
         | Stmt::FieldAssign { .. }
         | Stmt::IndexAssign { .. } => false,
-    }
-}
-
-/// May `stmt` suspend the enclosing function? CONSERVATIVE and purely syntactic — an
-/// Auto-Arc group boundary (`admit_arc_group_for` item 1), judged over statements whose
-/// expression types are not yet inferred, so it cannot use `stmt_is_conduit_suspend`'s
-/// `expr_types` view. Anything that COULD be a suspension point counts: an explicit `wait`,
-/// a call to a function the may-block fixpoint marked `suspends` or to a base suspension
-/// intrinsic, a call through a non-identifier callee, or a `send`/`receive` method call on
-/// ANY receiver (a conduit's suspending methods, by name). A `background` spawn is never a
-/// suspension of the parent. Over-approximating only declines a group to the shipped copy
-/// path; under-approximating would hand a straight-line transient across a frame boundary.
-fn stmt_may_suspend_conservative(
-    stmt: &Stmt,
-    sigs: &SignatureTable,
-    generics: &GenericFnTable,
-) -> bool {
-    let expr = |e: &Expr| expr_may_suspend_conservative(e, sigs, generics);
-    let block = |b: &Block| {
-        b.stmts
-            .iter()
-            .any(|s| stmt_may_suspend_conservative(s, sigs, generics))
-    };
-    match stmt {
-        Stmt::Expr(e) => expr(e),
-        Stmt::Let { value, .. } | Stmt::Assign { value, .. } => expr(value),
-        Stmt::If { cond, body, .. } => expr(cond) || block(body),
-        Stmt::Match {
-            scrutinee,
-            arms,
-            else_arm,
-            ..
-        } => {
-            expr(scrutinee)
-                || arms.iter().any(|a| block(&a.body))
-                || else_arm.as_ref().is_some_and(block)
-        }
-        Stmt::While { cond, body, .. } => expr(cond) || block(body),
-        Stmt::For { iter, body, .. } => expr(iter) || block(body),
-        Stmt::Return { value, .. } => value.as_ref().is_some_and(expr),
-        Stmt::FieldAssign { target, value, .. } => expr(target) || expr(value),
-        Stmt::IndexAssign {
-            receiver,
-            index,
-            value,
-            ..
-        } => expr(receiver) || expr(index) || expr(value),
-    }
-}
-
-fn expr_may_suspend_conservative(
-    expr: &Expr,
-    sigs: &SignatureTable,
-    generics: &GenericFnTable,
-) -> bool {
-    let r = |e: &Expr| expr_may_suspend_conservative(e, sigs, generics);
-    let fn_suspends = |name: &str| {
-        sigs.fns.get(name).is_some_and(|s| s.suspends)
-            || generics.fns.get(name).is_some_and(|s| s.suspends)
-            || is_base_suspension_intrinsic(name)
-    };
-    match expr {
-        Expr::Wait(..) => true,
-        // A spawn is not a suspension of the parent: the spawned CALLEE's suspension belongs
-        // to the task. Its ARGUMENTS are evaluated by the parent — typeck rejects a suspending
-        // call there, but walking them anyway keeps this predicate a true over-approximation of
-        // the may-block fixpoint on EVERY input (`suspends_parity_tests`), not only on accepted
-        // programs; on an accepted program the walk returns `false` exactly as before.
-        Expr::Background(inner, _) => match inner.as_ref() {
-            Expr::Call(c) => c.args.iter().any(r),
-            Expr::MethodCall { receiver, args, .. } => r(receiver) || args.iter().any(r),
-            other => r(other),
-        },
-        Expr::Call(c) => match &c.callee {
-            Expr::Ident(name, _) => fn_suspends(name) || c.args.iter().any(r),
-            _ => true,
-        },
-        Expr::MethodCall {
-            receiver,
-            method,
-            args,
-            ..
-        } => {
-            CHANNEL_SUSPENDING_METHODS.contains(&method.as_str())
-                || fn_suspends(method)
-                || r(receiver)
-                || args.iter().any(r)
-        }
-        Expr::BinOp { lhs, rhs, .. } => r(lhs) || r(rhs),
-        Expr::UnaryOp { operand, .. } => r(operand),
-        Expr::FieldAccess { receiver, .. } | Expr::PostfixOp { receiver, .. } => r(receiver),
-        Expr::IndexAccess {
-            receiver, index, ..
-        } => r(receiver) || r(index),
-        Expr::StructLit { fields, .. } => fields.iter().any(|f| r(&f.value)),
-        Expr::ArrayLit { elements, .. } => elements.iter().any(r),
-        Expr::MapLit { entries, .. } => entries.iter().any(|(k, v)| r(k) || r(v)),
-        Expr::Is { expr: inner, .. } => r(inner),
-        Expr::InterpolatedString(parts, _) => parts.iter().any(|p| match p {
-            ynz_ast::nodes::StringPart::Expr(e, _) => r(e),
-            ynz_ast::nodes::StringPart::Lit(_, _) => false,
-        }),
-        Expr::Ident(_, _)
-        | Expr::StringLit(_, _)
-        | Expr::IntLit(_, _)
-        | Expr::NumberLit(_, _)
-        | Expr::BoolLit(_, _)
-        | Expr::SelfValue { .. }
-        | Expr::NoneLit { .. }
-        | Expr::Error(_) => false,
     }
 }
 
@@ -14674,7 +14960,7 @@ pub fn crossing_local_names_with_provenance(
     // existing crossing-local slot machinery. The name is deterministic and collision-free
     // (user code cannot declare names starting with `__ynz_`).
     // Only `wait`/may-block loop bodies suspend here: a CPU spike-group inside a loop body
-    // DECLINES to sequential lowering (the codegen `spike_nested_blocks` excludes loop
+    // DECLINES to sequential lowering (`cpu_admission::nested_blocks` excludes loop
     // bodies), so it is never a suspension point and needs no synthetic iteration slot.
     collect_for_loop_synthetic_crossings(
         stmts,
@@ -15503,7 +15789,7 @@ pub fn locals_crossing_wait(
 /// A spike group member is `let x = callee(...)` (or a bare `callee(...)`) where `callee`
 /// is NOT in `suspending` (it is pure CPU, not a state machine) and IS in `cpu_supported`
 /// (its return class fits the join's 16-byte result ABI). Mirrors the codegen eligibility
-/// filter in `spike_pair_in_block` so the two sides recognize the same members.
+/// filter in `cpu_admission::admitted_cpu_group` so the two sides recognize the same members.
 ///
 /// Time: O(1)  Space: O(1)
 fn stmt_is_cpu_spike_member(
@@ -15528,7 +15814,7 @@ fn stmt_is_cpu_spike_member(
 /// Index of the first member of an adjacent CPU spike pair in `stmts`, or `None`.
 ///
 /// The M3d codegen spike-hosts the FIRST adjacent pair of eligible CPU members in a block
-/// (`spike_pair_in_block`); the join after that pair is the block's suspension point. Returns
+/// (`cpu_admission::admitted_cpu_group`); the join after that pair is the block's suspension point. Returns
 /// the index of the first member so the crossing analysis can mark every prior local as
 /// crossing and treat the two member binds as result-bindings (safe across their own join).
 ///
@@ -17404,118 +17690,3 @@ pub fn simple_ident_name(expr: &Expr) -> Option<&str> {
 // `root_binding_name` is THE one in `effective_ownership` (v0.3-M8 Phase 4 collapsed the
 // twin that lived here — it lacked the `IndexAccess` arm; parked item 27).
 use crate::effective_ownership::root_binding_name;
-
-/// v0.3-M8 Phase 5 (fix round 2) — the compile-time link between the may-block fixpoint and
-/// the Auto-Arc admission's conservative suspension boundary (`authoritative-derivation.md`
-/// "If two predicates genuinely must live apart, give them a compile-time link").
-///
-/// `may_block::analyze` is THE producer of "which functions suspend"; `stmt_may_suspend_
-/// conservative` is a syntactic OVER-approximation of "does this statement contain a
-/// suspension" that the admission consults before expression types exist. The one direction
-/// that matters for soundness: every function the fixpoint marks suspending must contain at
-/// least one statement the conservative predicate flags — otherwise a group could be admitted
-/// across a real suspension the boundary test did not see (R2's hazard: the caller-side
-/// transient crossing a frame). The other direction (the predicate flags a statement the
-/// fixpoint does not) is the intended over-approximation and is not asserted.
-#[cfg(test)]
-mod suspends_parity_tests {
-    use super::*;
-    use std::collections::HashSet;
-
-    /// Every single-file fixture the driver suite ships, parsed standalone. Files that do not
-    /// parse alone or import another module are skipped (their suspends set depends on a unit
-    /// this test does not assemble); the non-vacuity floor below keeps the skip honest.
-    // bug: a function the may-block fixpoint marks suspending has no statement the conservative predicate flags, so Auto-Arc admits a group across a real suspension (a transient crosses a frame) | tier: High
-    #[test]
-    fn every_suspending_fn_has_a_stmt_the_conservative_predicate_flags() {
-        let dir =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ynz-driver/tests/fixtures");
-        let mut paths: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap_or_else(|e| panic!("fixture dir {}: {e}", dir.display()))
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x == "ynz"))
-            .collect();
-        paths.sort();
-        let mut checked_fns = 0usize;
-        let mut checked_files = 0usize;
-        let mut failures: Vec<String> = Vec::new();
-        for path in &paths {
-            let src = std::fs::read_to_string(path).expect("fixture readable");
-            let db = ynz_parser::CompilerDb::default();
-            let sf = ynz_parser::SourceFile::new(
-                &db,
-                path.file_name().unwrap().to_string_lossy().into_owned(),
-                src,
-            );
-            let parsed = ynz_parser::parse_query(&db, sf);
-            if parsed.diagnostics.iter().next().is_some() {
-                continue;
-            }
-            let module = parsed.module.clone();
-            if module
-                .items
-                .iter()
-                .any(|i| matches!(i, Item::ImportDecl(_)))
-            {
-                continue;
-            }
-            let no_imports: HashSet<String> = HashSet::new();
-            let suspends = crate::may_block::analyze(&module, &no_imports, &no_imports).suspends;
-            let shape_table = crate::shapes::collect_shapes(
-                &module,
-                &Default::default(),
-                &Default::default(),
-                &mut DiagnosticBucket::new(),
-            );
-            let mut sigs = crate::signatures::collect_signatures(
-                &module,
-                &mut DiagnosticBucket::new(),
-                &shape_table,
-            );
-            let mut generics = crate::signatures::collect_generic_signatures(
-                &module,
-                &mut DiagnosticBucket::new(),
-                &shape_table,
-            );
-            // Mirror `check_query`: the fixpoint's answer is what `FunctionSig.suspends` carries.
-            for (name, sig) in sigs.fns.iter_mut() {
-                sig.suspends = sig.suspends || suspends.contains(name.as_str());
-            }
-            for (name, sig) in generics.fns.iter_mut() {
-                sig.suspends = suspends.contains(name.as_str());
-            }
-            checked_files += 1;
-            for item in &module.items {
-                let Item::Function(f) = item else {
-                    continue;
-                };
-                if !suspends.contains(&f.name) {
-                    continue;
-                }
-                checked_fns += 1;
-                let flagged = f
-                    .body
-                    .stmts
-                    .iter()
-                    .any(|s| stmt_may_suspend_conservative(s, &sigs, &generics));
-                if !flagged {
-                    failures.push(format!(
-                        "{}::{} is in the may-block suspends set but no statement of its body \
-                         is flagged by stmt_may_suspend_conservative",
-                        path.file_name().unwrap().to_string_lossy(),
-                        f.name
-                    ));
-                }
-            }
-        }
-        assert!(
-            checked_files >= 100 && checked_fns >= 50,
-            "vacuous parity sweep: {checked_files} files / {checked_fns} suspending fns checked"
-        );
-        assert!(
-            failures.is_empty(),
-            "suspends-set / conservative-predicate parity broken:\n{}",
-            failures.join("\n")
-        );
-    }
-}

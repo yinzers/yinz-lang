@@ -6484,7 +6484,7 @@ cpu_group_declines_table_high_case! {
     // synthetic iteration index and every loop-carried local to survive the group's join across the
     // loop's resume — the SM resumes inside the body without re-running the loop header — and that
     // multi-level synthetic-index reservation is NOT provided for loop-body groups. `for`/`while`
-    // bodies are excluded from `spike_nested_blocks`, so a loop-body group is never detected and
+    // bodies are excluded from `cpu_admission::nested_blocks`, so a loop-body group is never detected and
     // never fires. If this shows ANY spawns, loop-body admission regressed (a corpse-class
     // silent-wrong risk — see the nested-placement decline fixtures); fix the gate, not this test.
     // (For-body CPU parallelism for all placements is deferred — see .claude/todos.md.)
@@ -6510,7 +6510,7 @@ cpu_group_declines_table_high_case! {
     // source order must decline ALL spiking (0 spawns) and stay byte-identical (19810) — exactly
     // like `v0_3_m3d_nested_multi_group.ynz` where the ordering is reversed. This locks the
     // order-INDEPENDENCE of the multi-group decline: the `count_cpu_groups_all_depths != 1` check
-    // runs BEFORE `spike_pair_in_block` selects any representative callee, so a nested-first
+    // runs BEFORE `admitted_cpu_group` selects any representative callee, so a nested-first
     // function cannot have its nested group selected and sized while the top-level group fires
     // into the same single reserved slot region. If the count check is moved back after the
     // representative selection, this fixture compiles to a corrupt binary (the nested arm fires,
@@ -6767,9 +6767,9 @@ worth_it_table_medium_case! {
     }
 }
 
-// The R6 `cpu_result_abi_gate_parity` test (ynz-codegen `emit.rs`) compile-forces the
-// CLASSIFICATION axis: every `ynz_typeck::types::Type` variant must be classified admit/decline,
-// and the two gate functions must agree. It does NOT force the RUNTIME-CORRECTNESS axis — an
+// The `high_number_errors_use_after_free_one_cpu_result_abi_gate_classifies_every_return_class` test (ynz-codegen `emit.rs`) compile-forces
+// the CLASSIFICATION axis: every `ynz_typeck::types::Type` variant must be classified
+// admit/decline against `cpu_result_abi_supports`. It does NOT force the RUNTIME-CORRECTNESS axis — an
 // admitted (FIRE) class with no live `.ynz` fixture would classify fine yet never be proven to
 // produce the right value at runtime. Both runtime matrices below hand-listed which classes
 // FIRE, so adding a newly-admitted class to `cpu_result_abi_supports` did not break the build

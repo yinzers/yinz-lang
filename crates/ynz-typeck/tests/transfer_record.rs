@@ -670,8 +670,16 @@ fn spawn_ownership_of(source: &str) -> Vec<BgOwnership> {
         .collect()
 }
 
-fn assert_spawn_copies(source: &str) {
-    assert_eq!(spawn_ownership_of(source), vec![BgOwnership::Copy]);
+fn assert_spawn_shares_in_a_moved_in_block(source: &str) {
+    assert_eq!(
+        spawn_ownership_of(source),
+        vec![BgOwnership::Arc {
+            group: 0,
+            first: false,
+            last: false,
+            move_in: true
+        }]
+    );
 }
 
 fn assert_spawn_gives(source: &str) {
@@ -683,13 +691,13 @@ const WORK: &str = "function work(rows: Array<Int>) -> Nothing {
 }
 ";
 
-cases! { assert_spawn_copies;
-    a_spawn_in_a_loop_of_an_outer_binding_copies_it: format!("{WORK}function underTest() -> Nothing {{
+cases! { assert_spawn_shares_in_a_moved_in_block;
+    a_spawn_in_a_loop_of_an_outer_binding_is_shared_never_given: format!("{WORK}function underTest() -> Nothing {{
   let rows: Array<Int> = [1, 2, 3]
   for (i in range(0, 3)) {{
     background work(rows)
   }}
-}}"), "(High) a `background` spawn inside a loop of a binding declared OUTSIDE it: the next pass spawns with the same binding, so the first spawn must copy, never give (a second give is a second owner of one array)";
+}}"), "(High) a `background` spawn inside a loop of a binding declared OUTSIDE it: the next pass spawns with the same binding, so the first spawn must share, never give (a second give is a second owner of one array)";
 }
 
 cases! { assert_spawn_gives;
