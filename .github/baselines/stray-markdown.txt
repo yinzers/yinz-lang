@@ -81,7 +81,6 @@
 1 crates/ynz-fmt/PERFORMANCE.md
 1 crates/ynz-lsp/_spike/MEASUREMENTS.md
 1 crates/ynz-lsp/_spike/README.md
-1 docs/guides/coming-from-typescript.md
 1 docs/internal/scratchpad/SCRATCH-future-arena.md
 1 docs/internal/scratchpad/SCRATCH-future-array-by-value-element-storage.md
 1 docs/internal/scratchpad/SCRATCH-future-auto-soa.md
