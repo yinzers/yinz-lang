@@ -115,6 +115,8 @@ pub struct Temporaries {
 pub enum InFlightKind {
     LiteralField,
     InterpolationBuffer,
+    CollectionLiteral,
+    CallArgument,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -707,10 +709,8 @@ impl Walk<'_> {
                     .iter()
                     .find(|declared| declared.name == field.name)
                     .map(|declared| &declared.ty);
-                matches!(
-                    declared,
-                    Some(Type::String | Type::BuiltinArray { .. } | Type::BuiltinMap { .. })
-                ) && declared == self.type_of(&field.value)
+                declared.is_some_and(|declared| self.literal_field_owns_heap(declared))
+                    && declared == self.type_of(&field.value)
                     && !matches!(field.value, Expr::StringLit(..))
                     && fields[position + 1..]
                         .iter()
@@ -720,6 +720,80 @@ impl Walk<'_> {
             .collect();
         for span in owning_fields {
             self.record_in_flight(span, InFlightKind::LiteralField, key);
+        }
+    }
+
+    fn literal_field_owns_heap(&self, declared: &Type) -> bool {
+        match declared {
+            Type::String
+            | Type::BuiltinArray { .. }
+            | Type::BuiltinMap { .. }
+            | Type::BuiltinChannel { .. }
+            | Type::Shape { .. }
+            | Type::Maybe { .. } => true,
+            Type::BuiltinFixed { .. } => matches!(
+                heap_class_of(declared, &self.facts.tables),
+                HeapClass::Heap(_)
+            ),
+            Type::Union { .. } => {
+                crate::check::is_envelope_union(declared)
+                    && matches!(
+                        heap_class_of(declared, &self.facts.tables),
+                        HeapClass::Heap(_)
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    fn argument_owns_heap(&self, argument: &Type) -> bool {
+        match argument {
+            Type::String
+            | Type::BuiltinArray { .. }
+            | Type::BuiltinMap { .. }
+            | Type::BuiltinChannel { .. } => true,
+            Type::Shape { .. } => matches!(
+                heap_class_of(argument, &self.facts.tables),
+                HeapClass::Heap(_)
+            ),
+            _ => false,
+        }
+    }
+
+    fn record_in_flight_arguments(
+        &mut self,
+        callee: &str,
+        first_index: usize,
+        args: &[&Expr],
+        key: Span,
+    ) {
+        for (position, arg) in args.iter().enumerate() {
+            let given = matches!(
+                self.param_ownership(callee, first_index + position),
+                Some(Some(OwnershipModifier::Give))
+            );
+            let held = given
+                && !matches!(arg, Expr::StringLit(..))
+                && !self.facts.union_coercions.contains_key(&span_of(arg))
+                && !self.is_piece_read(arg)
+                && self
+                    .type_of(arg)
+                    .is_some_and(|ty| self.argument_owns_heap(ty))
+                && args[position + 1..].iter().any(|later| may_raise(later));
+            if held {
+                self.record_in_flight(span_of(arg), InFlightKind::CallArgument, key);
+            }
+        }
+    }
+
+    fn record_in_flight_collection(&mut self, literal: &Expr, raises: bool, key: Span) {
+        if raises
+            && matches!(
+                self.type_of(literal),
+                Some(Type::BuiltinArray { .. } | Type::BuiltinMap { .. })
+            )
+        {
+            self.record_in_flight(span_of(literal), InFlightKind::CollectionLiteral, key);
         }
     }
 
@@ -757,6 +831,10 @@ impl Walk<'_> {
                         self.staged_argument(arg);
                     }
                 }
+                if self.facts.callable_fns.contains(name) {
+                    let arguments: Vec<&Expr> = call.args.iter().collect();
+                    self.record_in_flight_arguments(name, 0, &arguments, key);
+                }
             }
             Expr::MethodCall {
                 receiver,
@@ -777,6 +855,9 @@ impl Walk<'_> {
                         );
                         self.staged_argument(arg);
                     }
+                    let mut arguments: Vec<&Expr> = vec![receiver.as_ref()];
+                    arguments.extend(args.iter());
+                    self.record_in_flight_arguments(method, 0, &arguments, key);
                     return;
                 }
                 if !BORROWING_METHODS.contains(&method.as_str()) {
@@ -830,12 +911,17 @@ impl Walk<'_> {
                 for element in elements {
                     self.value(element, Use::Taken, key, suppress);
                 }
+                self.record_in_flight_collection(expr, elements.iter().any(may_raise), key);
             }
             Expr::MapLit { entries, .. } => {
                 for (entry_key, entry_value) in entries {
                     self.value(entry_key, Use::Taken, key, suppress);
                     self.value(entry_value, Use::Taken, key, suppress);
                 }
+                let raises = entries
+                    .iter()
+                    .any(|(entry_key, entry_value)| may_raise(entry_key) || may_raise(entry_value));
+                self.record_in_flight_collection(expr, raises, key);
             }
             Expr::Is { expr: inner, .. } => self.value(inner, Use::Borrowed, key, suppress),
             Expr::InterpolatedString(parts, _) => {
