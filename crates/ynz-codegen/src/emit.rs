@@ -2314,7 +2314,7 @@ struct Cg<'ctx, 'g> {
     unwind_helpers: std::cell::Cell<usize>,
     unwind_reload: Option<(Vec<String>, &'g FunctionDecl)>,
     unwind_cpu_handles: Option<Vec<u64>>,
-    unwind_cpu_failed_member: Option<usize>,
+    unwind_cpu_failure: Option<CpuGroupFailure>,
     // C1f round 2: the heap values (a shape, union or `maybe` that may own boxes) the expression
     // that produced them says a store takes by MOVE (typeck's `TypedModule::heap_moves`), keyed by
     // the LLVM value: the pointer an identifier read loads (a fresh `load` per read), a literal's
@@ -8896,7 +8896,7 @@ fn plain_cg<'ctx, 'g>(
         unwind_helpers: std::cell::Cell::new(0),
         unwind_reload: None,
         unwind_cpu_handles: None,
-        unwind_cpu_failed_member: None,
+        unwind_cpu_failure: None,
         unwinds_enabled: false,
         moved_cell_values: std::collections::HashSet::new(),
         minted_maybe_copies: std::collections::HashSet::new(),
@@ -9393,7 +9393,7 @@ fn lower_function_with_waits<'ctx, 'g>(
         unwind_helpers: std::cell::Cell::new(0),
         unwind_reload: Some((param_names.clone(), f)),
         unwind_cpu_handles: None,
-        unwind_cpu_failed_member: None,
+        unwind_cpu_failure: None,
         unwinds_enabled: !is_main,
         moved_cell_values: std::collections::HashSet::new(),
         minted_maybe_copies: std::collections::HashSet::new(),
@@ -16539,14 +16539,17 @@ fn emit_cpu_member_poll<'ctx, 'g>(
 
     cg.builder.position_at_end(poll_bb);
     let result_slot = frame_byte_ptr(cg, result_offset, &format!("{name_prefix}_rslot_{idx}"))?;
-    cg.unwind_cpu_failed_member = cg.unwind_cpu_handles.as_ref().map(|_| idx);
+    cg.unwind_cpu_failure = cg
+        .unwind_cpu_handles
+        .as_ref()
+        .map(|_| CpuGroupFailure::CpuMember(idx));
     let poll_site = cg.call_that_may_raise(
         cg.rt.ynz_rt_join_poll,
         &[handle.into(), waker_ctx.into(), result_slot.into()],
         &Vec::new(),
         &format!("{name_prefix}_poll_{idx}"),
     );
-    cg.unwind_cpu_failed_member = None;
+    cg.unwind_cpu_failure = None;
     let poll_result = poll_site?
         .try_as_basic_value()
         .basic()
@@ -16727,14 +16730,28 @@ fn emit_io_member_poll<'ctx, 'g>(
         child_frame_name,
     )?;
 
-    let poll = cg
-        .builder
-        .build_call(
+    cg.unwind_cpu_failure = cg
+        .unwind_cpu_handles
+        .as_ref()
+        .map(|_| CpuGroupFailure::IoMember);
+    let poll_site = if cg.unwind_cpu_handles.is_some() {
+        cg.call_that_may_raise(
             resume_fn,
             &[child_frame.into(), waker_ctx.into()],
+            &Vec::new(),
             poll_call_name,
         )
-        .map_err(|e| format!("io member poll {callee_name}: {e}"))?
+    } else {
+        cg.builder
+            .build_call(
+                resume_fn,
+                &[child_frame.into(), waker_ctx.into()],
+                poll_call_name,
+            )
+            .map_err(|e| format!("io member poll {callee_name}: {e}"))
+    };
+    cg.unwind_cpu_failure = None;
+    let poll = poll_site?
         .try_as_basic_value()
         .basic()
         .ok_or_else(|| format!("io member poll {callee_name} returned void"))?
@@ -17716,6 +17733,12 @@ fn emit_fused_group_spawn_poll<'ctx, 'g>(
         .map(|s| (s.handle_offset, s.result_offset))
         .unzip();
 
+    cg.enter_statement_unwind(
+        &f.body.stmts[members[0].0],
+        ynz_typeck::release_plan::stmt_span(&f.body.stmts[members[0].0]),
+    );
+    cg.unwind_cpu_handles = Some(handle_offsets.clone());
+
     // --- Build one trampoline per CPU member (shared packing helper). ---
     let mut trampoline_fns: Vec<FunctionValue<'ctx>> = Vec::with_capacity(cpu_count);
     for (idx, child) in cpu_members.iter().enumerate() {
@@ -18026,6 +18049,8 @@ fn emit_fused_group_spawn_poll<'ctx, 'g>(
         }
     }
 
+    cg.unwind_cpu_handles = None;
+    cg.leave_statement_unwind();
     *current_state = poll_state_idx + 1;
     Ok(())
 }
@@ -30605,13 +30630,19 @@ struct UnwindRelease<'ctx> {
     value: PointerValue<'ctx>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum CpuGroupFailure {
+    CpuMember(usize),
+    IoMember,
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct UnwindPadKey {
     statement: (usize, usize),
     temporaries: usize,
     loop_copies: usize,
     held_collections: usize,
-    cpu_failed_member: Option<usize>,
+    cpu_failure: Option<CpuGroupFailure>,
 }
 
 /// One temporary of a statement: the entry-block slot that holds the value it builds (null until it
@@ -33868,7 +33899,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         let (key, entries) = (statement.key, statement.entries);
         let temporaries = self.temporary_frames.iter().map(Vec::len).sum::<usize>();
         let mut releases_something = !copies.is_empty()
-            || self.unwind_cpu_failed_member.is_some()
+            || self.unwind_cpu_failure.is_some()
             || temporaries > 0
             || !self.open_loop_copies.is_empty()
             || !self.loop_held.is_empty();
@@ -33886,7 +33917,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             temporaries,
             loop_copies: self.open_loop_copies.len(),
             held_collections: self.loop_held.len(),
-            cpu_failed_member: self.unwind_cpu_failed_member,
+            cpu_failure: self.unwind_cpu_failure,
         };
         let cacheable = copies.is_empty() && !(self.sm_frame_ptr.is_some() && temporaries > 0);
         if cacheable {
@@ -33934,10 +33965,10 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     }
 
     fn release_unwind_cpu_handles(&self) -> Result<(), String> {
-        let (Some(frame_ptr), Some(offsets), Some(failed_member)) = (
+        let (Some(frame_ptr), Some(offsets), Some(failure)) = (
             self.sm_frame_ptr,
             self.unwind_cpu_handles.as_ref(),
-            self.unwind_cpu_failed_member,
+            self.unwind_cpu_failure,
         ) else {
             return Ok(());
         };
@@ -33952,7 +33983,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                     )
                     .map_err(|err| format!("unwind handle slot gep: {err}"))?
             };
-            if member != failed_member {
+            if failure != CpuGroupFailure::CpuMember(member) {
                 let handle = self
                     .builder
                     .build_load(self.ptr(), slot, "unwind_handle")
