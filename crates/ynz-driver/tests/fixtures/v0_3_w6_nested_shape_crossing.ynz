@@ -1,0 +1,46 @@
+// v0.3-W6 (#622): a shape that holds a shape, itself holding a shape, crosses a `wait` and reads back
+// every level, strings included. The outer value is bound before the first `wait`; a nested field is
+// changed, and each level is read after the last, so the frame must keep the nested cells.
+// Correct behavior: prints the lines below; alloc == free; clean under AddressSanitizer at both
+// optimization levels.
+
+shape Address {
+  street: String
+  number: Int
+}
+
+shape Person {
+  name: String
+  home: Address
+}
+
+shape Household {
+  owner: Person
+  guest: Person
+  size: Int
+}
+
+function scratch(depth: Int) -> Int {
+  let filler: Address = { street: `filler`, number: depth }
+  return filler.number
+}
+
+function entrypoint() -> Nothing {
+  let home: Address = { street: `elm`, number: 4 }
+  let owner: Person = { name: `ann`, home: home }
+  let guestHome: Address = { street: `oak`, number: 9 }
+  let guest: Person = { name: `bob`, home: guestHome }
+  let household: Household = { owner: owner, guest: guest, size: 2 }
+  wait sleep(2)
+  household.guest.home.number = 10
+  let overwritten = scratch(3)
+  wait sleep(1)
+  print(household.owner.name)
+  print(household.owner.home.street)
+  print(household.owner.home.number)
+  print(household.guest.name)
+  print(household.guest.home.street)
+  print(household.guest.home.number)
+  print(household.size)
+  print(overwritten)
+}

@@ -1,0 +1,33 @@
+// P18 W5 (#704): `let h = background keep<T>(...)` of a generic function that returns its
+// own argument after a `wait`, for an Int, a String and an Array<String> type argument. The
+// handle's result takes the type argument's type.
+// Expected output: 7, hello-1, a-1, b-2.
+
+function keep<T>(give item: T) -> T {
+  wait sleep(1)
+  return item
+}
+
+function collect() -> Nothing errors {
+  let word = `hello-${1}`
+  let rows: Array<String> = [`a-${1}`, `b-${2}`]
+  let numbered = background keep<Int>(7)
+  let named = background keep<String>(word)
+  let listed = background keep<Array<String>>(rows)
+  let number = numbered.receive()
+  let name = named.receive()
+  let list = listed.receive()
+  print(number.toString())
+  print(name)
+  let first = list.get(0)
+  let second = list.get(1)
+  print(first.or(``))
+  print(second.or(``))
+}
+
+function entrypoint() -> Nothing {
+  let outcome = collect()
+  if (outcome.failed()) {
+    print(`failed`)
+  }
+}

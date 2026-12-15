@@ -119,10 +119,7 @@ pub fn promotion_hover(
             kind: MarkupKind::Markdown,
             value: markdown,
         }),
-        range: Some(Range {
-            start: table.byte_offset_to_position(text, mark.start, encoding),
-            end: table.byte_offset_to_position(text, mark.end, encoding),
-        }),
+        range: Some(table.span_to_range(text, mark.start, mark.end, encoding)),
     })
 }
 
@@ -166,10 +163,7 @@ pub fn hover_response(
 ) -> Option<Hover> {
     let (token_name, span_start, span_end) = token_at_offset(tokens, byte_offset)?;
 
-    let range = Some(Range {
-        start: table.byte_offset_to_position(text, span_start, encoding),
-        end: table.byte_offset_to_position(text, span_end, encoding),
-    });
+    let range = Some(table.span_to_range(text, span_start, span_end, encoding));
 
     // Step 1 (context-aware): if the AST is available and the cursor is on a
     // value-position identifier use-site, show the user-symbol hover immediately
