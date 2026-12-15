@@ -208,6 +208,8 @@ Developers can always force an independent copy explicitly: `background process(
 
 The IDE warns on large copies so developers can restructure if needed.
 
+**One rule chooses, once.** Typeck's `record_spawn_arg_ownership` (`crates/ynz-typeck/src/check.rs:2954-3128`) records give, copy or share for every `background` argument, for the statement form and the handle form alike; codegen reads the record and never re-decides, and evaluates every argument left to right before any copy or hand-over (`lower_bg_arg_values`, `crates/ynz-codegen/src/emit.rs:25169-25174`). A channel at a declared `give` position, or at its last read, is given; any other channel is shared (the task takes a counted reference). A `const` is never given. The ladder is in [`IMP-ownership.md`](IMP-ownership.md) "The spawn ladder".
+
 | Scenario | Compiler does | Cost |
 |---|---|---|
 | Value unused after background | `.give` (move) | Zero |
@@ -216,8 +218,8 @@ The IDE warns on large copies so developers can restructure if needed.
 | Large value, unused after | `.give` | Zero |
 | Large value, used after | `.copy` + IDE warning | Developer restructures or accepts |
 | Developer writes `.copy()` at the spawn | `.copy()` — independent copy for that task | Copy cost |
-| ≥ 2 spawns in one block read the same shape value, nothing writes it between them | one refcount-shared copy (auto-Arc — [`IMP-ownership.md`](IMP-ownership.md) "Auto-Arc — Sharing Topology") | One copy + an atomic bump per task |
-| Callee declares `share`/`lend` on a non-channel parameter | COMPILE ERROR (`check.rs:~3470`) | — |
+| ≥ 2 spawns read the same read-only value and nothing writes it between them: in one block, across a suspension, or one `background` in a loop (a shape, array, map or nested value of those) | one refcount-shared copy (auto-Arc — [`IMP-ownership.md`](IMP-ownership.md) "Auto-Arc — Sharing Topology"; the type floor is `arc_shareable`, `crates/ynz-typeck/src/types.rs:450-455`) | One copy + an atomic bump per task |
+| Callee declares `share`/`lend` on a non-channel parameter | COMPILE ERROR (`crates/ynz-typeck/src/check.rs:6151-6177`) | — |
 
 ---
 
@@ -386,6 +388,18 @@ A suspending function (one whose body contains a `wait`) returns a `Shape`, a sh
 
 **Still declined, silently and never as an error:** auto-parallel admission. A shape result does not fit the 16-byte `YnzCpuResult` slot, so `cpu_result_abi_supports` declines a CPU callee that returns one, and the promotion probe declines a host that returns one. The host then lowers sequentially.
 
+### Generic functions that wait
+
+A generic function whose body waits works. Each instance with concrete type arguments is compiled as an ordinary suspending function under its mangled name (`suspending_instances`, `crates/ynz-codegen/src/suspending_instance.rs:21-66`, called from `crates/ynz-codegen/src/emit.rs:986` and `crates/ynz-codegen/src/queries.rs:142`); an instance that still mentions a type parameter is skipped. `let h = background generic(...)` works the same way. A call of such a function inside a larger expression is refused like any suspending call ("`SubExprSuspendViolation`" below).
+
+### One authority for the frame home (Foundation A)
+
+What kind of frame home a value that survives a `wait` has is answered once, by `frame_home` (`crates/ynz-typeck/src/frame_home.rs:29-58`, kinds in `FrameHome`, `frame_home.rs:7-27`). Typeck's staging question (`FrameHome::stages_an_argument`, `frame_home.rs:107-118`), the frame layout and slot counts (`staged_region_slots`, `crates/ynz-codegen/src/emit.rs:15377-15391`) and the drop entry read that one table; `stage_value_in_frame` (`emit.rs:33283-33352`) fills the region it sizes. A suspending `for` over an array or map reads the collection and its count once, before the first pass, into the frame slots `__ynz_for_coll_N` and `__ynz_for_cnt_N` (`suspending_loop_slots`, `emit.rs:13268-13296`; names from `suspending_for_slot_names`, `frame_home.rs:155-181`), because the loop's SSA values do not reach the blocks after a `wait`. A name's slot is found through `frame_slot_of` (`emit.rs:31836-31850`). [`IMP-ownership.md`](IMP-ownership.md) "Staged arguments" owns what a staged argument costs and who releases it.
+
+### A task hands its result back by value (Foundation B)
+
+A task's result reaches its joiner whole, never as a pointer into the task's dead stack. A CPU member returns `Number errors` with its ok word as the counted 16-byte decimal cell the callee's `return` made (`cpu_result_ec_inner_is_safe`, `crates/ynz-typeck/src/independence.rs:337-351`, with `cpu_result_abi_supports`, `independence.rs:309-329`); the join copies the decimal out and frees the cell once, and a task dropped with the result unclaimed frees it in its drop state (`CpuDropResult::NumberCell`, released by `release_cpu_result_in_frame`, `emit.rs:11485-11501`, chosen by `cpu_member_result`, `emit.rs:11593-11599`). A `Fixed<T, N> errors` return is the two-field value `{ i64 err, [N x i64] }` through the one `EcSlot` dispatch (`callee_ec_slot`, `emit.rs:6192-6194`; `sm_ec_result_from_return_slot`, `emit.rs:6712-6732`); [`IMP-collections.md`](IMP-collections.md) "`Fixed<T, N>` in function signatures" owns the layout. A CPU-group result read after a later `wait` is an ordinary crossing local: the join's bind flushes it to its crossing slots and the reload restores it, with no second path for CPU results.
+
 ---
 
 ### `UnsupportedCrossingLocalType` — the types that cannot cross a `wait` (clean compile error)
@@ -471,7 +485,7 @@ The registry deferral entry `ec-wrapper-collect-on-completion` is retired (see t
 
 ### `StoredRangeWithWait` — stored range variable as a suspending for-loop iterator (deferred, clean compile error today)
 
-A `for` loop that contains a `wait` cannot yet use a stored range variable as its iterator.
+A `for` loop that contains a `wait` cannot yet use a stored range variable as its iterator. Typeck refuses it (Check 1a, `crates/ynz-typeck/src/check.rs:2388-2410`; the finder is `find_stored_range_wait_in_for`, `check.rs:15468-15515`).
 
 ```ynz
 // COMPILE ERROR (StoredRangeWithWait):
@@ -496,7 +510,7 @@ This is tracked in [`registry/features.toml`](../../../registry/features.toml) a
 
 ### `ExpressionIterWithWait` — call-expression iterator in a suspending for-loop (deferred, clean compile error today)
 
-A `for` loop that contains a `wait` cannot yet use a call expression as its iterator.
+A `for` loop that contains a `wait` cannot yet use a call expression as its iterator. Typeck refuses it (Check 1c, `crates/ynz-typeck/src/check.rs:2412-2433`; the finder is `find_expr_iter_wait_in_for`, `check.rs:15523-15574`).
 
 ```ynz
 // COMPILE ERROR (ExpressionIterWithWait):
@@ -507,11 +521,11 @@ let items = makeArray()
 for (x in items) { wait sleep(5) }
 ```
 
-**Why**: the state-machine codegen calls `lower_expr(iter)` at the loop header to obtain the array pointer and count. For a plain identifier iter, this loads from the frame-backed crossing-local alloca — stable across resumes. For a call-expression iter, this RE-INVOKES the function on every loop header visit (once for the count check, once for the element load per body_bb entry), meaning N+1 calls instead of 1. For expressions with side effects (heap allocation, network I/O), this breaks the one-alloc-per-task invariant and produces wrong behavior.
+**Why**: the refusal predates Foundation A. Its diagnostic still says the loop header re-evaluates the iterator on every visit, which would call the function N+1 times. A suspending `for` over an array or map now reads the collection and its count once, before the first pass, into the frame slots `__ynz_for_coll_N` and `__ynz_for_cnt_N` ("One authority for the frame home (Foundation A)" above).
 
 **Workaround**: bind the collection to a local before the loop. The bound variable becomes a frame-backed crossing local whose pointer survives suspension and is reloaded at each resume.
 
-**What it costs to lift** (~one session): before the loop header, evaluate `lower_expr(iter)` once to obtain the collection pointer, store it in a synthetic frame slot (similar to `__ynz_for_idx_N`), and reload from that slot at the header on each resume instead of re-evaluating the expression. Both the pointer and the count are stable after the first evaluation, so only one frame slot (for the pointer) is needed.
+**What it costs to lift**: the slots a lift needs exist (`suspending_loop_slots`, `crates/ynz-codegen/src/emit.rs:13268-13296`); the guard and its diagnostic text (`check.rs:2412-2433`) are what remain.
 
 **Trigger**: a `for` loop whose body contains a `wait` and whose iterator is a call expression — e.g. `for (x in makeArray()) { wait sleep(5) }`.
 
@@ -541,7 +555,7 @@ Two restrictions on `wait` are **permanent design decisions**, not temporary lim
 
 ### `SubExprSuspendViolation` — suspending call in a sub-expression position
 
-A suspending call nested inside a larger expression is a compile error:
+A suspending call nested inside a larger expression is a compile error (`suspending_calls_in_subexpr_position`, `crates/ynz-typeck/src/check.rs:16737-16745`, over `collect_subexpr_violations_in_expr`, `check.rs:17116-17252`; a call of a generic function that waits is refused the same way):
 
 ```
 // ❌ — inner() is inside a + expression
@@ -631,6 +645,17 @@ hold:
 4. **Minimum two qualifying members per parallel group** — a singleton group cannot be
    parallelized with itself.
 
+5. **Every member takes exactly one argument the spawn context carries** — an `Int` literal or
+   an `Int` or `Number` local (`arg_carried_by_spawn_ctx`, `single_carried_scalar_arg`,
+   `crates/ynz-typeck/src/cpu_admission.rs:295-308`, read by `block_cpu_group_members`,
+   `cpu_admission.rs:502-621`). The task context has no slot for a `Float`, `String` or `Boolean`
+   argument or for an expression such as `seed + 1`, so one of those members declines the whole group.
+   The group is decided once, by `admitted_cpu_group` (`cpu_admission.rs:109-190`); codegen reads
+   that answer (`spike_cpu_candidates`, `crates/ynz-codegen/src/emit.rs:16014-16047`;
+   `stmt_contains_cpu_group`, `emit.rs:16085-16099`; `stmt_block_has_direct_cpu_group`,
+   `emit.rs:16104-16119`, which call `stmt_encloses_admitted_group`, `cpu_admission.rs:207-232`, and
+   `admitted_group_members_in_block`, `cpu_admission.rs:192-205`) and never re-decides it.
+
 ### Decline Rules (what does NOT get parallelized)
 
 The compiler declines to promote when ANY of the following hold:
@@ -640,6 +665,8 @@ The compiler declines to promote when ANY of the following hold:
   it (see below) — this pure-CPU path itself still never fires on a suspending host either way.
 - **All groups are singletons** — nothing to parallelize in parallel with.
 - **No member does real work** — per rule 3 above, cheap helpers are not worth spawning.
+- **A member's argument is not an `Int` literal or an `Int`/`Number` local** — rule 5 above. The
+  function then runs sequentially, with the output `--no-auto-parallel` gives.
 - **Auto-parallelization is disabled** — the `--no-auto-parallel` build flag (and `kernel` mode,
   which has no scheduler to spawn onto) turns promotion off entirely.  The flag is currently
   carried internally via the `YNZ_NO_AUTO_PARALLEL` env var read by both the promotion query and
@@ -736,13 +763,14 @@ time is `max(cost)`, not `sum(cost)`. The user writes nothing special for the ov
 
 ### Admission Rules (what gets fused — ALL must hold)
 
-A top-level group is admitted for fusion (`admitted_fused_group`) when:
+A top-level group is admitted for fusion (`admitted_fused_group`, `crates/ynz-typeck/src/cpu_admission.rs:333-466`) when:
 
 1. **A maximal adjacent run, at the TOP LEVEL of the function body only** — a nested (inside an
    `if`/`while`/`for`/`match`) mixed group declines; see Decline Rules below.
-2. **Every member is a direct call taking exactly one `IntLit`/`Ident` argument** — mirrors the
-   pure-CPU path's existing member restriction (the 8-byte spawn ctx cannot carry more). Applying
-   the SAME scalar-only restriction to the I/O members too sidesteps re-deriving the full
+2. **Every member is a direct call taking exactly one `IntLit`/`Ident` argument**, and a CPU
+   member's argument is one the spawn context carries: an `Int` literal or an `Int`/`Number`
+   local (`arg_carried_by_spawn_ctx`, `crates/ynz-typeck/src/cpu_admission.rs:295-308`). Applying the single-argument restriction
+   to the I/O members too sidesteps re-deriving the full
    write-effect/alias soundness floor `crate::independence` provides for the general case: a
    scalar-only argument set has no possible aliased-write hazard between members, so independence
    holds by construction regardless of what each callee does internally.
@@ -781,7 +809,7 @@ did without fusion (unchanged pure-CPU or pure-I/O path, or fully sequential).
   carry) — never admitted as a CPU member of a fused group, same as the pure-CPU path's own
   `cpu_result_abi_supports` gate. `number errors` IS admitted: its ok word is the counted 16-byte
   decimal cell the callee's `return` made, and the join frees it.
-- **A non-scalar argument** (anything other than a bare `IntLit`/`Ident`) — rule 2 above.
+- **A non-scalar argument** (anything other than a bare `IntLit`/`Ident`), or a CPU member's argument that is a `Float`, `String` or `Boolean` or an expression — rule 2 above. The whole group declines and the function runs sequentially.
 
 Each of these is a scoped, permanent-for-now decline with its own trigger and cost (multi-group ≥2,
 loop-body groups, and same-callee I/O overlap are the pure-CPU and I/O-overlap declines this section already
