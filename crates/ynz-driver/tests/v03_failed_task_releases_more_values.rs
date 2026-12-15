@@ -1,9 +1,6 @@
 mod support;
 
-use support::{
-    assert_source_asan_and_leaks_clean, assert_source_balanced_and_asan_clean,
-    background_task_source,
-};
+use support::{assert_background_task_program_clean, background_task_source};
 
 const PRELUDE: &str = "
 shape Tag {
@@ -84,16 +81,15 @@ shape Holder {{
     background_task_source(&declarations, suspends, &task_body, seed)
 }
 
-fn check(label: &str, source: &str, expected: &str) {
-    assert_source_balanced_and_asan_clean(label, source, expected);
-    assert_source_asan_and_leaks_clean(label, source, expected);
+fn check(label: &str, source: &str, suspends: bool, expected: &str) {
+    assert_background_task_program_clean(label, source, suspends, expected);
 }
 
 macro_rules! field_cases {
     ($($case_name:ident, $kind:expr, $suspends:literal, $seed:literal, $expected:literal;)+) => { $(
         #[test]
         fn $case_name() {
-            check(stringify!($case_name), &field_program(&$kind, $suspends, $seed), $expected);
+            check(stringify!($case_name), &field_program(&$kind, $suspends, $seed), $suspends, $expected);
         }
     )+ };
 }
@@ -188,7 +184,7 @@ macro_rules! literal_cases {
     ($($case_name:ident, $form:literal, $suspends:literal, $seed:literal, $expected:literal;)+) => { $(
         #[test]
         fn $case_name() {
-            check(stringify!($case_name), &literal_program($form, $suspends, $seed), $expected);
+            check(stringify!($case_name), &literal_program($form, $suspends, $seed), $suspends, $expected);
         }
     )+ };
 }

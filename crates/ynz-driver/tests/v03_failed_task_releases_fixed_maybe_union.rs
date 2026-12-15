@@ -1,9 +1,6 @@
 mod support;
 
-use support::{
-    assert_source_asan_and_leaks_clean, assert_source_balanced_and_asan_clean,
-    background_task_source,
-};
+use support::{assert_background_task_program_clean, background_task_source};
 
 const PRELUDE: &str = "
 shape Tag {
@@ -41,16 +38,15 @@ fn program(form: &str, suspends: bool, seed: i64) -> String {
     background_task_source(PRELUDE, suspends, built, seed)
 }
 
-fn check(label: &str, source: &str, expected: &str) {
-    assert_source_balanced_and_asan_clean(label, source, expected);
-    assert_source_asan_and_leaks_clean(label, source, expected);
+fn check(label: &str, source: &str, suspends: bool, expected: &str) {
+    assert_background_task_program_clean(label, source, suspends, expected);
 }
 
 macro_rules! cases {
     ($($case_name:ident, $form:literal, $suspends:literal, $seed:literal, $expected:literal;)+) => { $(
         #[test]
         fn $case_name() {
-            check(stringify!($case_name), &program($form, $suspends, $seed), $expected);
+            check(stringify!($case_name), &program($form, $suspends, $seed), $suspends, $expected);
         }
     )+ };
 }

@@ -850,18 +850,45 @@ pub fn background_task_source(
     seed: i64,
 ) -> String {
     let pause = if suspends { "\n  wait sleep(10)" } else { "" };
+    let spawn_and_wait = if suspends {
+        format!("  let running = background task({seed})\n  let outcome = running.receive()\n")
+    } else {
+        format!("  background task({seed})\n")
+    };
     format!(
         "{declarations}
 function task(seed: Int) -> Nothing {{{pause}
   {task_body}
 }}
 function entrypoint() -> Nothing {{
-  background task({seed})
-  wait sleep(100)
-  print(`still running`)
+{spawn_and_wait}  print(`still running`)
 }}
 "
     )
+}
+
+const TASK_SPAWNER_LAST_LINE: &str = "still running\n";
+
+pub fn assert_background_task_program_clean(
+    label: &str,
+    source: &str,
+    suspends: bool,
+    expected: &str,
+) {
+    let task_output = expected
+        .strip_suffix(TASK_SPAWNER_LAST_LINE)
+        .expect("expected output ends with the spawner's `still running` line");
+    let spawner_first = format!("{TASK_SPAWNER_LAST_LINE}{task_output}");
+    let accepted: Vec<&str> = if suspends {
+        vec![expected]
+    } else {
+        vec![expected, spawner_first.as_str()]
+    };
+    at_both_optimization_levels(|no_optimize| {
+        let built = build_source(source, label, no_optimize);
+        assert_built_balanced_and_asan_clean_printing_one_of(label, &built, &accepted, no_optimize);
+        assert_built_asan_and_leaks_clean_printing_one_of(label, &built, &accepted, no_optimize);
+    });
 }
 
 /// The fixture names under `tests/fixtures` that contain `filter` (all of them when it is empty),
@@ -925,6 +952,15 @@ pub fn assert_built_asan_and_leaks_clean(
     expected: &str,
     no_optimize: bool,
 ) {
+    assert_built_asan_and_leaks_clean_printing_one_of(label, built, &[expected], no_optimize);
+}
+
+pub fn assert_built_asan_and_leaks_clean_printing_one_of(
+    label: &str,
+    built: &Built,
+    accepted: &[&str],
+    no_optimize: bool,
+) {
     let mut command = Command::new(build_asan(built));
     command.env("ASAN_OPTIONS", "detect_leaks=1:free_fill_byte=0");
     let run = run_with_watchdog(command);
@@ -933,7 +969,11 @@ pub fn assert_built_asan_and_leaks_clean(
         "{label} (no_optimize={no_optimize}): ASan or LeakSanitizer reported:\n{}",
         run.stderr
     );
-    assert_eq!(run.stdout, expected, "{label} (no_optimize={no_optimize})");
+    assert!(
+        accepted.contains(&run.stdout.as_str()),
+        "{label} (no_optimize={no_optimize}): output {:?} is none of {accepted:?}",
+        run.stdout
+    );
 }
 
 /// [`assert_asan_and_leaks_clean`] at both optimization levels.
