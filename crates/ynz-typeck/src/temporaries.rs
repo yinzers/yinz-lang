@@ -103,11 +103,27 @@ pub struct Temporaries {
     /// suspends cannot read after its own `wait`; codegen keeps them in a frame region while it
     /// stages the argument (`Cg::stage_value_in_frame`).
     staged_arguments: HashSet<Span>,
+    in_flight_at: HashMap<Span, Vec<InFlight>>,
     /// The `background` arguments that are a piece of a value (`make().rows`, `bag.rows`) of a type
     /// the spawn cannot give the task a value of its own of (`spawn_arg_refusal`): the task would
     /// be handed the piece as it is while the value it was read from releases it, so typeck
     /// refuses the spawn (`Temporaries::refused_spawn_pieces`).
     refused_spawn_pieces: Vec<RefusedSpawnPiece>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum InFlightKind {
+    LiteralField,
+    FixedElement,
+    InterpolationBuffer,
+    CollectionLiteral,
+    CallArgument,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct InFlight {
+    pub span: Span,
+    pub kind: InFlightKind,
 }
 
 /// One `background` argument that is a piece of a value and cannot be handed to the task: where it
@@ -149,6 +165,12 @@ impl Temporaries {
     /// `fixed<array<string>>`), in walk order.
     pub fn refused_spawn_pieces(&self) -> &[RefusedSpawnPiece] {
         &self.refused_spawn_pieces
+    }
+
+    pub fn in_flight_at(&self, start: usize, end: usize) -> &[InFlight] {
+        self.in_flight_at
+            .get(&(start, end))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// True when the expression at `start..end` builds a temporary.
@@ -225,6 +247,27 @@ pub fn record_temporaries(
 struct Walk<'a> {
     facts: &'a TemporaryFacts<'a>,
     out: Temporaries,
+}
+
+fn may_raise(expr: &Expr) -> bool {
+    match expr {
+        Expr::Ident(..) | Expr::SelfValue { .. } => false,
+        Expr::StringLit(..)
+        | Expr::IntLit(..)
+        | Expr::NumberLit(..)
+        | Expr::BoolLit(..)
+        | Expr::NoneLit { .. } => false,
+        Expr::FieldAccess { receiver, .. } => may_raise(receiver),
+        Expr::InterpolatedString(parts, _) => parts_may_raise(parts),
+        _ => true,
+    }
+}
+
+fn parts_may_raise(parts: &[ynz_ast::nodes::StringPart]) -> bool {
+    parts.iter().any(|part| match part {
+        ynz_ast::nodes::StringPart::Expr(inner, _) => may_raise(inner),
+        ynz_ast::nodes::StringPart::Lit(..) => false,
+    })
 }
 
 fn span_of(expr: &Expr) -> Span {
@@ -630,6 +673,169 @@ impl Walk<'_> {
         }
     }
 
+    fn record_in_flight(&mut self, span: Span, kind: InFlightKind, key: Span) {
+        let in_flight = InFlight { span, kind };
+        let at_key = self.out.in_flight_at.entry(key).or_default();
+        if !at_key.contains(&in_flight) {
+            at_key.push(in_flight);
+        }
+    }
+
+    fn record_in_flight_buffer(
+        &mut self,
+        expr: &Expr,
+        parts: &[ynz_ast::nodes::StringPart],
+        key: Span,
+    ) {
+        if parts_may_raise(parts) {
+            self.record_in_flight(span_of(expr), InFlightKind::InterpolationBuffer, key);
+        }
+    }
+
+    fn record_in_flight_fields(
+        &mut self,
+        literal: &Expr,
+        fields: &[ynz_ast::nodes::StructLitField],
+        key: Span,
+    ) {
+        let Some(Type::Shape { name }) = self.type_of(literal) else {
+            return;
+        };
+        let Some(shape) = self.facts.tables.shapes.shapes.get(name) else {
+            return;
+        };
+        let owning_fields: Vec<Span> = fields
+            .iter()
+            .enumerate()
+            .filter(|(position, field)| {
+                let declared = shape
+                    .fields
+                    .iter()
+                    .find(|declared| declared.name == field.name)
+                    .map(|declared| &declared.ty);
+                declared.is_some_and(|declared| self.literal_field_owns_heap(declared))
+                    && (declared == self.type_of(&field.value)
+                        || self
+                            .facts
+                            .union_coercions
+                            .contains_key(&span_of(&field.value)))
+                    && !matches!(field.value, Expr::StringLit(..))
+                    && fields[position + 1..]
+                        .iter()
+                        .any(|later| may_raise(&later.value))
+            })
+            .map(|(_, field)| span_of(&field.value))
+            .collect();
+        for span in owning_fields {
+            self.record_in_flight(span, InFlightKind::LiteralField, key);
+        }
+    }
+
+    fn literal_field_owns_heap(&self, declared: &Type) -> bool {
+        match declared {
+            Type::String
+            | Type::BuiltinArray { .. }
+            | Type::BuiltinMap { .. }
+            | Type::BuiltinChannel { .. }
+            | Type::Shape { .. }
+            | Type::Maybe { .. } => true,
+            Type::BuiltinFixed { .. } => matches!(
+                heap_class_of(declared, &self.facts.tables),
+                HeapClass::Heap(_)
+            ),
+            Type::Union { .. } => {
+                crate::check::is_envelope_union(declared)
+                    && matches!(
+                        heap_class_of(declared, &self.facts.tables),
+                        HeapClass::Heap(_)
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    fn argument_owns_heap(&self, argument: &Type) -> bool {
+        match argument {
+            Type::String
+            | Type::BuiltinArray { .. }
+            | Type::BuiltinMap { .. }
+            | Type::BuiltinChannel { .. } => true,
+            Type::Shape { .. } | Type::Maybe { .. } => matches!(
+                heap_class_of(argument, &self.facts.tables),
+                HeapClass::Heap(_)
+            ),
+            Type::Union { .. } => {
+                crate::check::is_envelope_union(argument)
+                    && matches!(
+                        heap_class_of(argument, &self.facts.tables),
+                        HeapClass::Heap(_)
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    fn record_in_flight_arguments(
+        &mut self,
+        callee: &str,
+        first_index: usize,
+        args: &[&Expr],
+        key: Span,
+    ) {
+        for (position, arg) in args.iter().enumerate() {
+            let given = matches!(
+                self.param_ownership(callee, first_index + position),
+                Some(Some(OwnershipModifier::Give))
+            );
+            let held = given
+                && !matches!(arg, Expr::StringLit(..))
+                && !self.facts.union_coercions.contains_key(&span_of(arg))
+                && !self.is_piece_read(arg)
+                && self
+                    .type_of(arg)
+                    .is_some_and(|ty| self.argument_owns_heap(ty))
+                && args[position + 1..].iter().any(|later| may_raise(later));
+            if held {
+                self.record_in_flight(span_of(arg), InFlightKind::CallArgument, key);
+            }
+        }
+    }
+
+    fn record_in_flight_fixed_elements(&mut self, literal: &Expr, elements: &[Expr], key: Span) {
+        if !matches!(self.type_of(literal), Some(Type::BuiltinFixed { .. })) {
+            return;
+        }
+        for (position, element) in elements.iter().enumerate() {
+            let held = !matches!(element, Expr::StringLit(..))
+                && self.type_of(element).is_some_and(|ty| {
+                    matches!(
+                        ty,
+                        Type::String
+                            | Type::BuiltinArray { .. }
+                            | Type::BuiltinMap { .. }
+                            | Type::Shape { .. }
+                            | Type::Maybe { .. }
+                            | Type::Union { .. }
+                    ) && self.literal_field_owns_heap(ty)
+                })
+                && elements[position + 1..].iter().any(may_raise);
+            if held {
+                self.record_in_flight(span_of(element), InFlightKind::FixedElement, key);
+            }
+        }
+    }
+
+    fn record_in_flight_collection(&mut self, literal: &Expr, raises: bool, key: Span) {
+        if raises
+            && matches!(
+                self.type_of(literal),
+                Some(Type::BuiltinArray { .. } | Type::BuiltinMap { .. })
+            )
+        {
+            self.record_in_flight(span_of(literal), InFlightKind::CollectionLiteral, key);
+        }
+    }
+
     fn children(&mut self, expr: &Expr, key: Span, suppress: bool) {
         match expr {
             Expr::Ident(..)
@@ -665,6 +871,10 @@ impl Walk<'_> {
                         self.staged_argument(arg);
                     }
                 }
+                if self.facts.callable_fns.contains(name) {
+                    let arguments: Vec<&Expr> = call.args.iter().collect();
+                    self.record_in_flight_arguments(name, 0, &arguments, key);
+                }
             }
             Expr::MethodCall {
                 receiver,
@@ -685,6 +895,9 @@ impl Walk<'_> {
                         );
                         self.staged_argument(arg);
                     }
+                    let mut arguments: Vec<&Expr> = vec![receiver.as_ref()];
+                    arguments.extend(args.iter());
+                    self.record_in_flight_arguments(method, 0, &arguments, key);
                     return;
                 }
                 if !BORROWING_METHODS.contains(&method.as_str()) {
@@ -732,17 +945,26 @@ impl Walk<'_> {
                 for field in fields {
                     self.value(&field.value, Use::Taken, key, suppress);
                 }
+                self.record_in_flight_fields(expr, fields, key);
+                let raises = fields.iter().any(|field| may_raise(&field.value));
+                self.record_in_flight_collection(expr, raises, key);
             }
             Expr::ArrayLit { elements, .. } => {
                 for element in elements {
                     self.value(element, Use::Taken, key, suppress);
                 }
+                self.record_in_flight_collection(expr, elements.iter().any(may_raise), key);
+                self.record_in_flight_fixed_elements(expr, elements, key);
             }
             Expr::MapLit { entries, .. } => {
                 for (entry_key, entry_value) in entries {
                     self.value(entry_key, Use::Taken, key, suppress);
                     self.value(entry_value, Use::Taken, key, suppress);
                 }
+                let raises = entries
+                    .iter()
+                    .any(|(entry_key, entry_value)| may_raise(entry_key) || may_raise(entry_value));
+                self.record_in_flight_collection(expr, raises, key);
             }
             Expr::Is { expr: inner, .. } => self.value(inner, Use::Borrowed, key, suppress),
             Expr::InterpolatedString(parts, _) => {
@@ -751,6 +973,7 @@ impl Walk<'_> {
                         self.value(inner, Use::Borrowed, key, suppress);
                     }
                 }
+                self.record_in_flight_buffer(expr, parts, key);
             }
             // A `background` call hands its arguments to the task: a whole value it is given is
             // not a temporary of this statement (the spawn releases it, `prepare_bg_arg_for_ctx`).

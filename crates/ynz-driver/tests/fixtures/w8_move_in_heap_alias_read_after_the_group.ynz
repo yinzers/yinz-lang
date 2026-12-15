@@ -1,0 +1,30 @@
+function sumRows(rows: Array<Array<Int>>) -> Int {
+  let total = 0
+  for (row in rows) {
+    for (cell in row) {
+      total = total + cell
+    }
+  }
+  return total
+}
+
+function eat(rows: Array<Array<Int>>, results: Channel<Int>) -> Nothing {
+  results.send(sumRows(rows))
+}
+
+function entrypoint() -> Nothing {
+  let results: Channel<Int> = Channel<Int>(4)
+  let rows: Array<Array<Int>> = [[1, 2, 3], [4, 5], [6]]
+  background eat(rows, results)
+  background eat(rows, results)
+  let first = rows[0].or([])
+  let total = 0
+  for (k in range(0, 2)) {
+    let got = results.receive()
+    if (got.exists()) {
+      total = total + got.value
+    }
+  }
+  print(`total ${total}`)
+  print(`first ${first.count()}`)
+}

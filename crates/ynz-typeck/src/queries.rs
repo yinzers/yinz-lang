@@ -264,6 +264,8 @@ fn check_query_cycle_initial(
             expr_types: std::collections::HashMap::new(),
             back_edge_yield_admitted: std::collections::HashSet::new(),
             background_arg_inferred_ownership: std::collections::HashMap::new(),
+            arc_loop_hoists: std::collections::HashMap::new(),
+            arc_move_in_releases: std::collections::HashMap::new(),
             background_arg_sole_holder: std::collections::HashMap::new(),
             stores_handed_over: std::collections::HashMap::new(),
             union_coercions: std::collections::HashMap::new(),
@@ -281,6 +283,7 @@ fn check_query_cycle_initial(
             callable_fns: Default::default(),
             fixed_instances: Default::default(),
             inferred_return_types: Default::default(),
+            cpu_supported_callees: Default::default(),
         },
         mono_table: crate::generics::MonomorphizationTable {
             entries: std::collections::BTreeMap::new(),
@@ -1052,8 +1055,7 @@ pub(crate) fn cpu_promotion_candidates(
 /// The functions that MAY be state machines once CPU promotion has run: the candidates and every
 /// caller of one (`suspends_with_extra_seeds`), added to the functions that already suspend.
 /// The guard-probe rollback in `compute_cpu_promotions` only ever shrinks the candidate set, so
-/// the real promoted set and its closure lie inside this one. The checker records the release
-/// plan's suspension edges for these functions, and for no other that does not suspend.
+/// the real promoted set and its closure lie inside this one.
 ///
 /// O(F · N · S² + call graph) time.
 pub(crate) fn possibly_cpu_promoted(

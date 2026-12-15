@@ -432,38 +432,68 @@ pub const CHANNEL_ELEM_SUPPORTED_NAMES: &[&str] = &[
 /// (`.claude/rules/authoritative-derivation.md`).
 pub use crate::owned_copy::copy_is_independent;
 
-/// v0.3-M8 Phase 5 — THE Auto-Arc compile-time floor (`IMP-ownership.md` "The
-/// beneficial-emission condition", item 4): can a value of this type be shared across a
-/// `background` boundary as ONE refcounted block whose bytes every task reads?
+/// THE Auto-Arc compile-time floor (`IMP-ownership.md` "The beneficial-emission condition",
+/// item 4): can a value of this type be shared across a `background` boundary as ONE refcounted
+/// block that every task reads?
 ///
-/// A `shape` whose fields are all `int`/`float`/`bool`/`string`: value bits, which a byte copy of
-/// the struct shares soundly, or a `string`, the one heap kind the block can own. The block holds
-/// a copy of each string of its own (made once at group creation by `deepen_shape_fields`) and
-/// releases them with the shape's release function when the last reference drops (C1o), so a
-/// task never reads a string the spawner has released. Excluded, each for a reason the block cannot express:
-/// - `number` fields: 16-byte alignment; the block's data starts 8-aligned (`arc.rs`). ALSO:
-///   a shape with a `number` field SIGSEGVs on ANY `background` spawn today on the copy path
-///   (parked item 40 / FRAGO 012, hotfix pending) — do not widen the floor to `number` until
-///   that lands.
-/// - `array`/`map`/`maybe`/union/`channel` fields: pointer cells whose ownership the block
-///   does not count — sharing the outer bytes would alias the inner allocation between tasks.
-/// - nested `shape` fields: stored as an opaque POINTER inside the struct
-///   (`ynz-codegen/src/shape_types.rs::llvm_field_type`), so the same pointer-cell aliasing
-///   applies — the design's original "inline shape" wording did not match the tree.
-/// - every non-shape type: `array<int>` etc. are a header-plus-buffer pair, a different
-///   sharing substrate (the registry's residual).
+/// The block holds the value's own header inline (a shape's struct, an array's or map's header
+/// cell) and owns every buffer, string and nested cell behind it; the last reference releases
+/// them (C1o). A type is admitted when everything it owns is of a kind that release and the
+/// owned copy at the mint both handle: `int`, `float`, `bool`, `string`, an `array` or `map` of
+/// admitted items, a `shape` whose fields are admitted (a nested shape included, a `number` field
+/// inline). Declined: `maybe`, unions, `channel`, `handle`, `fixed`, `dynamic`, `sensitive`,
+/// ranges, bignum, and a `number` item of an array or map (a decimal cell the spawn path re-homes
+/// on its own).
 ///
-/// One predicate, consulted by the group admission in `check.rs` only; codegen reads the
-/// recorded `BgOwnership::Arc` and never re-derives shareability (authoritative-derivation).
+/// One predicate, consulted by the group admission in `check.rs` only; codegen reads the recorded
+/// `BgOwnership::Arc` and never re-derives shareability (authoritative-derivation).
 pub fn arc_shareable(ty: &Type, shapes: &crate::shapes::ShapeTable) -> bool {
-    let Type::Shape { name } = ty else {
-        return false;
-    };
-    shapes.get(name).is_some_and(|def| {
-        def.fields
-            .iter()
-            .all(|f| matches!(f.ty, Type::Int | Type::Float | Type::Bool | Type::String))
-    })
+    matches!(
+        ty,
+        Type::Shape { .. } | Type::BuiltinArray { .. } | Type::BuiltinMap { .. }
+    ) && arc_member_admitted(ty, shapes, &mut Vec::new(), ArcMemberHome::Field)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArcMemberHome {
+    Field,
+    Cell,
+}
+
+fn arc_member_admitted(
+    ty: &Type,
+    shapes: &crate::shapes::ShapeTable,
+    entered_shapes: &mut Vec<String>,
+    home: ArcMemberHome,
+) -> bool {
+    match ty {
+        Type::Int | Type::Float | Type::Bool | Type::String => true,
+        Type::Number { precision } => *precision <= 34 && home == ArcMemberHome::Field,
+        Type::BuiltinArray { elem } => {
+            arc_member_admitted(elem, shapes, entered_shapes, ArcMemberHome::Cell)
+        }
+        Type::BuiltinMap { key, val } => {
+            matches!(
+                key.as_ref(),
+                Type::Int | Type::Float | Type::Bool | Type::String
+            ) && arc_member_admitted(val, shapes, entered_shapes, ArcMemberHome::Cell)
+        }
+        Type::Shape { name } => {
+            if entered_shapes.contains(name) {
+                return false;
+            }
+            let Some(def) = shapes.get(name) else {
+                return false;
+            };
+            entered_shapes.push(name.clone());
+            let admitted = def.fields.iter().all(|field| {
+                arc_member_admitted(&field.ty, shapes, entered_shapes, ArcMemberHome::Field)
+            });
+            entered_shapes.pop();
+            admitted
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -503,7 +533,7 @@ mod arc_shareable_tests {
     /// shape `Outer`, whose fields are `$fields`, unless `$checked` names another type.
     macro_rules! arc_shareable_case {
         ($test_name:ident, fields: $fields:expr, checked: $checked:expr, expected: $expected:expr) => {
-            // bug: arc_shareable admits a shape whose pointer or misaligned field kind would be aliased between background tasks (or refuses a plain-value shape) | tier: High
+            // bug: arc_shareable admits a type whose contents the block cannot own and release (or refuses one it can) | tier: High
             #[test]
             fn $test_name() {
                 let shapes = table_with("Outer", $fields);
@@ -518,66 +548,144 @@ mod arc_shareable_tests {
         }
     }
 
-    // Case bug: a shape of plain value fields and a string is refused (the floor is too low).
     arc_shareable_case!(
         primitive_and_string_fields_are_shareable,
         fields: vec![Type::String, Type::Int, Type::Float, Type::Bool],
         checked: outer(),
         expected: true
     );
-    // Case bug: a `number` field is shared though the block's data is only 8-aligned.
     arc_shareable_case!(
-        number_field_declines,
+        number_field_is_shareable,
         fields: vec![Type::Int, Type::Number { precision: 34 }],
         checked: outer(),
-        expected: false
+        expected: true
     );
-    // Case bug: an array field's inner allocation is aliased between tasks.
     arc_shareable_case!(
-        array_field_declines,
-        fields: vec![Type::Int, Type::BuiltinArray { elem: Box::new(Type::Int) }],
+        bignum_field_declines,
+        fields: vec![Type::Int, Type::Number { precision: 40 }],
         checked: outer(),
         expected: false
     );
-    // Case bug: a map field's inner allocation is aliased between tasks.
     arc_shareable_case!(
-        map_field_declines,
+        array_field_is_shareable,
+        fields: vec![Type::Int, Type::BuiltinArray { elem: Box::new(Type::Int) }],
+        checked: outer(),
+        expected: true
+    );
+    arc_shareable_case!(
+        map_field_is_shareable,
         fields: vec![
             Type::Int,
             Type::BuiltinMap { key: Box::new(Type::String), val: Box::new(Type::Int) }
         ],
         checked: outer(),
-        expected: false
+        expected: true
     );
-    // Case bug: a maybe field's pointer cell is aliased between tasks.
     arc_shareable_case!(
         maybe_field_declines,
         fields: vec![Type::Int, Type::Maybe { inner: Box::new(Type::Int) }],
         checked: outer(),
         expected: false
     );
-    // Case bug: a nested shape field (stored as an opaque pointer) is aliased between tasks.
-    arc_shareable_case!(
-        nested_shape_field_declines,
-        fields: vec![Type::Int, Type::Shape { name: "Inner".into() }],
-        checked: outer(),
-        expected: false
-    );
-    // Case bug: a channel field's handle is aliased between tasks.
     arc_shareable_case!(
         channel_field_declines,
         fields: vec![Type::Int, Type::BuiltinChannel { elem: Box::new(Type::Int) }],
         checked: outer(),
         expected: false
     );
-    // Case bug: a type that is not a shape at all is admitted as one refcounted block.
     arc_shareable_case!(
-        a_non_shape_type_declines,
+        array_of_arrays_is_shareable,
+        fields: vec![],
+        checked: Type::BuiltinArray {
+            elem: Box::new(Type::BuiltinArray { elem: Box::new(Type::Int) })
+        },
+        expected: true
+    );
+    arc_shareable_case!(
+        array_of_strings_is_shareable,
+        fields: vec![],
+        checked: Type::BuiltinArray { elem: Box::new(Type::String) },
+        expected: true
+    );
+    arc_shareable_case!(
+        array_of_numbers_declines,
+        fields: vec![],
+        checked: Type::BuiltinArray { elem: Box::new(Type::Number { precision: 34 }) },
+        expected: false
+    );
+    arc_shareable_case!(
+        array_of_maybes_declines,
+        fields: vec![],
+        checked: Type::BuiltinArray { elem: Box::new(Type::Maybe { inner: Box::new(Type::Int) }) },
+        expected: false
+    );
+    arc_shareable_case!(
+        map_of_arrays_is_shareable,
+        fields: vec![],
+        checked: Type::BuiltinMap {
+            key: Box::new(Type::String),
+            val: Box::new(Type::BuiltinArray { elem: Box::new(Type::Int) })
+        },
+        expected: true
+    );
+    arc_shareable_case!(
+        map_with_a_number_key_declines,
+        fields: vec![],
+        checked: Type::BuiltinMap {
+            key: Box::new(Type::Number { precision: 34 }),
+            val: Box::new(Type::Int)
+        },
+        expected: false
+    );
+    arc_shareable_case!(
+        array_of_shapes_is_shareable,
+        fields: vec![Type::Int, Type::String],
+        checked: Type::BuiltinArray { elem: Box::new(outer()) },
+        expected: true
+    );
+    arc_shareable_case!(
+        array_of_shapes_with_a_maybe_field_declines,
+        fields: vec![Type::Maybe { inner: Box::new(Type::Int) }],
+        checked: Type::BuiltinArray { elem: Box::new(outer()) },
+        expected: false
+    );
+    arc_shareable_case!(
+        a_shape_that_contains_itself_declines,
+        fields: vec![Type::Shape { name: "Outer".into() }],
+        checked: outer(),
+        expected: false
+    );
+    // bug: a nested shape field is refused (or admitted without its own fields being judged) | tier: High
+    #[test]
+    fn nested_shape_field_is_judged_by_its_own_fields() {
+        let mut shapes = table_with(
+            "Outer",
+            vec![
+                Type::Int,
+                Type::Shape {
+                    name: "Inner".into(),
+                },
+            ],
+        );
+        let inner_admitted = table_with("Inner", vec![Type::Int, Type::String]);
+        shapes.shapes.extend(inner_admitted.shapes);
+        assert!(arc_shareable(&outer(), &shapes));
+        let inner_declined = table_with(
+            "Inner",
+            vec![Type::Maybe {
+                inner: Box::new(Type::Int),
+            }],
+        );
+        shapes.shapes.extend(inner_declined.shapes);
+        assert!(!arc_shareable(&outer(), &shapes));
+    }
+
+    arc_shareable_case!(
+        a_non_container_type_declines,
         fields: vec![Type::Int],
         checked: Type::Int,
         expected: false
     );
-    // Case bug: a shape missing from the table is admitted instead of refused.
     arc_shareable_case!(
         an_unknown_shape_declines,
         fields: vec![Type::Int],

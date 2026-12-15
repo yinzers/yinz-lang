@@ -1,0 +1,34 @@
+// v0.3-M8 Phase 5 (card #626) — a SUSPENSION between two spawns no longer ends the group: the
+// caller-side transient lives in a frame slot across the `wait`, so both spawns share ONE block
+// (one `ynz_arc_new`, two `ynz_arc_clone`s, one transient `ynz_arc_free`).
+//
+// Expected output:
+//   tasks total 84
+//   caller keeps Mazeroski 6x7
+shape Scene {
+  name: String
+  width: Int
+  height: Int
+}
+
+function render(scene: Scene, results: Channel<Int>) -> Nothing {
+  wait sleep(5)
+  results.send(scene.width * scene.height)
+}
+
+function entrypoint() -> Nothing {
+  let results: Channel<Int> = Channel<Int>()
+  let scene: Scene = { name: `Mazeroski`, width: 6, height: 7 }
+  background render(scene, results)
+  wait sleep(1)
+  background render(scene, results)
+  let total = 0
+  for (k in range(0, 2)) {
+    let got = results.receive()
+    if (got.exists()) {
+      total = total + got.value
+    }
+  }
+  print(`tasks total ${total}`)
+  print(`caller keeps ${scene.name} ${scene.width}x${scene.height}`)
+}
