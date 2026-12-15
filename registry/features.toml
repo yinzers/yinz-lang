@@ -1125,17 +1125,10 @@ ships_in = "v0.3+"
 design_doc = "docs/internal/implementation/IMP-concurrency.md"
 triggers = "Two cases both trigger the error: (1) a `let x` inside a nested scope (if/while/for/match body) when an outer `let x` declared before a `wait` is read after the `wait` at the outer scope; (2) a second top-level `let x` in the function body after a suspension when a first top-level `let x` was declared before the suspension. Both produce a silent slot-collision miscompile if allowed. Parameters count as an outer binding for both shapes."
 
-# --- Wide-value shape returns from suspending functions (docs/internal/implementation/IMP-concurrency.md) ---
-# Note: `-> Number errors` (decimal128 EC) is SUPPORTED as of M3a Phase 1 — a 16-byte
-# staging slot in the composed frame stores the i128 and is freed with the frame (alloc=1/free=1).
-# This entry covers only the remaining deferred cases: `-> Shape` and `-> Shape errors`.
-[[deferred_language_feature]]
-name = "wide-value-suspending-return"
-substitute = "For `-> Shape`: return the shape's fields individually as primitives, or bind the shape to a crossing local and return a primitive derived from it. For `-> Shape errors`: return the shape's fields individually (e.g. `-> Int errors`) or compute a primitive value inside the function and return that."
-why = "Returning a Shape value from a suspending function needs a variable-size frame staging slot entangled with the pre-existing non-suspending shape-return base bug (shapes returned by value produce garbage for Int fields even without suspension). Without it: `-> Shape` clobbers child sub-frames (staging bytes at FRAME_OFFSET_LOCALS_START=32 overwrites the sleep sub-frame's resume_point → SIGSEGV); `-> Shape errors` needs the same variable-size staging. The shape base bug must be fixed first. `-> Number errors` is fully supported (16-byte fixed staging slot, alloc=1/free=1)."
-ships_in = "v0.3+"
-design_doc = "docs/internal/implementation/IMP-concurrency.md"
-triggers = "A suspending function (one whose body contains a `wait`) whose return type is `Shape` or `Shape errors` — these trigger the WideValueSuspendingReturn compile error."
+# --- Wide-value shape returns from suspending functions — SHIPPED (PR #167, #2462). ---
+# The deferred_language_feature entry (`wide-value-suspending-return`) has been retired — the feature
+# is live: a suspending function may return `Shape` and `Shape errors` by value. The
+# "cannot yet return a shape by value" compile error was removed with it.
 
 # --- dynamic crossing locals (docs/internal/implementation/IMP-concurrency.md) ---
 [[deferred_language_feature]]
