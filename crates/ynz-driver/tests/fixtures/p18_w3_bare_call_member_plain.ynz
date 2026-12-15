@@ -1,0 +1,29 @@
+// #624: a bare-call member of a CPU group (its result never bound) must release its result.
+// Plain group: two CPU members, one bare String call and one bound call.
+
+function shout(n: Int) -> String {
+  let total: Int = 0
+  let i: Int = 0
+  while (i < n) {
+    total = total + i
+    i = i + 1
+  }
+  return `ab`.toUpperCase()
+}
+
+function total(n: Int) -> Int {
+  let sum: Int = 0
+  let i: Int = 0
+  while (i < n) {
+    sum = sum + i
+    i = i + 1
+  }
+  return sum
+}
+
+function entrypoint() -> Nothing {
+  shout(5)
+  let sum = total(10)
+  wait sleep(1)
+  print(sum)
+}

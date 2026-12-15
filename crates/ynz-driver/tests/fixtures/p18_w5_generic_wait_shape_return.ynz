@@ -1,0 +1,17 @@
+// A suspending generic function instantiated with a shape for its return type returns the shape.
+
+shape Point {
+  x: Int
+  y: Int
+}
+
+function pause<T>(item: T) -> T {
+  wait sleep(1)
+  return item
+}
+
+function entrypoint() -> Nothing {
+  let origin: Point = { x: 3, y: 4 }
+  let kept = pause(origin)
+  print(`${kept.x}`)
+}

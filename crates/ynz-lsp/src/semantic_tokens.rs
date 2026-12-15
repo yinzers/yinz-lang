@@ -7,7 +7,9 @@ use lsp_types::{
 use ynz_parser::token::Token;
 
 use crate::{
-    capabilities::PositionEncoding, position::LineTable, replacement_marker::promotion_marks,
+    capabilities::PositionEncoding,
+    position::{encoded_len, LineTable},
+    replacement_marker::promotion_marks,
     state::ServerState,
 };
 
@@ -382,8 +384,5 @@ fn char_len(text: &str, start: usize, end: usize, encoding: PositionEncoding) ->
     }
     let end = end.min(text.len());
     let slice = &text[start..end];
-    match encoding {
-        PositionEncoding::Utf8 => slice.len() as u32,
-        PositionEncoding::Utf16 => slice.encode_utf16().count() as u32,
-    }
+    encoded_len(slice, encoding)
 }

@@ -102,19 +102,17 @@ fn span_to_range(
     end: usize,
     encoding: PositionEncoding,
 ) -> Range {
-    let start_pos = table.byte_offset_to_position(text, start, encoding);
-    let end_pos = table.byte_offset_to_position(text, end.min(text.len()), encoding);
+    let range = table.span_to_range(text, start, end, encoding);
     // Guard: end must not precede start (zero-width spans at offset 0 are valid)
-    let end_pos = if end_pos.line < start_pos.line
-        || (end_pos.line == start_pos.line && end_pos.character < start_pos.character)
-    {
-        start_pos
+    let end_precedes_start = range.end.line < range.start.line
+        || (range.end.line == range.start.line && range.end.character < range.start.character);
+    if end_precedes_start {
+        Range {
+            start: range.start,
+            end: range.start,
+        }
     } else {
-        end_pos
-    };
-    Range {
-        start: start_pos,
-        end: end_pos,
+        range
     }
 }
 
