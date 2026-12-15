@@ -11449,7 +11449,9 @@ fn release_cpu_result_in_frame<'ctx>(
     site: &str,
 ) -> Result<(), String> {
     match result {
-        CpuDropResult::Value(result_type) => cg.release_returned_value(synthetic_frame, result_type),
+        CpuDropResult::Value(result_type) => {
+            cg.release_returned_value(synthetic_frame, result_type)
+        }
         CpuDropResult::NumberCell => {
             let (error_bits, ok_bits) =
                 state_machine::load_return_value_errors(cg.ctx, &cg.builder, synthetic_frame)?;
