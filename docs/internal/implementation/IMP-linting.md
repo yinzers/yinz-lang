@@ -38,7 +38,7 @@ Yinz does NOT ship a separate linter tool. The compiler's third diagnostic tier 
 
 ## Three-Tier Linting
 
-Compiler catches problems at three levels: **errors** (won't compile), **warnings** (compiles, flag the problem), **suggestions** (informational, IDE only by default).
+Compiler catches problems at three levels: **errors** (won't compile), **warnings** (compiles, flag the problem), **suggestions** (informational; `ynz build` prints the lint-rule ones as `SUGGESTION:` lines, the rest show in the IDE).
 
 **Configurable severity per rule** in `yinz.toml` (v1.x):
 
@@ -60,6 +60,20 @@ severity = "error"
 [lint.plugins]                              # full AST-level plugin packages
 no-internal-imports = { package = "ynz-lint-boundaries", version = "1.0" }
 ```
+
+**Strictness levels (designed, not built).** One setting picks how much the terminal shows:
+
+```toml
+[lint]
+level = "balanced"               # "relaxed", "balanced", "strict"
+treat_warnings_as_errors = false
+```
+
+- **relaxed**: errors only. For exploratory code and early prototypes.
+- **balanced**: errors and warnings in the terminal, suggestions in the IDE only. The default.
+- **strict**: all three tiers in the terminal, warnings treated as errors. For CI and mature codebases.
+
+**Status:** no `[lint]` key is read from `yinz.toml` today (no match in `crates/`), so the per-rule table above and these levels are both designs. The rules that do ship are the `[[lint_rule]]` entries in `registry/features.toml`.
 
 **Philosophy**: Catch real bugs and enforce code quality. Don't police style preferences. Every rule prevents an actual problem or teaches a pattern. The developer should feel helped, not harassed.
 
@@ -184,7 +198,7 @@ Real problems that don't break immediately but indicate bugs.
 
 | Rule | Catches |
 |------|---------|
-| `unused-imports` | `import { foo } from "..."` where `foo` isn't used |
+| `unused-imports` | `import { foo } from `...`` where `foo` isn't used |
 | `unused-variables` | `let x = ...` where `x` is never read |
 | `unused-private-functions` | Functions defined but never called within the file |
 | `unused-private-types` | Types defined but never referenced |
