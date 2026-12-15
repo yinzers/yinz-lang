@@ -1,0 +1,24 @@
+// P18 W5 (#500): a call of a generic function holding a `wait` that is independent of another
+// suspending call joins its parallel group, so the group runs the instance's state machine, not a
+// function named `pause`. Checked with an Int and a Float type argument beside a plain suspending
+// function.
+// Expected output: 5, 6, 2.5.
+
+function pause<T>(item: T) -> T {
+  wait sleep(1)
+  return item
+}
+
+function plain(item: Int) -> Int {
+  wait sleep(1)
+  return item
+}
+
+function entrypoint() -> Nothing {
+  let count = pause(5)
+  let number = plain(6)
+  let ratio = pause(2.5)
+  print(`${count}`)
+  print(`${number}`)
+  print(`${ratio}`)
+}

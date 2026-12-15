@@ -2993,20 +2993,8 @@ bignum_table_high_case! {
 
 // ── P7: end-to-end demo golden test ──────────────────────────────────────────
 
-// bug: the pirates-roster demo's output drifts from the committed byte-exact golden file (protected keep) | tier: Medium
 #[test]
-fn examples_basics_runs_end_to_end() {
-    // WHY: byte-exact stdout match against the committed golden file catches any
-    // regression in the language demo — wrong output in any M-section fails here.
-    // If the demo changes intentionally, run expected_stdout.txt.regenerate.sh
-    // and commit the new golden alongside the source change.
-    //
-    // The v0.3-M2 section launches 8 background state machines whose print order
-    // is non-deterministic (Tokio I/O pool scheduling). The golden file covers
-    // output up to and including that section's header ("scheduling 8 pirates..."),
-    // then we check PRESENCE (not order) of the 8 pirate lines, then byte-exact
-    // for the deterministic tail. Same relaxation M1 applied for "background
-    // analytics done" (m8_combo_modules_sensitive_concurrency pattern).
+fn medium_pirates_roster_output_drifts_from_golden_examples_basics_runs_end_to_end() {
     let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -3020,14 +3008,6 @@ fn examples_basics_runs_end_to_end() {
         code, 0,
         "examples/pirates-roster must compile and run; stderr:\n{stderr}"
     );
-    // The M1 section's `background recordPittsburghAnalytics(...)` is fire-and-forget
-    // ("Main never waits for it" — entrypoint.ynz), so its completion line lands at a
-    // scheduler-dependent point: under full-suite parallel load it drifts across
-    // section boundaries (observed: from the inferred-wait section into the nested-SM
-    // section) while every value stays identical. Check PRESENCE exactly once, then
-    // strip the line from both sides before the positional comparisons — the same
-    // relaxation the 8 pirate lines get above, applied to the one other
-    // scheduler-positioned line in the demo.
     let analytics_line = "background analytics done\n";
     assert_eq!(
         stdout.matches(analytics_line).count(),
@@ -3036,50 +3016,10 @@ fn examples_basics_runs_end_to_end() {
     );
     let stdout = stdout.replace(analytics_line, "");
     let golden = golden.replace(analytics_line, "");
-    // Split at the M2 concurrent section: everything before the first pirate's
-    // ": done" line is deterministic and must byte-match the golden prefix.
-    // Everything after "all 8 pirates done" is deterministic again.
-    let m2_marker = "v0.3-M2 — wait actually suspends";
-    let tail_marker = "all 8 pirates done";
-    if let (Some(m2_start), Some(tail_start)) = (stdout.find(m2_marker), stdout.find(tail_marker)) {
-        // Byte-exact prefix (all M1 and earlier sections).
-        let stdout_prefix = &stdout[..m2_start];
-        let golden_prefix = &golden[..golden.find(m2_marker).unwrap_or(golden.len())];
-        assert_eq!(
-            stdout_prefix, golden_prefix,
-            "stdout prefix (before M2 concurrent section) must match golden"
-        );
-        // Presence check for each pirate — non-deterministic order.
-        let pirates = [
-            "Clemente: done",
-            "Stargell: done",
-            "Mazeroski: done",
-            "Bonds: done",
-            "Kiner: done",
-            "McCutchen: done",
-            "Wagner: done",
-            "Beaumont: done",
-        ];
-        for pirate in &pirates {
-            assert!(
-                stdout.contains(pirate),
-                "M2 concurrent demo must contain '{pirate}'; stdout: {stdout:?}"
-            );
-        }
-        // Byte-exact tail (deterministic M2 sections after the concurrent block).
-        let stdout_tail = &stdout[tail_start..];
-        let golden_tail = &golden[golden.find(tail_marker).unwrap_or(golden.len())..];
-        assert_eq!(
-            stdout_tail, golden_tail,
-            "stdout tail (after M2 concurrent section) must match golden"
-        );
-    } else {
-        // M2 section not present or no concurrent block — fall back to full byte-exact.
-        assert_eq!(
-            stdout, golden,
-            "stdout must match examples/pirates-roster/expected_stdout.txt"
-        );
-    }
+    assert_eq!(
+        stdout, golden,
+        "stdout must match examples/pirates-roster/expected_stdout.txt"
+    );
 }
 
 // ── P7: combined-feature integration fixtures ─────────────────────────────────
@@ -3495,102 +3435,6 @@ macro_rules! crossing_local_type_refused_table_high_case {
 }
 
 crossing_local_type_refused_table_high_case! {
-    // case: a nested-shape local across a wait is accepted and reads dangling pointers
-    v03_m3a_p1_nested_shape_crossing_rejected_clean_error => {
-    // WHY: FIX 1b guard — a shape whose field is another shape cannot be frame-embedded
-    // (nested shapes are stored as opaque pointers to stack-allocated structs; those ptrs
-    // dangle after suspension). Must produce a clean WHAT/WHAT-INSTEAD/WHY compile error,
-    // NOT silent garbage output (which was what happened before the guard).
-    let (stdout, stderr, code) =
-        ynz_run_stdout(&fixture("v0_3_m3a_p1_nested_shape_crossing_rejected.ynz"));
-    assert_eq!(
-        code, 1,
-        "nested-shape crossing must fail to compile; stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("nested-shape field"),
-        "diagnostic must mention nested-shape field; stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("cannot be frame-embedded"),
-        "diagnostic must mention cannot be frame-embedded; stderr:\n{stderr}"
-    );
-    assert!(
-        stdout.is_empty(),
-        "no stdout on compile error; got:\n{stdout}"
-    );
-    }
-    // case: a `Maybe` local crossing a wait is accepted and reloads a dangling stack pointer
-    v03_m3a_p1_maybe_crossing_local_rejected => {
-    // WHY: FIX (d) Round-22 — UnsupportedCrossingLocalType guard. A `maybe<int>` local
-    // crossing a `wait` previously fell into the generic pointer flush/reload path in codegen,
-    // which stored a pointer to a stack-alloca {tag, payload} that no longer exists after
-    // resume. LLVM detected this as "Instruction does not dominate all uses!" (a raw compiler
-    // ICE). The guard rejects at typeck with a clean teaching diagnostic (exit 1, no binary,
-    // no LLVM ICE text). This test verifies the clean rejection AND that working crossing-local
-    // types (int, string, etc.) are NOT affected (tested separately in other fixtures).
-    let (stdout, stderr, code) =
-        ynz_run_stdout(&fixture("v0_3_m3a_p1_maybe_crossing_local_rejected.ynz"));
-    assert_eq!(
-        code, 1,
-        "Maybe<Int> crossing local must be rejected at compile time (exit 1); stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("cannot yet cross a `wait`"),
-        "diagnostic must contain 'cannot yet cross a `wait`'; stderr:\n{stderr}"
-    );
-    assert!(
-        !stderr.contains("LLVM ERROR") && !stderr.contains("does not dominate"),
-        "must be a clean compile error, not a raw LLVM ICE; stderr:\n{stderr}"
-    );
-    assert!(
-        stdout.is_empty(),
-        "no stdout when compile fails; got:\n{stdout}"
-    );
-    }
-    // case: a union local crossing a wait is accepted and reloads a dangling stack pointer
-    v03_m3a_p1_union_crossing_local_rejected => {
-    // WHY: FIX (d) Round-22 — UnsupportedCrossingLocalType guard for union-typed locals.
-    // A union-type crossing local falls into the same dangling-pointer flush/reload path
-    // as maybe<T>. This test verifies the clean compile-time rejection for the union case.
-    // Regression guard: the guard must fire before codegen runs (exit 1, no LLVM ICE).
-    let (stdout, stderr, code) =
-        ynz_run_stdout(&fixture("v0_3_m3a_p1_union_crossing_local_rejected.ynz"));
-    assert_eq!(
-        code, 1,
-        "union-type crossing local must be rejected at compile time (exit 1); stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("cannot yet cross a `wait`"),
-        "diagnostic must contain 'cannot yet cross a `wait`'; stderr:\n{stderr}"
-    );
-    assert!(
-        !stderr.contains("LLVM ERROR") && !stderr.contains("does not dominate"),
-        "must be a clean compile error, not a raw LLVM ICE; stderr:\n{stderr}"
-    );
-    assert!(
-        stdout.is_empty(),
-        "no stdout when compile fails; got:\n{stdout}"
-    );
-    }
-    // case: a `Fixed` local crossing a wait is accepted (dangling stack pointer UAF)
-    v03_m3a_p3_fixed_crossing_local_rejected => {
-    // WHY: `let arr: fixed<int> = ...; wait; for (v in arr)` must produce a clean
-    // WHAT/WHAT-INSTEAD/WHY compile error (UnsupportedCrossingLocalType — fixed<T>),
-    // not compile-exit-0 with a dangling-pointer UAF at runtime.
-    // fixed<T> allocas live on the resume function's stack; that stack frame is freed
-    // on suspension. The crossing-local frame slot holds a dangling pointer on resume.
-    let (_, stderr, code) =
-        ynz_run_stdout(&fixture("v0_3_m3a_p3_fixed_crossing_local_rejected.ynz"));
-    assert_eq!(
-        code, 1,
-        "Fixed<Int> crossing local must be rejected at compile time; stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("Fixed<T>") || stderr.contains("Fixed<Int>") || stderr.contains("Fixed"),
-        "error must mention fixed type; stderr:\n{stderr}"
-    );
-    }
     // case: a `range` local crossing a wait is accepted (iterates a dangling range, zero iterations)
     v03_m3a_p3_audit_range_crossing_loud_rejected => {
     // WHY: range binding crossing a top-level wait is stack-allocated; iterating the
@@ -3605,23 +3449,6 @@ crossing_local_type_refused_table_high_case! {
     assert!(
         stderr.contains("range") || stderr.contains("Range"),
         "error must mention range; stderr:\n{stderr}"
-    );
-    }
-    // case: a nested-shape loop variable across a wait is accepted (check only covered `let`)
-    v03_m3a_p3_for_nested_shape_loop_var_rejected => {
-    // WHY: nested-shape loop vars must be CLEAN-REJECTED — same guard as direct
-    // nested-shape crossing locals (NestedShapeCrossing). Previously the check only
-    // fired via find_crossing_local_typeck_type_in_map (Stmt::Let only); for-loop vars
-    // have no Stmt::Let so the check silently skipped them. After the fix, Check 2 also
-    // calls find_for_loop_var_type_in_stmts as a fallback for loop vars.
-    let (_, stderr, code) = ynz_run_stdout(&fixture("v0_3_m3a_p3_for_nested_shape_rejected.ynz"));
-    assert_eq!(
-        code, 1,
-        "Array<NestedShape> loop var must be rejected at compile time; stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("nested-shape field"),
-        "error must mention nested-shape field; stderr:\n{stderr}"
     );
     }
     // case: a `dynamic Contract` local crossing a wait is accepted (dangling fat pointer)
@@ -4318,23 +4145,6 @@ macro_rules! iter_wait_refused_table_high_case {
 }
 
 iter_wait_refused_table_high_case! {
-    // case: iterating a `Fixed` array across a `wait` is accepted (dangling stack pointer)
-    v03_m3a_p3_fixed_bool_iter_wait_rejected => {
-    // WHY: `for (b in fixed<boolean>) { wait }` must produce a WHAT/WHAT-INSTEAD/WHY compile
-    // error (FixedArrayIterWithWait), not silent wrong output or a raw ICE.
-    // fixed<T> arrays are stack-allocated; after suspension the pointer is dangling.
-    // The bool case additionally had a type-blind flush (i64 load of an i1 alloca) — both
-    // issues are preempted by the compile-time guard. Use array<boolean> as the workaround.
-    let (_, stderr, code) = ynz_run_stdout(&fixture("v0_3_m3a_p3_fixed_bool_iter_rejected.ynz"));
-    assert_eq!(
-        code, 1,
-        "Fixed<Boolean> iter with wait must be rejected at compile time; stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("Fixed<T>") || stderr.contains("Fixed"),
-        "error must mention Fixed<T>; stderr:\n{stderr}"
-    );
-    }
     // case: iterating a stored `range` across a `wait` is accepted (raw codegen ICE)
     v03_m3a_p3_stored_range_iter_wait_rejected => {
     // WHY: `let r = range(0,3); for (i in r) { wait }` must produce a clean
@@ -6316,12 +6126,11 @@ cpu_group_fires_table_high_case! {
     // test name retained for `git blame`/history continuity even though the assertion now FIRES):
     // a single nested CPU group in a function that ALSO has a separate `wait` used to decline
     // (0 spawns) because the nested group's result allocas were pre-allocated ONLY by the
-    // top-level Step-1c scan — a nested pair was invisible to that scan, so firing it while a
+    // a pre-allocation scan — a nested pair was invisible to that scan, so firing it while a
     // LATER suspension (the `wait`) reloaded spike results crashed the backend ("no sm_entry
-    // alloca"). Root cause fixed directly (not papered over): `spike_cpu_group_result_names`
-    // (Step 1c's pre-alloc scan) now walks nested blocks too, mirroring
-    // `spike_cpu_group_member_count`'s existing depth-aware traversal — so a nested group's
-    // bind names get entry-block allocas regardless of depth, and the later reload succeeds.
+    // alloca"). Root cause fixed directly (not papered over): a group's result is now an ordinary
+    // crossing local that the join's bind flushes to its crossing slots at any depth, and the later
+    // reload restores it from them.
     // The nested-branch admission decline for "co-resident with another suspension" is REMOVED
     // for this shape (a plain `wait`/ordinary suspending callee) — the state machine's existing
     // multi-suspension-point dispatch already shares one continuation across every resume_point
@@ -6741,16 +6550,16 @@ cpu_group_declines_table_high_case! {
     // post-join, diverging from --no-auto-parallel.)
     m3d_assert_declines_byte_identical("v0_3_m3d_param_host_loopvar_shadow_declines.ynz", "9910");
     }
-    // case: a `Number errors` CPU pair is admitted though its 24-byte result overflows the 16-byte slot (UAF)
-    v03_m3d_return_class_number_errors_declines_byte_identical => {
-    // WHY: `number errors` is DECLINED by the shared gate — the 24-byte {error word + i128
-    // value} pair overflows the 16-byte result slot, so admitting it would make join-bind
-    // dereference a pointer into the dead worker frame (use-after-free). The decline routes
-    // it to the sequential path, which is correct (distinct callees give distinct values:
-    // 6.0 / 10.0). This test locks the decline: 0 spawns + byte-identical. If you make this
-    // fire, you have reopened the wide-EC use-after-free — fix the wide-EC ABI on its own
-    // track (see .claude/todos.md), do NOT admit it here.
-    m3d_assert_declines_byte_identical("v0_3_m3d_return_class_number_errors.ynz", "6.0\n10.0");
+    // case: a `Number errors` CPU pair returns its decimal whole through the by-value ok word, leaking nothing
+    v03_m3d_return_class_number_errors_fires_byte_identical => {
+    // WHY: `number errors` is admitted by the shared gate: the ok word of the 16-byte result is
+    // the counted 16-byte decimal cell the callee's `return` made (`number_to_heap_cell`), stable
+    // across the worker thread. The join copies the decimal out and frees the cell, so the two
+    // members give their own values (6.0 / 10.0) and alloc == free. Two spawns prove it fired.
+    m3d_assert_fires_byte_identical_alloc_free(
+        "v0_3_m3d_return_class_number_errors_fires.ynz",
+        "6.0\n10.0",
+    );
     }
     // case: a CPU group inside a `for` body fires without a reserved loop-index slot (silent miscompile)
     v03_m3d_nested_for_body_group_declines_byte_identical => {
@@ -6836,22 +6645,16 @@ cpu_group_declines_table_high_case! {
     // test, unless that re-derivation genuinely landed.
     m3d_assert_declines_byte_identical("v0_3_m3g_nested_mixed_group_declines.ynz", "448");
     }
-    // case: fusion reopens the wide-EC (`Number errors`) use-after-free next to an I/O call
-    v03_m3g_wide_ec_mixed_group_declines_byte_identical => {
-    // WHY (v0.3-M3g Phase 3 — E7 wide-EC ratchet, fused-group instance): a wide-value-EC
-    // (`number errors`) call (`priceA`) next to an I/O call (`fetch`). `priceA` is excluded from
-    // `cpu_supported_callees` — the SAME shared CPU-ABI-fits predicate both the pure-CPU
-    // (`admitted_cpu_group`) and fused (`admitted_fused_group`) admission gates read (the 24-byte
-    // {error word + i128 value} pair overflows the 16-byte CPU result slot; admitting it would
-    // make the fused join-bind dereference a pointer into the dead worker-thread frame — a
-    // use-after-free). `priceA` is not a suspending call either, so the fused-group classifier
-    // finds it ineligible for EITHER class — no adjacent eligible pair ever forms, so no fused
-    // group is even considered. This proves the pre-existing pure-CPU decline-around
-    // (`v03_m3d_return_class_number_errors_declines_byte_identical`) SURVIVES fusion rather than
-    // being silently reopened by the new admission path: 0 spawns, byte-identical to
-    // `--no-auto-parallel`. If this shows ANY spawns, the wide-EC UAF class has reopened — fix
-    // the shared `cpu_supported_callees`/`ec_inner_fits_cpu_result_abi` predicate, not this test.
-    m3d_assert_declines_byte_identical("v0_3_m3g_wide_ec_mixed_group_declines.ynz", "6.0\nwaited");
+    // case: a `Number errors` CPU member fused with an I/O call hands its decimal back whole and frees its cell
+    v03_m3g_wide_ec_mixed_group_fires_byte_identical => {
+    // WHY (v0.3-M3g Phase 3, E7 ratchet, fused-group instance): a `number errors` call (`priceA`)
+    // next to an I/O call (`fetch`) forms a fused group: one CPU spawn, the I/O member inline-polled.
+    // The fused join binds the decimal out of the ok word's cell and frees the cell (alloc == free).
+    m3d_assert_fires_n_byte_identical_alloc_free(
+        "v0_3_m3g_wide_ec_mixed_group.ynz",
+        "6.0\nwaited",
+        1,
+    );
     }
     // case: a CPU group inside a loop body fires and corrupts the per-iteration handle slots
     v03_m3d_danger_string_loop_body_declines_byte_identical => {
@@ -7128,10 +6931,10 @@ fn runtime_axis_coverage(variant: &ynz_typeck::types::Type) -> RuntimeAxisCovera
             distinct: &["v0_3_m3d_return_class_map.ynz"],
             same_callee: "v0_3_m3d_same_callee_map.ynz",
         },
-        // `T errors` admits only when the inner is a safe-to-carry word (int/float/bool/string/
-        // array/map). The `int errors` fixtures exercise the admitted EC path in both matrices;
-        // the declined `number errors` inner is locked separately by
-        // `v03_m3d_return_class_number_errors_declines_byte_identical`.
+        // `T errors` admits only when the inner is a safe-to-carry word (int/float/bool/number/
+        // string/array/map). The `int errors` fixtures exercise the admitted EC path in both
+        // matrices; the `number errors` inner is locked separately by
+        // `v03_m3d_return_class_number_errors_fires_byte_identical`.
         Type::ErrorsCapable { .. } => RuntimeAxisCoverage::Fires {
             distinct: &["v0_3_m3d_return_class_int_errors.ynz"],
             same_callee: "v0_3_m3d_same_callee_int_errors.ynz",

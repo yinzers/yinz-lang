@@ -1,0 +1,30 @@
+// #618: two CPU-group members return an Int errors (16 bytes: error word and ok word) read after a later wait; before, the reload kept 8 of the 16 bytes and the ok word was lost (segfault).
+// Expected output: the same lines with and without --no-auto-parallel.
+
+function totalA(n: Int) -> Int errors {
+  let total: Int = 0
+  let i: Int = 0
+  while (i < n) {
+    total = total + i
+    i = i + 1
+  }
+  return total
+}
+
+function totalB(n: Int) -> Int errors {
+  let total: Int = 0
+  let i: Int = 0
+  while (i < n) {
+    total = total + i * 2
+    i = i + 1
+  }
+  return total
+}
+
+function entrypoint() -> Nothing {
+  let a = totalA(4)
+  let b = totalB(5)
+  wait sleep(1)
+  print(a.or(-1))
+  print(b.or(-1))
+}

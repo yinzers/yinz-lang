@@ -16,6 +16,7 @@ use crate::{
         FrameLayout, SuspendSet,
     },
     state_machine,
+    suspending_instance::suspending_instances,
 };
 
 /// The output of the codegen pass.
@@ -137,6 +138,11 @@ pub fn frame_layouts_query(
     for name in &spike_hosts {
         effective_suspend_set.insert(name.clone());
     }
+    let Ok(suspending_generic_instances) =
+        suspending_instances(&codegen_typed, &effective_suspend_set, &check.mono_table)
+    else {
+        return Arc::new(HashMap::new());
+    };
 
     // Build a map from imported function name → the SourceFile it was imported from.
     // Needed by Guard G2: the callee-size resolver calls frame_layouts_query on the
@@ -246,12 +252,20 @@ pub fn frame_layouts_query(
                 (name.clone(), bytes)
             })
             .collect();
-        sizes.extend(crate::emit::union_frame_sizes(&codegen_typed, &shape_types));
+        sizes.extend(crate::emit::union_frame_sizes(
+            &codegen_typed,
+            &suspending_generic_instances,
+            &shape_types,
+        ));
         // The same layout call fails in `emit_artifact`'s declaration of the function that
         // returns or takes the union, which reports the error first (as for the shape types
         // above), so the empty map is never observed as a live wrong frame size.
-        let roles = match union_region_roles(&codegen_typed, &sig_output.shape_table, &shape_types)
-        {
+        let roles = match union_region_roles(
+            &codegen_typed,
+            &sig_output.shape_table,
+            &shape_types,
+            &suspending_generic_instances,
+        ) {
             Ok(roles) => roles,
             Err(_) => return Arc::new(HashMap::new()),
         };
@@ -286,7 +300,7 @@ pub fn frame_layouts_query(
             })
     };
 
-    let mut layouts = build_frame_layouts_with_unions(
+    let Ok(mut layouts) = build_frame_layouts_with_unions(
         &codegen_typed,
         &effective_suspend_set,
         &base_suspend_set,
@@ -294,7 +308,10 @@ pub fn frame_layouts_query(
         &sig_output.shape_table,
         &union_roles,
         &callee_size_resolver,
-    );
+        &suspending_generic_instances,
+    ) else {
+        return Arc::new(HashMap::new());
+    };
 
     let callee_union_regions = |name: &str| -> Vec<crate::emit::UnionRegion> {
         let Some(callee_sf) = callee_source_map.get(name) else {

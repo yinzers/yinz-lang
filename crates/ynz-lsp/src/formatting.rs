@@ -46,19 +46,6 @@ fn show_message(sender: &crossbeam_channel::Sender<Message>, kind: MessageType, 
     sender.send(Message::Notification(notif)).ok();
 }
 
-/// Convert a byte range (start_byte, end_byte) in `text` to an LSP `Range`.
-fn byte_range_to_lsp_range(
-    text: &str,
-    start_byte: usize,
-    end_byte: usize,
-    encoding: PositionEncoding,
-) -> Range {
-    let table = LineTable::new(text);
-    let start = table.byte_offset_to_position(text, start_byte, encoding);
-    let end = table.byte_offset_to_position(text, end_byte.min(text.len()), encoding);
-    Range { start, end }
-}
-
 /// Build the TextEdit list for a whole-file format.
 ///
 /// Returns `vec![TextEdit { range: 0..EOF, new_text: formatted }]` when the
@@ -67,7 +54,7 @@ fn whole_file_edits(source: &str, formatted: String, encoding: PositionEncoding)
     if formatted == source {
         return Vec::new();
     }
-    let eof_range = byte_range_to_lsp_range(source, 0, source.len(), encoding);
+    let eof_range = LineTable::new(source).span_to_range(source, 0, source.len(), encoding);
     vec![TextEdit {
         range: eof_range,
         new_text: formatted,
@@ -222,7 +209,8 @@ pub fn range_formatting_response(
     }
 
     // Build a single TextEdit covering the requested range.
-    let lsp_range = byte_range_to_lsp_range(source, start_byte, end_byte, state.encoding);
+    let lsp_range =
+        LineTable::new(source).span_to_range(source, start_byte, end_byte, state.encoding);
     vec![TextEdit {
         range: lsp_range,
         new_text: formatted_range,

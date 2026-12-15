@@ -1,0 +1,27 @@
+// P18 W5 (#500): a generic function holding a `wait` returns its argument after the wait, for an
+// Int, a Float, a Bool, a Number, a String and an Array<String> type argument. Each instance gets
+// its own state machine, resume function and frame.
+// Expected output: 7, 2.5, true, 1.5, hello-1, a-1, b-2.
+
+function pause<T>(item: T) -> T {
+  wait sleep(1)
+  return item
+}
+
+function entrypoint() -> Nothing {
+  let count = pause(7)
+  print(`${count}`)
+  let ratio = pause(2.5)
+  print(`${ratio}`)
+  let flag = pause(true)
+  print(`${flag}`)
+  let decimal: Number = 1.5
+  let kept = pause(decimal)
+  print(`${kept}`)
+  let greeting = pause(`hello-${1}`)
+  print(greeting)
+  let names: Array<String> = pause([`a-${1}`, `b-${2}`])
+  for (name in names) {
+    print(name)
+  }
+}

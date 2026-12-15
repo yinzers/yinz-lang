@@ -123,13 +123,8 @@ union_by_value_high_case! {
     a_recursive_walk_over_a_field_view_reads_live_memory => {
         assert_stored_union_reads_back("v0_3_m9_union_view_walk_10.ynz", "45\n10\n");
     }
-}
-
-// bug: typeck accepts an `errors maybe<Thing>` binding held across a `wait`, which read a dead resume-stack slot (silently `none`) | tier: High
-#[test]
-fn a_maybe_union_errors_binding_held_across_a_wait_is_refused() {
-    support::assert_refused_with(
-        "v0_3_m9_union_maybe_errors_crossing_refused.ynz",
-        &["cannot yet cross a `wait`"],
-    );
+    // case: an `errors` result holding a `maybe<Thing>`, bound before a `wait` and read after it, viewed a slot on the resume stack that died at the suspension
+    a_maybe_union_errors_binding_held_across_a_wait_reads_back => {
+        assert_stored_union_reads_back("v0_3_m9_union_maybe_errors_crossing.ynz", "big kept\nend\n");
+    }
 }

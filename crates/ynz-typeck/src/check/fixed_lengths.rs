@@ -558,10 +558,14 @@ impl<'b> Checker<'b> {
     /// for codegen); a function whose `return` statements disagree, or give a list of unknown
     /// length, gets a diagnostic. O(returns of the function).
     pub(super) fn finish_function_returns(&mut self, function: &FunctionDecl, declared: &Type) {
+        let (success, errors_wrapped) = match declared {
+            Type::ErrorsCapable { inner } => (inner.as_ref(), true),
+            other => (other, false),
+        };
         let Type::BuiltinFixed {
             elem,
             size: FixedLength::Unknown,
-        } = declared
+        } = success
         else {
             return;
         };
@@ -608,11 +612,18 @@ impl<'b> Checker<'b> {
             ));
             return;
         }
+        let worked_out = Type::BuiltinFixed {
+            elem: elem.clone(),
+            size: first.length.clone(),
+        };
         self.inferred_return_out.insert(
             function.name.clone(),
-            Type::BuiltinFixed {
-                elem: elem.clone(),
-                size: first.length.clone(),
+            if errors_wrapped {
+                Type::ErrorsCapable {
+                    inner: Box::new(worked_out),
+                }
+            } else {
+                worked_out
             },
         );
     }
@@ -628,7 +639,11 @@ impl<'b> Checker<'b> {
             .iter()
             .map(|parameter| (format!("parameter `{}`", parameter.name), &parameter.ty))
             .collect();
-        positions.push(("return type".to_string(), &function.return_type));
+        let written_return = match &function.return_type {
+            AstType::ErrorCapable { inner, .. } => inner.as_ref(),
+            other => other,
+        };
+        positions.push(("return type".to_string(), written_return));
         for (part, ast_ty) in positions {
             let AstType::Generic {
                 name, args, span, ..
