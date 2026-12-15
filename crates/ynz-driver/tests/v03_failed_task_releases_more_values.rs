@@ -1,8 +1,8 @@
 mod support;
 
 use support::{
-    background_task_source, check_source_cases_balanced_and_leak_free as check_every_case,
-    source_case, SourceCase,
+    background_task_case, background_task_source, check_background_task_cases as check_every_case,
+    BackgroundTaskCase,
 };
 
 const PRELUDE: &str = "
@@ -96,17 +96,19 @@ fn failing_and_finishing_cases(
     name: &str,
     finished_stdout: &str,
     program: impl Fn(bool, i64) -> String,
-) -> Vec<SourceCase> {
+) -> Vec<BackgroundTaskCase> {
     let mut cases = Vec::new();
     for (path, suspends) in [("cpu", false), ("state machine", true)] {
-        cases.push(source_case(
+        cases.push(background_task_case(
             &format!("{name}, failed {path} task"),
             program(suspends, 0),
+            suspends,
             "still running\n",
         ));
-        cases.push(source_case(
+        cases.push(background_task_case(
             &format!("{name}, finished {path} task"),
             program(suspends, 1),
+            suspends,
             &format!("{finished_stdout}still running\n"),
         ));
     }
@@ -216,7 +218,7 @@ fn literal_program(form: &str, suspends: bool, seed: i64) -> String {
     background_task_source(&format!("{PRELUDE}{helpers}"), suspends, built, seed)
 }
 
-fn literal_cases(forms: &[(&str, &str)]) -> Vec<SourceCase> {
+fn literal_cases(forms: &[(&str, &str)]) -> Vec<BackgroundTaskCase> {
     forms
         .iter()
         .flat_map(|(form, finished_stdout)| {

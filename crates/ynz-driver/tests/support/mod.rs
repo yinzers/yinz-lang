@@ -883,18 +883,80 @@ pub fn background_task_source(
     seed: i64,
 ) -> String {
     let pause = if suspends { "\n  wait sleep(10)" } else { "" };
+    let spawn_and_wait = if suspends {
+        format!("  let running = background task({seed})\n  let outcome = running.receive()\n")
+    } else {
+        format!("  background task({seed})\n")
+    };
     format!(
         "{declarations}
 function task(seed: Int) -> Nothing {{{pause}
   {task_body}
 }}
 function entrypoint() -> Nothing {{
-  background task({seed})
-  wait sleep(100)
-  print(`still running`)
+{spawn_and_wait}  print(`still running`)
 }}
 "
     )
+}
+
+const TASK_SPAWNER_LAST_LINE: &str = "still running\n";
+
+pub struct BackgroundTaskCase {
+    name: String,
+    source: String,
+    suspends: bool,
+    expected: String,
+}
+
+pub fn background_task_case(
+    name: &str,
+    source: String,
+    suspends: bool,
+    expected: &str,
+) -> BackgroundTaskCase {
+    BackgroundTaskCase {
+        name: name.to_string(),
+        source,
+        suspends,
+        expected: expected.to_string(),
+    }
+}
+
+pub fn check_background_task_cases(cases: Vec<BackgroundTaskCase>) {
+    check_cases_in_parallel(
+        &cases,
+        |case| case.name.clone(),
+        |case| {
+            let task_output = case
+                .expected
+                .strip_suffix(TASK_SPAWNER_LAST_LINE)
+                .expect("expected output ends with the spawner's `still running` line");
+            let spawner_first = format!("{TASK_SPAWNER_LAST_LINE}{task_output}");
+            let accepted: Vec<&str> = if case.suspends {
+                vec![case.expected.as_str()]
+            } else {
+                vec![case.expected.as_str(), spawner_first.as_str()]
+            };
+            at_both_optimization_levels(|no_optimize| {
+                let built = build_source(&case.source, &case.name, no_optimize);
+                assert_built_balanced_and_asan_clean_with_exit(
+                    &case.name,
+                    &built,
+                    &accepted,
+                    no_optimize,
+                    ExitWait::UntilTasksFinish,
+                );
+                assert_built_asan_and_leaks_clean_with_exit(
+                    &case.name,
+                    &built,
+                    &accepted,
+                    no_optimize,
+                    ExitWait::UntilTasksFinish,
+                );
+            });
+        },
+    );
 }
 
 /// The fixture names under `tests/fixtures` that contain `filter` (all of them when it is empty),
@@ -1036,7 +1098,7 @@ pub fn assert_built_asan_and_leaks_clean(
     assert_built_asan_and_leaks_clean_with_exit(
         label,
         built,
-        expected,
+        &[expected],
         no_optimize,
         ExitWait::Bounded,
     );
@@ -1045,7 +1107,7 @@ pub fn assert_built_asan_and_leaks_clean(
 fn assert_built_asan_and_leaks_clean_with_exit(
     label: &str,
     built: &Built,
-    expected: &str,
+    accepted: &[&str],
     no_optimize: bool,
     exit_wait: ExitWait,
 ) {
@@ -1060,7 +1122,11 @@ fn assert_built_asan_and_leaks_clean_with_exit(
         "{label} (no_optimize={no_optimize}): ASan or LeakSanitizer reported:\n{}",
         run.stderr
     );
-    assert_eq!(run.stdout, expected, "{label} (no_optimize={no_optimize})");
+    assert!(
+        accepted.contains(&run.stdout.as_str()),
+        "{label} (no_optimize={no_optimize}): output {:?} is none of {accepted:?}",
+        run.stdout
+    );
 }
 
 /// [`assert_asan_and_leaks_clean`] at both optimization levels.
@@ -1138,7 +1204,7 @@ function entrypoint() -> Nothing {{
         assert_built_asan_and_leaks_clean_with_exit(
             label,
             &built,
-            "start\nstill running\n",
+            &["start\nstill running\n"],
             no_optimize,
             ExitWait::UntilTasksFinish,
         );
