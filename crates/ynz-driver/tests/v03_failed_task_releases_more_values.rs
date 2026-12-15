@@ -1,0 +1,192 @@
+mod support;
+
+use support::{assert_source_asan_and_leaks_clean, assert_source_balanced_and_asan_clean};
+
+const PRELUDE: &str = "
+shape Tag {
+  name: String
+}
+shape Ring {
+  size: Int
+}
+";
+
+struct FieldKind {
+    declared: &'static str,
+    local: &'static str,
+    setup: &'static str,
+    made: &'static str,
+}
+
+const NESTED_SHAPE: FieldKind = FieldKind {
+    declared: "Tag",
+    local: "Tag",
+    setup: "",
+    made: "{ name: `t`.toUpperCase() }",
+};
+const MAYBE: FieldKind = FieldKind {
+    declared: "Maybe<String>",
+    local: "Maybe<String>",
+    setup: "let labels: Array<String> = [`m`.toUpperCase()]\n  ",
+    made: "labels.get(0)",
+};
+const UNION: FieldKind = FieldKind {
+    declared: "Tag | Ring",
+    local: "Tag | Ring",
+    setup: "let tag: Tag = { name: `u`.toUpperCase() }\n  ",
+    made: "tag.copy()",
+};
+const FIXED: FieldKind = FieldKind {
+    declared: "Fixed<String, 2>",
+    local: "Fixed<String>",
+    setup: "",
+    made: "[`a`.toUpperCase(), `b`.toUpperCase()]",
+};
+const CHANNEL: FieldKind = FieldKind {
+    declared: "Channel<Int>",
+    local: "Channel<Int>",
+    setup: "",
+    made: "Channel<Int>(2)",
+};
+
+fn field_program(kind: &FieldKind, suspends: bool, seed: i64) -> String {
+    let pause = if suspends { "\n  wait sleep(10)" } else { "" };
+    format!(
+        "{PRELUDE}
+shape Holder {{
+  held: {declared}
+  count: Int
+}}
+function task(seed: Int) -> Nothing {{{pause}
+  {setup}let value: {local} = {made}
+  let holder: Holder = {{ held: value, count: 5 / seed }}
+  print(holder.count.toString())
+}}
+function entrypoint() -> Nothing {{
+  background task({seed})
+  wait sleep(100)
+  print(`still running`)
+}}
+",
+        declared = kind.declared,
+        local = kind.local,
+        made = kind.made,
+        setup = kind.setup,
+    )
+}
+
+fn check(label: &str, source: &str, expected: &str) {
+    assert_source_balanced_and_asan_clean(label, source, expected);
+    assert_source_asan_and_leaks_clean(label, source, expected);
+}
+
+macro_rules! field_cases {
+    ($($case_name:ident, $kind:expr, $suspends:literal, $seed:literal, $expected:literal;)+) => { $(
+        #[test]
+        fn $case_name() {
+            check(stringify!($case_name), &field_program(&$kind, $suspends, $seed), $expected);
+        }
+    )+ };
+}
+
+field_cases! {
+    high_2541_failed_cpu_task_leaks_nested_shape_moved_into_half_built_shape_literal, NESTED_SHAPE, false, 0, "still running\n";
+    high_2541_failed_state_machine_task_leaks_nested_shape_moved_into_half_built_shape_literal, NESTED_SHAPE, true, 0, "still running\n";
+    high_2541_finished_cpu_task_releases_nested_shape_field_of_shape_literal_once, NESTED_SHAPE, false, 1, "5\nstill running\n";
+    high_2541_finished_state_machine_task_releases_nested_shape_field_of_shape_literal_once, NESTED_SHAPE, true, 1, "5\nstill running\n";
+    high_2541_failed_cpu_task_leaks_maybe_moved_into_half_built_shape_literal, MAYBE, false, 0, "still running\n";
+    high_2541_failed_state_machine_task_leaks_maybe_moved_into_half_built_shape_literal, MAYBE, true, 0, "still running\n";
+    high_2541_finished_cpu_task_releases_maybe_field_of_shape_literal_once, MAYBE, false, 1, "5\nstill running\n";
+    high_2541_finished_state_machine_task_releases_maybe_field_of_shape_literal_once, MAYBE, true, 1, "5\nstill running\n";
+    high_2541_failed_cpu_task_leaks_union_moved_into_half_built_shape_literal, UNION, false, 0, "still running\n";
+    high_2541_failed_state_machine_task_leaks_union_moved_into_half_built_shape_literal, UNION, true, 0, "still running\n";
+    high_2541_finished_cpu_task_releases_union_field_of_shape_literal_once, UNION, false, 1, "5\nstill running\n";
+    high_2541_finished_state_machine_task_releases_union_field_of_shape_literal_once, UNION, true, 1, "5\nstill running\n";
+    high_2541_failed_cpu_task_leaks_fixed_moved_into_half_built_shape_literal, FIXED, false, 0, "still running\n";
+    high_2541_failed_state_machine_task_leaks_fixed_moved_into_half_built_shape_literal, FIXED, true, 0, "still running\n";
+    high_2541_finished_cpu_task_releases_fixed_field_of_shape_literal_once, FIXED, false, 1, "5\nstill running\n";
+    high_2541_finished_state_machine_task_releases_fixed_field_of_shape_literal_once, FIXED, true, 1, "5\nstill running\n";
+    high_2541_failed_cpu_task_leaks_channel_moved_into_half_built_shape_literal, CHANNEL, false, 0, "still running\n";
+    high_2541_failed_state_machine_task_leaks_channel_moved_into_half_built_shape_literal, CHANNEL, true, 0, "still running\n";
+    high_2541_finished_cpu_task_releases_channel_field_of_shape_literal_once, CHANNEL, false, 1, "5\nstill running\n";
+    high_2541_finished_state_machine_task_releases_channel_field_of_shape_literal_once, CHANNEL, true, 1, "5\nstill running\n";
+}
+
+fn literal_program(form: &str, suspends: bool, seed: i64) -> String {
+    let pause = if suspends { "\n  wait sleep(10)" } else { "" };
+    let (helpers, built) = match form {
+        "array" => (
+            "",
+            "let xs: Array<String> = [`ab`.toUpperCase(), (5 / seed).toString()]\n  print(xs[0].or(`?`))",
+        ),
+        "array_of_shapes" => (
+            "",
+            "let xs: Array<Tag> = [{ name: `ab`.toUpperCase() }, { name: (5 / seed).toString() }]\n  print(xs.count().toString())",
+        ),
+        "map" => (
+            "",
+            "let xs: Map<String, String> = { `k`: `ab`.toUpperCase(), `j`: (5 / seed).toString() }\n  print(xs.count().toString())",
+        ),
+        "call_given" => (
+            "function show(give text: String, count: Int) -> Int {\n  return count\n}\n",
+            "let shown = show(`ab`.toUpperCase(), 5 / seed)\n  print(shown.toString())",
+        ),
+        "call_given_shape" => (
+            "function show(give tag: Tag, count: Int) -> Int {\n  return count\n}\n",
+            "let shown = show({ name: `ab`.toUpperCase() }, 5 / seed)\n  print(shown.toString())",
+        ),
+        "call_given_local" => (
+            "function show(give text: String, count: Int) -> Int {\n  return count\n}\n",
+            "let text: String = `ab`.toUpperCase()\n  let shown = show(text, 5 / seed)\n  print(shown.toString())",
+        ),
+        _ => unreachable!(),
+    };
+    format!(
+        "{PRELUDE}{helpers}
+function task(seed: Int) -> Nothing {{{pause}
+  {built}
+}}
+function entrypoint() -> Nothing {{
+  background task({seed})
+  wait sleep(100)
+  print(`still running`)
+}}
+"
+    )
+}
+
+macro_rules! literal_cases {
+    ($($case_name:ident, $form:literal, $suspends:literal, $seed:literal, $expected:literal;)+) => { $(
+        #[test]
+        fn $case_name() {
+            check(stringify!($case_name), &literal_program($form, $suspends, $seed), $expected);
+        }
+    )+ };
+}
+
+literal_cases! {
+    high_2541_failed_cpu_task_leaks_owned_element_before_raising_element_of_array_literal, "array", false, 0, "still running\n";
+    high_2541_failed_state_machine_task_leaks_owned_element_before_raising_element_of_array_literal, "array", true, 0, "still running\n";
+    high_2541_finished_cpu_task_releases_owned_element_before_raising_element_of_array_literal_once, "array", false, 1, "AB\nstill running\n";
+    high_2541_finished_state_machine_task_releases_owned_element_before_raising_element_of_array_literal_once, "array", true, 1, "AB\nstill running\n";
+    high_2541_failed_cpu_task_leaks_shape_element_before_raising_element_of_array_literal, "array_of_shapes", false, 0, "still running\n";
+    high_2541_failed_state_machine_task_leaks_shape_element_before_raising_element_of_array_literal, "array_of_shapes", true, 0, "still running\n";
+    high_2541_finished_cpu_task_releases_shape_element_before_raising_element_of_array_literal_once, "array_of_shapes", false, 1, "2\nstill running\n";
+    high_2541_finished_state_machine_task_releases_shape_element_before_raising_element_of_array_literal_once, "array_of_shapes", true, 1, "2\nstill running\n";
+    high_2541_failed_cpu_task_leaks_owned_value_before_raising_value_of_map_literal, "map", false, 0, "still running\n";
+    high_2541_failed_state_machine_task_leaks_owned_value_before_raising_value_of_map_literal, "map", true, 0, "still running\n";
+    high_2541_finished_cpu_task_releases_owned_value_before_raising_value_of_map_literal_once, "map", false, 1, "2\nstill running\n";
+    high_2541_finished_state_machine_task_releases_owned_value_before_raising_value_of_map_literal_once, "map", true, 1, "2\nstill running\n";
+    high_2541_failed_cpu_task_leaks_given_string_argument_before_raising_argument, "call_given", false, 0, "still running\n";
+    high_2541_failed_state_machine_task_leaks_given_string_argument_before_raising_argument, "call_given", true, 0, "still running\n";
+    high_2541_finished_cpu_task_releases_given_string_argument_before_raising_argument_once, "call_given", false, 1, "5\nstill running\n";
+    high_2541_finished_state_machine_task_releases_given_string_argument_before_raising_argument_once, "call_given", true, 1, "5\nstill running\n";
+    high_2541_failed_cpu_task_leaks_given_shape_argument_before_raising_argument, "call_given_shape", false, 0, "still running\n";
+    high_2541_failed_state_machine_task_leaks_given_shape_argument_before_raising_argument, "call_given_shape", true, 0, "still running\n";
+    high_2541_finished_cpu_task_releases_given_shape_argument_before_raising_argument_once, "call_given_shape", false, 1, "5\nstill running\n";
+    high_2541_finished_state_machine_task_releases_given_shape_argument_before_raising_argument_once, "call_given_shape", true, 1, "5\nstill running\n";
+    high_2541_failed_cpu_task_leaks_given_local_argument_before_raising_argument, "call_given_local", false, 0, "still running\n";
+    high_2541_failed_state_machine_task_leaks_given_local_argument_before_raising_argument, "call_given_local", true, 0, "still running\n";
+    high_2541_finished_cpu_task_releases_given_local_argument_before_raising_argument_once, "call_given_local", false, 1, "5\nstill running\n";
+    high_2541_finished_state_machine_task_releases_given_local_argument_before_raising_argument_once, "call_given_local", true, 1, "5\nstill running\n";
+}
