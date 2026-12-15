@@ -22,8 +22,8 @@ use inkwell::{
     targets::FileType,
     types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum},
     values::{
-        AsValueRef, BasicMetadataValueEnum, BasicValue, BasicValueEnum, FunctionValue, GlobalValue,
-        PointerValue,
+        AsValueRef, BasicMetadataValueEnum, BasicValue, BasicValueEnum, CallSiteValue,
+        FunctionValue, GlobalValue, PointerValue,
     },
     AddressSpace, IntPredicate,
 };
@@ -2307,6 +2307,14 @@ struct Cg<'ctx, 'g> {
     /// The collections the plain `for` loops around the code being lowered walk while their own body
     /// reassigns the iterated binding, outermost first (`Cg::begin_loop_held`).
     loop_held: Vec<LoopHeld<'ctx>>,
+    unwind_statements: Vec<StatementUnwind<'g>>,
+    unwind_pads: HashMap<UnwindPadKey, BasicBlock<'ctx>>,
+    unwinds_enabled: bool,
+    unwind_items: std::cell::RefCell<Option<Vec<UnwindRelease<'ctx>>>>,
+    unwind_helpers: std::cell::Cell<usize>,
+    unwind_reload: Option<(Vec<String>, &'g FunctionDecl)>,
+    unwind_cpu_handles: Option<Vec<u64>>,
+    unwind_cpu_failed_member: Option<usize>,
     // C1f round 2: the heap values (a shape, union or `maybe` that may own boxes) the expression
     // that produced them says a store takes by MOVE (typeck's `TypedModule::heap_moves`), keyed by
     // the LLVM value: the pointer an identifier read loads (a fresh `load` per read), a literal's
@@ -8553,6 +8561,7 @@ fn lower_function<'ctx, 'g>(
     cg.instance_lengths = version
         .map(|version| version.lengths.clone())
         .unwrap_or_default();
+    cg.unwinds_enabled = !is_main;
 
     let entry = ctx.append_basic_block(fn_val, "entry");
     cg.builder.position_at_end(entry);
@@ -8862,6 +8871,14 @@ fn plain_cg<'ctx, 'g>(
         temporary_frames: Vec::new(),
         open_loop_copies: Vec::new(),
         loop_held: Vec::new(),
+        unwind_statements: Vec::new(),
+        unwind_pads: HashMap::new(),
+        unwind_items: std::cell::RefCell::new(None),
+        unwind_helpers: std::cell::Cell::new(0),
+        unwind_reload: None,
+        unwind_cpu_handles: None,
+        unwind_cpu_failed_member: None,
+        unwinds_enabled: false,
         moved_cell_values: std::collections::HashSet::new(),
         minted_maybe_copies: std::collections::HashSet::new(),
         fresh_payload_maybes: std::collections::HashSet::new(),
@@ -9351,6 +9368,14 @@ fn lower_function_with_waits<'ctx, 'g>(
         temporary_frames: Vec::new(),
         open_loop_copies: Vec::new(),
         loop_held: Vec::new(),
+        unwind_statements: Vec::new(),
+        unwind_pads: HashMap::new(),
+        unwind_items: std::cell::RefCell::new(None),
+        unwind_helpers: std::cell::Cell::new(0),
+        unwind_reload: Some((param_names.clone(), f)),
+        unwind_cpu_handles: None,
+        unwind_cpu_failed_member: None,
+        unwinds_enabled: !is_main,
         moved_cell_values: std::collections::HashSet::new(),
         minted_maybe_copies: std::collections::HashSet::new(),
         fresh_payload_maybes: std::collections::HashSet::new(),
@@ -11085,7 +11110,7 @@ fn innermost_statement(block: &ynz_ast::nodes::Block, offset: usize) -> Option<&
     None
 }
 
-/// The entries of a drop state's suspension edge whose binding the drop entry can read: those kept in
+/// The entries of a drop state's statement edge whose binding the drop entry can read: those kept in
 /// a frame slot (a parameter, a crossing local, a CPU-group result), which `reload_params_from_frame`
 /// restored. Any other binding lives only in a stack slot of the resume call that parked, which the
 /// drop path never writes, so reading it would free a stray pointer.
@@ -11172,8 +11197,8 @@ fn free_parked_sleep_handle<'ctx>(
 /// 2. releases the temporaries of the open statements (`release_open_temporaries`),
 /// 0. frees this frame's own `Sleep` box when the state is a `wait sleep` (`parked_in_sleep`: the
 ///    one free of that box, so no runtime ladder frees it again),
-/// 3. releases what the parked statement's suspension edge lists
-///    (`ReleasePlan::suspension_edge`: typeck's list for exactly this state, each release behind a
+/// 3. releases what the parked statement's statement edge lists
+///    (`ReleasePlan::statement_edge`: typeck's list for exactly this state, each release behind a
 ///    null check because the statement may have taken a value before it parked),
 /// 4. drops the callee frames the state awaits, each by its own resume function the same way, and
 /// 5. returns Ready.
@@ -11215,10 +11240,10 @@ fn register_drop_state<'ctx, 'g>(
     let entries = cg
         .typed
         .release_plan
-        .suspension_edge(ynz_typeck::release_plan::stmt_source_span(parked_in))
+        .statement_edge(ynz_typeck::release_plan::stmt_source_span(parked_in))
         .ok_or_else(|| {
             format!(
-                "internal: the release plan has no suspension edge for the statement of `{}` at \
+                "internal: the release plan has no statement edge for the statement of `{}` at \
                  offset {offset}",
                 f.name
             )
@@ -12469,6 +12494,7 @@ fn lower_sm_stmt_with_wait<'ctx, 'g>(
     } else {
         false
     };
+    cg.enter_statement_unwind(stmt, ynz_typeck::release_plan::stmt_span(stmt));
     lower_sm_stmt_with_wait_body(
         cg,
         stmt,
@@ -12481,6 +12507,7 @@ fn lower_sm_stmt_with_wait<'ctx, 'g>(
         shape_table,
         current_state,
     )?;
+    cg.leave_statement_unwind();
     cg.close_temporaries(opened)
 }
 
@@ -16114,9 +16141,39 @@ fn build_cpu_trampoline<'ctx, 'g>(
         .module
         .get_function(callee)
         .ok_or_else(|| format!("spike: callee `{callee}` not declared"))?;
-    let call_result = tramp_builder
-        .build_call(callee_fn, &[call_arg], "spike_call")
-        .map_err(|e| format!("trampoline call {trampoline_name}: {e}"))?
+    let call_site = match arg_cell {
+        None => tramp_builder
+            .build_call(callee_fn, &[call_arg], "spike_call")
+            .map_err(|e| format!("trampoline call {trampoline_name}: {e}"))?,
+        Some(cell) => {
+            let personality = cg.eh_personality();
+            trampoline_fn.set_personality_function(personality);
+            let returned = ctx.append_basic_block(trampoline_fn, "spike_returned");
+            let unwind_pad = ctx.append_basic_block(trampoline_fn, "spike_unwind_pad");
+            let invoke_arg = inkwell::values::BasicValueEnum::try_from(call_arg)
+                .map_err(|_| format!("trampoline {trampoline_name}: non-basic call argument"))?;
+            let call_site = tramp_builder
+                .build_invoke(callee_fn, &[invoke_arg], returned, unwind_pad, "spike_call")
+                .map_err(|e| format!("trampoline invoke {trampoline_name}: {e}"))?;
+            tramp_builder.position_at_end(unwind_pad);
+            let exception =
+                build_cleanup_landing_pad(ctx, &tramp_builder, personality, "spike_exception")
+                    .map_err(|e| format!("trampoline landing pad {trampoline_name}: {e}"))?;
+            tramp_builder
+                .build_call(
+                    cg.rt.ynz_free,
+                    &[cell.into(), i64_ty.const_int(16, false).into()],
+                    "spike_unwind_num_free",
+                )
+                .map_err(|e| format!("trampoline unwind free {trampoline_name}: {e}"))?;
+            tramp_builder
+                .build_resume(exception)
+                .map_err(|e| format!("trampoline resume {trampoline_name}: {e}"))?;
+            tramp_builder.position_at_end(returned);
+            call_site
+        }
+    };
+    let call_result = call_site
         .try_as_basic_value()
         .basic()
         .ok_or_else(|| format!("spike callee `{callee}` returned void"))?;
@@ -16440,14 +16497,15 @@ fn emit_cpu_member_poll<'ctx, 'g>(
 
     cg.builder.position_at_end(poll_bb);
     let result_slot = frame_byte_ptr(cg, result_offset, &format!("{name_prefix}_rslot_{idx}"))?;
-    let poll_result = cg
-        .builder
-        .build_call(
-            cg.rt.ynz_rt_join_poll,
-            &[handle.into(), waker_ctx.into(), result_slot.into()],
-            &format!("{name_prefix}_poll_{idx}"),
-        )
-        .map_err(|e| format!("{name_prefix} poll {idx}: {e}"))?
+    cg.unwind_cpu_failed_member = cg.unwind_cpu_handles.as_ref().map(|_| idx);
+    let poll_site = cg.call_that_may_raise(
+        cg.rt.ynz_rt_join_poll,
+        &[handle.into(), waker_ctx.into(), result_slot.into()],
+        &Vec::new(),
+        &format!("{name_prefix}_poll_{idx}"),
+    );
+    cg.unwind_cpu_failed_member = None;
+    let poll_result = poll_site?
         .try_as_basic_value()
         .basic()
         .ok_or_else(|| format!("{name_prefix} poll {idx}: expected i32 return"))?
@@ -16801,6 +16859,9 @@ fn emit_cpu_group_spawn_join<'ctx, 'g>(
         .map(|s| (s.handle_offset, s.result_offset))
         .unzip();
 
+    cg.enter_statement_unwind(stmts[0], ynz_typeck::release_plan::stmt_span(stmts[0]));
+    cg.unwind_cpu_handles = Some(handle_offsets.clone());
+
     // --- Build trampolines ---
     //
     // Each trampoline has signature `ptr → [i64 × 2]` (i.e. `{i64,i64}` struct
@@ -17052,6 +17113,8 @@ fn emit_cpu_group_spawn_join<'ctx, 'g>(
         }
     }
 
+    cg.unwind_cpu_handles = None;
+    cg.leave_statement_unwind();
     *current_state += 2;
     Ok(())
 }
@@ -18109,13 +18172,12 @@ fn emit_suspending_call_inline_poll<'ctx, 'g>(
 
     // First poll: call child_resume_fn(child_frame, waker_ctx) → poll_result.
     let first_poll = cg
-        .builder
-        .build_call(
+        .call_that_may_raise(
             child_resume_fn,
             &[child_frame.into(), waker_ctx.into()],
+            &Vec::new(),
             "child_poll_first",
-        )
-        .map_err(|e| format!("child_poll_first call: {e}"))?
+        )?
         .try_as_basic_value()
         .basic()
         .ok_or("child_resume_fn returned void")?
@@ -18176,13 +18238,12 @@ fn emit_suspending_call_inline_poll<'ctx, 'g>(
 
     // Re-poll child (may return Pending again; waker already registered by child's own poll).
     let re_poll = cg
-        .builder
-        .build_call(
+        .call_that_may_raise(
             child_resume_fn,
             &[child_frame_re.into(), waker_ctx.into()],
+            &Vec::new(),
             "child_poll_re",
-        )
-        .map_err(|e| format!("child_poll_re call: {e}"))?
+        )?
         .try_as_basic_value()
         .basic()
         .ok_or("child_resume_fn (re) returned void")?
@@ -18523,13 +18584,12 @@ fn emit_suspending_call_heap_boxed<'ctx, 'g>(
 
     // First poll.
     let first_poll = cg
-        .builder
-        .build_call(
+        .call_that_may_raise(
             child_resume_fn,
             &[child_frame.into(), waker_ctx.into()],
+            &Vec::new(),
             "rec_poll_first",
-        )
-        .map_err(|e| format!("rec_poll_first: {e}"))?
+        )?
         .try_as_basic_value()
         .basic()
         .ok_or("rec resume returned void")?
@@ -18610,13 +18670,12 @@ fn emit_suspending_call_heap_boxed<'ctx, 'g>(
         };
 
     let re_poll = cg
-        .builder
-        .build_call(
+        .call_that_may_raise(
             child_resume_fn,
             &[rec_frame.into(), waker_ctx.into()],
+            &Vec::new(),
             "rec_poll_re",
-        )
-        .map_err(|e| format!("rec_poll_re: {e}"))?
+        )?
         .try_as_basic_value()
         .basic()
         .ok_or("rec resume re returned void")?
@@ -20139,7 +20198,9 @@ fn lower_soa_construction<'ctx>(
 fn lower_stmt<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), String> {
     let span = ynz_typeck::release_plan::stmt_span(stmt);
     let opened = cg.open_temporaries(span)?;
+    cg.enter_statement_unwind(stmt, span);
     lower_stmt_body(cg, stmt)?;
+    cg.leave_statement_unwind();
     cg.close_temporaries(opened)
 }
 
@@ -23016,6 +23077,9 @@ fn release_owned_read<'ctx>(
     let Some(glue) = cg.release_fn(&resolved, false)? else {
         return Ok(());
     };
+    if cg.collect_unwind_release(glue, value.into_pointer_value()) {
+        return Ok(());
+    }
     cg.builder
         .build_call(glue, &[value.into_pointer_value().into()], "")
         .map_err(|err| format!("release_owned_read {site}: {err}"))?;
@@ -24085,7 +24149,7 @@ fn lower_expr_node<'ctx>(
                     let fn_val = cg.module.get_function(&effective_name).ok_or_else(|| {
                         format!("codegen: function `{effective_name}` not found in module")
                     })?;
-                    let mut call_args: Vec<BasicMetadataValueEnum<'ctx>> = Vec::new();
+                    let mut call_args: Vec<BasicValueEnum<'ctx>> = Vec::new();
                     let mut arg_copies: CallCopies<'ctx> = Vec::new();
                     for (arg_index, arg) in call.args.iter().enumerate() {
                         let gives = matches!(
@@ -24096,7 +24160,7 @@ fn lower_expr_node<'ctx>(
                         if gives {
                             val = own_given_maybe(cg, arg, val)?;
                         }
-                        call_args.push(val.into());
+                        call_args.push(val);
                     }
                     // Phase 6 Step 5 (R6 re-measurement): budget tick before every direct
                     // user call when the experiment toggle is on — see
@@ -24104,10 +24168,8 @@ fn lower_expr_node<'ctx>(
                     if callsite_preempt_checks_enabled() {
                         emit_loop_preempt(cg)?;
                     }
-                    let call_site = cg
-                        .builder
-                        .build_call(fn_val, &call_args, "call")
-                        .map_err(|e| format!("call {effective_name}: {e}"))?;
+                    let call_site =
+                        cg.call_that_may_raise(fn_val, &call_args, &arg_copies, "call")?;
                     release_call_copies(cg, &arg_copies)?;
 
                     // M7 P4a: if callee is errors-capable, handle the {i64, i64} result.
@@ -25325,6 +25387,19 @@ fn copy_map_entry_halves<'ctx>(
     Ok(())
 }
 
+fn build_cleanup_landing_pad<'ctx>(
+    ctx: &'ctx inkwell::context::Context,
+    builder: &inkwell::builder::Builder<'ctx>,
+    personality: FunctionValue<'ctx>,
+    name: &str,
+) -> Result<BasicValueEnum<'ctx>, String> {
+    let ptr_ty = ctx.ptr_type(inkwell::AddressSpace::default());
+    let exception_type = ctx.struct_type(&[ptr_ty.into(), ctx.i32_type().into()], false);
+    builder
+        .build_landing_pad(exception_type, personality, &[], true, name)
+        .map_err(|err| err.to_string())
+}
+
 /// Emit the free calls for heap-copied `background` args inside the closure body.
 ///
 /// After the original function call, each arg that was heap-allocated for the task must be
@@ -25781,7 +25856,7 @@ fn lower_expr_background<'ctx>(
         .ok_or_else(|| "closure has no param".to_string())?
         .into_pointer_value();
 
-    let mut call_args: Vec<BasicMetadataValueEnum<'ctx>> = Vec::new();
+    let mut call_args: Vec<BasicValueEnum<'ctx>> = Vec::new();
     for (i, ty) in arg_types.iter().enumerate() {
         let slot = unsafe {
             cg.builder
@@ -25816,7 +25891,7 @@ fn lower_expr_background<'ctx>(
                 .i64_bits_to(bits, ty)
                 .map_err(|err| format!("closure i64_bits_to: {err}"))?,
         };
-        call_args.push(val.into());
+        call_args.push(val);
     }
 
     // Call the original function from within the closure.
@@ -25849,17 +25924,52 @@ fn lower_expr_background<'ctx>(
         .module
         .get_function(&effective_name)
         .ok_or_else(|| format!("background callee `{effective_name}` not in module"))?;
-    cg.builder
-        .build_call(target_fn, &call_args, "bg_call")
-        .map_err(|e| format!("closure call: {e}"))?;
-
-    // Free any heap-copied args now that the original fn has returned.
-    // Each BgArgFreeKind::HeapShape/HeapArrayPrimitive slot holds a heap pointer that was
-    // ynz_alloc'd at spawn time and must be freed exactly once here.
+    let heap_args_to_free = free_kinds
+        .iter()
+        .any(|kind| !matches!(kind, BgArgFreeKind::None));
     let arc = free_kinds
         .iter()
         .any(|k| matches!(k, BgArgFreeKind::ArcShape { .. }))
         .then(|| arc_decls(cg.ctx, cg.module));
+    if heap_args_to_free {
+        let returned = cg.ctx.append_basic_block(closure_fn, "bg_returned");
+        let unwind_pad = cg.ctx.append_basic_block(closure_fn, "bg_unwind_pad");
+        cg.builder
+            .build_invoke(target_fn, &call_args, returned, unwind_pad, "bg_call")
+            .map_err(|e| format!("closure invoke: {e}"))?;
+        cg.builder.position_at_end(unwind_pad);
+        let personality = cg.eh_personality();
+        closure_fn.set_personality_function(personality);
+        let exception =
+            build_cleanup_landing_pad(cg.ctx, &cg.builder, personality, "bg_unwind_exception")
+                .map_err(|e| format!("closure landing pad: {e}"))?;
+        emit_bg_arg_frees(
+            &cg.builder,
+            cg.module,
+            cg.rt,
+            arc.as_ref(),
+            cg.i64(),
+            ctx_arg,
+            &free_kinds,
+        )
+        .map_err(|e| format!("bg arg free on unwind: {e}"))?;
+        cg.builder
+            .build_resume(exception)
+            .map_err(|e| format!("closure resume: {e}"))?;
+        cg.builder.position_at_end(returned);
+    } else {
+        let plain_args: Vec<BasicMetadataValueEnum<'ctx>> = call_args
+            .iter()
+            .map(|argument| (*argument).into())
+            .collect();
+        cg.builder
+            .build_call(target_fn, &plain_args, "bg_call")
+            .map_err(|e| format!("closure call: {e}"))?;
+    }
+
+    // Free any heap-copied args now that the original fn has returned.
+    // Each BgArgFreeKind::HeapShape/HeapArrayPrimitive slot holds a heap pointer that was
+    // ynz_alloc'd at spawn time and must be freed exactly once here.
     emit_bg_arg_frees(
         &cg.builder,
         cg.module,
@@ -26783,18 +26893,13 @@ fn int_arith_overflow<'ctx>(
     let file_ptr = cg.globals.source_file.as_pointer_value();
     let offset_val = cg.i32().const_int(span_start as u64, false);
     let zero_col = cg.i32().const_int(0, false);
-    cg.builder
-        .build_call(
-            cg.rt.panic_overflow,
-            &[
-                msg_g.as_pointer_value().into(),
-                file_ptr.into(),
-                offset_val.into(),
-                zero_col.into(),
-            ],
-            "",
-        )
-        .map_err(|e| format!("{e}"))?;
+    let raise_arguments: [BasicValueEnum<'ctx>; 4] = [
+        msg_g.as_pointer_value().into(),
+        file_ptr.into(),
+        offset_val.into(),
+        zero_col.into(),
+    ];
+    cg.call_that_may_raise(cg.rt.panic_overflow, &raise_arguments, &Vec::new(), "raise")?;
     cg.builder.build_unreachable().map_err(|e| format!("{e}"))?;
 
     cg.builder.position_at_end(ok_bb);
@@ -26828,18 +26933,18 @@ fn int_divrem<'ctx>(
     let file_ptr = cg.globals.source_file.as_pointer_value();
     let offset_val = cg.i32().const_int(span_start as u64, false);
     let zero_col = cg.i32().const_int(0, false);
-    cg.builder
-        .build_call(
-            cg.rt.panic_div_by_zero,
-            &[
-                msg.as_pointer_value().into(),
-                file_ptr.into(),
-                offset_val.into(),
-                zero_col.into(),
-            ],
-            "",
-        )
-        .map_err(|e| format!("{e}"))?;
+    let raise_arguments: [BasicValueEnum<'ctx>; 4] = [
+        msg.as_pointer_value().into(),
+        file_ptr.into(),
+        offset_val.into(),
+        zero_col.into(),
+    ];
+    cg.call_that_may_raise(
+        cg.rt.panic_div_by_zero,
+        &raise_arguments,
+        &Vec::new(),
+        "raise",
+    )?;
     cg.builder.build_unreachable().map_err(|e| format!("{e}"))?;
 
     cg.builder.position_at_end(ok_bb);
@@ -26929,18 +27034,18 @@ fn decimal_div<'ctx>(
     cg.builder.position_at_end(pbb);
     let file_ptr = cg.globals.source_file.as_pointer_value();
     let zero32 = cg.i32().const_int(0, false);
-    cg.builder
-        .build_call(
-            cg.rt.panic_div_by_zero,
-            &[
-                cg.globals.panic_dec_div.as_pointer_value().into(),
-                file_ptr.into(),
-                zero32.into(),
-                zero32.into(),
-            ],
-            "",
-        )
-        .map_err(|e| format!("{e}"))?;
+    let raise_arguments: [BasicValueEnum<'ctx>; 4] = [
+        cg.globals.panic_dec_div.as_pointer_value().into(),
+        file_ptr.into(),
+        zero32.into(),
+        zero32.into(),
+    ];
+    cg.call_that_may_raise(
+        cg.rt.panic_div_by_zero,
+        &raise_arguments,
+        &Vec::new(),
+        "raise",
+    )?;
     cg.builder.build_unreachable().map_err(|e| format!("{e}"))?;
     cg.builder.position_at_end(ok_bb);
     decimal_binop(cg, lhs, rhs, cg.rt.decimal_div, "ddiv")
@@ -30428,6 +30533,25 @@ enum HandoverCell<'ctx> {
     },
 }
 
+struct StatementUnwind<'g> {
+    key: (usize, usize),
+    entries: &'g [ynz_typeck::release_plan::ReleaseEntry],
+}
+
+struct UnwindRelease<'ctx> {
+    glue: FunctionValue<'ctx>,
+    value: PointerValue<'ctx>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct UnwindPadKey {
+    statement: (usize, usize),
+    temporaries: usize,
+    loop_copies: usize,
+    held_collections: usize,
+    cpu_failed_member: Option<usize>,
+}
+
 /// One temporary of a statement: the entry-block slot that holds the value it builds (null until it
 /// is built) and the type its release is called with (`Cg::open_temporaries`).
 struct TemporarySlot<'ctx> {
@@ -32310,6 +32434,9 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .build_load(self.ptr(), slot, &format!("{name}_release_value"))
             .map_err(|err| format!("release load {name}: {err}"))?
             .into_pointer_value();
+        if self.collect_unwind_release(glue, value) {
+            return Ok(());
+        }
         let after = if only_if_live {
             let release_bb = self.append_block(&format!("{site}_release_{name}"));
             let after_bb = self.append_block(&format!("{site}_released_{name}"));
@@ -33273,6 +33400,20 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             return Ok(());
         };
         let taken_over = self.held_flag_load(held.taken_over)?;
+        if self.unwind_items.borrow().is_some() {
+            let collection = self.held_word(held.collection, "loop_held_collection")?;
+            let live = self
+                .builder
+                .build_select(
+                    taken_over,
+                    collection,
+                    self.ptr().const_null(),
+                    "loop_held_unwind_value",
+                )
+                .map_err(|err| format!("loop held unwind select: {err}"))?;
+            self.collect_unwind_release(glue, live.into_pointer_value());
+            return Ok(());
+        }
         let release_bb = self.append_block("loop_held_release");
         let done_bb = self.append_block("loop_held_released");
         self.builder
@@ -33497,6 +33638,263 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             }
         }
         Ok(())
+    }
+
+    fn enter_statement_unwind(&mut self, stmt: &Stmt, key: (usize, usize)) {
+        if !self.unwinds_enabled {
+            return;
+        }
+        let Some(entries) = self
+            .typed
+            .release_plan
+            .statement_edge(ynz_typeck::release_plan::stmt_source_span(stmt))
+        else {
+            return;
+        };
+        self.unwind_statements
+            .push(StatementUnwind { key, entries });
+    }
+
+    fn leave_statement_unwind(&mut self) {
+        if self.unwinds_enabled {
+            self.unwind_statements.pop();
+        }
+    }
+
+    fn eh_personality(&self) -> FunctionValue<'ctx> {
+        self.module
+            .get_function("rust_eh_personality")
+            .unwrap_or_else(|| {
+                self.module
+                    .add_function("rust_eh_personality", self.i32().fn_type(&[], true), None)
+            })
+    }
+
+    fn unwind_pad(
+        &mut self,
+        copies: &CallCopies<'ctx>,
+    ) -> Result<Option<BasicBlock<'ctx>>, String> {
+        let Some(statement) = self.unwind_statements.last() else {
+            return Ok(None);
+        };
+        let (key, entries) = (statement.key, statement.entries);
+        let temporaries = self.temporary_frames.iter().map(Vec::len).sum::<usize>();
+        let mut releases_something = !copies.is_empty()
+            || self.unwind_cpu_failed_member.is_some()
+            || temporaries > 0
+            || !self.open_loop_copies.is_empty()
+            || !self.loop_held.is_empty();
+        for entry in entries {
+            if releases_something {
+                break;
+            }
+            releases_something = self.plain_release_of(entry)?.is_some();
+        }
+        if !releases_something {
+            return Ok(None);
+        }
+        let pad_key = UnwindPadKey {
+            statement: key,
+            temporaries,
+            loop_copies: self.open_loop_copies.len(),
+            held_collections: self.loop_held.len(),
+            cpu_failed_member: self.unwind_cpu_failed_member,
+        };
+        let cacheable = copies.is_empty() && !(self.sm_frame_ptr.is_some() && temporaries > 0);
+        if cacheable {
+            if let Some(pad) = self.unwind_pads.get(&pad_key) {
+                return Ok(Some(*pad));
+            }
+        }
+        let resume_point = self
+            .builder
+            .get_insert_block()
+            .ok_or("unwind pad: no insert block")?;
+        let pad = self.append_block("unwind_pad");
+        self.builder.position_at_end(pad);
+        let personality = self.eh_personality();
+        self.current_fn.set_personality_function(personality);
+        let exception =
+            build_cleanup_landing_pad(self.ctx, &self.builder, personality, "unwind_exception")
+                .map_err(|err| format!("unwind landing pad: {err}"))?;
+        self.reload_frame_for_unwind()?;
+        *self.unwind_items.borrow_mut() = Some(Vec::new());
+        let released = self
+            .release_unwind_cpu_handles()
+            .and_then(|()| self.release_unwind_values(copies, entries));
+        let items = self.unwind_items.borrow_mut().take().unwrap_or_default();
+        released?;
+        self.call_unwind_release_helper(&items)?;
+        self.builder
+            .build_resume(exception)
+            .map_err(|err| format!("unwind resume: {err}"))?;
+        self.builder.position_at_end(resume_point);
+        if cacheable {
+            self.unwind_pads.insert(pad_key, pad);
+        }
+        Ok(Some(pad))
+    }
+
+    fn reload_frame_for_unwind(&mut self) -> Result<(), String> {
+        let (Some(frame_ptr), Some((param_names, function))) =
+            (self.sm_frame_ptr, self.unwind_reload.clone())
+        else {
+            return Ok(());
+        };
+        let shape_table = self.shape_table;
+        reload_params_from_frame(self, frame_ptr, &param_names, function, shape_table, true)
+    }
+
+    fn release_unwind_cpu_handles(&self) -> Result<(), String> {
+        let (Some(frame_ptr), Some(offsets), Some(failed_member)) = (
+            self.sm_frame_ptr,
+            self.unwind_cpu_handles.as_ref(),
+            self.unwind_cpu_failed_member,
+        ) else {
+            return Ok(());
+        };
+        for (member, offset) in offsets.iter().enumerate() {
+            let slot = unsafe {
+                self.builder
+                    .build_gep(
+                        self.ctx.i8_type(),
+                        frame_ptr,
+                        &[self.i64().const_int(*offset, false)],
+                        "unwind_handle_slot",
+                    )
+                    .map_err(|err| format!("unwind handle slot gep: {err}"))?
+            };
+            if member != failed_member {
+                let handle = self
+                    .builder
+                    .build_load(self.ptr(), slot, "unwind_handle")
+                    .map_err(|err| format!("unwind handle load: {err}"))?
+                    .into_pointer_value();
+                self.collect_unwind_release(self.rt.ynz_rt_join_handle_free, handle);
+            }
+            self.builder
+                .build_store(slot, self.ptr().const_null())
+                .map_err(|err| format!("unwind handle null: {err}"))?;
+        }
+        Ok(())
+    }
+
+    fn release_unwind_values(
+        &self,
+        copies: &CallCopies<'ctx>,
+        entries: &[ynz_typeck::release_plan::ReleaseEntry],
+    ) -> Result<(), String> {
+        self.release_open_temporaries("unwind_temporary")?;
+        release_call_copies(self, copies)?;
+        self.release_open_loop_copies()?;
+        self.emit_release_edge_with(entries, "unwind", true)
+    }
+
+    fn collect_unwind_release(&self, glue: FunctionValue<'ctx>, value: PointerValue<'ctx>) -> bool {
+        match self.unwind_items.borrow_mut().as_mut() {
+            Some(items) => {
+                items.push(UnwindRelease { glue, value });
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn call_unwind_release_helper(&self, items: &[UnwindRelease<'ctx>]) -> Result<(), String> {
+        let pop_frame = self.is_errors_capable;
+        if items.is_empty() && !pop_frame {
+            return Ok(());
+        }
+        let parameter_types = vec![self.ptr().into(); items.len()];
+        let index = self.unwind_helpers.get();
+        self.unwind_helpers.set(index + 1);
+        let helper = self.module.add_function(
+            &format!(
+                "{}.unwind_release.{index}",
+                self.current_fn.get_name().to_string_lossy()
+            ),
+            self.ctx.void_type().fn_type(&parameter_types, false),
+            Some(inkwell::module::Linkage::Internal),
+        );
+        for attribute in ["noinline", "cold"] {
+            helper.add_attribute(
+                inkwell::attributes::AttributeLoc::Function,
+                self.ctx.create_enum_attribute(
+                    inkwell::attributes::Attribute::get_named_enum_kind_id(attribute),
+                    0,
+                ),
+            );
+        }
+        let pad_block = self
+            .builder
+            .get_insert_block()
+            .ok_or("unwind release helper: no insert block")?;
+        let entry = self.ctx.append_basic_block(helper, "entry");
+        self.builder.position_at_end(entry);
+        for (position, item) in items.iter().enumerate() {
+            let value = helper
+                .get_nth_param(position as u32)
+                .ok_or("unwind release helper: missing parameter")?
+                .into_pointer_value();
+            let release = self.ctx.append_basic_block(helper, "release");
+            let next = self.ctx.append_basic_block(helper, "next");
+            let live = self
+                .builder
+                .build_is_not_null(value, "is_live")
+                .map_err(|err| format!("unwind helper null check: {err}"))?;
+            self.builder
+                .build_conditional_branch(live, release, next)
+                .map_err(|err| format!("unwind helper branch: {err}"))?;
+            self.builder.position_at_end(release);
+            self.builder
+                .build_call(item.glue, &[value.into()], "")
+                .map_err(|err| format!("unwind helper release: {err}"))?;
+            self.builder
+                .build_unconditional_branch(next)
+                .map_err(|err| format!("unwind helper join: {err}"))?;
+            self.builder.position_at_end(next);
+        }
+        if pop_frame {
+            self.builder
+                .build_call(self.rt.ynz_frame_pop, &[], "")
+                .map_err(|err| format!("unwind frame pop: {err}"))?;
+        }
+        self.builder
+            .build_return(None)
+            .map_err(|err| format!("unwind helper return: {err}"))?;
+        self.builder.position_at_end(pad_block);
+        let arguments: Vec<BasicMetadataValueEnum<'ctx>> =
+            items.iter().map(|item| item.value.into()).collect();
+        self.builder
+            .build_call(helper, &arguments, "")
+            .map_err(|err| format!("unwind helper call: {err}"))?;
+        Ok(())
+    }
+
+    fn call_that_may_raise(
+        &mut self,
+        callee: FunctionValue<'ctx>,
+        arguments: &[BasicValueEnum<'ctx>],
+        copies: &CallCopies<'ctx>,
+        name: &str,
+    ) -> Result<CallSiteValue<'ctx>, String> {
+        let Some(pad) = self.unwind_pad(copies)? else {
+            let metadata_arguments: Vec<BasicMetadataValueEnum<'ctx>> = arguments
+                .iter()
+                .map(|argument| (*argument).into())
+                .collect();
+            return self
+                .builder
+                .build_call(callee, &metadata_arguments, name)
+                .map_err(|err| format!("call {name}: {err}"));
+        };
+        let continuation = self.append_block(&format!("{name}_returned"));
+        let call_site = self
+            .builder
+            .build_invoke(callee, arguments, continuation, pad, name)
+            .map_err(|err| format!("invoke {name}: {err}"))?;
+        self.builder.position_at_end(continuation);
+        Ok(call_site)
     }
 
     /// The release at the `return` whose statement span is `span`.

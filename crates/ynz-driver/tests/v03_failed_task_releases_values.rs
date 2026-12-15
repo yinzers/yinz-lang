@@ -1,0 +1,270 @@
+mod support;
+
+use support::{assert_source_asan_and_leaks_clean, assert_source_balanced_and_asan_clean};
+
+macro_rules! failed_task_high_case {
+    ($($case_name:ident, $label:literal, $source:expr, $expected_stdout:literal;)+) => { $(
+        #[test]
+        fn $case_name() {
+            assert_source_balanced_and_asan_clean($label, $source, $expected_stdout);
+            assert_source_asan_and_leaks_clean($label, $source, $expected_stdout);
+        }
+    )+ };
+}
+
+const RECEIVE_FAILED_ENTRYPOINT: &str = "
+function entrypoint() -> Nothing {
+  let failing = background failingTask(0)
+  let outcome = failing.receive()
+  if (outcome.failed()) {
+    print(`failed`)
+  }
+}
+";
+
+fn failed_task_received_program(failing_task: &str) -> String {
+    format!("{failing_task}{RECEIVE_FAILED_ENTRYPOINT}")
+}
+
+failed_task_high_case! {
+    high_n4_failed_cpu_task_division_leaks_string_array_and_shape, "failed_cpu_task_holding_values", "
+shape Tag {
+  name: String
+}
+
+function failingTask(seed: Int) -> Nothing {
+  let name: String = `ab`.toUpperCase()
+  let list: Array<String> = [`a`.toUpperCase(), `b`.toUpperCase()]
+  let tag: Tag = { name: `t`.toUpperCase() }
+  let broken = 5 / seed
+  print(name)
+}
+
+function entrypoint() -> Nothing {
+  print(`start`)
+  background failingTask(0)
+  wait sleep(100)
+  print(`still running`)
+}
+", "start\nstill running\n";
+    high_n4_failed_state_machine_task_leaks_string_array_and_shape, "failed_sm_task_holding_values", &failed_task_received_program("
+shape Tag {
+  name: String
+}
+function failingTask(seed: Int) -> Int errors {
+  let name: String = `ab`.toUpperCase()
+  let list: Array<String> = [`a`.toUpperCase(), `b`.toUpperCase()]
+  let tag: Tag = { name: `t`.toUpperCase() }
+  wait sleep(10)
+  let total = 4950
+  let broken = total / seed
+  print(name)
+  return broken
+}
+"), "failed\n";
+    high_n4_failed_state_machine_task_leaks_local_made_after_a_wait, "failed_sm_task_local_after_wait", &failed_task_received_program("
+function failingTask(seed: Int) -> Int errors {
+  wait sleep(10)
+  let name: String = `ab`.toUpperCase()
+  let list: Array<String> = [`a`.toUpperCase(), `b`.toUpperCase()]
+  let broken = 5 / seed
+  print(name)
+  return broken
+}
+"), "failed\n";
+    high_547_failed_cpu_group_member_in_a_state_machine_host_leaks_its_values, "failed_cpu_group_member_in_state_machine_host", "
+shape Tag {
+  name: String
+}
+function crunch(seed: Int) -> Int {
+  let name: String = `ab`.toUpperCase()
+  let list: Array<String> = [`a`.toUpperCase(), `b`.toUpperCase()]
+  let tag: Tag = { name: `t`.toUpperCase() }
+  let total = 0
+  let i = 0
+  while (i < 100) {
+    total = total + i
+    i = i + 1
+  }
+  let broken = total / seed
+  print(name)
+  return broken
+}
+
+function host(seed: Int) -> Nothing {
+  let held: String = `h`.toUpperCase()
+  wait sleep(10)
+  let low = crunch(seed)
+  let high = crunch(4)
+  print(held)
+  print(low + high)
+}
+
+function entrypoint() -> Nothing {
+  print(`start`)
+  background host(0)
+  wait sleep(300)
+  print(`still running`)
+}
+", "start\nstill running\n";
+    high_547_failed_cpu_group_root_host_leaks_values_and_sibling_handles, "failed_cpu_group_root_host", "
+function crunch(seed: Int) -> Int {
+  let total = 0
+  let i = 0
+  while (i < 100) {
+    total = total + i
+    i = i + 1
+  }
+  let broken = total / seed
+  return broken
+}
+
+function combine(seed: Int) -> Int {
+  let name: String = `ab`.toUpperCase()
+  let list: Array<String> = [`a`.toUpperCase(), `b`.toUpperCase()]
+  let low = crunch(seed)
+  let high = crunch(4)
+  print(name)
+  return low + high
+}
+
+function entrypoint() -> Nothing {
+  print(`start`)
+  background combine(0)
+  wait sleep(300)
+  print(`still running`)
+}
+", "start\nstill running\n";
+    high_n4_failed_bare_number_group_member_leaks_its_staged_cell, "failed_number_group_member", "
+function heavyGrow(n: Number) -> Number {
+  let total = 0
+  let i = 0
+  while (i < 50) {
+    total = total + i
+    i = i + 1
+  }
+  let flat = total - total
+  let broken = total / flat
+  print(broken)
+  return n
+}
+
+function heavyShrink(m: Number) -> Number {
+  let total = 0
+  let i = 0
+  while (i < 40) {
+    total = total + i
+    i = i + 1
+  }
+  return m
+}
+
+function host(seed: Int) -> Nothing {
+  let x: Number = 2.5
+  let y: Number = 4.5
+  let a = heavyGrow(x)
+  let b = heavyShrink(y)
+  print(a.toString())
+  print(b.toString())
+}
+
+function entrypoint() -> Nothing {
+  print(`start`)
+  background host(0)
+  wait sleep(300)
+  print(`still running`)
+}
+", "start\nstill running\n";
+}
+
+fn background_failing_task_entrypoint(held_setup: &str, call: &str) -> String {
+    format!(
+        "
+function entrypoint() -> Nothing {{
+{held_setup}  background {call}
+  wait sleep(100)
+  print(`still running`)
+}}
+"
+    )
+}
+
+fn given_value_program(kind_type: &str, make: &str, variant: &str) -> String {
+    let prelude = "
+shape Tag {
+  name: String
+}
+";
+    let suspension = if variant.ends_with("_sm") {
+        "  wait sleep(10)\n"
+    } else {
+        ""
+    };
+    let held_setup = format!("  let held: {kind_type} = {make}\n");
+    let body = match variant {
+        "param_cpu" | "param_sm" => {
+            let entrypoint =
+                background_failing_task_entrypoint(&held_setup, "failingTask(held, 0)");
+            format!(
+                "
+function failingTask(give held: {kind_type}, seed: Int) -> Nothing {{
+{suspension}  let broken = 5 / seed
+  print(`unreachable ${{broken.toString()}}`)
+}}{entrypoint}"
+            )
+        }
+        "given_cpu" | "given_sm" => {
+            let entrypoint = background_failing_task_entrypoint("", "failingTask(0)");
+            format!(
+                "
+function consume(give held: {kind_type}, seed: Int) -> Int {{
+  let broken = 5 / seed
+  return broken
+}}
+function failingTask(seed: Int) -> Nothing {{
+{held_setup}{suspension}  let used = consume(held, seed)
+  print(`unreachable ${{used.toString()}}`)
+}}{entrypoint}"
+            )
+        }
+        unknown => panic!("unknown given-value variant {unknown}"),
+    };
+    format!("{prelude}{body}")
+}
+
+const STRING_KIND: (&str, &str) = ("String", "`ab`.toUpperCase()");
+const ARRAY_KIND: (&str, &str) = ("Array<String>", "[`a`.toUpperCase(), `b`.toUpperCase()]");
+const SHAPE_KIND: (&str, &str) = ("Tag", "{ name: `t`.toUpperCase() }");
+const CHANNEL_KIND: (&str, &str) = ("Channel<Int>", "Channel<Int>(2)");
+
+macro_rules! given_kind_high_case {
+    ($($case_name:ident, $kind:expr, $variant:literal;)+) => { $(
+        #[test]
+        fn $case_name() {
+            let (kind_type, make) = $kind;
+            let label = stringify!($case_name);
+            let source = given_value_program(kind_type, make, $variant);
+            assert_source_balanced_and_asan_clean(label, &source, "still running\n");
+            assert_source_asan_and_leaks_clean(label, &source, "still running\n");
+        }
+    )+ };
+}
+
+given_kind_high_case! {
+    high_n4_failed_cpu_task_releases_given_string_param_once, STRING_KIND, "param_cpu";
+    high_n4_failed_state_machine_task_releases_given_string_param_once, STRING_KIND, "param_sm";
+    high_n4_failed_cpu_task_releases_string_passed_to_callee_once, STRING_KIND, "given_cpu";
+    high_n4_failed_state_machine_task_releases_string_passed_to_callee_once, STRING_KIND, "given_sm";
+    high_n4_failed_cpu_task_releases_given_array_param_once, ARRAY_KIND, "param_cpu";
+    high_n4_failed_state_machine_task_releases_given_array_param_once, ARRAY_KIND, "param_sm";
+    high_n4_failed_cpu_task_releases_array_passed_to_callee_once, ARRAY_KIND, "given_cpu";
+    high_n4_failed_state_machine_task_releases_array_passed_to_callee_once, ARRAY_KIND, "given_sm";
+    high_n4_failed_cpu_task_releases_given_shape_param_once, SHAPE_KIND, "param_cpu";
+    high_n4_failed_state_machine_task_releases_given_shape_param_once, SHAPE_KIND, "param_sm";
+    high_n4_failed_cpu_task_releases_shape_passed_to_callee_once, SHAPE_KIND, "given_cpu";
+    high_n4_failed_state_machine_task_releases_shape_passed_to_callee_once, SHAPE_KIND, "given_sm";
+    high_n4_failed_cpu_task_releases_given_channel_param_once, CHANNEL_KIND, "param_cpu";
+    high_n4_failed_state_machine_task_releases_given_channel_param_once, CHANNEL_KIND, "param_sm";
+    high_n4_failed_cpu_task_releases_channel_passed_to_callee_once, CHANNEL_KIND, "given_cpu";
+    high_n4_failed_state_machine_task_releases_channel_passed_to_callee_once, CHANNEL_KIND, "given_sm";
+}

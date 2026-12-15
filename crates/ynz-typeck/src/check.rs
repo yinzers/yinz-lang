@@ -1935,8 +1935,7 @@ struct Checker<'b> {
     /// ships in M3).
     current_fn_suspends: bool,
     /// The functions that may be state machines although they do not suspend: CPU-promotion
-    /// candidates and their callers (`queries::possibly_cpu_promoted`). Their statements record a
-    /// suspension edge too (C8 slice 6).
+    /// candidates and their callers (`queries::possibly_cpu_promoted`).
     possibly_cpu_promoted: HashSet<String>,
 
     /// Inferred ownership modifier for each plain-ident argument at a `background` call site.
@@ -3392,19 +3391,12 @@ impl<'b> Checker<'b> {
 
         // Indexed iteration so that `background` inference can look at stmts[i+1..].
         for (i, stmt) in stmts.iter().enumerate() {
-            // A function that suspends may park in this statement: record what a task dropped there
-            // still owns (the scope as it is before the statement runs). A function that never
-            // suspends records nothing (C8 slice 6).
-            if self.current_fn_suspends
-                || self.possibly_cpu_promoted.contains(&self.current_fn_name)
-            {
-                self.record_exit(
-                    EdgeKind::Suspension,
-                    crate::release_plan::stmt_source_span(stmt),
-                    group_reach_end(stmts, i),
-                    Vec::new(),
-                );
-            }
+            self.record_exit(
+                EdgeKind::Statement,
+                crate::release_plan::stmt_source_span(stmt),
+                group_reach_end(stmts, i),
+                Vec::new(),
+            );
             // Apply any early-return narrowing facts from previous `if (!x.exists()) { return }`.
             for name in &early_return_narrowed {
                 self.maybe_non_none.insert(name.clone());
@@ -6303,7 +6295,7 @@ impl<'b> Checker<'b> {
         let innermost = self.scope.innermost_frame();
         let frames: Vec<usize> = match kind {
             EdgeKind::BlockEnd => vec![innermost],
-            EdgeKind::Return | EdgeKind::Propagation | EdgeKind::Suspension => {
+            EdgeKind::Return | EdgeKind::Propagation | EdgeKind::Statement => {
                 (0..=innermost).rev().collect()
             }
         };
@@ -13859,7 +13851,7 @@ pub(crate) fn param_has_nested_let_shadow(stmts: &[Stmt], target: &str) -> bool 
 /// and, when it is a call statement, the run of call statements after it. Codegen overlaps such a
 /// run as one group (independent I/O, CPU or fused) that parks once for all its members, so a read
 /// inside any of them may have handed a value over before the park
-/// (`ReleasePlan::suspension_edge`). O(run length) time.
+/// (`ReleasePlan::statement_edge`). O(run length) time.
 fn group_reach_end(stmts: &[Stmt], index: usize) -> usize {
     let mut end = crate::release_plan::stmt_span(&stmts[index]).1;
     if !stmt_is_call_statement(&stmts[index]) {
