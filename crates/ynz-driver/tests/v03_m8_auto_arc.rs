@@ -129,6 +129,13 @@ auto_arc_cost_medium_case! {
     caller_write_after_the_group_keeps_the_group_shared, "m8_arc_caller_write_after_group.ynz", (1, 2, 1);
     // case: one reader emits no `ynz_arc_*` call at all
     single_reader_emits_no_arc_call, "m8_arc_one_spawn_noop.ynz", (0, 0, 0);
+    caller_write_between_spawns_emits_no_arc_call, "m8_arc_write_between_declines.ynz", (0, 0, 0);
+    caller_write_inside_a_member_spawns_argument_emits_no_arc_call, "m8_arc_write_in_member_arg_declines.ynz", (0, 0, 0);
+    early_return_between_spawns_emits_no_arc_call, "m8_arc_return_between_declines.ynz", (0, 0, 0);
+    errors_propagation_between_spawns_emits_no_arc_call, "m8_arc_errors_propagation_between_declines.ynz", (0, 0, 0);
+    handle_form_group_emits_one_block_and_two_clones, "m8_arc_handle_form_group.ynz", (1, 2, 1);
+    explicit_copy_spawn_leaves_a_group_of_one_block_and_two_clones, "m8_arc_explicit_copy_opts_out.ynz", (1, 2, 1);
+    hammer_four_tasks_share_one_block_and_four_clones, "m8_arc_hammer_shared_shape.ynz", (1, 4, 1);
     // case: spawns 1-2 and 3-4 are two groups (two `new`, four `clone`s, two `free`s)
     rebinding_boundary_forms_two_groups, "m8_arc_rebind_boundary.ynz", (2, 4, 2);
     // case: the CPU arm carries three task releases, the same three again in the unwind pads, and one transient release in the IR
