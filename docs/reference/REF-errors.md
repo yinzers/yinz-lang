@@ -48,7 +48,7 @@ Output:
 10
 ```
 
-The functions in the rest of this page use `safeDivide`. Dividing by zero is not an `errors` failure: it stops the program with a runtime error. A failure you can see as a value comes from a built-in that reports one, such as `send` on a channel that is already closed (shown in "What you can do with an `errors` result" below).
+The functions in the rest of this page use `safeDivide`. Dividing by zero is not an `errors` failure: it is a runtime error, which stops the program, or only the `background` task it happens in (see "A runtime error inside a task" below). A failure you can see as a value comes from a built-in that reports one, such as `send` on a channel that is already closed (shown in "What you can do with an `errors` result" below).
 
 ---
 
@@ -320,6 +320,40 @@ Error: `.trace` isn't available yet on an `errors` value.
    │ Note: Use `.message` to read what went wrong, after checking `.failed()`. — Only `.message` is wired up to a real value right now — `.trace` doesn't have one yet.
 ───╯
 ```
+
+---
+
+## A runtime error inside a task
+
+A runtime error, such as dividing by zero or an `Int` that overflows, is not an `errors` value. Outside a task it stops the whole program: the runtime prints the `RUNTIME ERROR` text on stderr, writes out what the program printed so far and exits with a failure code.
+
+Inside a `background` task it ends only that task. Every other task and the rest of the program keep running, and the task gives back everything it held. If you kept the task's handle, `.receive()` hands you the failure as an `errors` value, so you check it with `.failed()` like any other:
+
+```ynz
+function divide(top: Int, bottom: Int) -> Int errors {
+  sleep(10)
+  return top / bottom
+}
+
+function entrypoint() -> Nothing {
+  let division = background divide(10, 0)
+  let outcome = division.receive()
+  if (outcome.failed()) {
+    print(`the task failed`)
+  }
+  print(`the program keeps going`)
+}
+```
+
+Output (the `RUNTIME ERROR` text for the division goes to stderr):
+
+```text
+the task failed
+the program keeps going
+```
+
+`outcome.message` carries the cause. A task with no handle fails the same way, and nobody receives the failure. See [REF-concurrency.md](REF-concurrency.md) "When the task fails".
+<!-- code: crates/ynz-runtime/src/lib.rs:124-141, crates/ynz-runtime/src/lib.rs:151-167, crates/ynz-runtime/src/task_failure.rs:10-46, crates/ynz-runtime/src/runtime.rs:1307-1350, crates/ynz-runtime/src/runtime.rs:1622-1675, crates/ynz-runtime/src/handle.rs:264-280 -->
 
 ---
 
