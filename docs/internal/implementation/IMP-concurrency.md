@@ -374,36 +374,17 @@ The same two shapes apply to **parameters**: a parameter `p` occupies a frame sl
 
 A `shape` whose fields are shapes crosses a `wait` like any shape: its whole ABI size (nested bytes included) is embedded in the composed frame, and a read after the `wait` sees the nested field. The frame home of every crossing type comes from `frame_home` in `crates/ynz-typeck/src/frame_home.rs`, which typeck staging, the frame layout, the slot counts and the drop entry all read. Pinned by `v03_w6_wait_crossing_types`.
 
-### `WideValueSuspendingReturn` — shape returns from suspending functions (deferred, clean compile error today)
+### A suspending function returning a shape by value
 
-A suspending function (one whose body contains a `wait`) cannot yet return a `Shape` or `Shape errors` value by value. These two return types require a variable-size EC/shape return-staging slot entangled with the pre-existing non-suspending shape-return base bug.
+A suspending function (one whose body contains a `wait`) returns a `Shape`, a shape that holds shapes, and a `Shape errors` by value. Plain, held in a local across a later `wait`, discarded, and through `background` with `h.receive()` give the output `--no-auto-parallel` gives, with every allocation freed. Pinned by `p18_suspending_shape_return`.
 
-**`-> Number errors` is fully supported.** A 16-byte staging slot is reserved in the composed frame (after own-local slots, before child sub-frames) when the function returns `-> Number errors`. The resume function writes the i128 decimal to that slot, points the EC ok-word at it, and the staging slot is freed when the frame drops (alloc=1/free=1 — no leak). See the frame-layout comments in `crates/ynz-codegen/src/emit.rs` `build_frame_layouts`.
+**Where the bytes live.** A bare `-> Shape` rides the frame's `Return` region the way a `Fixed` or a union does. `union_region_roles` reserves the shape's ABI size (`ShapeLlvmTypes::shape_abi_size`) plus `FRAME_SHAPE_REGION_SLACK_BYTES`, and it is the one producer both frame-size computations read. The resume function copies the owned returned shape into the region and stores the region's address in the return slot. The caller's `load_sm_return_value_typed` copies the region into its own slot before the frame is freed; a result bound to a crossing local is copied on into that local's frame region. The spawn wrapper reads the shape by value from the region before `free_frame`. A nested shape is a pointer to a counted heap cell, so the top-level ABI size covers every level.
 
-**Why each remaining variant fails without the guard**:
+**`Shape errors`** has no region of its own: its ok word is a counted heap cell (`shape_bytes_to_heap_cell`), as for a non-suspending function, and the SM return builds that cell.
 
-- **`-> Shape`** (non-crossing shape literal or call result): the old codegen staged the shape bytes at `FRAME_OFFSET_LOCALS_START` (frame offset 32). Offset 32 is where child sub-frames are embedded — writing there overwrites the sleep sub-frame's `resume_point` field, causing a `SIGSEGV` at the next `rt_async_sleep_poll` call.
+**`background`.** A bare-shape task result uses `HANDLE_RET_KIND_UNION`: the spawn wrapper's move function copies the region into one heap cell, the completion's ok word, which `h.receive()` reads as it reads a `Shape errors` ok word. An unreceived result, a failed `errors` task, a discarded call, and a group member that returned before the group joined are each released once (`handle_result_release_fn`, `callee_result_type`, `release_returned_value`).
 
-- **`-> Shape errors`** (shape success value in an EC return): needs variable-size staging (shape size varies per declaration) and is also entangled with the pre-existing non-suspending `-> Shape` return base bug (shapes returned by value produce garbage for int fields even without suspension). Fixing the non-suspending bug first is the prerequisite.
-
-**What IS supported**:
-
-| Return type | Suspending function | Status |
-|---|---|---|
-| `-> Int`, `-> Boolean`, `-> Float` | yes | CLEAN — scalar, no staging needed |
-| `-> Number` (plain) | yes | CLEAN — i128 stored directly in the 16-byte return slot |
-| `-> Number errors` | yes | CLEAN — i128 in 16-byte frame staging slot; alloc=1/free=1 |
-| `-> Int errors` | yes | CLEAN — `{err=0, ok=int_bits}` stored directly |
-| `-> String`, `-> Array<T>`, `-> Map<K,V>` | yes | CLEAN — heap-stable pointer, `ptr_to_int` safe |
-| `-> Shape` (crossing local) | N/A (frame-backed, not a return) | CLEAN — frame-embedded crossing locals work |
-
-**Workarounds**:
-- For `-> Shape`: return the shape's fields individually as primitives, or bind the shape to a crossing local and return a derived primitive.
-- For `-> Shape errors`: return each field individually (e.g. `-> Int errors`), or compute a primitive result inside the function and return that.
-
-**What it costs to lift Shape/Shape-errors** (~1 session): fix the non-suspending `-> Shape` return base bug first (shapes returned by value silently produce garbage for int fields), then add variable-size staging to the frame layout for the suspending case. The staging region size is the shape's ABI size (computed by the shape-size table). The return-path GEPs to the region after the resume function memcpys the shape bytes there.
-
-**Trigger**: a suspending function (body contains `wait`) whose declared return type is `Shape` or `Shape errors`.
+**Still declined, silently and never as an error:** auto-parallel admission. A shape result does not fit the 16-byte `YnzCpuResult` slot, so `cpu_result_abi_supports` declines a CPU callee that returns one, and the promotion probe declines a host that returns one. The host then lowers sequentially.
 
 ---
 

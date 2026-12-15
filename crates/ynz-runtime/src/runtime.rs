@@ -1702,7 +1702,7 @@ pub unsafe extern "C-unwind" fn ynz_rt_run_entrypoint(
 ///   T errors (EC pair)     → [err_tag, ok_bits]
 ///
 /// Shape and Shape-errors returns are NOT in this contract: the promotion pass declines
-/// candidates whose callee returns a Shape type (WideValueSuspendingReturn decline rule).
+/// candidates whose callee returns a Shape type (a shape does not fit the 16-byte slot).
 ///
 /// Alignment: the frame result slot must be 16-byte aligned to hold a decimal128 or EC pair
 /// without SIGBUS on architectures with strict alignment. Codegen ensures this via its

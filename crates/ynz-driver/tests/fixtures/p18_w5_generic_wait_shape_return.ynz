@@ -1,5 +1,4 @@
-// P18 W5 (#500): a suspending generic function instantiated with a shape for its return type is
-// refused at the call, the same as a suspending function that returns a shape.
+// A suspending generic function instantiated with a shape for its return type returns the shape.
 
 shape Point {
   x: Int
