@@ -7154,6 +7154,21 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .build_load(self.i64(), ok_ptr, &format!("{site}_ok"))
             .map_err(|err| format!("{site}: load ok: {err}"))?
             .into_int_value();
+        let new_ok = self.move_errors_fixed_cells_into(err, ok_bits, region, bytes, &site)?;
+        self.builder
+            .build_store(ok_ptr, new_ok)
+            .map_err(|err| format!("{site}: store ok: {err}"))?;
+        Ok(())
+    }
+
+    fn move_errors_fixed_cells_into(
+        &self,
+        err: inkwell::values::IntValue<'ctx>,
+        ok_bits: inkwell::values::IntValue<'ctx>,
+        region: PointerValue<'ctx>,
+        bytes: u64,
+        site: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
         let succeeded = self
             .builder
             .build_int_compare(
@@ -7180,16 +7195,15 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .build_unconditional_branch(done_bb)
             .map_err(|err| format!("{site}: cells join: {err}"))?;
         self.builder.position_at_end(done_bb);
-        let region_ok = self.crossing_errors_fixed_ok_word(name, err)?;
-        let new_ok = self
+        let region_bits = self
             .builder
-            .build_select(succeeded, region_ok, ok_bits, &format!("{site}_new_ok"))
+            .build_ptr_to_int(region, self.i64(), &format!("{site}_region_bits"))
+            .map_err(|err| format!("{site}: region bits: {err}"))?;
+        Ok(self
+            .builder
+            .build_select(succeeded, region_bits, ok_bits, &format!("{site}_new_ok"))
             .map_err(|err| format!("{site}: select ok: {err}"))?
-            .into_int_value();
-        self.builder
-            .build_store(ok_ptr, new_ok)
-            .map_err(|err| format!("{site}: store ok: {err}"))?;
-        Ok(())
+            .into_int_value())
     }
 
     fn crossing_errors_fixed_region(
@@ -15008,6 +15022,7 @@ enum TemporaryRegionKind {
     /// An errors-capable result whose success type is a `maybe` of an envelope union: the pair, the 16-byte
     /// `maybe` pair `ok` names, then the view and the slot behind it.
     ErrorsMaybeUnion(Vec<Type>),
+    ErrorsFixed(u64),
 }
 
 /// The frame home of a temporary of type `ty` (already resolved; `minted_maybe_copy` is typeck's
@@ -15054,6 +15069,13 @@ fn temporary_home(
             16,
             TemporaryRegionKind::ErrorsMaybeUnion(variants.clone()),
         ),
+        FrameHome::ErrorsFixed { elem, count } => {
+            let cell_bytes = fixed_region_bytes(&elem, count);
+            TemporaryHome::Region(
+                TemporaryRegionKind::ErrorsFixed(cell_bytes),
+                maybe_frame_slots(cell_bytes),
+            )
+        }
         FrameHome::ErrorsPlainWord => {
             TemporaryHome::Region(TemporaryRegionKind::Bytes(16), maybe_frame_slots(0))
         }
@@ -15093,7 +15115,6 @@ fn temporary_home(
         | FrameHome::Options
         | FrameHome::Decimal128
         | FrameHome::ErrorsDecimal128
-        | FrameHome::ErrorsFixed { .. }
         | FrameHome::ErrorsOther
         | FrameHome::Unsized
         | FrameHome::Other => TemporaryHome::Skip,
@@ -33147,6 +33168,24 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 let region_ok =
                     self.maybe_union_payload_into(flag, ok, variants, payload, false, &site)?;
                 self.store_errors_pair(region_ptr, err, region_ok, &site)?;
+                region_ptr.into()
+            }
+            TemporaryRegionKind::ErrorsFixed(cell_bytes) => {
+                let (err, ok) = self.load_errors_pair(source, &site)?;
+                // SAFETY: `temporary_home` reserved the pair and the cells behind it.
+                let region_cells = unsafe {
+                    self.builder
+                        .build_in_bounds_gep(
+                            self.ctx.i8_type(),
+                            region_ptr,
+                            &[self.i64().const_int(16, false)],
+                            &format!("{site}_ec_fixed_cells"),
+                        )
+                        .map_err(|err| format!("{site}: errors fixed cells gep: {err}"))?
+                };
+                let held_ok =
+                    self.move_errors_fixed_cells_into(err, ok, region_cells, *cell_bytes, &site)?;
+                self.store_errors_pair(region_ptr, err, held_ok, &site)?;
                 region_ptr.into()
             }
             TemporaryRegionKind::ErrorsMaybeUnion(variants) => {
