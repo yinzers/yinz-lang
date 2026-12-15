@@ -1,20 +1,5 @@
-// v0.3-M8 — parked item 43: the `number`-field exclusion from Arc sharing, pinned END-TO-END.
-// `arc_shareable` (`ynz-typeck/src/types.rs`) admits only `Int | Float | Bool | String` fields;
-// `Number` (decimal128) is excluded because its LLVM representation is an i128 whose ABI
-// alignment (16) does not match the byte layout the shared block's copy assumes for the other
-// primitive kinds — see `types.rs::every_excluded_field_kind_declines` for the unit-level pin.
-// Until `fix/bg-arg-number-field` merged back (parked item 40 / M8 FRAGO 012), the two-spawn
-// TWIN of this fixture crashed on ANY spawn of a shape with a `number` field (SIGSEGV — the
-// frame-region alignment bug), so no end-to-end fixture could exist to prove the decline
-// actually runs correctly rather than merely failing to emit `ynz_arc_*`. That hotfix is now on
-// this branch; this fixture is the named GREEN the parked item's TRIGGER called for.
-//
-// Shape: identical topology to `m8_arc_two_spawn_group.ynz` (two `background` spawns of the
-// same read-only shape binding, nothing writes to `scene` between them) — the ONLY difference
-// is the added `ratio: number` field. If `arc_shareable` did not exclude `number`, this would
-// be an admitted group exactly like `m8_arc_two_spawn_group.ynz`. Because it DOES exclude it,
-// the group declines to the copy path: no `ynz_arc_*` call anywhere in the IR, each task gets
-// its own heap copy of `scene`, and the caller's own read after the spawns sees the original.
+// A shape with a `number` field shares one Auto-Arc block: the field is inline 16-aligned bytes
+// the block's 16-aligned data holds (`arc.rs`), copied once at the mint like any other field.
 shape Scene {
   name: String
   width: Int

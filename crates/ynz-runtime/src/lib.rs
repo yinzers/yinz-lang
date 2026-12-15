@@ -1735,16 +1735,7 @@ pub unsafe extern "C" fn ynz_map_iter_get_str(
 /// After this call, `map` is a dangling pointer and must not be used.
 #[no_mangle]
 pub unsafe extern "C" fn ynz_map_drop(map: *mut YnzMap) {
-    let cap = (*map).capacity;
-    let elem_size = (*map).elem_size;
-    let key_size = (*map).key_size;
-    ynz_free((*map).ctrl, cap as usize);
-    ynz_free((*map).keys as *mut u8, (cap * key_size) as usize);
-    ynz_free((*map).vals, (cap * elem_size) as usize);
-    ynz_free(
-        (*map).insert_order as *mut u8,
-        ((*map).order_cap * key_size) as usize,
-    );
+    free_map_buffers(map);
     ynz_free(map as *mut u8, std::mem::size_of::<YnzMap>());
 }
 
@@ -2099,10 +2090,7 @@ pub unsafe extern "C" fn ynz_array_count(arr: *const YnzArray) -> i64 {
 /// `arr` must be a valid non-null pointer returned by `ynz_array_new` and not yet freed.
 #[no_mangle]
 pub unsafe extern "C" fn ynz_array_drop(arr: *mut YnzArray) {
-    if !(*arr).data.is_null() {
-        ynz_free((*arr).data, ((*arr).cap * (*arr).elem_size) as usize);
-        (*arr).data = std::ptr::null_mut();
-    }
+    free_array_buffer(arr);
     ynz_free(arr as *mut u8, std::mem::size_of::<YnzArray>());
 }
 
@@ -2133,6 +2121,16 @@ pub unsafe extern "C" fn ynz_array_release(
     if arr.is_null() {
         return;
     }
+    ynz_array_release_contents(arr, item_glue, items_inline);
+    ynz_free(arr as *mut u8, std::mem::size_of::<YnzArray>());
+}
+
+#[no_mangle]
+unsafe extern "C" fn ynz_array_release_contents(
+    arr: *mut YnzArray,
+    item_glue: Option<ReleaseGlue>,
+    items_inline: i32,
+) {
     if let Some(glue) = item_glue {
         let elem_size = (*arr).elem_size as usize;
         for index in 0..(*arr).len as usize {
@@ -2140,8 +2138,18 @@ pub unsafe extern "C" fn ynz_array_release(
             glue(item_argument(cell, items_inline));
         }
     }
-    ynz_array_drop(arr);
+    free_array_buffer(arr);
 }
+
+unsafe fn free_array_buffer(arr: *mut YnzArray) {
+    if !(*arr).data.is_null() {
+        ynz_free((*arr).data, ((*arr).cap * (*arr).elem_size) as usize);
+        (*arr).data = std::ptr::null_mut();
+    }
+}
+
+const _: () = assert!(std::mem::size_of::<YnzArray>() == ynz_abi::ARRAY_HEADER_BYTES as usize);
+const _: () = assert!(std::mem::size_of::<YnzMap>() == ynz_abi::MAP_HEADER_BYTES as usize);
 
 /// What a glue receives for one cell: the cell's own address for an inline item, the pointer the
 /// cell holds otherwise.
@@ -2174,6 +2182,17 @@ pub unsafe extern "C" fn ynz_map_release(
     if map.is_null() {
         return;
     }
+    ynz_map_release_contents(map, key_glue, value_glue, values_inline);
+    ynz_free(map as *mut u8, std::mem::size_of::<YnzMap>());
+}
+
+#[no_mangle]
+unsafe extern "C" fn ynz_map_release_contents(
+    map: *mut YnzMap,
+    key_glue: Option<ReleaseGlue>,
+    value_glue: Option<ReleaseGlue>,
+    values_inline: i32,
+) {
     if key_glue.is_some() || value_glue.is_some() {
         for slot in 0..(*map).capacity as usize {
             let control = *(*map).ctrl.add(slot);
@@ -2188,7 +2207,20 @@ pub unsafe extern "C" fn ynz_map_release(
             }
         }
     }
-    ynz_map_drop(map);
+    free_map_buffers(map);
+}
+
+unsafe fn free_map_buffers(map: *mut YnzMap) {
+    let cap = (*map).capacity;
+    let elem_size = (*map).elem_size;
+    let key_size = (*map).key_size;
+    ynz_free((*map).ctrl, cap as usize);
+    ynz_free((*map).keys as *mut u8, (cap * key_size) as usize);
+    ynz_free((*map).vals, (cap * elem_size) as usize);
+    ynz_free(
+        (*map).insert_order as *mut u8,
+        ((*map).order_cap * key_size) as usize,
+    );
 }
 
 /// Clone an array of primitive elements (int/float/bool — each an 8-byte i64 bit

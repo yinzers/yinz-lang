@@ -1,0 +1,34 @@
+// v0.3-M8 Phase 5 (card #626) — the loop WRITES the binding it spawns, so each task must see the
+// value of its own iteration: the loop stays on the copy path (no `ynz_arc_*` call).
+//
+// Expected output:
+//   tasks total 147
+//   caller keeps Mazeroski 9x7
+shape Scene {
+  name: String
+  width: Int
+  height: Int
+}
+
+function render(scene: Scene, results: Channel<Int>) -> Nothing {
+  wait sleep(2)
+  results.send(scene.width * scene.height)
+}
+
+function entrypoint() -> Nothing {
+  let results: Channel<Int> = Channel<Int>()
+  let scene: Scene = { name: `Mazeroski`, width: 6, height: 7 }
+  for (k in range(0, 3)) {
+    background render(scene, results)
+    scene.width = scene.width + 1
+  }
+  let total = 0
+  for (k in range(0, 3)) {
+    let got = results.receive()
+    if (got.exists()) {
+      total = total + got.value
+    }
+  }
+  print(`tasks total ${total}`)
+  print(`caller keeps ${scene.name} ${scene.width}x${scene.height}`)
+}

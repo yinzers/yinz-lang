@@ -1,0 +1,24 @@
+function tally(weights: Map<Int, Array<Int>>, results: Channel<Int>) -> Nothing {
+  wait sleep(1)
+  let total = 0
+  for ((id, items) in weights) {
+    total = total + id * items.count()
+  }
+  results.send(total)
+}
+
+function entrypoint() -> Nothing {
+  let results: Channel<Int> = Channel<Int>()
+  let weights: Map<Int, Array<Int>> = { 1: [10, 20], 2: [30], 3: [] }
+  background tally(weights, results)
+  background tally(weights, results)
+  let total = 0
+  for (k in range(0, 2)) {
+    let got = results.receive()
+    if (got.exists()) {
+      total = total + got.value
+    }
+  }
+  print(`tasks total ${total}`)
+  print(`caller keeps ${weights.count()} entries`)
+}

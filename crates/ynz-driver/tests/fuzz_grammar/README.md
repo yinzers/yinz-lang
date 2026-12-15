@@ -24,7 +24,9 @@ Declarations, emitted per program from the seed:
 | Construct | Shape emitted |
 |---|---|
 | Shapes | 0–2 × `shape CrateN { weight: Int, label: String }` |
-| Pure helpers | 1–2 × `function tallyN(a: Int, b: Int) -> Int` |
+| Pure helpers | 1–2 × `function tallyN(a: Int, b: Int) -> Int` (no loop: never a CPU group member) |
+| Loop helpers | 2–3 × one-argument functions that contain a `while` loop and return a CPU-ABI value: `spinN(n: Int) -> Int`, `buildN(n: Int) -> Array<Int>`, `labelN(n: Int) -> String`. These are the only callees a CPU group admits |
+| Group host | `host0()`, only when the plan puts the group in a host function; `entrypoint` calls it |
 | Suspending helpers | 1–2 × `function fetchN(n: Int) -> Int { wait sleep(1) … }` |
 | Channel feeders | 1–2 × `function feedN(lend wire: Channel<T>)` — sends 1–3 values of `T`, then `close()`; `T` is drawn from `{Int, Array<Int>, Map<String,Int>, Number}` |
 | Shape readers | one per declared shape — `function weighN(item: CrateN, out: Channel<Int>)` |
@@ -33,8 +35,10 @@ Declarations, emitted per program from the seed:
 
 - independent `let` bindings and small int expressions (`+`, `-`, and `*` between literals only);
 - `print(v.toString())` and interpolated `print(\`v is ${v.toString()}\`)`;
-- calls to the pure helpers;
-- `wait fetchN(k)` — always `wait`-prefixed (see "Why the grammar is shaped this way" below);
+- calls to the pure helpers (off in a program whose group sits in `entrypoint`: a two-argument call before the group would end the group's run of adjacent eligible calls);
+- `wait fetchN(k)` — `wait`-prefixed everywhere except inside a planted fused group, where
+  the suspending members are bare on purpose; off in a program whose group sits in
+  `entrypoint`, because a `wait` before or after the group stops it forming;
 - `Array<Int>` literals, `.add()`, `.count()`, in-range `arr[i].or(-1)`;
 - `Map<String, Int>` literals, index read `.or(0)`, index assign, `.count()`;
 - shape literals and field reads;
@@ -51,6 +55,28 @@ Declarations, emitted per program from the seed:
   the caller reading its own view of the shape afterwards.
 
 Roughly 90% of generated programs spawn `background` work — the surface this milestone is about.
+
+## The group plan (`groups.rs`)
+
+Each program draws one **group plan** (`draw_group_plan`): 30% plant nothing, 35% plant a group
+in `entrypoint`, 35% plant one in the host function `host0`. The kind is drawn from three:
+
+| Kind | Shape planted |
+|---|---|
+| `PureCpu` | 2–4 adjacent one-argument calls to loop helpers, each result bound to a `grpN` name, then printed |
+| `Fused` | the same, with 1+ bare calls to distinct `fetchN` helpers among the members (the compiler fuses only at the top level of a function with no parameters) |
+| `NestedPureCpu` | a pure CPU group inside an `if` arm of a zero-parameter function |
+
+The compiler admits **one group per function**, adjacent members only, with no `wait` or
+user-suspending call before or after it (`crates/ynz-typeck/src/cpu_admission.rs`). The generator
+plants to those rules; the compiler can still decline, and the harness measures what it
+actually did: the IR of the default build is searched for `ynz_rt_spawn_blocking_joinable`
+(one call per spawned member), and the run prints `fuzz groups: ... N of M programs formed a CPU
+or fused group (x%); K planted a group the compiler declined: [seeds]`. A planted-but-declined
+seed is a finding about the compiler's admission, listed, not failed.
+
+The sweep **fails** when fewer than 25% of the programs form a group (vacuity guard), and the
+`fuzz` CI job fails when the `fuzz groups:` line reports zero.
 
 ## The owned-heap widening (v0.3-M8 Phase 8 fix round 3)
 
@@ -107,11 +133,13 @@ guard against this construct silently going dead again.
 
 ## What it deliberately does NOT cover, and why
 
-- **Un-`wait`ed adjacent suspending calls.** Two of those form an auto-parallel I/O group whose
-  members may legitimately finish in either order — the documented Model-A intended reorder
-  (`IMP-concurrency.md`; the hand-written corpus carries `v0_3_m3b_p4_model_a_intended_reorder.ynz`
-  as an oracle exclusion for exactly this). The oracle would flag it as a divergence; it is not
-  one. Locked by a generator test.
+- **Un-`wait`ed adjacent suspending calls outside a fused group.** Two of those form an
+  auto-parallel I/O group whose members may legitimately finish in either order — the documented
+  Model-A intended reorder (`IMP-concurrency.md`; the hand-written corpus carries
+  `v0_3_m3b_p4_model_a_intended_reorder.ynz` as an oracle exclusion for exactly this). The oracle
+  would flag it as a divergence; it is not one. A planted fused group is the exception: its helpers
+  never print and the results are printed after the join, so its order is not observable. Locked by
+  a generator test.
 - **`.close()` on a channel a `background` feeder was spawned on.** Send-after-close from an
   in-flight task is a refusal path with its own dedicated fixtures; the generator does not
   stumble into it blindly.
@@ -159,7 +187,8 @@ multiset of stdout lines.
 
 ## The mode matrix
 
-Each generated program is compiled and run across the full 2×2:
+Each generated program is compiled and run across the full 2×2, plus a fifth run that counts
+allocations (below):
 
 | | optimized (default) | `YNZ_NO_OPTIMIZE=1` |
 |---|---|---|
@@ -171,41 +200,70 @@ all-pairs equality. Both axes must be observably invisible: auto-parallel change
 runs, the optimizer changes *how fast* — neither may change what the program observes. A
 divergence is a silent miscompile.
 
+### The alloc-counter run
+
+The fifth run builds the default mode with `ynz build --emit-ir`, runs the binary with
+`YNZ_ALLOC_COUNTER=1` and `YNZ_ALLOC_COUNTER_OUTPUT=<file>`, and reads the counter file the runtime
+writes after shutdown. Its stdout and exit code must match the baseline, and three pairs must
+balance: heap `alloc`/`free`, CPU join `handle_alloc`/`handle_free`, `string_alloc`/`string_free`.
+This is the alloc-counter form of the card's "ASan / alloc-counter mode": the CI fuzz job has no
+`libclang-rt`, so ASan is not used (`support::build_asan_from_ir` exists for a local run).
+
+## Findings
+
+Each finding is reported by program and seed, never as one "sweep failed" (`fuzz_grammar/findings.rs`):
+
+| Kind | Meaning |
+|---|---|
+| `GENERATOR BUG` | the program did not compile or exited non-zero without crashing |
+| `COMPILER ICE` | the compiler printed "This is a compiler bug" or `internal:` |
+| `CRASH` | the default build died on a signal (exit 128+) or a runtime error |
+| `TIMED OUT` | a mode outlived `FUZZ_RUN_BUDGET` |
+| `MODE-DIVERGENT` | stdout multiset, stderr or exit code differs from the baseline |
+| `ALLOC != FREE` | the alloc-counter run saw an unbalanced heap, handle or string pair |
+| `ALLOC != FREE (string pair only, program calls Number)` | only the string pair differs and the program calls `Number`: card #702 (number-to-string result never released; the same class as `KNOWN_PLAIN_LEAKS` in `v03_m9_c7_leak_sweep.rs`) |
+
+`KNOWN_FINDINGS` in `known_findings.rs` lists groups of seeds, one group per finding kind and
+owning board card. A listed finding is printed as `KNOWN ...` and does not fail the test. The gate
+is a ratchet, like the leak sweep's `KNOWN_PLAIN_LEAKS`: a new finding fails, and so does a listed
+finding that no longer reproduces (delete the entry when its card is fixed), so the list only
+shrinks. A group marked `nondeterministic` may be absent in a run, because the program's output
+differs between runs; it is still listed by kind and seed. Adding an entry needs a board card that
+owns the finding. There is no skip and no retry.
+
+The `fuzz` job runs the fixed seed base 0 with 96 programs, so its findings are exactly the
+entries for seeds 0 to 95. The per-PR test partitions skip the fuzz test, so the entries are
+checked only by the `fuzz` job, or by a local run (the default 24 programs, seed base 0, checks
+the entries for seeds 0 to 23).
+
 ## The budget
 
 Bounded three ways, none of them open-ended:
 
 | Bound | Value | Where |
 |---|---|---|
-| Corpus size, local default | 24 programs | `FUZZ_DEFAULT_PROGRAMS` (`crates/ynz-driver/tests/cross_impl_consistency.rs:874`) |
-| Corpus size, `fuzz` job | 96 programs | `YNZ_FUZZ_PROGRAMS` (`.github/workflows/ci.yml:338`) |
-| Per (program × mode) liveness kill | 90s | `FUZZ_RUN_BUDGET` (`crates/ynz-driver/tests/cross_impl_consistency.rs:881`) |
-| Whole `fuzz` job wall clock | 30 min | `timeout-minutes` (`.github/workflows/ci.yml:294`) |
+| Corpus size, local default | 24 programs | `FUZZ_DEFAULT_PROGRAMS` in `cross_impl_consistency.rs` |
+| Corpus size, `fuzz` job | 96 programs | `YNZ_FUZZ_PROGRAMS` in the `fuzz` job of `.github/workflows/ci.yml` |
+| Per (program × mode) liveness kill | 90s | `FUZZ_RUN_BUDGET` in `cross_impl_consistency.rs` |
+| Whole `fuzz` job wall clock | 30 min | `timeout-minutes` of the `fuzz` job |
 
-Measured on a 16-core dev container: 64 programs × 4 modes = **14.5s**; 256 programs × 4 modes
-(1,024 compile+link+execute invocations) = **60.6s**. That is ~59ms of wall clock per invocation
-at this parallelism, so the 90s per-invocation bound is a liveness timeout three orders of
-magnitude above the
-observed cost, per `~/.claude/rules/testing.md` — it exists to catch a hang, never to assert
-performance.
+Each program is compiled and run five times (four modes plus the alloc-counter run, which builds
+once more to keep the IR). Measured with the process limited to 4 CPUs: 96 programs = **83 s to
+96 s**; 256 programs = **230 s**. The 90s per-invocation
+bound is a liveness timeout, per `~/.claude/rules/testing.md` — it exists to catch a hang, never to
+assert performance.
 
-The 24-program default also runs in every per-PR test partition, because
-`generated_corpus_byte_identical_across_mode_matrix` is not a `nightly_` test (the `test` job
-excludes only the two corpus sweeps, `.github/workflows/ci.yml:13` and
-`.github/workflows/ci.yml:224`). The 96-program run is the separate `fuzz` job, run with
-`cargo test`, not nextest (`.github/workflows/ci.yml:342-343`).
+The per-PR test partitions skip `generated_corpus_byte_identical_across_mode_matrix` (the
+`FUZZ_TEST` nextest filterset in `ci.yml`); the `fuzz` job runs it once, with `cargo test`. A plain
+local `cargo test` still runs the 24-program default.
 
-The `fuzz` job is **non-blocking on first landing** (`continue-on-error: true`,
-`.github/workflows/ci.yml:289`), with its promote-to-blocking trigger written beside the flag
-(`.github/workflows/ci.yml:285-288`). It carries a three-part vacuity guard: zero programs
-generated, zero compiled, or zero tests matched all FAIL the step
-(`.github/workflows/ci.yml:344-346`).
+The `fuzz` job is **non-blocking** (`continue-on-error: true`), with its promote-to-blocking
+trigger written beside the flag. It carries a four-part vacuity guard: zero programs generated, zero
+compiled, zero tests matched, or no CPU or fused group formed all FAIL the step.
 
 **A genuine finding does not get an inline fix.** It routes through the plan-amendment/FRAGO seam
 (risk R5) instead — never a silent same-round patch — until the lane has proven it does not flake
-(the thirty-consecutive-clean-runs trigger above). This is the same rule stated beside the
-`continue-on-error` flag (`.github/workflows/ci.yml:281-289`); it lives here too because a finding is
-usually read first from a local run, not from that CI comment.
+(the thirty-consecutive-clean-runs trigger beside the flag).
 
 ## Replay
 
@@ -223,7 +281,7 @@ YNZ_FUZZ_SEED=<seed> YNZ_FUZZ_PROGRAMS=8 cargo test -p ynz-driver \
   --test cross_impl_consistency generated_corpus -- --nocapture
 ```
 
-`print_generated_program` is `#[ignore]`d (`crates/ynz-driver/tests/fuzz_grammar/mod.rs:1050-1051`), so
+`print_generated_program` is `#[ignore]`d (`fuzz_grammar/mod.rs`), so
 nextest needs `--run-ignored only` to run it:
 
 ```bash

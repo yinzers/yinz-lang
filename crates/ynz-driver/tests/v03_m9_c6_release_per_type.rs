@@ -46,9 +46,11 @@ fn program(case: &Case, suspending_callee: bool, spawns: usize, site: SpawnSite)
         "  print(777)\n"
     };
     let spawn_lines = match site {
-        SpawnSite::Straight => "  background show(value)\n".repeat(spawns),
+        SpawnSite::Straight => "  background show(value.copy())\n".repeat(spawns),
         SpawnSite::InLoop => {
-            format!("  for (round in range(0, {spawns})) {{\n    background show(value)\n  }}\n")
+            format!(
+                "  for (round in range(0, {spawns})) {{\n    background show(value.copy())\n  }}\n"
+            )
         }
     };
     format!(

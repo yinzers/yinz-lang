@@ -1,6 +1,6 @@
 // v0.3-M8 Phase 5 — the CPU-arm twin of the spike: three NON-suspending callees route to
 // `ynz_rt_spawn_blocking`, so the task's Arc reference is released by the closure-body free
-// (`emit_bg_arg_frees` ArcShape arm) rather than the state-machine ladder. Both arms must
+// (`emit_bg_arg_frees` ArcBlock arm) rather than the state-machine ladder. Both arms must
 // balance the same block. Each task prints an identical line, so output order is irrelevant
 // (the driver test sorts).
 //

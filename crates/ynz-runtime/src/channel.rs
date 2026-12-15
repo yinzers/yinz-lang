@@ -1867,7 +1867,7 @@ mod tests {
     /// ladder frees but the predicate skips (freed-but-unreleasable — the pre-Phase-4
     /// `HEAP_MAP` hazard) fails here too.
     ///
-    /// v0.3-M8 Phase 5 pins packet item (h): `BG_ARG_KIND_ARC_SHAPE` is staged the way the
+    /// v0.3-M8 Phase 5 pins packet item (h): `BG_ARG_KIND_ARC_BLOCK` is staged the way the
     /// codegen-emitted protocol actually leaves it — the ladder's slot is ONE count on a block
     /// a CO-OWNER (another task, or the caller's transient) still counts — so the ladder's
     /// retire frees NO counted allocation (`ladder_freed == 0`) and the predicate must say
@@ -1889,7 +1889,7 @@ mod tests {
             return;
         }
         use ynz_abi::{
-            bg_arg_kind_is_releasable_payload, ALL_BG_ARG_KINDS, BG_ARG_KIND_ARC_SHAPE,
+            bg_arg_kind_is_releasable_payload, ALL_BG_ARG_KINDS, BG_ARG_KIND_ARC_BLOCK,
             BG_ARG_KIND_HEAP_SHAPE, BG_ARG_KIND_RELEASE_GLUE, BG_ARG_KIND_SHARED_CHANNEL,
         };
         unsafe extern "C" fn free_sixteen_byte_cell(cell: *mut u8) {
@@ -1964,7 +1964,7 @@ mod tests {
                         std::ptr::null_mut(),
                         std::ptr::null_mut(),
                     )
-                } else if kind == BG_ARG_KIND_ARC_SHAPE {
+                } else if kind == BG_ARG_KIND_ARC_BLOCK {
                     // The task's counted reference to a block a co-owner still counts
                     // (exactly what `ynz_arc_clone` at a group spawn leaves in the slot).
                     // The block is ONE counted allocation; the ladder's release must free

@@ -9,7 +9,7 @@
 
 mod support;
 
-use support::{build, run_counted, Built};
+use support::{build, ir_call_count, run_counted, unoptimized_ir};
 
 /// Stdout lines in sorted order: tasks print concurrently, so only the multiset is the contract.
 fn sorted_lines(text: &str) -> Vec<&str> {
@@ -58,6 +58,12 @@ macro_rules! auto_arc_run_high_case {
 }
 
 auto_arc_run_high_case! {
+    for_loop_spawns_share_one_block_and_balance, "m8_arc_loop_one_site.ynz", "tasks total 126\ncaller keeps Mazeroski 6x7\n";
+    while_loop_spawns_share_one_block_and_balance, "m8_arc_loop_while.ynz", "tasks total 126\ncaller keeps Mazeroski 6x7\n";
+    loop_with_a_wait_in_the_body_balances, "m8_arc_loop_wait_inside_body.ynz", "tasks total 168\ncaller keeps Mazeroski 6x7\n";
+    loop_that_writes_its_binding_hands_each_task_its_own_value, "m8_arc_loop_writes_binding.ynz", "tasks total 147\ncaller keeps Mazeroski 9x7\n";
+    lone_spawn_before_a_wait_balances, "m8_arc_lone_spawn_across_wait.ynz", "task saw 42\ncaller keeps Mazeroski 6x7\n";
+    task_dropped_while_parked_holding_the_transient_releases_it, "m8_arc_across_wait_dropped_while_parked.ynz", "parent done\n";
     // case: two spawns of one read-only shape share one block; each task's reference is released exactly once
     two_spawn_group_emits_one_block_two_clones_and_balances, "m8_arc_two_spawn_group.ynz", "tasks saw 84\ncaller keeps Three Rivers 6x7\n";
     // case: a single reader is not a sharing case; the shipped one-copy path balances
@@ -67,8 +73,7 @@ auto_arc_run_high_case! {
     // case: a write inside a member spawn's own argument list (`bump(scene)`) forces a decline; admitting it made task 2 read the block minted before the bump
     caller_side_write_inside_a_member_spawns_own_argument_declines, "m8_arc_write_in_member_arg_declines.ynz", "task saw 212\ntask saw 106\ncaller keeps Wagner 106x7\n";
     caller_write_after_the_spawn_group_does_not_reach_the_tasks, "m8_arc_caller_write_after_group.ynz", "tasks saw 84\ncaller keeps Honus 100x7\n";
-    // case: a `wait` between the spawns would force the transient across a frame boundary; the group declines
-    suspension_between_spawns_declines, "m8_arc_suspend_between_declines.ynz", "tasks total 84\ncaller keeps Mazeroski 6x7\n";
+    suspension_between_spawns_shares_one_block_across_the_wait, "m8_arc_suspend_between_group.ynz", "tasks total 84\ncaller keeps Mazeroski 6x7\n";
     // case: an early return between the spawns would skip the transient's straight-line release; the group declines
     early_return_between_spawns_declines, "m8_arc_return_between_declines.ynz", "tasks total 84\ncaller keeps Bonds 6x7\n";
     // case: a top-level rebinding between spawns ends one group and starts another; each pair reads its own value (2*42 + 2*100)
@@ -81,23 +86,17 @@ auto_arc_run_high_case! {
     cpu_arm_group_releases_through_the_closure_body_free, "m8_arc_cpu_arm_group.ynz", "cpu task saw 42\ncpu task saw 42\ncpu task saw 42\ncaller keeps Smithfield 6x7\n";
     // case: four tasks read one shared block under concurrent load (4 * 25 * 30*35 = 105000); a torn read or an early free changes it
     hammer_four_tasks_read_one_shared_block_under_concurrent_load, "m8_arc_hammer_shared_shape.ynz", "tasks total 105000\ncaller keeps Fort Pitt 30x35 depth 2\n";
-    // case: a shape with a `number` field is excluded from sharing (its i128 alignment differs from the block's copy layout) and runs on the copy path
-    number_field_excludes_the_shape_from_arc_sharing_and_declines_correctly, "m8_arc_number_field_declines.ynz", "tasks saw 84\ncaller keeps Three Rivers 6x7 1.5\n";
+    number_field_shape_shares_one_block_and_balances, "m8_arc_number_field_declines.ynz", "tasks saw 84\ncaller keeps Three Rivers 6x7 1.5\n";
 }
 
-/// Count CALLS of a runtime symbol in IR text (`call ... @sym(`), never its `declare` line.
-fn ir_call_count(ir: &str, symbol: &str) -> usize {
-    let needle = format!("@{symbol}(");
+fn caller_arc_free_count(ir: &str) -> usize {
     ir.lines()
-        .filter(|line| line.contains("call ") && line.contains(&needle))
+        .filter(|line| {
+            line.contains("call ")
+                && line.contains("@ynz_arc_free(")
+                && !line.contains("%drop_arc_transient")
+        })
         .count()
-}
-
-/// The `--no-optimize` IR of `fixture`: pins what codegen emits, before the optimizer can inline
-/// or fold the call shape counted here.
-fn unoptimized_ir(fixture: &str) -> String {
-    let built: Built = build(fixture, true);
-    std::fs::read_to_string(&built.ir).expect("the emitted .ll is readable")
 }
 
 /// One named test per group shape of the `Auto-Arc sharing cost` unit; each case is a test the
@@ -114,7 +113,7 @@ macro_rules! auto_arc_cost_medium_case {
                 (
                     ir_call_count(&ir, "ynz_arc_new"),
                     ir_call_count(&ir, "ynz_arc_clone"),
-                    ir_call_count(&ir, "ynz_arc_free"),
+                    caller_arc_free_count(&ir),
                 ),
                 $arc_calls,
                 "{}: (ynz_arc_new, ynz_arc_clone, ynz_arc_free) call counts must match the group shape",
@@ -130,10 +129,24 @@ auto_arc_cost_medium_case! {
     caller_write_after_the_group_keeps_the_group_shared, "m8_arc_caller_write_after_group.ynz", (1, 2, 1);
     // case: one reader emits no `ynz_arc_*` call at all
     single_reader_emits_no_arc_call, "m8_arc_one_spawn_noop.ynz", (0, 0, 0);
+    caller_write_between_spawns_emits_no_arc_call, "m8_arc_write_between_declines.ynz", (0, 0, 0);
+    caller_write_inside_a_member_spawns_argument_emits_no_arc_call, "m8_arc_write_in_member_arg_declines.ynz", (0, 0, 0);
+    early_return_between_spawns_emits_no_arc_call, "m8_arc_return_between_declines.ynz", (0, 0, 0);
+    errors_propagation_between_spawns_emits_no_arc_call, "m8_arc_errors_propagation_between_declines.ynz", (0, 0, 0);
+    handle_form_group_emits_one_block_and_two_clones, "m8_arc_handle_form_group.ynz", (1, 2, 1);
+    explicit_copy_spawn_leaves_a_group_of_one_block_and_two_clones, "m8_arc_explicit_copy_opts_out.ynz", (1, 2, 1);
+    hammer_four_tasks_share_one_block_and_four_clones, "m8_arc_hammer_shared_shape.ynz", (1, 4, 1);
     // case: spawns 1-2 and 3-4 are two groups (two `new`, four `clone`s, two `free`s)
     rebinding_boundary_forms_two_groups, "m8_arc_rebind_boundary.ynz", (2, 4, 2);
     // case: the CPU arm carries three task releases, the same three again in the unwind pads, and one transient release in the IR
     cpu_arm_group_carries_closure_body_releases, "m8_arc_cpu_arm_group.ynz", (1, 3, 7);
+    group_across_a_wait_emits_one_block_and_two_clones, "m8_arc_suspend_between_group.ynz", (1, 2, 1);
+    lone_spawn_before_a_wait_emits_no_arc_call, "m8_arc_lone_spawn_across_wait.ynz", (0, 0, 0);
+    for_loop_one_site_emits_one_block_one_clone_site_and_one_free, "m8_arc_loop_one_site.ynz", (1, 1, 1);
+    while_loop_one_site_emits_one_block_one_clone_site_and_one_free, "m8_arc_loop_while.ynz", (1, 1, 1);
+    loop_with_a_wait_in_the_body_keeps_one_block_and_one_free, "m8_arc_loop_wait_inside_body.ynz", (1, 1, 1);
+    loop_that_writes_its_binding_emits_no_arc_call, "m8_arc_loop_writes_binding.ynz", (0, 0, 0);
+    number_field_shape_emits_one_block_and_two_clones, "m8_arc_number_field_declines.ynz", (1, 2, 1);
 }
 
 #[test]
