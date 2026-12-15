@@ -927,3 +927,51 @@ pub fn run_asan_binary_detecting_leaks(sanitized_binary: &Path) -> RunOutput {
     command.env("ASAN_OPTIONS", "detect_leaks=1:free_fill_byte=0");
     run_with_watchdog(command)
 }
+
+const CRUNCH_THEN_DIVIDE_MEMBER: &str = "
+function crunchThenDivide(seed: Int) -> Int {
+  let total = 0
+  let i = 0
+  while (i < 3000000) {
+    total = (total * 31 + i) % 1000003
+    i = i + 1
+  }
+  let broken = total / seed
+  return broken
+}
+";
+
+pub fn assert_background_group_host_balanced_and_asan_clean(
+    group_members: &str,
+    host_body: &str,
+    label: &str,
+    group_marker: &str,
+    entrypoint_sleep_ms: u32,
+) {
+    let source = format!(
+        "{CRUNCH_THEN_DIVIDE_MEMBER}{group_members}
+function host() -> Nothing {{
+{host_body}
+}}
+
+function entrypoint() -> Nothing {{
+  print(`start`)
+  background host()
+  wait sleep({entrypoint_sleep_ms})
+  print(`still running`)
+}}
+"
+    );
+    at_both_optimization_levels(|no_optimize| {
+        let built = build_source(&source, label, no_optimize);
+        let formed_the_group = std::fs::read_to_string(&built.ir)
+            .expect("read emitted IR")
+            .contains(group_marker);
+        assert!(
+            formed_the_group,
+            "{label}: the program must form the group this test is about, or it proves nothing"
+        );
+        assert_built_balanced_and_asan_clean(label, &built, "start\nstill running\n", no_optimize);
+        assert_built_asan_and_leaks_clean(label, &built, "start\nstill running\n", no_optimize);
+    });
+}
