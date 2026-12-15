@@ -1,0 +1,28 @@
+// Card #497: a `maybe<array>` a function returned is the caller's own: as a temporary receiver,
+// under `.or`, handed to a `give` parameter, stored in a list literal, stored with `.add` and bound
+// by `let`, each payload is freed once. Expected output: `true`, `3`, `3`, `3`, `1`, `1`.
+
+function pick(share rows: Array<Array<Int>>) -> Maybe<Array<Int>> {
+  return rows.get(0)
+}
+
+function sizeOf(give items: Maybe<Array<Int>>) -> Int {
+  let fallback: Array<Int> = []
+  return items.or(fallback).count()
+}
+
+function entrypoint() -> Nothing {
+  let rows: Array<Array<Int>> = [[1, 2, 3], [4]]
+  print(pick(rows).exists())
+  let fallback: Array<Int> = [9]
+  let chosen = pick(rows).or(fallback)
+  print(chosen.count())
+  let bound = pick(rows)
+  print(bound.or(fallback).count())
+  print(sizeOf(pick(rows)))
+  let many: Array<Maybe<Array<Int>>> = [pick(rows)]
+  print(many.count())
+  let more: Array<Maybe<Array<Int>>> = []
+  more.add(pick(rows))
+  print(more.count())
+}

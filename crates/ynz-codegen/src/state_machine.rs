@@ -1,3 +1,4 @@
+#![allow(clippy::undocumented_unsafe_blocks)]
 /// State-machine codegen helpers for `wait`-containing Yinz functions.
 ///
 /// # Why this module exists

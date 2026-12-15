@@ -1,0 +1,17 @@
+// Card #497: `.copy()` of a `maybe<map>`: a function returns a copy of an inner map of a map it
+// owns, and the caller reads it.
+// Expected output: `true`, `3`.
+
+function inner() -> Maybe<Map<Int, Int>> {
+  let table: Map<Int, Map<Int, Int>> = {}
+  table.set(1, { 2: 3 })
+  return table.get(1).copy()
+}
+
+function entrypoint() -> Nothing {
+  let built = inner()
+  print(built.exists())
+  let fallback: Map<Int, Int> = {}
+  let found = built.or(fallback)
+  print(found.get(2).or(0))
+}

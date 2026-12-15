@@ -1116,15 +1116,6 @@ ships_in = "v0.2"
 design_doc = "docs/internal/scratchpad/SCRATCH-future-arena.md"
 triggers = "Writing `scratch { ... }` in Yinz source (keyword not yet reserved — no current trigger)"
 
-# --- Nested-shape crossing a wait (docs/internal/implementation/IMP-concurrency.md M3a scope) ---
-[[deferred_language_feature]]
-name = "nested-shape-crossing-wait"
-substitute = "Flatten the nested shape into primitive fields, or store the outer shape as a non-crossing local (assign it entirely after the last suspension in the function)."
-why = "The frame-embed codegen copies the outer shape's bytes into the composed heap frame at suspension time. Nested shape fields are opaque pointers — the recursive memcpy that would copy the inner shape's bytes is not yet implemented. The fix requires extending frame layout to recursively embed all nested shape bytes (1-2 sessions of work)."
-ships_in = "v0.3+"
-design_doc = "docs/internal/implementation/IMP-concurrency.md"
-triggers = "A `let` binding whose type is a shape with nested-shape fields, where that binding is read after a `wait` suspension in the same function"
-
 # --- Shadowing a crossing local — same name re-used around a suspension (docs/internal/implementation/IMP-concurrency.md M3a scope) ---
 [[deferred_language_feature]]
 name = "shadow-crossing-local-support"
@@ -1146,14 +1137,14 @@ ships_in = "v0.3+"
 design_doc = "docs/internal/implementation/IMP-concurrency.md"
 triggers = "A suspending function (one whose body contains a `wait`) whose return type is `Shape` or `Shape errors` — these trigger the WideValueSuspendingReturn compile error."
 
-# --- union/maybe/dynamic crossing locals (docs/internal/implementation/IMP-concurrency.md) ---
+# --- dynamic crossing locals (docs/internal/implementation/IMP-concurrency.md) ---
 [[deferred_language_feature]]
 name = "unsupported-crossing-local-type"
-substitute = "Extract the inner value before the `wait`, or restructure so the `union`, `Maybe`, or `dynamic` value is not needed after the suspension."
-why = "The frame-slot classifier in codegen handles Int, Boolean, Float, Number, String, Array, Map, Shape, and ErrorsCapable crossing locals. `union`, `Maybe<T>`, and `dynamic Contract` values are internally represented as pointers to {tag, payload} allocas on the resume function's stack — stack frames that are destroyed between suspension and resume. Flushing the alloca pointer to the frame and reloading it after resume produces undefined behavior (reading a dangling stack address). The UnsupportedCrossingLocalType guard in typeck/check.rs rejects these crossing locals at compile time, converting what was previously a raw LLVM ICE into a clean teaching diagnostic."
+substitute = "Extract the plain values you need from the `dynamic Contract` value before the `wait`, or restructure so it is not needed after the suspension."
+why = "A `dynamic Contract` value is a fat pointer on the resume function's stack, which is destroyed between suspension and resume; reading it after the `wait` would read a dead stack address. No frame region holds one yet. The guard in typeck/check.rs rejects the crossing local at compile time with a teaching diagnostic."
 ships_in = "v0.3+"
 design_doc = "docs/internal/implementation/IMP-concurrency.md"
-triggers = "A local binding of type `union`, `Maybe<T>`, or `dynamic Contract` that is declared before a `wait` and read after it — any of these triggers the UnsupportedCrossingLocalType compile error."
+triggers = "A local binding of type `dynamic Contract` (or a range, or an `errors` result of a `Fixed` list of unknown length) that is declared before a `wait` and read after it."
 
 # --- EC wrapper collect-on-completion — SHIPPED in v0.3-M4 Phase 2. ---
 # The deferred_language_feature entry (`ec-wrapper-collect-on-completion`) has been retired —
@@ -1231,8 +1222,9 @@ triggers = "A real workload whose correctness contract requires a global total o
 # (docs/internal/implementation/IMP-ownership.md "Auto-Arc — Sharing Topology Across
 # `background` Boundaries" — topology (B), signed 2026-09-03)
 #
-# The emission is LIVE: two or more `background` spawns in one block that pass the same
-# whole shape binding, with nothing changing it between them, every spawned function only
+# The emission is LIVE: two or more `background` spawns in one block (a `wait` between them is
+# fine), or a `background` inside a loop, that pass the same whole shape binding, with nothing
+# changing it between them, every spawned function only
 # reading it, and a shape made of `Int`/`Float`/`Boolean`/`String` fields, share ONE
 # reference-counted block (`ynz_arc_new(size, glue)` at the first spawn, with one deep copy of
 # the shape's strings that the block owns; `ynz_arc_clone` per task, the caller's transient
@@ -1242,11 +1234,11 @@ triggers = "A real workload whose correctness contract requires a global total o
 # residual the design names — this entry now describes THAT, nothing wider.
 [[deferred_language_feature]]
 name = "auto-arc-codegen-emission"
-substitute = "In the three shapes the shared block does not yet cover, each `background` task takes its own independent copy — the same safe, race-free path every `background` argument used before sharing existed: (1) `background` statements passing the same value but separated by a suspension point (`wait`, a suspending call, a channel `send`/`receive`); (2) a `background` statement inside a loop body (one statement, run once per iteration); (3) `Array`/`Map` values, and shapes with a `Number`, `Array`, `Map`, `Maybe`, union, `Channel`, or nested-shape field. Nothing is unsafe in the meantime; only the per-task copy is paid."
-why = "Sharing one block across a group of `background` statements is sound only while the caller's transient reference is a straight-line temporary: it is minted at the first `background` statement of the group and released right after the last, and never lives in a state-machine frame. (1) A suspension between the `background` statements would have to carry that temporary across a frame boundary — the frame-layout plumbing for a compiler-owned temporary does not exist yet, and the shape-copy path is correct there. (2) A loop runs ONE `background` statement many times, so no group of statements forms; sharing across iterations needs a caller-held reference that outlives the statement, which needs the scope-exit cleanup mechanism the language does not have yet. (3) The block is one allocation: a 16-byte header (an 8-byte refcount, then an 8-byte drop-glue slot) in front of a byte copy of the shape, so the data is 8-byte aligned. A `Number` field needs 16-byte alignment. A `String` field is covered: the block owns one deep copy of the shape's strings per spawn group, and the last `ynz_arc_free` runs the glue once to release them and then frees the block. A field that is any other pointer (an array, a map, a maybe, a union, a channel, a nested shape) has no copy the block could own, so sharing it would let tasks share the inner allocation with no count on it; an `Array`/`Map` value is a header-plus-buffer pair, a different sharing substrate. Each of these declines to the copy path by construction rather than sharing unsoundly."
+substitute = "In the shapes the shared block does not yet cover, each `background` task takes its own independent copy — the same safe, race-free path every `background` argument used before sharing existed: (1) in an errors-capable function, `background` statements passing the same value but separated by a suspension point (`wait`, a suspending call, a channel `send`/`receive`), and any `background` inside a loop there; (2) a loop whose body has a `return`, or writes, rebinds or shadows the value it spawns; (3) `Array`/`Map` values, and shapes with a `Number`, `Array`, `Map`, `Maybe`, union, `Channel`, or nested-shape field. Nothing is unsafe in the meantime; only the per-task copy is paid."
+why = "(1) An error that propagates out of an errors-capable function is an exit the caller-side release of the shared block does not cover, so a group there still ends at a suspension and a loop there is not hoisted. (2) The loop's one block is minted before the loop and released once at its exit; a `return` skips that release, and a write to the value would reach a block the tasks share. (3) The block is one allocation: a 16-byte header (an 8-byte refcount, then an 8-byte drop-glue slot) in front of a byte copy of the shape, so the data is 8-byte aligned. A `Number` field needs 16-byte alignment. A `String` field is covered: the block owns one deep copy of the shape's strings per spawn group, and the last `ynz_arc_free` runs the glue once to release them and then frees the block. A field that is any other pointer (an array, a map, a maybe, a union, a channel, a nested shape) has no copy the block could own, so sharing it would let tasks share the inner allocation with no count on it; an `Array`/`Map` value is a header-plus-buffer pair, a different sharing substrate. Each of these declines to the copy path by construction rather than sharing unsoundly."
 ships_in = "a later version"
 design_doc = "docs/internal/implementation/IMP-ownership.md"
-triggers = "(1) The compiler gains frame-backed storage for compiler-owned temporaries across a suspension point, so a group's transient can straddle a `wait`; (2) the language-wide scope-exit cleanup mechanism lands, so a caller-held reference can outlive one loop iteration; (3) a counted sharing substrate for pointer-carrying values (arrays, maps, shapes with pointer or 16-byte-aligned fields) is designed. Each slice widens the admission independently; the copy path stays the fallback for whatever remains."
+triggers = "(1) Auto-propagation out of an errors-capable function releases a group's transient, so a group there can straddle a `wait` and a loop there can be hoisted; (2) a loop body's early exits (`return`) release the loop's transient; (3) a counted sharing substrate for pointer-carrying values (arrays, maps, shapes with pointer or 16-byte-aligned fields) is designed. Each slice widens the admission independently; the copy path stays the fallback for whatever remains."
 
 # --- Stored range variable as a suspending for-loop iterator (docs/internal/implementation/IMP-concurrency.md) ---
 [[deferred_language_feature]]
@@ -1257,15 +1249,6 @@ ships_in = "v0.3+"
 design_doc = "docs/internal/implementation/IMP-concurrency.md"
 triggers = "A `for` loop whose body contains a `wait` and whose iterator is an identifier with `Type::Range` — e.g. `let r = range(0,3); for (i in r) { wait sleep(1) }`"
 
-# --- Fixed<T> array iterator in a suspending for-loop (docs/internal/implementation/IMP-concurrency.md) ---
-[[deferred_language_feature]]
-name = "fixed-array-iter-with-wait"
-substitute = "Use `Array<T>` instead: `let items: Array<T> = [...]`. An `Array<T>` is heap-allocated so its pointer survives suspension."
-why = "Fixed<T> arrays are stack-allocated using LLVM allocas in the current resume-function's stack frame. When a `wait` suspends the function and the resume function returns to the scheduler, that stack frame is freed. On the next resume, the crossing-local frame slot holds the pointer to the old stack-allocated array — a dangling pointer. Reading it is undefined behavior. Two fix paths: (a) heap-allocating fixed arrays (changing their semantics), or (b) a different frame-embedding strategy (store the fixed-array bytes directly in the composed heap frame, similar to how Shape crossing locals work)."
-ships_in = "v0.3+"
-design_doc = "docs/internal/implementation/IMP-concurrency.md"
-triggers = "A `for` loop whose body contains a `wait` and whose iterator resolves to a `Fixed<T>` variable or literal — e.g. `let flags: Fixed<Boolean> = [true,false]; for (b in flags) { wait sleep(1) }`"
-
 # --- Call-expression iterator in a suspending for-loop (docs/internal/implementation/IMP-concurrency.md) ---
 [[deferred_language_feature]]
 name = "expression-iter-with-wait"
@@ -1274,15 +1257,6 @@ why = "The state-machine codegen re-evaluates `lower_expr(iter)` at each loop he
 ships_in = "v0.3+"
 design_doc = "docs/internal/implementation/IMP-concurrency.md"
 triggers = "A `for` loop whose body contains a `wait` and whose iterator is a call expression — e.g. `for (x in makeArray()) { wait sleep(1) }`"
-
-# --- Fixed<T> binding (not iter) as a crossing local across a wait (docs/internal/implementation/IMP-concurrency.md) ---
-[[deferred_language_feature]]
-name = "fixed-crossing-local-with-wait"
-substitute = "Declare the variable as `Array<T>` instead of `Fixed<T>`. An `Array<T>` is heap-allocated so its pointer survives suspension across a `wait`."
-why = "Fixed<T> values are stack-allocated allocas (LLVM build_alloca) in the resume function's stack frame. When a `wait` suspends the function and the resume function returns to the scheduler, that stack frame is freed. On the next resume call, the crossing-local frame slot holds a dangling pointer to the old stack-allocated array. Reading elements after resume is undefined behavior — silently wrong values or memory corruption. This guard catches `let arr: Fixed<T> = ...; wait ...; use(arr)` (the variable itself is the crossing local); the for-loop-iterator form is caught separately by fixed-array-iter-with-wait."
-ships_in = "v0.3+"
-design_doc = "docs/internal/implementation/IMP-concurrency.md"
-triggers = "A `Fixed<T>` binding declared before a `wait` and used after — e.g. `let arr: Fixed<Int> = [1,2,3]; wait sleep(1); for (v in arr) { print(v) }`"
 
 # --- Range binding (not iter) as a crossing local across a wait (docs/internal/implementation/IMP-concurrency.md) ---
 [[deferred_language_feature]]
@@ -1670,6 +1644,12 @@ kind_name = "TransferNeedsCopy"
 what_template = "This line gives `{expr}` away — it is {act} — but `{expr}` is {reason}, so someone here still holds it."
 what_instead_template = "Give away a copy instead: `{fix}`. If you meant to hand over the whole thing, give the whole thing: the binding that owns it."
 why_template = "Whoever receives a `{type}` will eventually free it. But `{expr}` is {reason}, so another holder may free it too: if the receiver and that holder both kept the one value, the same memory would be freed twice, and if one freed it first, the other would be left reading memory that is already gone. A `.copy()` belongs to nobody else, so it is safe to hand over."
+
+[[diagnostic_template]]
+kind_name = "ReturnedPieceNeedsCopy"
+what_template = "`{expr}` is returned from `{fn}`, but it is {reason}."
+what_instead_template = "Return a copy instead: `{fix}`. A `let` local or `give` parameter that nothing reads after the return needs no copy: the compiler takes the element out of it."
+why_template = "The caller of `{fn}` frees the `{type}` it receives. `{expr}` is still part of something else, so if the caller and that other holder both kept the one value, the same memory would be freed twice, and if one freed it first, the other would be left reading memory that is already gone. The compiler takes an element out of what holds it, with no copy, when that whole holder dies at the return and nothing reads it afterwards; here it cannot show that, so the copy, which belongs to the caller alone, is what is safe to return."
 
 [[diagnostic_template]]
 kind_name = "HandleChannelArgNeedsBinding"
@@ -2748,8 +2728,18 @@ description = "Shows where the compiler shares a read-only value across a `backg
 example_source = "background render(scene)"
 example_hint_rendered = "// shared by reference count with 2 tasks — read-only"
 hover_what = "This value is copied once into a shared block, and each `background` task started here holds a counted reference to that one copy instead of getting its own full copy. Your own binding is untouched — you keep reading your original."
-hover_what_instead = "Nothing to type — the compiler picks this when two or more tasks only read the value and nothing changes it between the `background` statements. If one task needs its own version to change, pass `scene.copy()` at that `background` statement so it gets an independent copy."
+hover_what_instead = "Nothing to type — the compiler picks this when two or more tasks only read the value and nothing changes it between the `background` statements, or when a loop starts the tasks and nothing in the loop changes it. If one task needs its own version to change, pass `scene.copy()` at that `background` statement so it gets an independent copy."
 hover_why = "Several tasks read this value, so one shared copy saves a full copy per task. Each task pays a tiny bookkeeping step when it takes and drops its reference — cheaper than a copy here, which is why the compiler shares only when at least two tasks read it."
+
+[[muted_hint_domain]]
+domain = "element_taken_out"
+placement_category = "Informational"
+description = "Shows where a returned element read (`rows.get(0)`, `rows.first()`, `rows.last()`, `rows[0]`, `table.get(key)`, or the same with `.or(default)`) takes the element out of an array or map that dies at the `return`, instead of copying it. A codegen choice with no typeable source form, so it is informational only."
+example_source = "return rows.get(0)"
+example_hint_rendered = "// taken out of `rows`, no copy"
+hover_what = "The element is lifted out of the collection and handed to your caller as it is, with no copy. The collection is freed when the function returns, and the spot the element left is emptied so it is not freed twice."
+hover_what_instead = "Nothing to type — the compiler picks this when the collection is a local, a `give` parameter or a temporary that nothing reads after the `return`. To return an independent copy and keep the collection's own element, write `rows.get(0).copy()`."
+hover_why = "The collection is about to be freed, so copying its element only to free the original would pay for a second allocation and free for nothing. Taking it out keeps the cost of a plain move."
 
 # Cross-module frame serialization shipped in v0.3-M3e.
 # The deferred_language_feature entry has been retired — the feature is live.

@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Lists every dependency edge between workspace crates and fails on one that is not in
+# .github/baselines/crate-edges.txt. Removing an edge is always fine. Run with --update to
+# rewrite the baseline after deciding that a new edge is allowed.
+set -euo pipefail
+repo_root="$(git rev-parse --show-toplevel)"
+cd "${repo_root}"
+# shellcheck source=script/lib-ratchet.sh
+. "${repo_root}/script/lib-ratchet.sh"
+
+baseline_file=".github/baselines/crate-edges.txt"
+fix_message="A workspace crate may depend only on the crates listed for it in .github/baselines/crate-edges.txt. A new edge couples a lower layer to a higher one and makes both change together. Move the shared code down into the crate both can already depend on, or pass it in as a parameter, instead of adding the edge. Add an edge only when the design needs it and say why in the commit message. Do not loosen this check to get green."
+
+crate_edges_from_metadata() {
+  jq -r '[.packages[].name] as $members
+        | .packages[] | .name as $from | .dependencies[]
+        | select(.name as $dependency | $members | index($dependency))
+        | "1 \($from)->\(.name)"' \
+    | sort -u
+}
+
+crate_edge_counts() {
+  cargo metadata --no-deps --format-version 1 --offline | crate_edges_from_metadata
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  ratchet_run "crate-boundaries" "${baseline_file}" "${fix_message}" crate_edge_counts "${1:-check}" growth-only
+fi

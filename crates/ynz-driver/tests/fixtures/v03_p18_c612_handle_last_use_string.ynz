@@ -1,0 +1,13 @@
+function shout(text: String) -> Int {
+  wait sleep(1)
+  print(text)
+  return 1
+}
+
+function entrypoint() -> Nothing {
+  let count = 7
+  let label = `item ${count}`
+  let handle = background shout(label)
+  let result = handle.receive()
+  print(`got ${result.or(0)}`)
+}

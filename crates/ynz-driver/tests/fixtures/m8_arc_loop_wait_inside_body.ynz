@@ -1,0 +1,34 @@
+// v0.3-M8 Phase 5 (card #626) — a `wait` INSIDE the loop body: the loop's transient survives each
+// suspension in a frame slot.
+//
+// Expected output:
+//   tasks total 168
+//   caller keeps Mazeroski 6x7
+shape Scene {
+  name: String
+  width: Int
+  height: Int
+}
+
+function render(scene: Scene, results: Channel<Int>) -> Nothing {
+  wait sleep(2)
+  results.send(scene.width * scene.height)
+}
+
+function entrypoint() -> Nothing {
+  let results: Channel<Int> = Channel<Int>()
+  let scene: Scene = { name: `Mazeroski`, width: 6, height: 7 }
+  for (k in range(0, 4)) {
+    background render(scene, results)
+    wait sleep(1)
+  }
+  let total = 0
+  for (k in range(0, 4)) {
+    let got = results.receive()
+    if (got.exists()) {
+      total = total + got.value
+    }
+  }
+  print(`tasks total ${total}`)
+  print(`caller keeps ${scene.name} ${scene.width}x${scene.height}`)
+}

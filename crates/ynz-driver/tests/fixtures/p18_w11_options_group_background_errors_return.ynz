@@ -1,0 +1,53 @@
+options Mode {
+  fast
+  slow
+}
+
+function label(mode: Mode) -> String {
+  if (mode == Mode.fast) {
+    return `fast-${1}`
+  }
+  return `slow-${2}`
+}
+
+function flip(mode: Mode) -> Mode {
+  wait sleep(1)
+  if (mode == Mode.fast) {
+    return Mode.slow
+  }
+  return Mode.fast
+}
+
+function relay(mode: Mode) -> Mode {
+  let flipped = flip(mode)
+  wait sleep(1)
+  return flipped
+}
+
+function settle(mode: Mode, tag: Int) -> Nothing {
+  wait sleep(1)
+  let text = label(mode)
+  print(`${text}-${tag}`)
+}
+
+function check(mode: Mode) -> Mode errors {
+  wait sleep(1)
+  return mode
+}
+
+function entrypoint() -> Nothing {
+  let first = flip(Mode.fast)
+  let second = flip(Mode.slow)
+  let third = relay(Mode.fast)
+  let first_text = label(first)
+  let second_text = label(second)
+  let third_text = label(third)
+  print(first_text)
+  print(second_text)
+  print(third_text)
+  background settle(Mode.slow, 1)
+  wait sleep(50)
+  let checked = check(Mode.fast)
+  let checked_text = label(checked.or(Mode.slow))
+  print(checked_text)
+}

@@ -333,7 +333,7 @@ This channel carries `Int` values, but you're sending `String`.
 
 Send an `Int` value, or create a `Channel<String>` for this data.
 
-**The capacity must be at least 1:**
+**The capacity must be between 1 and 2,305,843,009,213,693,951 (2^61 - 1):**
 
 ```ynz
 function entrypoint() -> Nothing {
@@ -346,6 +346,8 @@ A channel's capacity must be at least 1, but got 0.
 ```
 
 Use a positive capacity, such as `Channel<Int>(64)`. For very large buffering, pass a large number. There is no unbounded channel.
+
+A capacity above the maximum is rejected the same way (`A channel's capacity can be at most 2305843009213693951`). When the capacity is a variable, the compiler cannot see its value, so the program stops at run time with `RUNTIME ERROR: Channel capacity … is below the minimum of 1` (or `… above the maximum of 2305843009213693951`). Yinz never quietly changes the number you asked for.
 
 **A channel operation gets its own line.** `.send()` and `.receive()` can pause your task, so each one must be its own statement — `wire.send(5)` on its own line, or `let value = wire.receive()`. Putting one inside a bigger expression is a compile error that tells you to move it out into a named variable first.
 
@@ -505,6 +507,25 @@ This task takes no channel — it has no way to receive messages.
 Add a `Channel<T>` parameter to the task's function and pass a channel when you start it: `let h = background worker(commands)`. Then `h.send(value)` feeds that channel.
 
 **Receiving FROM the task:** `scout.receive()` gives you the next thing the task delivers. For a function like `gradeProspect` that returns a value, that's its final result. It comes with `errors`, because the task might have failed. Handle it like any other `errors` value (here, `graded.or(0)` falls back to 0).
+
+**When the task fails.** A runtime error inside a task (dividing by zero, an overflow) ends only that task. Every other task keeps running, and the waiter gets the failure through `.receive()`, as an error:
+
+```ynz
+function divide(top: Int, bottom: Int) -> Int errors {
+  wait sleep(10)
+  return top / bottom
+}
+
+function entrypoint() -> Nothing {
+  let division = background divide(10, 0)
+  let outcome = division.receive()
+  if (outcome.failed()) {
+    print(`the task failed: ${outcome.message}`)
+  }
+}
+```
+
+The program prints the `RUNTIME ERROR` text for the division on stderr, then `the task failed: This task stopped with a runtime error and produced no value: division by zero (Int) at ...` on stdout, and exits normally. If you skip the `.failed()` check, the error goes up like any other `errors` value; `.or(fallback)` is you choosing to ignore it. The same runtime error outside any task, in `entrypoint` or in a function it calls, still stops the whole program with the `RUNTIME ERROR` text, after writing out what it printed so far.
 
 One more rule: the handle form needs a function that can pause (one that uses `wait` or a channel, or calls something that does). For a plain calculation that never pauses, use fire-and-forget `background crunch()`. Handles for those are not supported yet, and the compile error says so.
 

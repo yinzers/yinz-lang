@@ -370,30 +370,9 @@ The same two shapes apply to **parameters**: a parameter `p` occupies a frame sl
 
 **Workaround** (always applies): rename any binding that re-uses a name already in use across a suspension boundary — two values with different semantics should have different names anyway (Golden Rule 4).
 
-### `NestedShapeCrossing` — a shape with nested shape fields crossing a `wait` (deferred)
+### A shape holding shapes across a `wait`
 
-A `shape` whose fields are themselves `shape` types cannot cross a `wait` when those fields contain heap-allocated children (e.g. strings, arrays). The frame-embed codegen writes struct bytes directly into the composed frame; for nested shapes, this only copies the OUTER struct's bytes — any inner shape pointers that point into separately-allocated or stack regions become dangling after the suspension.
-
-```
-// ❌ (currently) — inner shape crosses a wait
-shape Inner { value: Int }
-shape Outer { child: Inner, score: Int }
-
-function example() -> Nothing {
-  let o: Outer = { child: { value: 42 }, score: 100 }
-  wait sleep(5)         // compile error — Outer.child is a nested shape
-  print(o.score.toString())
-}
-
-// ✅ — flatten into primitive fields
-shape FlatOuter { childValue: Int, score: Int }
-```
-
-**Why deferred**: the memcpy that stages the outer struct bytes doesn't recursively follow inner shape pointers. A correct implementation would either (a) walk the entire shape graph and embed all nested structs transitively in the frame, or (b) heap-allocate inner shapes and store pointers (with a drop guard). Both require non-trivial additions to the frame layout and drop subsystem. The flat-fields workaround always applies.
-
-**What it costs to lift** (1–2 sessions): extend frame layout to recursively compute embedded nested-shape slot regions; add recursive memcpy at definition and reload sites; add a drop-on-cancel path for any heap-allocated inner shapes. Each of these is a well-contained change, but they need to be consistent across the frame-layout, codegen, and runtime layers.
-
-**Trigger**: a user program that requires crossing a nested-shape local without a flatten workaround.
+A `shape` whose fields are shapes crosses a `wait` like any shape: its whole ABI size (nested bytes included) is embedded in the composed frame, and a read after the `wait` sees the nested field. The frame home of every crossing type comes from `frame_home` in `crates/ynz-typeck/src/frame_home.rs`, which typeck staging, the frame layout, the slot counts and the drop entry all read. Pinned by `v03_w6_wait_crossing_types`.
 
 ### `WideValueSuspendingReturn` — shape returns from suspending functions (deferred, clean compile error today)
 
@@ -436,13 +415,13 @@ Several types cannot yet cross a `wait` boundary. The type classifier is complet
 
 The frame-slot classifier in codegen handles Int, Boolean, Float, Number, String, Array, Map, Shape, and ErrorsCapable crossing locals. All others fall into buckets with safety problems:
 
-- **`Maybe<T>` / `dynamic Contract`**: Internally represented as a pointer to a `{tag, payload}` struct alloca on the RESUME FUNCTION'S STACK. Flushing the alloca pointer to the frame slot and reloading it after the next resume stores and re-reads a dangling stack address. LLVM may detect this ("Instruction does not dominate all uses!") or silently corrupt the stack.
+- **`dynamic Contract`**: a fat pointer on the resume function's stack. Flushing it to the frame slot and reloading it after the next resume re-reads a dangling stack address, and no frame region holds one yet, so the crossing local is refused.
 
-- **`union` (envelope union)**: a crossing union binding, used after the `wait` only as an argument to a suspending call, is held in a frame region of its own (the union slot, payload inline, [`IMP-unions.md`](IMP-unions.md) "Stored union slot"): a bind persists the value into the region and every resume rebuilds the view from it, so no stack pointer is flushed (`crossing_local_slot_count`, `crates/ynz-codegen/src/emit.rs:14814-14854`; the checker skips a union-annotated local whose only crossing is an argument, `crates/ynz-typeck/src/check.rs:2472-2480` and `:2626-2631`). Any other use of a crossing union is refused (`check.rs:2632-2708`).
+- **`Maybe<T>`, an envelope union, and an `errors` result of either**: held in a frame region of their own (the `maybe` pair, the union's view and slot inline; [`IMP-unions.md`](IMP-unions.md) "Stored union slot"). A bind persists the value into the region and every resume rebuilds the view from it, so no stack pointer is flushed (`crossing_local_slot_count`, `flush_crossing_union`, `Cg::move_errors_maybe_ok_into_region`).
 
-- **`Fixed<T>` binding (crossing local)**: fixed arrays are stack-allocated allocas in the resume function's stack frame. When the resume function returns to the scheduler after a `wait`, that stack frame is freed. The crossing-local frame slot holds a dangling pointer — reading elements after resume is UB. (`Fixed<T>` as a for-loop iterator is caught separately by `FixedArrayIterWithWait`.) Registry entry: `fixed-crossing-local-with-wait`.
+- **`Fixed<T, N>` and `Fixed<T, N> errors`**: the cells live in a frame region (`FrameHome::Fixed`, `FrameHome::ErrorsFixed`); a `for` over a `fixed` list with a `wait` in its body walks every cell. An `errors` result of a `fixed` list of unknown length has no region to size and stays refused.
 
-- **`Fixed<T, N>` in a function that waits or may run as a task**: such a function is built once, so a `fixed` parameter without a written length has no length for its body. It is refused where the body asks for the length (`FixedLengthMissingInTaskFunction`, `unsized_lengths_of_once_only_functions`, `crates/ynz-typeck/src/check.rs:1463-1517`; pinned by `a_function_built_once_is_refused_an_unsized_list_it_asks_the_length_of` in `crates/ynz-typeck/tests/fixed_length_signatures.rs`); a function that never asks for it is not refused (`a_function_built_once_that_never_asks_for_the_length_is_not_refused`, same file). A `Fixed<String>` (or any `fixed` whose items own heap) received from a task and kept across a later `wait` is a `cannot yet cross a `wait`` error, because its release would walk cells in a dead resume-function stack frame (`is_errors_of_fixed_with_heap_items`, `check.rs:12398-12408`; the guard, `check.rs:2568-2579`; `a_received_fixed_of_strings_cannot_cross_a_later_wait`, same test file). **Both are refused; supporting them is undecided.**
+- **`Fixed<T, N>` in a function that waits or may run as a task**: such a function is built once, so a `fixed` parameter without a written length has no length for its body. It is refused where the body asks for the length (`FixedLengthMissingInTaskFunction`, `unsized_lengths_of_once_only_functions`, `crates/ynz-typeck/src/check.rs:1463-1517`; pinned by the `a_function_built_once_is_refused_an_unsized_list_it_*` and `a_function_built_once_is_refused_an_owned_unsized_list_with_heap_items` cases, `crates/ynz-typeck/tests/fixed_length_signatures.rs:199-231`); a function that never asks for it is not refused (the `a_function_built_once_that_*_is_not_refused` cases, `crates/ynz-typeck/tests/fixed_length_signatures.rs:232-245`). A `Fixed<String>` (or any `fixed` whose items own heap) received from a task and kept across a later `wait` is a `cannot yet cross a `wait`` error, because its release would walk cells in a dead resume-function stack frame (`is_errors_of_fixed_with_heap_items`, `check.rs:12398-12408`; the guard, `check.rs:2568-2579`; `a_received_fixed_of_strings_cannot_cross_a_later_wait`, `crates/ynz-typeck/tests/fixed_length_signatures.rs:251-278`). **Both are refused, undecided.**
 
 - **`range` binding (crossing local)**: a range binding (`let r = range(0,3)`) is stored on the resume function's stack as a pair of bounds (i64 lo, i64 hi). When the function suspends the stack frame is freed; the crossing-local frame slot holds a dangling pointer on the next resume. Iterating that dangling range produces zero iterations — silent wrong output. The wait-inside-body form is caught separately by `StoredRangeWithWait`; this guard catches the case where the wait is at the TOP LEVEL before the loop. Registry entry: `range-crossing-local-with-wait`.
 
@@ -457,6 +436,9 @@ The frame-slot classifier in codegen handles Int, Boolean, Float, Number, String
 | `string`, `Array<T>`, `Map<K,V>` | CLEAN | heap-stable pointer stored as i64 |
 | `Shape` (primitive fields only) | CLEAN | frame-embedded struct bytes, region rounded up to 16 bytes |
 | `T errors` (ErrorsCapable) | CLEAN | 2-slot {err, ok} struct |
+| `Maybe<T>`, envelope unions | CLEAN | moved flag, then the `maybe` pair and union slot in a frame region |
+| `Fixed<T, N>` | CLEAN | moved flag, then the cells in a frame region |
+| `Maybe<union> errors`, `Fixed<T, N> errors` | CLEAN | `{err, ok}` slots, then a frame region the `ok` word names |
 
 **Frame-embedded shape regions are 16-byte aligned at runtime.** The composed frame lays
 crossing locals out at 8-byte slot granularity, but a shape's LLVM struct carries the
@@ -506,32 +488,6 @@ A caller that collects the result must copy it before `free_frame`. The handle f
 **How collection works**: the completion value is extracted from the frame's return slot inside `HandleStateFnFuture::poll`'s Ready arm — strictly BEFORE the embedded future's `Drop` frees the frame. A frame-interior wide ok-value (the `-> Number errors` staging slot) is copied to a handle-owned heap buffer and the ok-word repointed at it; the buffer is freed exactly once, at handle drop. One refinement over the paragraph above's prediction: the collected-vs-discarded distinction is keyed at COMPILE time on the spawn form (a handle spawn always extracts + copies; the bare fire-and-forget spawn path is byte-for-byte untouched) — there is deliberately NO runtime "was `.receive()` called yet" conditional anywhere. See `crates/ynz-runtime/src/handle.rs` ("R8 — copy-before-free, compile-time spawn-form-keyed").
 
 The registry deferral entry `ec-wrapper-collect-on-completion` is retired (see the retirement note in [`registry/features.toml`](../../../registry/features.toml)); the design record is this section plus `crates/ynz-runtime/src/handle.rs`.
-
----
-
-### `FixedArrayIterWithWait` — `Fixed<T>` array iterator in a suspending for-loop (deferred, clean compile error today)
-
-A `for` loop that contains a `wait` cannot use a `Fixed<T>` array as its iterator.
-
-```ynz
-// COMPILE ERROR (FixedArrayIterWithWait):
-let flags: Fixed<Boolean> = [true, false, true]
-for (b in flags) { wait sleep(5) }
-
-// WORKS: use Array<T> instead
-let flags: Array<Boolean> = [true, false, true]
-for (b in flags) { wait sleep(5) }
-```
-
-**Why**: `Fixed<T>` arrays are stack-allocated (`build_alloca([N x i64])`) in the current resume-function's stack frame. The crossing-local mechanism stores the array's pointer in the composed heap frame slot via `ptr_to_int`. When a `wait` suspends the function and the resume function returns to the Tokio scheduler, the resume function's stack frame is freed. On the next resume call, the pointer is reloaded from the heap frame slot via `int_to_ptr`, but it now points to freed stack memory. Reading the array elements after the first suspension produces undefined behavior — silently wrong values or memory corruption.
-
-**Workaround**: use `Array<T>` instead. `Array<T>` is heap-allocated via `ynz_array_new` and its pointer remains valid after suspension.
-
-**What it costs to lift** (~one session): two options: (a) heap-allocate `Fixed<T>` when used as a for-loop iterator in a suspending function (changes semantics — fixed arrays would no longer be unconditionally stack-allocated); (b) embed the fixed-array bytes directly in the composed heap frame (similar to Shape crossing-local embedding), using the array size at compile time to compute the slot count. Option (b) is architecturally cleaner but requires computing `size * sizeof(element)` slots and storing bytes in consecutive frame slots.
-
-**Trigger**: a `for` loop whose body contains a `wait` and whose iterator resolves to `Type::BuiltinFixed` — either a variable annotated as `Fixed<T>` or an inline `[...]` literal in a `Fixed<T>` context.
-
-This is tracked in [`registry/features.toml`](../../../registry/features.toml) as `fixed-array-iter-with-wait`.
 
 ---
 
@@ -722,6 +678,18 @@ are joined.  The first panic wins; subsequent panics from other tasks are discar
 The user sees a normal panic (same message, same backtrace from the panicking task) — no
 special concurrency error type.
 
+### Runtime Errors Inside Tasks
+
+A runtime error (division by zero, overflow) unwinds to the task boundary of the task it happens
+in (`C-unwind`; the runtime marks task threads with a `TaskScope`). Only that
+task ends, and it releases what it holds (see "A failed task releases its values" in
+[`IMP-ownership.md`](IMP-ownership.md)). A task with a handle delivers the failure through `h.receive()` as the error arm
+(`T errors`), carrying the cause; a fire-and-forget task leaves the `RUNTIME ERROR` text on stderr.
+A CPU group member's failure is re-raised into whoever joins the group, as above. Outside any
+task the failing site prints the `RUNTIME ERROR` text, flushes stdout and aborts. A group
+whose member fails (CPU, I/O or fused) releases its other members on the unwind: a live CPU join handle,
+a finished CPU member's unclaimed result, a parked I/O member's `Sleep` box and frame.
+
 ### Cancellation Detach Constraint
 
 Spawned tasks cannot be cancelled once dispatched.  If the driving function returns early
@@ -816,7 +784,7 @@ A top-level group is admitted for fusion (`admitted_fused_group`) when:
    same-callee-I/O restriction (above) still applies within a fused group; `Cpu` members are
    unaffected ("Same-Callee CPU Calls" above).
 5. **No member's argument references an earlier member's bind name** — the same independence
-   check `cpu_group_member_indices` already applies.
+   check `admitted_cpu_group` already applies to CPU members.
 6. **No pre-group or post-group statement suspends, and no post-group statement assigns a
    member's bind name** — mirrors the pure-CPU path's existing post-group gates. In practice this
    means a fused-admitted function contains NO suspending call anywhere outside the fused range
@@ -840,9 +808,10 @@ did without fusion (unchanged pure-CPU or pure-I/O path, or fully sequential).
   same-callee-I/O restriction, unchanged by fusion).
 - **A loop-body group, or a function with a second (multi-group ≥2) parallelizable run** — the
   same decline shapes as the pure-CPU path, unchanged; a mixed group is not a new escape hatch for either.
-- **A wide-EC-return member** (`Shape errors` / `number errors` / any return class the
-  `YnzCpuResult` ABI cannot carry) — never admitted as a CPU member of a fused group, same as the
-  pure-CPU path's own `cpu_result_abi_supports` gate.
+- **A wide-EC-return member** (`Shape errors` / any return class the `YnzCpuResult` ABI cannot
+  carry) — never admitted as a CPU member of a fused group, same as the pure-CPU path's own
+  `cpu_result_abi_supports` gate. `number errors` IS admitted: its ok word is the counted 16-byte
+  decimal cell the callee's `return` made, and the join frees it.
 - **A non-scalar argument** (anything other than a bare `IntLit`/`Ident`) — rule 2 above.
 
 Each of these is a scoped, permanent-for-now decline with its own trigger and cost (multi-group ≥2,
@@ -867,7 +836,7 @@ never fusable otherwise; it never narrows what already fires.
 
 Two further facts bound what any fix can be:
 
-- **Holders have no role.** Every holder — the spawning function and each `background` task it passed the channel to — holds the SAME `Arc<YnzChannel>` (`ynz_channel_share` per spawn argument; `ynz_channel_free` from the drop ladder at task retirement). The strong count counts holders, not producers vs. consumers. The language surface has no role either: a `Channel<T>` binding is both ends.
+- **Holders have no role.** Every holder — the spawning function and each `background` task it passed the channel to — holds the SAME `Arc<YnzChannel>` (`ynz_channel_share` per spawn argument the spawner reads again, none for one it gives; `ynz_channel_free` from the drop ladder at task retirement). The strong count counts holders, not producers vs. consumers. The language surface has no role either: a `Channel<T>` binding is both ends.
 - **The spawner's own reference is released at its scope exit, with no role.** The scope-exit release pass releases every heap local, a channel binding included (`ynz_channel_free` through `Cg::emit_release_edge`, `crates/ynz-codegen/src/emit.rs:30830-30836` and `:29565-29569`; [`IMP-ownership.md`](IMP-ownership.md) "Scope-exit release on the plain path"); the drop ladder frees each spawned task's reference. The count still counts holders, not producers, so "all references except the consumer's are gone" is not an event a consumer can observe: a release says a holder left, never which end it was.
 
 ### Mechanism: explicit `.close()`
@@ -996,7 +965,7 @@ Neither can answer the other's question, so **neither is redundant and both stay
 
 **The compile-time link that keeps them from drifting.** Both are gated on the same set — *element kinds whose send moves ownership* — and that set is defined ONCE, by `channel_elem_drop` (the `Option<ChannelElemDrop>` above): typeck consumes iff `is_some()`; codegen registers glue from the exhaustive inner match on the same enum, whose arms are function values and cannot be null; the runtime releases and frees iff `chan.drop_glue.is_some()`, which is true exactly when codegen registered glue. Adding an element kind to one side without the other is a non-exhaustive match, not a silent divergence — and adding it with a null-glue arm is a type error, not a leak. The runtime half is additionally pinned by behavior: the owned-heap fixture class asserts, per element kind, BOTH the compile error on read-after-send AND exact alloc/free parity through task retire (`YNZ_ALLOC_COUNTER_OUTPUT`), so a typeck set that outgrows the glue set (a consumed binding whose payload nobody frees) shows as a parity gap, and a glue set that outgrows the typeck set (a released clone whose source binding is still readable) shows as a fixture that compiles when the gallery says it must not. The runtime crate's own gates (`send_of_ladder_owned_payload_releases_ladder_alloc_free_parity` and siblings, `channel.rs`) lock the protocol independent of codegen.
 
-**The CLOSED-first-poll path.** `send()` gives its payload on EVERY outcome — typeck consumes before the outcome is knowable, so a refused payload has no source-level owner and is freed by the send path. The free lives in the RUNTIME, not in codegen: a codegen-side free of a ladder-owned clone on CLOSED, beside a runtime that did not release on CLOSED, would be a double free at task retire. `channel_send_poll_guarded` (`crates/ynz-runtime/src/channel.rs`) has THREE first-poll CLOSED arms — (i) `None` under the sender lock, (ii) `try_send → Closed`, (iii) `try_send → Full` then the freshly-boxed endpoint future's first poll returning `Ready(Err(()))` — and all three fall through ONE local `refuse_closed(chan, value_bits)` that, when `drop_glue.is_some()`, calls `release_taken_value()` and then `glue(value_bits)` and returns `CHANNEL_CLOSED`; no arm returns `CHANNEL_CLOSED` except through it, so a fourth closed outcome inherits the free or fails review for not calling it. The payload's fate is decided on ALL outcomes in that one function: READY → the channel owns it; PENDING → the pending entry owns it; CLOSED → freed there, nobody owns it. Codegen's `conduit_closed1`/`conduit_closed2` arms build the error value and free NOTHING. Test `closed_first_poll_send_frees_the_refused_payload_once_alloc_free_parity` plus the loom model `loom_refuse_closed_releases_the_ladder_slot_then_glues_exactly_once` gate it. Anchor: `git log --grep=m8-p4`.
+**The CLOSED-first-poll path.** `send()` gives its payload on EVERY outcome — typeck consumes before the outcome is knowable, so a refused payload has no source-level owner and is freed by the send path. The free lives in the RUNTIME, not in codegen: a codegen-side free of a ladder-owned clone on CLOSED, beside a runtime that did not release on CLOSED, would be a double free at task retire. `channel_send_poll_guarded` (`crates/ynz-runtime/src/channel.rs`) has THREE first-poll CLOSED arms — (i) `None` under the sender lock, (ii) `try_send → Closed`, (iii) `try_send → Full` then the freshly-boxed endpoint future's first poll returning `Ready(Err(()))` — and all three fall through ONE local `refuse_closed(chan, value_bits)` that, when `drop_glue.is_some()`, calls `release_taken_value()` and then `glue(value_bits)` and returns `CHANNEL_CLOSED`; no arm returns `CHANNEL_CLOSED` except through it, so a fourth closed outcome inherits the free or fails review for not calling it. The payload's fate is decided on ALL outcomes in that one function: READY → the channel owns it; PENDING → the pending entry owns it; CLOSED → freed there, nobody owns it. Codegen's `conduit_closed1`/`conduit_closed2` arms build the error value and free NOTHING. The cases `closed_by_close_first_poll_send_frees_the_refused_payload_once_alloc_free_parity` and `receiver_gone_first_poll_send_frees_the_refused_payload_once_alloc_free_parity` (`crates/ynz-runtime/src/channel.rs:2283-2338`) plus the loom model `loom_refuse_closed_releases_the_ladder_slot_then_glues_exactly_once` (`crates/ynz-runtime/src/loom_tests.rs:716`) gate it. Anchor: `git log --grep=m8-p4`.
 
 ### `.copy()` on `Map<K, V>`
 
@@ -1023,7 +992,7 @@ The deferral itself, four fields, stands for the handle-side close: **WHAT** —
 - **`release_ladder_payload`'s kind filter (`runtime.rs:933`) is linked to one predicate.** It releases only `HEAP_SHAPE`/`HEAP_ARRAY`, which is consistent today only because maps are never ladder-cloned; the day a map is ladder-cloned under a new `BG_ARG_KIND_HEAP_MAP`, that filter silently skips it and the use-after-free class returns through the same door the hotfix closed. The fix: ONE predicate in `ynz-abi`, beside the constants — `pub const fn bg_arg_kind_is_releasable_payload(kind: u64) -> bool`, defined by INVERSION (`kind != BG_ARG_KIND_SHARED_CHANNEL && kind != BG_ARG_KIND_RELEASED`), so a new heap kind is releasable by default rather than skipped by default — consumed by `release_ladder_payload`'s filter; plus `pub const ALL_BG_ARG_KINDS: &[u64]` and a `ynz-runtime` parity test that, for every kind in it, asserts `is_releasable_payload(kind)` iff the ladder's free match (`runtime.rs:1125`) frees a synthetic counted allocation of that kind (alloc/free parity per kind). The free match's defensive `_ => {}` no-op (`runtime.rs:1155`) gains `debug_assert!(!bg_arg_kind_is_releasable_payload(desc.kind))` so a releasable kind with no free arm fails the first debug run that retires a task carrying it, instead of leaking silently. Two consumers, one predicate, one parity test — never a second hand-listed kind set.
 - `ynz_channel_recv_poll`'s `Ready(None)` exit: drain `recv_waiters` (item 6 above). The register-before-poll ordering is unchanged. The runtime's return code is unchanged too (`CHANNEL_CLOSED`); what changes is codegen's `ChanRecv` closed arms, which build a `none` `Maybe<T>` instead of calling `ynz_unhandled_error`, and its ready arms, which wrap the payload in the same `Maybe<T>` envelope every `.exists()`/`.value` site already reads — never a conduit-specific envelope twin. **The envelope's alloca goes in the function's ENTRY block, via `alloca_in_entry_llvm` (`emit.rs:~2270`), never at the insertion point.** The existing maybe builders (`build_maybe_some` is `#[allow(dead_code)]` with no live producer, `emit.rs:2382–2383`; its sibling likewise) call `build_alloca` wherever the builder currently sits, and the conduit's join block `conduit_post` (`emit.rs:12785`) sits INSIDE the `while` body of the canonical consumer loop — so an insertion-point alloca would grow the resume function's stack by 16 bytes on every iteration of every `receive()` loop. One slot per `receive()` site, hoisted once per function, stored per receive.
 - The `Drop` impl and `purge_pending_sends` are unchanged — closure does not alter who frees what. The shipped release protocol (`release_ladder_payload`, `DriveGuard`, the handle-return release) is unchanged EXCEPT the CLOSED-first-poll extension in the closed-send free bullet below.
-- **The closed-send free is sound, and lives in the RUNTIME, not in codegen's closed arms.** The two codegen closed arms for `send` (`conduit_closed1`/`conduit_closed2`) build the error and branch to `post` without freeing a heap-typed `value_bits`; they are the live send-after-close path and stay free-less. The rejected payload is freed inside `channel_send_poll_guarded`'s first-poll CLOSED outcomes — all THREE of them (`None` under the lock; `try_send → Closed`, `channel.rs:503`; `Full` then first-poll `Ready(Err)`, `channel.rs:554`), through the one `refuse_closed` fallthrough — using the SAME per-element drop glue the channel registered at construction (`chan.drop_glue`), immediately after `release_taken_value()` has told the sender's ladder to let go — the same two-step the shipped re-poll-CLOSED arm already performs for an orphaned parked payload. Any closed arm that does not go through the fallthrough leaks the refused payload. One drop path (the registered glue), one owner-decision site (the send core, on all three outcomes), never an ad hoc `ynz_array_drop` twin and never a codegen-side free the ladder does not know about ([`authoritative-derivation.md`](../../../.claude/rules/authoritative-derivation.md)). That free is sound ONLY because `send()` now gives its payload (contract item 9): the sender's binding is consumed at typeck, so the send core frees a value with no source-level holder. Decided: freeing it in codegen is rejected (the sender or the LADDER still holds it). The runtime tests `ladder_is_untouched_when_the_channel_does_not_take_ownership` (`channel.rs:2265`) and `closed_first_poll_send_frees_the_refused_payload_once_alloc_free_parity` (`channel.rs:2340`) gate it.
+- **The closed-send free is sound, and lives in the RUNTIME, not in codegen's closed arms.** The two codegen closed arms for `send` (`conduit_closed1`/`conduit_closed2`) build the error and branch to `post` without freeing a heap-typed `value_bits`; they are the live send-after-close path and stay free-less. The rejected payload is freed inside `channel_send_poll_guarded`'s first-poll CLOSED outcomes — all THREE of them (`None` under the lock; `try_send → Closed`, `channel.rs:503`; `Full` then first-poll `Ready(Err)`, `channel.rs:554`), through the one `refuse_closed` fallthrough — using the SAME per-element drop glue the channel registered at construction (`chan.drop_glue`), immediately after `release_taken_value()` has told the sender's ladder to let go — the same two-step the shipped re-poll-CLOSED arm already performs for an orphaned parked payload. Any closed arm that does not go through the fallthrough leaks the refused payload. One drop path (the registered glue), one owner-decision site (the send core, on all three outcomes), never an ad hoc `ynz_array_drop` twin and never a codegen-side free the ladder does not know about ([`authoritative-derivation.md`](../../../.claude/rules/authoritative-derivation.md)). That free is sound ONLY because `send()` now gives its payload (contract item 9): the sender's binding is consumed at typeck, so the send core frees a value with no source-level holder. Decided: freeing it in codegen is rejected (the sender or the LADDER still holds it). The runtime tests `closed_by_close_first_poll_send_frees_the_refused_payload_once_alloc_free_parity` and `receiver_gone_first_poll_send_frees_the_refused_payload_once_alloc_free_parity` (the `closed_first_poll_case!` cases in `channel.rs`) gate it.
 - **Typeck: three sites, not one.** `close` is NOT added to `CHANNEL_SUSPENDING_METHODS` (`suspension_source.rs`) — it never suspends, and adding it would make the may-block fixpoint over-approximate every function that only closes a channel into a state-machine function. It is the first non-suspending conduit method, unioned into the known-method set explicitly inside `check_conduit_method_call` (`crates/ynz-typeck/src/check.rs:7140-7154`), for channel receivers only. `known` (`check.rs:7151-7154`) is only the first of three sites: (a) the receiver-discipline guard (`check.rs:7206`, "needs the channel held in a named binding") and the derivable-conduit guard run after `known`, and both justify themselves with "this operation can suspend" — `close` cannot, so `check_conduit_method_call` returns `Nothing` for `close` (`check.rs:7190-7204`) before either guard, and `close` on a legitimately-typed receiver is never rejected with a WHY that is false for it; (b) the unknown-method WHAT-INSTEAD string is split per receiver type (`check.rs:7158-7176`): the channel's list reads `send(value), receive(), close()` (`check.rs:7160`) and the handle's stays `send(value), receive()` (`check.rs:7169`); (c) `.close()` takes no arguments (`check.rs:7191-7202`). The receiver must still be a `Channel<T>`-typed expression.
 - **The loom substrate (`git log --grep=m8-p3`).** `crates/ynz-runtime/src/sync.rs` is the one site `channel.rs`/`handle.rs` import `Arc`/`Mutex`/`MutexGuard` from (a bare `std::sync` re-export in every production build — proven byte-equivalent by an LLVM-IR diff at introduction; loom's under `RUSTFLAGS='--cfg loom'`; `runtime.rs`'s Tokio-lifecycle `RUNTIME` static keeps its own `std::sync::Mutex` by name, a documented exemption in `sync.rs`), and `crates/ynz-runtime/src/loom_tests.rs` is the harness: six models driving the real shims/keyed core/purge helper/drop ladder, each with a revert-proven failure mode reported by the model's own assertion — including the kind-2 drop-ladder arm's purge-BEFORE-release order, which a co-owner probe asserts directly in both ladder models (a swapped arm would pass the live-co-owner model and only crash the last-reference one). Tokio's own mpsc stays a std black box under that cfg (tokio gates its loom paths on `all(test, loom)`); the loom-only `YnzChannel::mpsc_witness` makes each Tokio call one dependent atomic step so their orderings are exhaustively explored. The two channel-close interleavings this section names (`close()`-vs-`send()` under the sender lock, and `close()`-wakes-parked-receiver) are pure `ynz-runtime`-owned lock/waiter logic and are models in that file.
 

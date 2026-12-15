@@ -1,0 +1,52 @@
+// #2463: a `Fixed<..> errors` call result used as a temporary inside a statement that suspends.
+// Before: the temporary had no frame home and its cells leaked.
+// Correct behavior: prints the lines below; alloc == free; clean under AddressSanitizer at both optimization levels.
+
+function names(n: Int) -> Fixed<String> errors {
+  let rows: Fixed<String> = [`ann`, `bob`]
+  return rows
+}
+
+function numbers(n: Int) -> Fixed<Int> errors {
+  let list: Fixed<Int> = [10, 20, 30]
+  return list
+}
+
+
+function failing(n: Int) -> Fixed<String> errors {
+  let v = wait __testFallibleAsync(true)
+  let w = v + 1
+  let rows: Fixed<String> = [`never`.toUpperCase(), `read`.toUpperCase()]
+  return rows
+}
+
+function slowNames(n: Int) -> Fixed<String> errors {
+  wait sleep(1)
+  let rows: Fixed<String> = [`ann`, `bob`]
+  return rows
+}
+
+function later(n: Int) -> Int {
+  wait sleep(1)
+  return n + 1
+}
+
+function entrypoint() -> Nothing {
+  let fallbackNames: Fixed<String> = [`x`, `y`]
+  let fallbackNumbers: Fixed<Int> = [0, 0, 0]
+  let failingTask = background failing(1)
+  let succeedingTask = background slowNames(1)
+  wait sleep(20)
+  let first = later(names(1).or(fallbackNames).count())
+  print(first)
+  let second = later(numbers(1).or(fallbackNumbers)[2].or(-1))
+  print(second)
+  let fourth = later(names(1).or(fallbackNames)[1].or(`?`).count())
+  print(fourth)
+  let failedResult = failingTask.receive()
+  let fifth = later(failedResult.or(fallbackNames).count())
+  print(fifth)
+  let succeededResult = succeedingTask.receive()
+  let sixth = later(succeededResult.or(fallbackNames)[0].or(`?`).count())
+  print(sixth)
+}

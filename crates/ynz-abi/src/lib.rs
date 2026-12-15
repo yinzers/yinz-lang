@@ -148,7 +148,7 @@ pub const BG_ARG_KIND_RELEASED: u64 = 3;
 /// spawn site, v0.3-M8 Phase 5 — `IMP-ownership.md` "Auto-Arc — Sharing Topology Across
 /// `background` Boundaries", topology (B)): released with `ynz_arc_free(ptr, size)`; the LAST
 /// release frees the block. `size` is the shape's ABI byte size (the `ynz_arc_new` size).
-pub const BG_ARG_KIND_ARC_SHAPE: u64 = 4;
+pub const BG_ARG_KIND_ARC_BLOCK: u64 = 4;
 /// A task-owned value released by the program's own release glue (v0.3-M9 C3c/C6): the slot
 /// holds the pointer, and the descriptor's `size` holds the ADDRESS of a `void glue(ptr)` function
 /// codegen emitted for the value's type (`ynz_release_<type>`). The glue frees everything the
@@ -163,6 +163,13 @@ pub const BG_ARG_KIND_RELEASE_GLUE: u64 = 5;
 /// payload.
 pub const BG_ARG_KIND_OWNED_CELL: u64 = 6;
 
+/// The largest capacity a channel can have, `2^61 - 1`: the most slots the runtime's bounded
+/// queue can count. `ynz-typeck` rejects a literal capacity above it at compile time and
+/// `ynz_channel_create` rejects any larger value that reaches run time, so both sides agree on
+/// one limit. The smallest valid capacity is 1 (a channel that holds nothing could never accept
+/// a value).
+pub const MAX_CHANNEL_CAPACITY: i64 = (1_i64 << 61) - 1;
+
 /// Every `BG_ARG_KIND_*` value, for the runtime's per-kind alloc/free parity test that links
 /// [`bg_arg_kind_is_releasable_payload`] to the drop ladder's free match: a kind added here
 /// without a ladder arm (or the reverse) fails that test rather than leaking or double-freeing.
@@ -171,7 +178,7 @@ pub const ALL_BG_ARG_KINDS: &[u64] = &[
     BG_ARG_KIND_HEAP_ARRAY,
     BG_ARG_KIND_SHARED_CHANNEL,
     BG_ARG_KIND_RELEASED,
-    BG_ARG_KIND_ARC_SHAPE,
+    BG_ARG_KIND_ARC_BLOCK,
     BG_ARG_KIND_RELEASE_GLUE,
     BG_ARG_KIND_OWNED_CELL,
 ];
@@ -184,7 +191,7 @@ pub const ALL_BG_ARG_KINDS: &[u64] = &[
 /// spawn-arg use-after-free door). A shared-channel slot is the task's own refcount, never a
 /// channel element (typeck rejects `channel<channel<T>>`); a released slot is terminal.
 ///
-/// An Auto-Arc slot ([`BG_ARG_KIND_ARC_SHAPE`]) is NOT releasable — decided v0.3-M8 Phase 5
+/// An Auto-Arc slot ([`BG_ARG_KIND_ARC_BLOCK`]) is NOT releasable — decided v0.3-M8 Phase 5
 /// (the plan's packet item (h)), with this reasoning: the slot holds one COUNT on a block
 /// other tasks also count, not a payload the task owns outright. Today no hand-off can ever
 /// match it (shapes are not channel elements, and a shape is returned by value, so the data
@@ -196,7 +203,7 @@ pub const ALL_BG_ARG_KINDS: &[u64] = &[
 pub const fn bg_arg_kind_is_releasable_payload(kind: u64) -> bool {
     kind != BG_ARG_KIND_SHARED_CHANNEL
         && kind != BG_ARG_KIND_RELEASED
-        && kind != BG_ARG_KIND_ARC_SHAPE
+        && kind != BG_ARG_KIND_ARC_BLOCK
 }
 
 // ── String ownership header ──────────────────────────────────────────────────
@@ -209,6 +216,8 @@ pub const fn bg_arg_kind_is_releasable_payload(kind: u64) -> bool {
 /// Bytes of header in front of a string's first byte. A multiple of 8 so the string bytes stay
 /// 8-aligned after a 16-aligned `malloc`.
 pub const STRING_HEADER_BYTES: u64 = 8;
+pub const ARRAY_HEADER_BYTES: u64 = 32;
+pub const MAP_HEADER_BYTES: u64 = 72;
 
 /// Header value of static bytes (a literal, `true`/`false`, a display name, `[REDACTED]`):
 /// never freed. Any other value is the byte capacity (length + NUL, so always at least 1) of a
@@ -222,6 +231,7 @@ mod bg_arg_kind_tests {
     /// `ALL_BG_ARG_KINDS` is a hand list; this holds it to the crate's own `BG_ARG_KIND_*`
     /// constants by reading this source file, so a kind added above without being listed (or
     /// the reverse) fails here instead of slipping past the runtime's per-kind parity test.
+    // bug: a BG_ARG_KIND_* wire value is declared but missing from ALL_BG_ARG_KINDS (or the reverse), so the runtime's per-kind alloc/free parity test skips it and a spawn-argument leak or double free ships | tier: High
     #[test]
     fn every_bg_arg_kind_const_is_in_all_bg_arg_kinds() {
         let src = include_str!("lib.rs");

@@ -12,7 +12,9 @@
 use std::collections::HashSet;
 
 use ynz_parser::{CompilerDb, SourceFile};
-use ynz_typeck::cpu_admission::{admitted_cpu_group, admitted_fused_group, SuspendSet};
+use ynz_typeck::cpu_admission::{
+    admitted_cpu_group, admitted_fused_group, AdmittedCpuGroup, SuspendSet,
+};
 use ynz_typeck::parallel_group_hints;
 use ynz_typeck::queries::{check_query, module_signatures_query};
 use ynz_typeck::signatures::build_effective_suspend_set;
@@ -79,6 +81,7 @@ function fib(n: Int) -> Int {
 }
 ";
 
+// bug: the parallel-group hint misses a CPU group that admitted_cpu_group admits (codegen spawns it, the IDE shows nothing) | tier: Medium
 #[test]
 fn clean_cpu_group_hint_fires_and_matches_admission() {
     // WHY: a single clean 2-member CPU group is the admitted case — codegen spawns it. The hint
@@ -114,6 +117,7 @@ fn clean_cpu_group_hint_fires_and_matches_admission() {
     );
 }
 
+// bug: the hint claims a separate core for a two-CPU-group function that admitted_cpu_group declines (codegen spawns nothing) | tier: Medium
 #[test]
 fn two_cpu_groups_decline_emits_no_hint() {
     // WHY: a function with TWO CPU groups (one top-level pair + one nested-arm pair) is DECLINED
@@ -148,6 +152,7 @@ fn two_cpu_groups_decline_emits_no_hint() {
     );
 }
 
+// bug: the hint claims a separate core for a host that reads its parameter after the join, which admission declines | tier: Medium
 #[test]
 fn param_read_after_join_declines_emits_no_hint() {
     // WHY: a host whose parameter is READ after the join is declined (the spawn overwrites the
@@ -180,6 +185,7 @@ fn param_read_after_join_declines_emits_no_hint() {
     );
 }
 
+// bug: the hint tags a suspending function's independent calls with a separate core instead of the I/O overlap partition | tier: Medium
 #[test]
 fn suspending_fn_emits_io_hint_without_separate_core() {
     // WHY: a suspending (non-promoted) function never spawns onto a separate core. Two independent
@@ -216,20 +222,20 @@ function run() -> Nothing {
 }
 
 #[test]
-fn cpu_group_with_trailing_wait_is_suspending_no_separate_core() {
-    // WHY: the mixed case (CPU pair then `wait sleep`) makes the function SUSPENDING, so it routes
-    // through the I/O path, not the CPU spawn path. The admission gate declines the CPU group
-    // (the function has another suspension point), so NO "separate core" hint must appear — it
-    // would lie about a spawn the binary's nested-group gate refuses.
+fn medium_hint_silent_for_a_cpu_pair_the_binary_spawns_in_a_function_ending_in_a_wait() {
     let src = format!(
-        "{FIB}\nfunction run() -> Nothing {{\n  let a = fib(10)\n  let b = fib(11)\n  wait sleep(0)\n  print(a)\n  print(b)\n}}\n"
+        "{FIB}\nfunction run() -> Nothing {{\n  let a = fib(10)\n  let b = fib(11)\n  wait sleep(0)\n  print(a)\n  print(b)\n}}\n\nfunction entrypoint() -> Nothing {{\n  wait run()\n}}\n"
     );
     let (db, sf) = single_file(&src);
 
     let cpu = cpu_hint_lines(&db, sf);
-    assert!(
-        cpu.is_empty(),
-        "CPU pair + trailing wait must emit NO separate-core hint; got {cpu:?}"
+    assert_eq!(
+        cpu,
+        HashSet::from([
+            line_of(&src, "let a = fib(10)"),
+            line_of(&src, "let b = fib(11)")
+        ]),
+        "CPU pair + trailing wait is spawned by the binary, so the hint must tag both members"
     );
 }
 
@@ -260,6 +266,7 @@ fn line_of(src: &str, needle: &str) -> usize {
         .unwrap_or_else(|| panic!("no line containing {needle:?} in source"))
 }
 
+// bug: the hint pass ignores admitted_fused_group, so a genuinely fused CPU+I/O group shows no hint or the wrong tags | tier: Medium
 #[test]
 fn mixed_fused_group_hint_tags_cpu_and_io_members_and_matches_admission() {
     // WHY: before this fix, `admitted_fused_group` was invisible to the hint pass entirely (it
@@ -312,6 +319,7 @@ fn mixed_fused_group_hint_tags_cpu_and_io_members_and_matches_admission() {
     );
 }
 
+// bug: the hint fires for a mixed group that admitted_fused_group declines (a member with two arguments) | tier: Medium
 #[test]
 fn mixed_fused_group_declines_on_non_scalar_arg_emits_no_hint() {
     // WHY: a call with 2 arguments is not a fused-group-eligible member (`admitted_fused_group`
@@ -364,6 +372,7 @@ function entrypoint() -> Nothing {
     );
 }
 
+// bug: a nested independent-suspend group gets its hint emitted twice, so the hint set differs from the codegen set | tier: Medium
 #[test]
 fn nested_suspending_group_in_ordinary_host_emits_hint_exactly_once_per_member() {
     // WHY: blocker fix (code-reviewer). The Phase 5 refactor split `collect_io_overlap_hints` into
@@ -438,6 +447,7 @@ function run(flag: Boolean) -> Nothing {
     );
 }
 
+// bug: the hint classifies a promoted CPU host against the narrow suspend set, so it tags a call separate core for a fused group codegen declines | tier: Medium
 #[test]
 fn fused_member_that_is_itself_a_promoted_cpu_host_matches_codegen_real_suspend_set() {
     // WHY: should-fix (code-reviewer). Before this fix, the hint pass classified a fused group's
@@ -543,5 +553,156 @@ function entrypoint() -> Nothing {
         !cpu.contains(&call_line),
         "the hint pass must NOT tag entrypoint's `pureHelper(1)` call \"separate core\" — \
          codegen's real (unioned) suspend set declines the fused group entirely; got {cpu:?}"
+    );
+}
+
+fn assert_type_checks(db: &CompilerDb, sf: SourceFile, src: &str) {
+    let errors: Vec<_> = check_query(db, sf)
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == ynz_diagnostics::Severity::Error)
+        .map(|diagnostic| format!("{diagnostic:?}"))
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "the case source must type-check: {errors:?}\n{src}"
+    );
+}
+
+fn admitted_entrypoint_group(db: &CompilerDb, sf: SourceFile) -> Option<AdmittedCpuGroup> {
+    let parse = ynz_parser::parse_query(db, sf);
+    let (suspends, supported, expr_types) = admission_inputs(db, sf);
+    let entry = parse
+        .module
+        .items
+        .iter()
+        .find_map(|it| match it {
+            ynz_ast::nodes::Item::Function(f) if f.name == "entrypoint" => Some(f),
+            _ => None,
+        })
+        .expect("entrypoint present");
+    admitted_cpu_group(entry, &suspends, &supported, &expr_types)
+}
+
+fn entrypoint_cpu_group_size(src: &str) -> (Option<usize>, HashSet<usize>) {
+    let (db, sf) = single_file(src);
+    assert_type_checks(&db, sf, src);
+    let admitted = admitted_entrypoint_group(&db, sf).map(|group| group.member_indices.len());
+    (admitted, cpu_hint_lines(&db, sf))
+}
+
+const LOOP_BODY: &str = "  let total = 0\n  let i = 0\n  while (i < 30) {\n    total = total + i\n    i = i + 1\n  }\n  return total\n";
+
+fn first_and_second_functions(param_type: &str) -> String {
+    format!(
+        "function first(x: {param_type}) -> Int {{\n{LOOP_BODY}}}\n\nfunction second(x: {param_type}) -> Int {{\n{LOOP_BODY}}}\n"
+    )
+}
+
+fn two_member_group_source(param_type: &str, local_binding: &str, argument: &str) -> String {
+    let functions = first_and_second_functions(param_type);
+    format!(
+        "{functions}\nfunction entrypoint() -> Nothing {{\n  {local_binding}\n  let a = first({argument})\n  let b = second({argument})\n  print(a)\n  print(b)\n}}\n"
+    )
+}
+
+macro_rules! member_argument_type_case {
+    ($test_name:ident, param: $param:expr, binding: $binding:expr, argument: $argument:expr, admitted: $admitted:expr) => {
+        #[test]
+        fn $test_name() {
+            let src = two_member_group_source($param, $binding, $argument);
+            let (admitted, hint_lines) = entrypoint_cpu_group_size(&src);
+            let expected: Option<usize> = $admitted;
+            assert_eq!(
+                admitted, expected,
+                "admitted member count for argument type `{}`",
+                $param
+            );
+            let expected_hint_lines: HashSet<usize> = if expected.is_some() {
+                HashSet::from([
+                    line_of(&src, "let a = first"),
+                    line_of(&src, "let b = second"),
+                ])
+            } else {
+                HashSet::new()
+            };
+            assert_eq!(
+                hint_lines, expected_hint_lines,
+                "the separate-core hint set must equal the admitted group for `{}`",
+                $param
+            );
+        }
+    };
+}
+
+mod high_cpu_member_argument_type_the_spawn_ctx_cannot_carry_is_admitted {
+    use super::*;
+
+    member_argument_type_case!(int_local_argument_is_carried, param: "Int", binding: "let v = 7", argument: "v", admitted: Some(2));
+    member_argument_type_case!(int_literal_argument_is_carried, param: "Int", binding: "let v = 7", argument: "5", admitted: Some(2));
+    member_argument_type_case!(number_local_argument_is_carried, param: "Number", binding: "let v: Number = 1.5", argument: "v", admitted: Some(2));
+    member_argument_type_case!(float_local_argument_is_declined, param: "Float", binding: "let v: Float = 3.5.toFloat()", argument: "v", admitted: None);
+    member_argument_type_case!(int_literal_to_float_param_is_declined, param: "Float", binding: "let v = 7", argument: "2", admitted: None);
+    member_argument_type_case!(boolean_local_argument_is_declined, param: "Boolean", binding: "let v = true", argument: "v", admitted: None);
+    member_argument_type_case!(string_local_argument_is_declined, param: "String", binding: "let v = `hello`", argument: "v", admitted: None);
+    member_argument_type_case!(array_local_argument_is_declined, param: "Array<Int>", binding: "let v: Array<Int> = [1, 2, 3]", argument: "v", admitted: None);
+    member_argument_type_case!(map_local_argument_is_declined, param: "Map<String, Int>", binding: "let v: Map<String, Int> = {`a`: 1}", argument: "v", admitted: None);
+}
+
+fn admitted_placement(entry_body: &str) -> Option<(usize, usize)> {
+    let functions = first_and_second_functions("Int");
+    let src = format!("{functions}\nfunction entrypoint() -> Nothing {{\n{entry_body}}}\n");
+    let (db, sf) = single_file(&src);
+    assert_type_checks(&db, sf, &src);
+    let admitted = admitted_entrypoint_group(&db, sf)
+        .map(|group| (group.block_path.len(), group.member_indices.len()));
+    let hinted = cpu_hint_lines(&db, sf).len();
+    assert_eq!(
+        hinted,
+        admitted.map_or(0, |(_, members)| members),
+        "hint count must equal the admitted member count\n{src}"
+    );
+    admitted
+}
+
+macro_rules! group_placement_case {
+    ($test_name:ident, body: $body:expr, admitted: $admitted:expr) => {
+        #[test]
+        fn $test_name() {
+            let expected: Option<(usize, usize)> = $admitted;
+            assert_eq!(admitted_placement($body), expected);
+        }
+    };
+}
+
+mod high_cpu_group_found_at_the_wrong_depth_or_in_a_loop_body_or_counted_twice {
+    use super::*;
+
+    group_placement_case!(a_single_call_is_no_group, body: "  let a = first(1)\n  print(a)\n", admitted: None);
+    group_placement_case!(a_top_level_pair_is_one_group, body: "  let a = first(1)\n  let b = second(2)\n  print(a)\n  print(b)\n", admitted: Some((0, 2)));
+    group_placement_case!(
+        a_pair_in_an_if_arm_is_one_group_one_level_down,
+        body: "  let v = 3\n  if (v > 1) {\n    let a = first(1)\n    let b = second(2)\n    print(a)\n    print(b)\n  }\n",
+        admitted: Some((1, 2))
+    );
+    group_placement_case!(
+        a_pair_in_a_match_arm_is_one_group_one_level_down,
+        body: "  let v = 3\n  if (v) {\n    3 => {\n      let a = first(1)\n      let b = second(2)\n      print(a)\n      print(b)\n    }\n    else => {\n      print(`other`)\n    }\n  }\n",
+        admitted: Some((1, 2))
+    );
+    group_placement_case!(
+        a_top_level_group_then_a_nested_group_declines_both,
+        body: "  let a = first(1)\n  let b = second(2)\n  print(a)\n  print(b)\n  if (a > 0) {\n    let c = first(3)\n    let d = second(4)\n    print(c)\n    print(d)\n  }\n",
+        admitted: None
+    );
+    group_placement_case!(
+        a_nested_group_then_a_top_level_group_declines_both,
+        body: "  let v = 3\n  if (v > 1) {\n    let c = first(3)\n    let d = second(4)\n    print(c)\n    print(d)\n  }\n  let a = first(1)\n  let b = second(2)\n  print(a)\n  print(b)\n",
+        admitted: None
+    );
+    group_placement_case!(
+        a_pair_in_a_for_body_is_no_group,
+        body: "  let items = [1, 2]\n  for (item in items) {\n    let a = first(item)\n    let b = second(item)\n    print(a)\n    print(b)\n  }\n",
+        admitted: None
     );
 }

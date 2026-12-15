@@ -1,0 +1,29 @@
+// P18 W5 (#500): a generic function that keeps its parameter, a string local and a counter alive
+// across a `wait`, called with an Int, a String, an Array<String> and a shape type argument. Each
+// instance's frame holds the locals of its own concrete types, and the callee's string local is
+// released at the end of the call.
+// Expected output: tag-1-5, tag-2-5, tag-3-5, tag-4-5.
+
+shape Point {
+  x: Int
+  y: Int
+}
+
+function describe<T>(item: T, label: String) -> String {
+  let note = `${label}-${label.count()}`
+  wait sleep(1)
+  return note
+}
+
+function entrypoint() -> Nothing {
+  let first = describe(7, `tag-1`)
+  print(first)
+  let second = describe(`word`, `tag-2`)
+  print(second)
+  let rows: Array<String> = [`a-${1}`, `b-${2}`]
+  let third = describe(rows, `tag-3`)
+  print(third)
+  let origin: Point = { x: 3, y: 4 }
+  let fourth = describe(origin, `tag-4`)
+  print(fourth)
+}

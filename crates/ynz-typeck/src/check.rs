@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ynz_ast::nodes::{
     BinOpKind, Block, CallExpr, Expr, FunctionDecl, Item, MatchArm, MatchPatternKind, Module,
@@ -27,7 +27,7 @@ use crate::{
     scope::{BranchKind, ConsumedBy, ConsumedEntry, Origin, Scope, ScopeEntry},
     shapes::ShapeTable,
     signatures::SignatureTable,
-    suspension_source::{is_base_suspension_intrinsic, CHANNEL_SUSPENDING_METHODS},
+    suspension_source::is_base_suspension_intrinsic,
     transfer_record::{Escape, RoleEvidence, ValueSpan},
     types::{
         arc_shareable, channel_elem_drop, fixed_length_fits, type_name, type_names_for_mismatch,
@@ -35,6 +35,7 @@ use crate::{
     },
 };
 
+mod arc_window;
 mod fixed_lengths;
 
 use crate::binding_names::{decl_key, DeclKey};
@@ -746,6 +747,7 @@ fn record_temporaries_of(
     imported_fns: &HashSet<String>,
     sig_table: &SignatureTable,
     generic_fn_table: &GenericFnTable,
+    returned_containers: &crate::returned_containers::ReturnedContainers,
     tables: crate::release_plan::TypeTables<'_>,
 ) -> crate::temporaries::Temporaries {
     let callable = callable_fns_of(local_fns, imported_fns);
@@ -758,6 +760,7 @@ fn record_temporaries_of(
             callable_fns: &callable,
             signatures,
             generic_signatures: &generic_fn_table.fns,
+            returned_containers,
             tables,
         },
     )
@@ -883,9 +886,10 @@ pub enum BgOwnership {
     /// the spawn, so the task needs its own independent copy.
     Copy,
     /// v0.3-M4: share the underlying channel with the background task (refcounted alias —
-    /// `ynz_channel_share`). Channels are the sanctioned cross-task conduit: BOTH sides must
-    /// operate on the SAME bounded buffer (that is the whole point of a channel), so neither
-    /// `give` (caller loses its end) nor `copy` (two disconnected buffers) is correct.
+    /// `ynz_channel_share`), because the spawner reads the binding again. Channels are the
+    /// sanctioned cross-task conduit: BOTH sides must operate on the SAME bounded buffer, so a
+    /// `copy` (two disconnected buffers) is never correct. A channel the spawner does not read
+    /// again is `Give`: the task takes the spawner's own reference.
     Channel,
     /// v0.3-M8 Phase 5 Auto-Arc (`IMP-ownership.md` "Auto-Arc — Sharing Topology Across
     /// `background` Boundaries", topology (B)): this argument is a member of an admitted
@@ -896,7 +900,26 @@ pub enum BgOwnership {
     /// caller-side transient), `ynz_arc_clone`s a reference for EVERY member's task, and
     /// releases the transient right after the `last` member's spawn. Recorded by the ONE
     /// group admission (`admit_arc_group_for`); codegen consults no ownership fact of its own.
-    Arc { group: u32, first: bool, last: bool },
+    Arc {
+        group: u32,
+        first: bool,
+        last: bool,
+        move_in: bool,
+    },
+}
+
+struct ArcMoveInWindow {
+    name: String,
+    key: (String, usize, usize),
+    window_end: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArcLoopHoist {
+    pub group: u32,
+    pub binding: String,
+    pub first_member: ynz_diagnostics::SourceSpan,
+    pub move_in: bool,
 }
 
 /// The type-annotated view of a module.
@@ -919,6 +942,8 @@ pub struct TypedModule {
     /// Used by `ownership_call_site_hints` to emit the inferred modifier as a
     /// muted-text hint at the call site.
     pub background_arg_inferred_ownership: std::collections::HashMap<(usize, usize), BgOwnership>,
+    pub arc_loop_hoists: std::collections::HashMap<(usize, usize), Vec<ArcLoopHoist>>,
+    pub arc_move_in_releases: std::collections::HashMap<(usize, usize), Vec<u32>>,
     /// v0.3-M4 Phase 4: shape types the false-sharing transform pads with 64-byte
     /// cache-line field isolation, derived by `false_sharing::finalize_false_sharing`
     /// from the `Expr::Background` boundary record. EMPTY under `--no-auto-parallel`
@@ -955,12 +980,11 @@ pub struct TypedModule {
     /// - `effective_ownership::provenance(arg) == Fresh` — a temporary nobody names (an
     ///   explicit `.copy()`, a call whose every return is fresh, a literal built from fresh
     ///   parts). The SAME classification every transfer sink consumes.
-    /// - or the argument is a plain binding this spawn CONSUMES: a `Give` recorded by the
-    ///   statement-form route, which pushes the name onto `gives` and consumes its alias class
-    ///   immediately after. The handle form (`let h = background f(x)`) has no
-    ///   remaining-statement view and consumes nothing, so it is deliberately NOT a member —
-    ///   and neither is the default-deny `Give` a non-ident argument gets, which consumes
-    ///   nothing either (`background eat(b.items)` leaves `b` holding the map).
+    /// - or the argument is a plain binding this spawn CONSUMES: a `Give` recorded for an
+    ///   ident, on either statement form (`background f(x)` and `let h = background f(x)`),
+    ///   which pushes the name onto `gives` and consumes its alias class immediately after.
+    ///   The default-deny `Give` a non-ident argument gets is NOT a member: it consumes
+    ///   nothing (`background eat(b.items)` leaves `b` holding the map).
     pub background_arg_sole_holder: std::collections::HashMap<(usize, usize), SoleHolder>,
     /// v0.3-M9 C5a: every named heap value a store handed over, keyed by the stored expression's
     /// `(span.start, span.end)`, with the place as the diagnostic names it (`` `list` ``,
@@ -1004,6 +1028,7 @@ pub struct TypedModule {
     /// store's admitted transfer of a fresh value, of an owned binding it consumed, or a `return`
     /// of either (`crate::heap_moves`). Codegen deep-copies every other heap value it stores.
     pub heap_moves: crate::heap_moves::HeapMoves,
+    pub returned_containers: crate::returned_containers::ReturnedContainers,
     /// C1q: the `for` loops that hand their rows over (the iterated list is not read again) and
     /// the stores of a loop variable that take the row and blank its cell
     /// (`crate::loop_row_handover`). Codegen copies every row the record does not name.
@@ -1028,6 +1053,7 @@ pub struct TypedModule {
     /// C1h (#433): the return type of each function whose return type is a `fixed` without a
     /// written length, with the length worked out from its `return` statements.
     pub inferred_return_types: std::collections::BTreeMap<String, Type>,
+    pub cpu_supported_callees: HashSet<String>,
 }
 
 impl TypedModule {
@@ -1063,6 +1089,8 @@ impl TypedModule {
             module,
             expr_types: self.expr_types.clone(),
             background_arg_inferred_ownership: self.background_arg_inferred_ownership.clone(),
+            arc_loop_hoists: self.arc_loop_hoists.clone(),
+            arc_move_in_releases: self.arc_move_in_releases.clone(),
             background_arg_sole_holder: self.background_arg_sole_holder.clone(),
             stores_handed_over: self.stores_handed_over.clone(),
             union_coercions: self.union_coercions.clone(),
@@ -1074,13 +1102,26 @@ impl TypedModule {
             generic_call_instances: self.generic_call_instances.clone(),
             string_moves: self.string_moves.clone(),
             heap_moves: self.heap_moves.clone(),
+            returned_containers: self.returned_containers.clone(),
             loop_row_handovers: self.loop_row_handovers.clone(),
             non_owned_reads: self.non_owned_reads.clone(),
             temporaries: self.temporaries.clone(),
             callable_fns: self.callable_fns.clone(),
             fixed_instances: self.fixed_instances.clone(),
             inferred_return_types: self.inferred_return_types.clone(),
+            cpu_supported_callees: self.cpu_supported_callees.clone(),
         })
+    }
+
+    pub fn with_instance_types(&self, type_subst: &crate::generics::Substitution) -> TypedModule {
+        let mut instance = self.clone();
+        for ty in instance.expr_types.values_mut() {
+            *ty = crate::generics::apply_substitution(ty, type_subst);
+        }
+        for coercion in instance.union_coercions.values_mut() {
+            coercion.slot = crate::generics::apply_substitution(&coercion.slot, type_subst);
+        }
+        instance
     }
 }
 
@@ -1217,15 +1258,20 @@ fn check_one_pass(
         inside_wait: false,
         inside_background: false,
         current_fn_suspends: false,
+        current_fn_reassigned_names: HashSet::new(),
         possibly_cpu_promoted: crate::queries::possibly_cpu_promoted(
             module,
             sig_table,
             imported_fn_names,
         ),
         bg_inferred: HashMap::new(),
+        arc_loop_hoists: HashMap::new(),
+        arc_move_in_releases: HashMap::new(),
+        arc_moved_in_bindings: HashSet::new(),
         bg_sole_holder: HashMap::new(),
         stores_handed_over: HashMap::new(),
         heap_moves: crate::heap_moves::HeapMoves::default(),
+        returned_containers: Default::default(),
         loop_row_handovers: Default::default(),
         handover_string_last_read: HashMap::new(),
         union_coercions: HashMap::new(),
@@ -1268,6 +1314,7 @@ fn check_one_pass(
         checker.imported_fn_names,
         checker.sig_table,
         checker.generic_fn_table,
+        &checker.returned_containers,
         crate::release_plan::TypeTables {
             shapes: checker.shape_table,
             generic_shapes: checker.generic_shape_table,
@@ -1292,6 +1339,8 @@ fn check_one_pass(
         module: module.clone(),
         expr_types: checker.expr_types,
         background_arg_inferred_ownership: checker.bg_inferred,
+        arc_loop_hoists: checker.arc_loop_hoists,
+        arc_move_in_releases: checker.arc_move_in_releases,
         background_arg_sole_holder: checker.bg_sole_holder,
         stores_handed_over: checker.stores_handed_over,
         union_coercions: checker.union_coercions,
@@ -1303,12 +1352,17 @@ fn check_one_pass(
         generic_call_instances: checker.generic_call_instances,
         string_moves,
         heap_moves: checker.heap_moves,
+        returned_containers: checker.returned_containers,
         loop_row_handovers: checker.loop_row_handovers,
         non_owned_reads,
         temporaries,
         callable_fns: callable_fns_of(&checker.local_fn_names, checker.imported_fn_names),
         fixed_instances,
         inferred_return_types: std::collections::BTreeMap::new(),
+        cpu_supported_callees: crate::independence::cpu_supported_callees(
+            module,
+            checker.sig_table,
+        ),
     };
     (
         typed,
@@ -1384,11 +1438,16 @@ pub fn check_with_kernel_mode(
         inside_wait: false,
         inside_background: false,
         current_fn_suspends: false,
+        current_fn_reassigned_names: HashSet::new(),
         possibly_cpu_promoted: HashSet::new(),
         bg_inferred: HashMap::new(),
+        arc_loop_hoists: HashMap::new(),
+        arc_move_in_releases: HashMap::new(),
+        arc_moved_in_bindings: HashSet::new(),
         bg_sole_holder: HashMap::new(),
         stores_handed_over: HashMap::new(),
         heap_moves: crate::heap_moves::HeapMoves::default(),
+        returned_containers: Default::default(),
         loop_row_handovers: Default::default(),
         handover_string_last_read: HashMap::new(),
         union_coercions: HashMap::new(),
@@ -1431,6 +1490,7 @@ pub fn check_with_kernel_mode(
         checker.imported_fn_names,
         checker.sig_table,
         checker.generic_fn_table,
+        &checker.returned_containers,
         crate::release_plan::TypeTables {
             shapes: checker.shape_table,
             generic_shapes: checker.generic_shape_table,
@@ -1443,6 +1503,8 @@ pub fn check_with_kernel_mode(
         module: module.clone(),
         expr_types: checker.expr_types,
         background_arg_inferred_ownership: checker.bg_inferred,
+        arc_loop_hoists: checker.arc_loop_hoists,
+        arc_move_in_releases: checker.arc_move_in_releases,
         background_arg_sole_holder: checker.bg_sole_holder,
         stores_handed_over: checker.stores_handed_over,
         union_coercions: checker.union_coercions,
@@ -1454,12 +1516,17 @@ pub fn check_with_kernel_mode(
         generic_call_instances: checker.generic_call_instances,
         string_moves,
         heap_moves: checker.heap_moves,
+        returned_containers: checker.returned_containers,
         loop_row_handovers: checker.loop_row_handovers,
         non_owned_reads,
         temporaries,
         callable_fns: callable_fns_of(&checker.local_fn_names, checker.imported_fn_names),
         fixed_instances: FixedInstances::default(),
         inferred_return_types: std::collections::BTreeMap::new(),
+        cpu_supported_callees: crate::independence::cpu_supported_callees(
+            module,
+            checker.sig_table,
+        ),
     };
     (typed, checker.mono_table, checker.diags)
 }
@@ -1744,6 +1811,13 @@ struct SpawnArgSite<'call> {
     later_args: &'call [&'call Expr],
 }
 
+/// A spawn whose argument labels `record_spawn_arguments` recorded: the callee it names (none for
+/// a target with no user function) and the argument bindings the spawn consumes.
+struct RecordedSpawn {
+    callee: Option<String>,
+    gives: Vec<(String, SourceSpan)>,
+}
+
 struct Checker<'b> {
     // ── Borrowed look-up tables (module-wide, read-only during check) ─────────
     //
@@ -1896,9 +1970,9 @@ struct Checker<'b> {
     /// (cross-module suspension propagation requires M8 binary package metadata and
     /// ships in M3).
     current_fn_suspends: bool,
+    current_fn_reassigned_names: HashSet<String>,
     /// The functions that may be state machines although they do not suspend: CPU-promotion
-    /// candidates and their callers (`queries::possibly_cpu_promoted`). Their statements record a
-    /// suspension edge too (C8 slice 6).
+    /// candidates and their callers (`queries::possibly_cpu_promoted`).
     possibly_cpu_promoted: HashSet<String>,
 
     /// Inferred ownership modifier for each plain-ident argument at a `background` call site.
@@ -1910,6 +1984,9 @@ struct Checker<'b> {
     /// Only plain `Expr::Ident` args are recorded — explicit `.give`/`.copy()` postfix
     /// args are handled by the postfix-op path; explicit always wins over inferred.
     bg_inferred: HashMap<(usize, usize), BgOwnership>,
+    arc_loop_hoists: HashMap<(usize, usize), Vec<ArcLoopHoist>>,
+    arc_move_in_releases: HashMap<(usize, usize), Vec<u32>>,
+    arc_moved_in_bindings: HashSet<(String, usize, usize)>,
 
     /// Spans whose spawned task is the value's SOLE holder — the record
     /// `TypedModule::background_arg_sole_holder` is moved from. Written by the ONE spawn-arg
@@ -1919,6 +1996,7 @@ struct Checker<'b> {
     stores_handed_over: HashMap<(usize, usize), String>,
     /// The record `TypedModule::heap_moves` is moved from (`record_heap_move`).
     heap_moves: crate::heap_moves::HeapMoves,
+    returned_containers: crate::returned_containers::ReturnedContainers,
     /// The record `TypedModule::loop_row_handovers` is moved from.
     loop_row_handovers: crate::loop_row_handover::LoopRowHandovers,
     /// Per hand-over loop over `string` rows (by the span of its variable), the span of the
@@ -2013,6 +2091,18 @@ struct Checker<'b> {
     /// (`report_consumed_read`): a sink reports a consumed argument unless its read was reported
     /// here, which is how an operand consumed by a LATER operand of the same statement is caught.
     reported_consumed_reads: HashSet<(usize, usize)>,
+}
+
+struct BackgroundCalleeSignature {
+    suspends: bool,
+    ret: Type,
+    params: Vec<(String, Type)>,
+}
+
+enum BackgroundCallee {
+    Resolved(BackgroundCalleeSignature),
+    GenericWithoutInstance,
+    NotUserDefined,
 }
 
 impl<'b> Checker<'b> {
@@ -2149,6 +2239,9 @@ impl<'b> Checker<'b> {
             .map(|s| s.suspends)
             .unwrap_or(false);
 
+        self.current_fn_reassigned_names.clear();
+        collect_reassigned_names(&f.body.stmts, &mut self.current_fn_reassigned_names);
+
         self.scope.push();
 
         // v0.3-M4 conduit-origin discipline: seed this function's derivable-conduit set from
@@ -2209,11 +2302,21 @@ impl<'b> Checker<'b> {
         // suspension intrinsics (`sleep` etc., via `is_base_suspension_intrinsic`) which
         // are not in sig_table.
         let suspending_fns: std::collections::HashSet<&str> = if is_suspending_fn {
-            self.sig_table
-                .fns
-                .iter()
-                .filter_map(|(n, s)| if s.suspends { Some(n.as_str()) } else { None })
-                .collect()
+            let plain = self.sig_table.fns.iter().filter_map(|(n, s)| {
+                if s.suspends {
+                    Some(n.as_str())
+                } else {
+                    None
+                }
+            });
+            let generic = self.generic_fn_table.fns.iter().filter_map(|(n, s)| {
+                if s.suspends {
+                    Some(n.as_str())
+                } else {
+                    None
+                }
+            });
+            plain.chain(generic).collect()
         } else {
             std::collections::HashSet::new()
         };
@@ -2249,52 +2352,8 @@ impl<'b> Checker<'b> {
         //
         // Scoped to RETURN TYPE only. Shapes as CROSSING LOCALS still work correctly
         // (frame-embedded via the crossing-local slot machinery, not the return-slot path).
-        if !self.kernel_mode && is_suspending_fn {
-            let is_wide_return = match &ret_ty {
-                // `-> Shape` bare: crashing staging at child-sub-frame region.
-                Type::Shape { .. } => true,
-                // `-> Shape errors` (shape pointer into stack frame, variable-size staging).
-                // `-> number errors` is explicitly NOT rejected — it has a correct implementation.
-                Type::ErrorsCapable { inner } => {
-                    matches!(inner.as_ref(), Type::Shape { .. })
-                }
-                _ => false,
-            };
-            if is_wide_return {
-                let (what_instead, type_label) = match &ret_ty {
-                    Type::Shape { .. } => {
-                        let rendered = type_name(&ret_ty);
-                        (
-                            format!(
-                                "Return the shape's fields individually as primitives, or \
-                                 bind `{rendered}` to a crossing local and return a primitive derived from it."
-                            ),
-                            format!("`{rendered}`"),
-                        )
-                    }
-                    Type::ErrorsCapable { inner } => match inner.as_ref() {
-                        Type::Shape { .. } => {
-                            let rendered = type_name(inner.as_ref());
-                            (
-                                "Return the shape's fields individually (e.g. `-> Int errors`), \
-                                 or compute a primitive result inside the function and return that."
-                                    .to_string(),
-                                format!("`{rendered} errors`"),
-                            )
-                        }
-                        _ => ("".to_string(), "this type".to_string()),
-                    },
-                    _ => ("".to_string(), "this type".to_string()),
-                };
-                self.diags.push(Diagnostic::error(
-                    f.span.clone(),
-                    format!("A suspending function cannot yet return {type_label} by value."),
-                    what_instead,
-                    "Returning a shape value from a suspended function needs a variable-size \
-                     frame staging slot entangled with the shape-return base fix — that work is \
-                     deferred. See design/concurrency.md 'WideValueSuspendingReturn'.",
-                ));
-            }
+        if is_suspending_fn {
+            self.reject_wide_suspending_return(&f.span, &ret_ty);
         }
 
         // Check 3: suspending call in a sub-expression position.
@@ -2378,27 +2437,6 @@ impl<'b> Checker<'b> {
             }
         }
 
-        // Check 1b (FixedArrayIterWithWait): `for (x in fixed<T>) { wait }`.
-        // fixed<T> arrays are stack-allocated in the current resume-function's stack frame.
-        // When a `wait` suspends and the resume function returns, the stack frame is freed.
-        // The next resume reads the array pointer from the frame slot — a dangling address.
-        // See design/concurrency.md 'FixedArrayIterWithWait' and registry/features.toml.
-        if !self.kernel_mode && has_explicit_waits {
-            if let Some(span) = find_fixed_array_iter_wait_in_for(&f.body.stmts, &self.expr_types) {
-                self.diags.push(Diagnostic::error(
-                    span,
-                    "a `Fixed<T>` array cannot be the iterator of a `for` loop that contains a \
-                     `wait`.",
-                    "Use `Array<T>` instead: `let items: Array<T> = [...]`. An `Array<T>` is \
-                     heap-allocated so its pointer survives suspension.",
-                    "The elements of `Fixed<T>` live on the current resume-function's stack. \
-                     When a `wait` suspends and the function returns to the scheduler, that stack \
-                     frame is freed. On the next resume the element pointer is stale, producing \
-                     undefined behavior. See design/concurrency.md 'FixedArrayIterWithWait'.",
-                ));
-            }
-        }
-
         // Check 1c (ExpressionIterWithWait): `for (x in makeArray()) { wait }`.
         // A call-expression iterator is re-evaluated by the SM codegen on every loop header
         // visit — once for count check, once for element load. For expressions with side
@@ -2422,13 +2460,6 @@ impl<'b> Checker<'b> {
             }
         }
 
-        // Check 2 (run after check_stmts so expr_types is populated):
-        // A crossing local whose shape has a nested-shape field cannot yet cross a `wait`.
-        // Shapes with only primitive / heap-stable fields (int, bool, float, number, string,
-        // array, map) are frame-embedded inline and work correctly. Shapes with a nested-shape
-        // field store an opaque pointer to a stack-allocated struct in their LLVM layout; that
-        // pointer becomes invalid after the resume function returns and resumes.
-        // Full recursive aggregate frame-embedding ships in a later milestone.
         // v0.3-M7 Phase 6: back-edge poll-yield admission — the ONE producer of the
         // verdict every downstream consumer (codegen routing / counting / crossing
         // collection) reads via `TypedModule::back_edge_yield_admitted`. Runs after
@@ -2441,8 +2472,6 @@ impl<'b> Checker<'b> {
             &ret_ty,
             is_suspending_fn,
             &suspending_fns,
-            self.shape_table,
-            &self.union_aliases,
             &self.expr_types,
             self.kernel_mode,
             &release_reads,
@@ -2452,288 +2481,74 @@ impl<'b> Checker<'b> {
 
         if !self.kernel_mode && (has_explicit_waits || is_suspending_fn) {
             let param_names_ref: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
-            // Provenance-aware call (v0.3-M6 Phase 1c): Check 2/2b need to know which
-            // crossing names are arg-escape-only (handled by bind-time heap-cell
-            // promotion) vs lexically crossing (read-after-wait — still rejected for
-            // maybe/union). Same ONE producer as codegen's frame layout; only the
-            // provenance is consumed in addition (authoritative-derivation.md).
             let CrossingNames {
                 names: crossings,
-                arg_escape_only,
                 release_only,
+                ..
             } = crossing_local_names_with_provenance(
                 &f.body.stmts,
                 &param_names_ref,
                 &suspending_fns,
                 &std::collections::HashSet::new(),
                 &self.expr_types,
-                // Checks 2/2b/2c grade the BASELINE crossing set (back_edge_yield =
-                // false) even for Phase-6-admitted functions — a deliberate, recorded
-                // choice: admission (back_edge_yield_admission) only ever GRANTS when
-                // the widened set adds zero guard-firing names, so the diagnostics are
-                // provably identical either way, and keeping the checks on the baseline
-                // set means an admission-logic bug can never surface as a novel
-                // user-facing compile error (it stays codegen-internal, caught by the
-                // RED fixture set instead).
                 false,
-                // A release is a read at its edge: the owners cross where it does.
                 &release_reads,
             );
             for crossing_name in &crossings {
-                if release_only.contains(crossing_name.as_str()) {
-                    continue;
-                }
-                // v0.3-M6 Phase 1c step 3c (FRAGO 014 ITEM 2): a union-ANNOTATED local
-                // whose ONLY crossing provenance is arg-escape is held in a frame region of its
-                // own (the union slot, payload inline; `crossing_local_slot_count` in codegen) —
-                // no shape is frame-embedded, so the nested-shape
-                // limitation this check guards cannot apply. Its RHS resolves to the
-                // CONCRETE variant shape (`let fig: Figure = s` types as `Square`),
-                // which is exactly why this check would otherwise fire on it.
-                // Membership is the SPAN rule (`crossing_local_names_with_provenance`):
-                // a name is `arg_escape_only` when EVERY crossing span the one lexical
-                // scan recorded for it is an argument position the arg-escape collector
-                // qualified. So a lexical crossing DOES land in `arg_escape_only` when
-                // its span is such an argument position — that is the two collectors
-                // describing one event, and it is the case bind-time promotion covers.
-                // What still disqualifies a name is a crossing read anywhere ELSE: one
-                // post-wait read at a non-argument span puts it back under this check,
-                // because promotion does not make the parent's own reload safe.
-                // Mirrored in `suspension_guards_fire_for_fn` (the M3d decline probe —
-                // both touch points or the verdicts drift).
-                // A nested-shape variant payload is safe under this flat one-level ABI-size
-                // memcpy: since v0.3-M5 P2, `store_field` (emit.rs ~20154) heap-cells EVERY
-                // shape-typed field store, so a nested-shape field is already a pointer to a
-                // counted HEAP cell (not a stack sub-struct) at construction time — there is
-                // no stack sub-struct left for the one-level promotion to miss (v0.3-M6 Phase
-                // 1c verification probe; refutes a stale pre-M5 code-review premise that
-                // assumed inline stack sub-structs).
-                if arg_escape_only.contains(crossing_name.as_str()) {
-                    let ann_is_union =
-                        find_let_annotation_type_in_stmts(&f.body.stmts, crossing_name.as_str())
-                            .and_then(|ast_ty| self.resolve_type_for_guard(&ast_ty))
-                            .is_some_and(|ty| matches!(ty, Type::Union { .. }));
-                    if ann_is_union {
-                        continue;
-                    }
-                }
-                // Look up the typeck-resolved type now that expr_types is populated.
-                // For let-defined crossing locals, find_crossing_local_typeck_type_in_map
-                // returns the RHS expression type. For for-loop vars (no Stmt::Let),
-                // it returns None — use find_for_loop_var_type_in_stmts as the fallback
-                // so the nested-shape check covers both positions.
-                let resolved_ty = find_crossing_local_typeck_type_in_map(
-                    &f.body.stmts,
-                    crossing_name.as_str(),
-                    &self.expr_types,
-                )
-                .or_else(|| {
-                    find_for_loop_var_type_in_stmts(
-                        &f.body.stmts,
-                        crossing_name.as_str(),
-                        &self.expr_types,
-                    )
-                });
-                if let Some(Type::Shape {
-                    name: ref shape_name,
-                }) = resolved_ty
-                {
-                    let has_nested_shape = self
-                        .shape_table
-                        .shapes
-                        .get(shape_name.as_str())
-                        .is_some_and(|def| {
-                            def.fields
-                                .iter()
-                                .any(|field| matches!(&field.ty, Type::Shape { .. }))
-                        });
-                    if has_nested_shape {
-                        let span = find_crossing_local_span(&f.body.stmts, crossing_name.as_str())
-                            .unwrap_or_else(|| f.span.clone());
-                        self.diags.push(Diagnostic::error(
-                            span,
-                            format!(
-                                "`{crossing_name}` is a `{shape_name}` value that crosses a \
-                                 `wait` — but `{shape_name}` has a nested-shape field, which \
-                                 cannot be frame-embedded yet."
-                            ),
-                            format!(
-                                "Restructure `{shape_name}` so all its fields are primitive \
-                                 types (int, bool, Float, Number, string), or flatten the \
-                                 nested shape's fields into `{shape_name}` directly."
-                            ),
-                            "Shapes with nested-shape fields store an internal pointer to a \
-                             stack buffer. That pointer becomes invalid after a `wait` suspends \
-                             and resumes the function. Full recursive aggregate frame-embedding \
-                             ships in a later milestone.",
-                        ));
-                    }
-                }
-            }
-
-            // Check 2b (UnsupportedCrossingLocalType): a crossing local whose type cannot
-            // yet be correctly frame-backed cannot cross a `wait`.
-            //
-            // The frame-slot classifier in codegen handles: int, bool, float, number,
-            // string, array, map, Shape, ErrorsCapable. Types not in this list either fall
-            // into the generic pointer flush/reload path (which calls `ptr_to_int` on the
-            // alloca pointer) or have no scalar frame representation at all.
-            //
-            // Blocked categories and why:
-            //   - `union` / `maybe<T>` / `dynamic Contract`: alloca points to a {tag,payload}
-            //     struct on the RESUME FUNCTION'S STACK, which is destroyed between suspension
-            //     and resume. Reloading the stored address after resume produces UB.
-            //   - `fixed<T>` (let binding): fixed arrays are stack-allocated allocas in the
-            //     resume function's stack frame. The same dangling-pointer hazard applies.
-            //     (For-loop iteration over fixed<T> is caught separately by FixedArrayIterWithWait.)
-            //   - MapEntry (for-loop var over a map): map entry vars are NOT in crossing_names
-            //     (they are rebound fresh on each body-bb entry). Accessing entry.key/entry.value
-            //     after a wait is caught separately by Check 2c (MapEntryFieldAfterWait).
-            //
-            // We check BOTH the RHS expression type (from expr_types, after check_stmts)
-            // AND the resolved annotation type (from the AST `ty` field + union-alias lookup).
-            // The annotation type catches union-alias annotations like `let fig: Figure = c`
-            // where the RHS resolves to the concrete variant type (e.g. `Circle`), not the
-            // union alias type (`Figure`). For for-loop vars (no Stmt::Let annotation), we
-            // additionally check the iterator's element type via find_for_loop_var_type_in_stmts.
-            // Any unsupported type in any source triggers the guard.
-            for crossing_name in &crossings {
-                // RHS expression type (catches let-binding inferred types).
                 let rhs_ty = find_crossing_local_typeck_type_in_map(
                     &f.body.stmts,
                     crossing_name.as_str(),
                     &self.expr_types,
                 );
-                // A local that crosses only through its release is not read after a `wait`: nothing
-                // here would be rejected for it (`CrossingNames::release_only`). The exception is a
-                // received `fixed` result whose items own heap (`is_errors_of_fixed_with_heap_items`): its release
-                // walks cells that sit in the resume function's stack, so the release itself reads a
-                // dead frame.
-                if release_only.contains(crossing_name.as_str())
-                    && !rhs_ty
-                        .as_ref()
-                        .is_some_and(is_errors_of_fixed_with_heap_items)
-                {
+                if release_only.contains(crossing_name.as_str()) {
                     continue;
                 }
-                // Annotation type, resolved through union aliases (catches explicit annotations).
                 let ann_ty =
                     find_let_annotation_type_in_stmts(&f.body.stmts, crossing_name.as_str())
-                        .and_then(|ast_ty| self.resolve_type_for_guard(&ast_ty));
-                // For-loop variable type: for vars bound by `for (x in iter)`, there is no
-                // Stmt::Let so neither rhs_ty nor ann_ty is populated. Derive the element type
-                // from the iterator expression via the for-loop scanner.
+                        .and_then(|ast_ty| dynamic_annotation_type(&ast_ty));
                 let for_var_ty = find_for_loop_var_type_in_stmts(
                     &f.body.stmts,
                     crossing_name.as_str(),
                     &self.expr_types,
                 );
-                // Pick the first unsupported type from any source — prefer annotation over RHS
-                // (it encodes the programmer's intent more precisely for union-aliased vars).
-                let effective_ty = [&ann_ty, &rhs_ty, &for_var_ty]
-                    .iter()
-                    .find_map(|opt| {
-                        opt.as_ref().filter(|ty| {
-                            matches!(
-                                ty,
-                                Type::Union { .. }
-                                    | Type::Maybe { .. }
-                                    | Type::Dynamic { .. }
-                                    | Type::BuiltinFixed { .. }
-                                    | Type::Range { .. }
-                            ) || is_errors_maybe_of_envelope_union(ty)
-                                || is_errors_of_fixed(ty)
-                        })
-                    })
-                    .cloned();
-                // v0.3-M6 Phase 1c (FRAGOs 013/014): a `maybe` or `union` local whose
-                // ONLY crossing provenance is the arg-escape collector is legal — codegen
-                // promotes a `maybe` to a counted heap cell at bind time (`maybe_to_heap_cell`) and
-                // keeps a `union` in a frame region of its own (`flush_crossing_union`), so the pointer the
-                // callee holds across its own suspension targets surviving heap, not the
-                // dead resume-fn stack. Membership is the SPAN rule, not collector
-                // order (`crossing_local_names_with_provenance`): every crossing span the
-                // lexical scan recorded for the name must be an argument position the
-                // arg-escape collector qualified. A lexical crossing sitting exactly on
-                // such an argument position therefore DOES qualify — the two collectors
-                // are describing one event — while a crossing read at any other span
-                // disqualifies the name and it stays rejected here, because the promotion
-                // does not make the parent's own post-wait reload safe. The union skip keys on
-                // the ANNOTATION resolving to Union (step 3c): codegen wraps the value in the union
-                // envelope and `store_binding` promotes it, while typeck types the RHS as the
-                // concrete variant shape.
-                if arg_escape_only.contains(crossing_name.as_str())
-                    && (matches!(effective_ty, Some(Type::Maybe { .. }))
-                        || matches!(ann_ty, Some(Type::Union { .. })))
-                {
-                    continue;
-                }
+                let effective_ty = unsupported_crossing_type(&[&ann_ty, &rhs_ty, &for_var_ty]);
                 if let Some(ty) = effective_ty {
                     let ty_display = type_name(&ty);
                     let (what_instead, why) = match &ty {
-                        Type::BuiltinFixed { .. } => (
-                            format!(
-                                "Declare `{crossing_name}` as `Array<T>` instead of `Fixed<T>`. \
-                                 An `Array<T>` is heap-allocated so its pointer survives suspension."
-                            ),
-                            "Fixed<T> arrays are stack-allocated in the resume function's stack \
-                             frame. When a `wait` suspends the function and the resume function \
-                             returns to the scheduler, that stack frame is freed. On the next \
-                             resume, the crossing-local frame slot holds a dangling pointer to the \
-                             old stack-allocated array — reading it is undefined behavior. \
-                             See design/concurrency.md 'UnsupportedCrossingLocalType'.",
-                        ),
                         Type::Range { .. } => (
                             format!(
                                 "Inline the range directly in the `for` loop: \
                                  `for ({crossing_name} in range(...))` instead of binding it to \
                                  a `let` first. An inline range expression is reconstructed on \
                                  each resume; a stored range is a stack-allocated value whose \
-                                 pointer dangles after suspension. \
-                                 See design/concurrency.md 'UnsupportedCrossingLocalType'."
+                                 pointer dangles after suspension."
                             ),
                             "A range value is stack-allocated by the codegen; when a `wait` \
                              suspends the function the stack frame is freed, and the crossing-local \
                              frame slot holds a dangling pointer on the next resume. Iterating \
-                             that dangling range produces zero iterations (silent wrong output). \
-                             See design/concurrency.md 'UnsupportedCrossingLocalType'.",
-                        ),
-                        Type::ErrorsCapable { inner }
-                            if matches!(inner.as_ref(), Type::BuiltinFixed { .. }) =>
-                        (
-                            format!(
-                                "Read what you need from `{crossing_name}` and finish with it \
-                                 before the `wait`: move the `wait` before the `receive()` that \
-                                 binds it, or bind the result where no later `wait` follows."
-                            ),
-                            "A `Fixed` list a task returns is received into the stack of the \
-                             function that received it, and no frame region holds those cells \
-                             across a `wait`. When the `wait` suspends the function its stack frame \
-                             is freed, so releasing the list afterwards would read a dead frame. \
-                             See design/concurrency.md 'UnsupportedCrossingLocalType'.",
+                             that dangling range produces zero iterations (silent wrong output).",
                         ),
                         Type::ErrorsCapable { .. } => (
                             format!(
-                                "Handle the `errors` result and unwrap the `Maybe` before the \
-                                 `wait` (for example `let value = {crossing_name}.or(none)`), and \
-                                 carry only the plain values you need after the suspension."
+                                "Write the length of the list: give the function that returns it \
+                                 a `Fixed<T, N>` return type with its length, so `{crossing_name}` \
+                                 has a known size to hold across the `wait`."
                             ),
-                            "The `Maybe` inside an `errors` result views a union slot on the \
-                             stack of the function that bound it, and no frame region holds that \
-                             slot across a `wait`. When the `wait` suspends the function its stack \
-                             frame is freed, so a read after the `wait` would see a dead slot and \
-                             quietly report `none` instead of the value. \
-                             See design/concurrency.md 'UnsupportedCrossingLocalType'.",
+                            "A `Fixed` list a task returns is held across a `wait` in a region of \
+                             the function's frame, and the region needs the list's length to be \
+                             sized. This list has no known length, so there is no region that can \
+                             hold its cells.",
                         ),
                         _ => (
                             format!(
-                                "Extract the inner value before the `wait`, or restructure so \
-                                 `{crossing_name}` is not needed after the suspension."
+                                "Extract the plain values you need from `{crossing_name}` \
+                                 before the `wait`, or restructure so `{crossing_name}` is not \
+                                 needed after the suspension."
                             ),
-                            "The frame-slot save/restore for `union`, `Maybe`, and `dynamic` \
-                             values is not yet implemented — without it the value would be read \
-                             from a stack address that no longer exists after the function resumes. \
-                             See design/concurrency.md 'UnsupportedCrossingLocalType'.",
+                            "A `dynamic` value is held through a pointer to the stack of the \
+                             function that bound it. When a `wait` suspends the function its \
+                             stack frame is freed, so reading the value afterwards would read \
+                             memory that no longer exists.",
                         ),
                     };
                     let span = find_crossing_local_span(&f.body.stmts, crossing_name.as_str())
@@ -3076,6 +2891,57 @@ impl<'b> Checker<'b> {
         }
     }
 
+    fn reject_wide_suspending_return(&mut self, span: &SourceSpan, ret_ty: &Type) {
+        if self.kernel_mode {
+            return;
+        }
+        let is_wide_return = match ret_ty {
+            // `-> Shape` bare: crashing staging at child-sub-frame region.
+            Type::Shape { .. } => true,
+            // `-> Shape errors` (shape pointer into stack frame, variable-size staging).
+            // `-> number errors` is explicitly NOT rejected — it has a correct implementation.
+            Type::ErrorsCapable { inner } => {
+                matches!(inner.as_ref(), Type::Shape { .. })
+            }
+            _ => false,
+        };
+        if is_wide_return {
+            let (what_instead, type_label) = match ret_ty {
+                Type::Shape { .. } => {
+                    let rendered = type_name(ret_ty);
+                    (
+                        format!(
+                            "Return the shape's fields individually as primitives, or \
+                             bind `{rendered}` to a crossing local and return a primitive derived from it."
+                        ),
+                        format!("`{rendered}`"),
+                    )
+                }
+                Type::ErrorsCapable { inner } => match inner.as_ref() {
+                    Type::Shape { .. } => {
+                        let rendered = type_name(inner.as_ref());
+                        (
+                            "Return the shape's fields individually (e.g. `-> Int errors`), \
+                             or compute a primitive result inside the function and return that."
+                                .to_string(),
+                            format!("`{rendered} errors`"),
+                        )
+                    }
+                    _ => ("".to_string(), "this type".to_string()),
+                },
+                _ => ("".to_string(), "this type".to_string()),
+            };
+            self.diags.push(Diagnostic::error(
+                span.clone(),
+                format!("A suspending function cannot yet return {type_label} by value."),
+                what_instead,
+                "Returning a shape value from a suspended function needs a variable-size \
+                 frame staging slot entangled with the shape-return base fix — that work is \
+                 deferred. See design/concurrency.md 'WideValueSuspendingReturn'.",
+            ));
+        }
+    }
+
     /// Type-check the body of a generic function under its type-parameter scope.
     ///
     /// Generic bodies are checked with TypeParam types in scope. No return-path
@@ -3092,6 +2958,11 @@ impl<'b> Checker<'b> {
         let ret_ty = self.ast_type_to_type_in_signature(&f.return_type);
         self.current_fn_ret = ret_ty;
         self.current_fn_name = f.name.clone();
+        self.current_fn_suspends = self
+            .generic_fn_table
+            .fns
+            .get(&f.name)
+            .is_some_and(|generic_sig| generic_sig.suspends);
         self.current_shape = None;
 
         self.scope.push();
@@ -3146,18 +3017,19 @@ impl<'b> Checker<'b> {
     /// proved safe).
     ///
     /// Precedence: an `Arc` entry the group admission placed wins outright (and a fill-only
-    /// caller never overwrites any existing entry); then a `channel` binding is `Channel`;
-    /// then a position the callee's signature declares `give` is `Give` (the binding IS
-    /// given — recording `Copy` there was parked item 16); then, when the remaining
-    /// statements are in hand, the class-aware liveness rule (v0.3-M8 Phase 4, `IMP-
-    /// ownership.md` sink 3: `Give` iff origin `Owned`/`Param(give)` and no alias-class
-    /// member is read afterwards, else `Copy`; a read by a LATER argument of the same call counts, so
-    /// of one binding passed twice only the last read gives it, the earlier ones copy it);
-    /// with no liveness view, `Copy` (the safe
-    /// direction — the caller keeps its original). A non-ident argument that is not provably
-    /// safe (`bg_arg_is_provably_safe`, default-deny FRAGO 022) records `Give` so codegen's
-    /// presence-gated heap-upgrade fires. A `Copy` is always RECORDED, never omitted —
-    /// codegen's `is_heap_arg` gate reads PRESENCE (parked item 19, the fr23 class).
+    /// caller never overwrites any existing entry). For a plain binding the label is `Give`
+    /// when the callee's signature declares the position `give`, or when the remaining
+    /// statements are in hand and the class-aware liveness rule (v0.3-M8 Phase 4, `IMP-
+    /// ownership.md` sink 3) holds: origin `Owned`/`Param(give)` and no alias-class member
+    /// is read afterwards (a read by a LATER argument of the same call counts, so of one
+    /// binding passed twice only the last read gives it, the earlier ones copy it). Otherwise
+    /// a `channel` binding is `Channel` (the spawner reads it again, so both sides share it)
+    /// and anything else is `Copy` (the safe direction — the caller keeps its original). Both
+    /// spawn statement forms pass the remaining statements, so they label identically; only
+    /// the `Expr::Background` backstop has no view and records `Copy`. A non-ident argument
+    /// that is not provably safe (`bg_arg_is_provably_safe`, default-deny FRAGO 022) records
+    /// `Give` so codegen's presence-gated heap-upgrade fires. A `Copy` is always RECORDED,
+    /// never omitted — codegen's `is_heap_arg` gate reads PRESENCE (parked item 19, the fr23 class).
     fn record_spawn_arg_ownership(
         &mut self,
         site: SpawnArgSite<'_>,
@@ -3179,9 +3051,10 @@ impl<'b> Checker<'b> {
         // "provably safe" and returns early, and it is exactly the argument codegen was
         // double-copying).
         //
-        // Half one: a temporary nobody names. `provenance` is the whole-program
-        // classification every transfer sink already consumes; asking it here is what stops
-        // the spawn path from having a syntactic opinion of its own about who holds a value.
+        // Half one: a temporary nobody names (`spawn_arg_is_fresh_temporary`: `provenance`, the
+        // whole-program classification every transfer sink consumes, and for text the string
+        // authority), so the spawn path has no syntactic opinion of its own about who holds a
+        // value.
         // Called on EVERY visit rather than once: the three recording sites run at different
         // points in the check, and only the `Expr::Background` backstop runs after
         // `infer_expr` has typed the argument's own sub-expressions. A visit with less type
@@ -3189,7 +3062,7 @@ impl<'b> Checker<'b> {
         // SKIP value-typed parts and to type a `.copy()` receiver; an absent answer degrades
         // to `Reaches`/`Unknown`), so a union across visits cannot manufacture a false
         // `Fresh`.
-        if matches!(self.provenance_of(arg), Provenance::Fresh) {
+        if self.spawn_arg_is_fresh_temporary(arg) {
             self.bg_sole_holder.insert(key, SoleHolder::FreshTemporary);
         }
         if let Some(existing) = self.bg_inferred.get(&key) {
@@ -3207,28 +3080,20 @@ impl<'b> Checker<'b> {
                     .and_then(|c| self.sig_table.fns.get(c))
                     .and_then(|sig| sig.param_ownerships.get(position))
                     .is_some_and(|o| matches!(o, Some(OwnershipModifier::Give)));
-                if is_channel {
-                    BgOwnership::Channel
-                } else if declared_give {
-                    BgOwnership::Give
-                } else if let Some(remaining) = remaining {
+                let last_read_by_owner = remaining.is_some_and(|remaining| {
                     let (origin_ok, members) = match self.scope.lookup(name) {
                         Some(e) => (
-                            origin_owns_value(&e.origin),
+                            !e.is_const && origin_owns_value(&e.origin),
                             self.scope.visible_members_of(e.alias_class),
                         ),
                         None => (false, vec![name.to_string()]),
                     };
-                    // A later argument of this same call reads the binding after this one does:
-                    // the spawn consumes it at its last read, never at an earlier one (the
-                    // slot is nulled where the consuming read happens, so a second read would
-                    // clone a null).
-                    let used_after = self.class_used_after(name, &members, later_args, remaining);
-                    if origin_ok && !used_after {
-                        BgOwnership::Give
-                    } else {
-                        BgOwnership::Copy
-                    }
+                    origin_ok && !self.class_used_after(name, &members, later_args, remaining)
+                });
+                if declared_give || last_read_by_owner {
+                    BgOwnership::Give
+                } else if is_channel {
+                    BgOwnership::Channel
                 } else {
                     BgOwnership::Copy
                 }
@@ -3326,17 +3191,12 @@ impl<'b> Checker<'b> {
             }
         }
         // Half two of the sole-holder record: a plain binding this spawn CONSUMES. `Give`
-        // alone is NOT that fact — `record_spawn_arg_ownership` reaches `Give` by three routes
-        // and only the ident routes consume anything. The `ident.is_none()`
-        // default-deny route (FRAGO 022) records `Give` for any non-ident argument it cannot
-        // prove safe while consuming NOTHING, so `background eat(b.items)` would otherwise
-        // claim the task is the sole holder of a map `b` still owns. An ident `Give` consumes its binding
-        // on both statement forms: the `check_stmts` statement form (`remaining` in hand) pushes it
-        // onto `gives` and consumes its alias class right after this returns; the handle form and the
-        // backstop (`remaining` is `None`, so the liveness route cannot run) reach an ident `Give` only
-        // through the callee's declared `give` parameter, which the call check consumes (a later read is
-        // "already given away"). Leaving the handle form out left the consumed original with no
-        // releaser once the task took its copy (`a_handle_form_spawn_releases_the_consumed_original_once`).
+        // alone is NOT that fact: the `ident.is_none()` default-deny route (FRAGO 022)
+        // records `Give` for any non-ident argument it cannot prove safe while consuming
+        // NOTHING, so `background eat(b.items)` would otherwise claim the task is the sole
+        // holder of a map `b` still owns. An ident `Give` consumes its binding on both
+        // statement forms (`consume_spawn_gives`), and a callee's declared `give` parameter
+        // is consumed by the call check on the backstop.
         if ident.is_some() && matches!(label, BgOwnership::Give) {
             self.bg_sole_holder
                 .entry(key)
@@ -3344,6 +3204,84 @@ impl<'b> Checker<'b> {
         }
         self.bg_inferred.insert(key, label.clone());
         Some(label)
+    }
+
+    /// True when the spawn argument `arg` is a temporary nobody names. Text (`string`, `sensitive
+    /// string`, a bignum) is judged by the string authority (`string_ownership::
+    /// is_fresh_string_expr`), because `provenance` counts every text value as value-like bits:
+    /// a store copies it, so `maybe.or(text)` and a literal read `Fresh` there while the task
+    /// would be handed a string the spawner (or the program's static data) still holds. An
+    /// argument whose type is not known yet is judged as text too, so an earlier visit can never
+    /// record a hand-over a later, better-typed visit would refuse.
+    fn spawn_arg_is_fresh_temporary(&self, arg: &Expr) -> bool {
+        let span = arg.span();
+        let is_text = match self.expr_types.get(&(span.start, span.end)) {
+            None => true,
+            Some(Type::Sensitive { inner }) => crate::types::is_owned_text(inner),
+            Some(ty) => crate::types::is_owned_text(ty),
+        };
+        if is_text {
+            let callable = callable_fns_of(&self.local_fn_names, self.imported_fn_names);
+            return crate::string_ownership::is_fresh_string_expr(arg, &self.expr_types, &callable);
+        }
+        matches!(self.provenance_of(arg), Provenance::Fresh)
+    }
+
+    /// Record the label of every argument of the spawn `inner` through
+    /// `record_spawn_arg_ownership`, for both spawn statement forms. `remaining` is the rest of the
+    /// statement's block. Returns the bindings the labels give away, to be consumed by
+    /// `consume_spawn_gives` once the spawn has been checked.
+    fn record_spawn_arguments(
+        &mut self,
+        inner: &Expr,
+        remaining: Option<&[Stmt]>,
+    ) -> Option<RecordedSpawn> {
+        let (callee, args) = self.background_spawn_call_form(inner)?;
+        let callee = callee.map(str::to_string);
+        let mut gives: Vec<(String, SourceSpan)> = Vec::new();
+        for (position, arg) in args.iter().enumerate() {
+            let ident = match arg {
+                Expr::Ident(name, _) => Some(name.as_str()),
+                _ => None,
+            };
+            let recorded = self.record_spawn_arg_ownership(
+                SpawnArgSite {
+                    arg,
+                    ident,
+                    callee: callee.as_deref(),
+                    position,
+                    later_args: &args[position + 1..],
+                },
+                remaining,
+                false,
+            );
+            if let (Some(name), Some(BgOwnership::Give)) = (ident, recorded.as_ref()) {
+                gives.push((name.to_string(), arg.span().clone()));
+            }
+        }
+        Some(RecordedSpawn { callee, gives })
+    }
+
+    /// Consume the bindings a checked spawn gives away, at the argument's span, so a later read
+    /// is the use-after-give error and codegen nulls the binding's slot where the spawn reads it.
+    /// A `const` is never consumed: its value is always live.
+    fn consume_spawn_gives(&mut self, spawn: &RecordedSpawn) {
+        let callee = spawn.callee.as_deref().unwrap_or("the task");
+        for (name, arg_span) in &spawn.gives {
+            if let Some(entry) = self.scope.lookup(name.as_str()) {
+                if !entry.is_const && entry.consumed.is_none() {
+                    self.consume_binding(
+                        name.as_str(),
+                        ConsumedBy::Given {
+                            callee: callee.to_string(),
+                            given: name.clone(),
+                            missed_revive: None,
+                        },
+                        arg_span,
+                    );
+                }
+            }
+        }
     }
 
     /// The spawn statement forms the Auto-Arc group admission scans: a bare
@@ -3362,9 +3300,9 @@ impl<'b> Checker<'b> {
 
     /// v0.3-M8 Phase 5: run the Auto-Arc group admission for every whole-binding ident
     /// argument of the spawn statement at `stmts[start]` that no earlier admission covered.
-    fn admit_arc_groups_from(&mut self, stmts: &[Stmt], start: usize) {
+    fn admit_arc_groups_from(&mut self, stmts: &[Stmt], start: usize) -> Vec<ArcMoveInWindow> {
         let Some((_, args)) = self.stmt_spawn_form(&stmts[start]) else {
-            return;
+            return Vec::new();
         };
         let mut names: Vec<String> = Vec::new();
         for arg in args {
@@ -3376,9 +3314,10 @@ impl<'b> Checker<'b> {
                 }
             }
         }
-        for name in names {
-            self.admit_arc_group_for(stmts, start, &name);
-        }
+        names
+            .iter()
+            .filter_map(|name| self.admit_arc_group_for(stmts, start, name))
+            .collect()
     }
 
     /// THE Auto-Arc beneficial-emission condition (`IMP-ownership.md` "The beneficial-
@@ -3390,10 +3329,7 @@ impl<'b> Checker<'b> {
     /// 1. ≥ 2 spawn STATEMENTS in this block pass `name` as a whole binding, with no group
     ///    boundary between the first and the last. A boundary is: a top-level rebinding of
     ///    `name` (`stmt_rebinds` — the group closes; the next spawn opens a new one, judged on
-    ///    its own), a statement that may suspend (the caller-side transient is a straight-line
-    ///    temporary that must never cross a frame boundary — judged CONSERVATIVELY and
-    ///    syntactically by `stmt_may_suspend_conservative`, because expression types of the
-    ///    statements ahead are not yet inferred when this runs), or a statement containing a
+    ///    its own), or a statement containing a
     ///    `return` at any depth (an early exit would skip the transient's release — the one
     ///    boundary this implementation adds beyond the signed text, recorded in the design).
     ///    "Caller + 1 task" is out by construction (one statement is not a group).
@@ -3410,18 +3346,26 @@ impl<'b> Checker<'b> {
     ///    `Writes` for a declared `lend`/`give` position, and the whole-binding positions
     ///    classify `Reads` from the same report the task-side proof read).
     /// 4. `arc_shareable(type)` — the compile-time floor in `types.rs`.
-    fn admit_arc_group_for(&mut self, stmts: &[Stmt], start: usize, name: &str) {
+    fn admit_arc_group_for(
+        &mut self,
+        stmts: &[Stmt],
+        start: usize,
+        name: &str,
+    ) -> Option<ArcMoveInWindow> {
+        if self.current_fn_errors_capable {
+            return None;
+        }
         let shareable = self
             .scope
             .lookup(name)
             .is_some_and(|e| arc_shareable(&e.ty, self.shape_table));
         if !shareable {
-            return;
+            return None;
         }
         // `let v = background f(v)` — the spawn reads the OLD `v`, the statement binds a
         // new one; a later spawn would pass a different value. Not a group opener.
         if stmt_rebinds(&stmts[start], name) {
-            return;
+            return None;
         }
         // (stmt index, arg span key, callee, argument position) per member, in order.
         let mut members: Vec<(usize, (usize, usize), String, usize)> = Vec::new();
@@ -3436,9 +3380,7 @@ impl<'b> Checker<'b> {
                 if let Expr::Ident(n, span) = arg {
                     if n == name {
                         // A spawn whose callee has no name cannot be proven `Reads`.
-                        let Some(callee) = callee else {
-                            return;
-                        };
+                        let callee = callee?;
                         members.push((k, (span.start, span.end), callee.to_string(), position));
                     }
                 }
@@ -3446,12 +3388,12 @@ impl<'b> Checker<'b> {
         }
         let distinct_stmts: HashSet<usize> = members.iter().map(|m| m.0).collect();
         if distinct_stmts.len() < 2 {
-            return;
+            return None;
         }
         let report = self.ownership;
         for (_, _, callee, position) in &members {
             if report.ownership_of(callee, *position) != EffectiveOwnership::Reads {
-                return;
+                return None;
             }
         }
         let first = members[0].0;
@@ -3460,10 +3402,24 @@ impl<'b> Checker<'b> {
         if classify_binding_in_stmts(name, members_and_between, report, self.imported_fn_names)
             != EffectiveOwnership::Reads
         {
-            return;
+            return None;
         }
         let group = self.next_arc_group;
         self.next_arc_group += 1;
+        let window = self.arc_move_in_window(stmts, name, first, last);
+        let mut member_statements: Vec<(usize, usize)> = distinct_stmts
+            .iter()
+            .map(|index| crate::release_plan::stmt_span(&stmts[*index]))
+            .collect();
+        if let Some(window) = &window {
+            member_statements.push(self.note_arc_window_end(stmts, window, group));
+        }
+        self.release
+            .note_arc_transient(crate::release_plan::ArcTransient {
+                name: crate::frame_home::arc_transient_name(group),
+                declared_before: crate::release_plan::stmt_span(&stmts[first]),
+                read_after: member_statements,
+            });
         let n = members.len();
         for (i, (_, key, _, _)) in members.into_iter().enumerate() {
             self.bg_inferred.insert(
@@ -3472,6 +3428,233 @@ impl<'b> Checker<'b> {
                     group,
                     first: i == 0,
                     last: i + 1 == n,
+                    move_in: window.is_some(),
+                },
+            );
+        }
+        window
+    }
+
+    fn admit_arc_loop_hoists(&mut self, stmts: &[Stmt], loop_index: usize) -> Vec<ArcMoveInWindow> {
+        let loop_stmt = &stmts[loop_index];
+        let Some(body) = loop_body_of(loop_stmt) else {
+            return Vec::new();
+        };
+        if self.current_fn_errors_capable || stmt_contains_return(loop_stmt) {
+            return Vec::new();
+        }
+        let mut spawn_statements: Vec<&Stmt> = Vec::new();
+        collect_spawn_statements(body, &mut spawn_statements);
+        let mut candidates: Vec<String> = Vec::new();
+        for stmt in &spawn_statements {
+            let Some((_, args)) = self.stmt_spawn_form(stmt) else {
+                continue;
+            };
+            for arg in args {
+                if let Expr::Ident(name, _) = arg {
+                    if !candidates.contains(name) {
+                        candidates.push(name.clone());
+                    }
+                }
+            }
+        }
+        candidates
+            .iter()
+            .filter_map(|name| {
+                self.admit_arc_loop_hoist_for(stmts, loop_index, &spawn_statements, name)
+            })
+            .collect()
+    }
+
+    fn admit_arc_loop_hoist_for(
+        &mut self,
+        stmts: &[Stmt],
+        loop_index: usize,
+        spawn_statements: &[&Stmt],
+        name: &str,
+    ) -> Option<ArcMoveInWindow> {
+        let loop_stmt = &stmts[loop_index];
+        let shareable = self
+            .scope
+            .lookup(name)
+            .is_some_and(|e| arc_shareable(&e.ty, self.shape_table));
+        if !shareable {
+            return None;
+        }
+        let report = self.ownership;
+        let mut member_keys: Vec<(usize, usize)> = Vec::new();
+        let mut first_member_span: Option<ynz_diagnostics::SourceSpan> = None;
+        let mut member_statement_spans: Vec<(usize, usize)> = Vec::new();
+        for stmt in spawn_statements {
+            let Some((callee, args)) = self.stmt_spawn_form(stmt) else {
+                continue;
+            };
+            for (position, arg) in args.iter().enumerate() {
+                let Expr::Ident(arg_name, span) = arg else {
+                    continue;
+                };
+                if arg_name != name {
+                    continue;
+                }
+                let key = (span.start, span.end);
+                let callee = callee?;
+                if self.bg_inferred.contains_key(&key)
+                    || report.ownership_of(callee, position) != EffectiveOwnership::Reads
+                {
+                    return None;
+                }
+                member_keys.push(key);
+                first_member_span.get_or_insert_with(|| span.clone());
+                let statement_span = crate::release_plan::stmt_span(stmt);
+                if !member_statement_spans.contains(&statement_span) {
+                    member_statement_spans.push(statement_span);
+                }
+            }
+        }
+        let first_member = first_member_span?;
+        if classify_binding_in_stmts(
+            name,
+            std::slice::from_ref(loop_stmt),
+            report,
+            self.imported_fn_names,
+        ) != EffectiveOwnership::Reads
+        {
+            return None;
+        }
+        let group = self.next_arc_group;
+        self.next_arc_group += 1;
+        let window = self.arc_move_in_window(stmts, name, loop_index, loop_index);
+        for key in member_keys {
+            self.bg_inferred.insert(
+                key,
+                BgOwnership::Arc {
+                    group,
+                    first: false,
+                    last: false,
+                    move_in: window.is_some(),
+                },
+            );
+        }
+        let loop_span = crate::release_plan::stmt_span(loop_stmt);
+        self.arc_loop_hoists
+            .entry(loop_span)
+            .or_default()
+            .push(ArcLoopHoist {
+                group,
+                binding: name.to_string(),
+                first_member,
+                move_in: window.is_some(),
+            });
+        member_statement_spans.push(loop_span);
+        if let Some(window) = &window {
+            member_statement_spans.push(self.note_arc_window_end(stmts, window, group));
+        }
+        self.release
+            .note_arc_transient(crate::release_plan::ArcTransient {
+                name: crate::frame_home::arc_transient_name(group),
+                declared_before: loop_span,
+                read_after: member_statement_spans,
+            });
+        window
+    }
+
+    fn arc_move_in_window(
+        &mut self,
+        stmts: &[Stmt],
+        name: &str,
+        first: usize,
+        last: usize,
+    ) -> Option<ArcMoveInWindow> {
+        if self.current_fn_errors_capable {
+            return None;
+        }
+        if self.current_fn_reassigned_names.contains(name) {
+            return None;
+        }
+        let entry = self.scope.lookup(name)?;
+        let owns_whole_value = !entry.is_const
+            && !entry.is_param
+            && entry.consumed.is_none()
+            && matches!(entry.origin, Origin::Owned)
+            && self.scope.frame_of(name) == Some(self.scope.innermost_frame());
+        if !owns_whole_value {
+            return None;
+        }
+        let defined_at = entry.defined_at.clone();
+        let members = self.scope.visible_members_of(entry.alias_class);
+        if members.len() != 1 {
+            return None;
+        }
+        let extent = arc_window::move_in_extent(stmts, name, first, last);
+        let window_end = extent.window_end;
+        let window = &stmts[first..=window_end];
+        let reads_only = |tracked: &str, from: usize| {
+            classify_binding_in_stmts(
+                tracked,
+                &stmts[from..=window_end],
+                self.ownership,
+                self.imported_fn_names,
+            ) == EffectiveOwnership::Reads
+        };
+        let mut tracked_names = members;
+        tracked_names.extend(extent.derived.iter().map(|alias| alias.name.clone()));
+        if window.iter().any(stmt_contains_return)
+            || !reads_only(name, first)
+            || !extent
+                .derived
+                .iter()
+                .all(|alias| reads_only(&alias.name, alias.declared_at + 1))
+            || self.class_used_after(name, &tracked_names, &[], &stmts[window_end + 1..])
+        {
+            return None;
+        }
+        let key = (name.to_string(), defined_at.start, defined_at.end);
+        self.arc_moved_in_bindings.insert(key.clone());
+        Some(ArcMoveInWindow {
+            name: name.to_string(),
+            key,
+            window_end,
+        })
+    }
+
+    fn note_arc_window_end(
+        &mut self,
+        stmts: &[Stmt],
+        window: &ArcMoveInWindow,
+        group: u32,
+    ) -> (usize, usize) {
+        let window_end_span = crate::release_plan::stmt_span(&stmts[window.window_end]);
+        self.arc_move_in_releases
+            .entry(window_end_span)
+            .or_default()
+            .push(group);
+        window_end_span
+    }
+
+    fn finish_arc_move_ins(&mut self, windows: &mut Vec<ArcMoveInWindow>, next_index: usize) {
+        let (finished, open): (Vec<_>, Vec<_>) = std::mem::take(windows)
+            .into_iter()
+            .partition(|window| window.window_end < next_index);
+        *windows = open;
+        for window in &finished {
+            self.finish_arc_move_in(window);
+        }
+    }
+
+    fn finish_arc_move_in(&mut self, window: &ArcMoveInWindow) {
+        self.arc_moved_in_bindings.remove(&window.key);
+        let declaration = self.declaration_of(&window.name);
+        let cause = ConsumedBy::Given {
+            callee: "the shared block".to_string(),
+            given: window.name.clone(),
+            missed_revive: None,
+        };
+        self.scope.consume(&window.name, cause);
+        if let Some(declaration) = declaration {
+            self.transfers.escape(
+                &declaration,
+                Escape::Given {
+                    callee: "the shared block".to_string(),
                 },
             );
         }
@@ -3479,9 +3662,7 @@ impl<'b> Checker<'b> {
 
     /// Does `stmt` end an Auto-Arc spawn group for `name`? See `admit_arc_group_for` item 1.
     fn stmt_breaks_arc_group(&self, stmt: &Stmt, name: &str) -> bool {
-        stmt_rebinds(stmt, name)
-            || stmt_contains_return(stmt)
-            || stmt_may_suspend_conservative(stmt, self.sig_table)
+        stmt_rebinds(stmt, name) || stmt_contains_return(stmt)
     }
 
     fn check_stmts(&mut self, stmts: &[Stmt]) {
@@ -3490,22 +3671,17 @@ impl<'b> Checker<'b> {
         // `if (!m.exists()) { panic(...) }` is detected, mark `m` as non-none for all
         // subsequent statements in this block.
         let mut early_return_narrowed: Vec<String> = Vec::new();
+        let mut move_ins: Vec<ArcMoveInWindow> = Vec::new();
 
         // Indexed iteration so that `background` inference can look at stmts[i+1..].
         for (i, stmt) in stmts.iter().enumerate() {
-            // A function that suspends may park in this statement: record what a task dropped there
-            // still owns (the scope as it is before the statement runs). A function that never
-            // suspends records nothing (C8 slice 6).
-            if self.current_fn_suspends
-                || self.possibly_cpu_promoted.contains(&self.current_fn_name)
-            {
-                self.record_exit(
-                    EdgeKind::Suspension,
-                    crate::release_plan::stmt_source_span(stmt),
-                    group_reach_end(stmts, i),
-                    Vec::new(),
-                );
-            }
+            self.finish_arc_move_ins(&mut move_ins, i);
+            self.record_exit(
+                EdgeKind::Statement,
+                crate::release_plan::stmt_source_span(stmt),
+                group_reach_end(stmts, i),
+                Vec::new(),
+            );
             // Apply any early-return narrowing facts from previous `if (!x.exists()) { return }`.
             for name in &early_return_narrowed {
                 self.maybe_non_none.insert(name.clone());
@@ -3522,7 +3698,11 @@ impl<'b> Checker<'b> {
                         ..
                     }
             ) {
-                self.admit_arc_groups_from(stmts, i);
+                move_ins.extend(self.admit_arc_groups_from(stmts, i));
+            }
+
+            if matches!(stmt, Stmt::While { .. } | Stmt::For { .. }) {
+                move_ins.extend(self.admit_arc_loop_hoists(stmts, i));
             }
 
             // The statements after a compound statement are read after everything inside it.
@@ -3545,92 +3725,26 @@ impl<'b> Checker<'b> {
                     // infer `.copy` (caller keeps original, task gets its own copy). Only infer
                     // `.give` when we can prove the binding is NOT read in any remaining statement.
                     if let Expr::Background(inner, _) = expr {
-                        // Normalize the spawn target to its Call-form argument list via
-                        // the ONE spawn-site normalization both `background` forms
-                        // consume (`background_spawn_call_form` — the typeck twin of
-                        // codegen's `synthesize_ufcs_call_expr`; the full UAF rationale
-                        // lives on the helper).
-                        let bg_args: Option<Vec<&Expr>> = self
-                            .background_spawn_call_form(inner.as_ref())
-                            .map(|(_, args)| args);
-                        if let Some(bg_args) = bg_args {
-                            let remaining = &stmts[i + 1..];
-                            let spawn_callee: String = self
-                                .background_spawn_call_form(inner.as_ref())
-                                .and_then(|(c, _)| c.map(str::to_string))
-                                .unwrap_or_else(|| "the task".to_string());
-                            // Only infer for plain Expr::Ident args — explicit .give/.copy()
-                            // postfix args are handled by the postfix-op path; explicit wins.
-                            //
-                            // v0.3-M8 Phase 5: every label comes from the ONE recording
-                            // function all three spawn-arg sites share
-                            // (`record_spawn_arg_ownership`): Channel / Arc (group
-                            // admission ran first, above the match) / declared-`give` /
-                            // liveness-inferred Give-or-Copy / default-deny Give for a
-                            // non-ident arg. This site is the only one with the remaining
-                            // statements in hand, so it is the only one that can prove
-                            // liveness-Give; it consumes the bindings it proved.
-                            let callee_for_sig: Option<String> = self
-                                .background_spawn_call_form(inner.as_ref())
-                                .and_then(|(c, _)| c.map(str::to_string));
-                            let mut gives: Vec<(String, SourceSpan)> = Vec::new();
-                            for (position, arg) in bg_args.iter().enumerate() {
-                                let ident = match arg {
-                                    Expr::Ident(name, _) => Some(name.as_str()),
-                                    _ => None,
-                                };
-                                let recorded = self.record_spawn_arg_ownership(
-                                    SpawnArgSite {
-                                        arg,
-                                        ident,
-                                        callee: callee_for_sig.as_deref(),
-                                        position,
-                                        later_args: &bg_args[position + 1..],
-                                    },
-                                    Some(remaining),
-                                    false,
-                                );
-                                if let (Some(name), Some(BgOwnership::Give)) =
-                                    (ident, recorded.as_ref())
-                                {
-                                    gives.push((name.to_string(), arg.span().clone()));
-                                }
-                            }
-                            // Infer_expr runs first (for diagnostics / type registration),
-                            // then we consume the .give bindings so any subsequent stmt
-                            // that reads the binding triggers the use-after-give error. The give is
-                            // recorded at the ARGUMENT's span: codegen nulls the binding's slot where it reads
-                            // that identifier (`null_handed_founders`), so a give inside a branch releases
-                            // once at the spawn, not again at the scope exit.
+                        if let Some(spawn) =
+                            self.record_spawn_arguments(inner.as_ref(), Some(&stmts[i + 1..]))
+                        {
                             self.infer_expr(expr, None);
-                            for (name, arg_span) in &gives {
-                                // `ident_read_in_stmt` does not distinguish `const` from `let`,
-                                // so a `const` binding not read after spawn would reach this
-                                // path. Consuming a `const` would incorrectly block re-reads in
-                                // later statements (const values are always live). The
-                                // `!entry.is_const` guard is intentionally unreachable via the
-                                // give-inference liveness walk for any well-typed program —
-                                // it exists as a conservative backstop for future liveness
-                                // changes that might re-derive give candidates without the
-                                // const distinction.
-                                if let Some(entry) = self.scope.lookup(name.as_str()) {
-                                    if !entry.is_const && entry.consumed.is_none() {
-                                        self.consume_binding(
-                                            name.as_str(),
-                                            ConsumedBy::Given {
-                                                callee: spawn_callee.clone(),
-                                                given: name.clone(),
-                                                missed_revive: None,
-                                            },
-                                            arg_span,
-                                        );
-                                    }
-                                }
-                            }
+                            self.consume_spawn_gives(&spawn);
                             continue;
                         }
                     }
                     self.infer_expr(expr, None);
+                    if self.current_fn_errors_capable
+                        && expr_is_conduit_send(expr, &self.expr_types)
+                    {
+                        let statement_span = expr.span();
+                        self.record_exit(
+                            EdgeKind::Propagation,
+                            statement_span,
+                            statement_span.end,
+                            Vec::new(),
+                        );
+                    }
                 }
                 Stmt::Let {
                     is_const,
@@ -3640,7 +3754,14 @@ impl<'b> Checker<'b> {
                     value,
                     span: _,
                 } => {
-                    self.check_let(*is_const, name, name_span, ty.as_ref(), value);
+                    self.check_let(
+                        *is_const,
+                        name,
+                        name_span,
+                        ty.as_ref(),
+                        value,
+                        &stmts[i + 1..],
+                    );
                 }
                 Stmt::Assign {
                     target,
@@ -3707,6 +3828,7 @@ impl<'b> Checker<'b> {
                 self.enclosing_remaining.pop();
             }
         }
+        self.finish_arc_move_ins(&mut move_ins, stmts.len());
         // Clean up early-return narrowing facts when leaving the block.
         for name in &early_return_narrowed {
             self.maybe_non_none.remove(name.as_str());
@@ -3727,13 +3849,15 @@ impl<'b> Checker<'b> {
         name_span: &SourceSpan,
         annotation: Option<&AstType>,
         value: &Expr,
+        remaining: &[Stmt],
     ) {
         // v0.3-M4 Phase 2: `let h = background fn(...)` — the background handle-form
         // (lifting the M8 P5 rejection). The binding gets an inferred-only task-handle type
         // supporting `.send()` (into the task's first `channel<T>` parameter) and repeated
         // `.receive()` (message replies + the task's own completion value, typed `T errors`).
         if let Expr::Background(inner, bg_span) = value {
-            let handle_ty = self.check_background_handle_spawn(inner, bg_span, annotation, value);
+            let handle_ty =
+                self.check_background_handle_spawn(inner, bg_span, annotation, value, remaining);
             // v0.3-M4 conduit-origin discipline: a spawn binding is a derivable conduit —
             // mirrors the resolver's `Expr::Background` arm in `let_binds_derivable_conduit`.
             self.derivable_conduits.insert(name.to_string());
@@ -3866,8 +3990,16 @@ impl<'b> Checker<'b> {
         // and alias class come from the initializer's provenance — a NEW entry; a shadowed
         // outer entry keeps its own origin, class and consumed state (it still names its
         // old value). The same rule `check_assign` applies on a reassignment.
-        let event =
-            self.binding_event_origin(value, name, annotation, &format!("let {name} = {{value}}"));
+        let event = if self.let_takes_element_out(is_const, annotation, name, value, remaining) {
+            self.record_element_take(value);
+            BindingEvent {
+                origin: Origin::Owned,
+                alias_class: self.scope.new_class(),
+                joined: Vec::new(),
+            }
+        } else {
+            self.binding_event_origin(value, name, annotation, &format!("let {name} = {{value}}"))
+        };
         let declaration = decl_key(name_span, name);
         let value_span = Some((value.span().start, value.span().end));
         self.declare_binding_of(
@@ -4456,6 +4588,7 @@ impl<'b> Checker<'b> {
         bg_span: &SourceSpan,
         annotation: Option<&AstType>,
         full_value: &Expr,
+        remaining: &[Stmt],
     ) -> Type {
         if let Some(ann) = annotation {
             // A task handle has no typeable source annotation in v0.3 — the binding's type
@@ -4471,52 +4604,31 @@ impl<'b> Checker<'b> {
         }
 
         // Pre-record inferred ownership for plain-ident args BEFORE the Background arm's
-        // large-copy warning reads it: channels are SHARED (refcounted alias — both sides
-        // must operate on the same bounded buffer); everything else defaults to Copy (safe
-        // direction — the caller keeps its original). The spawn target is normalized to
-        // its Call-form first (`background_spawn_call_form` — the one normalization both
-        // spawn forms consume), so a UFCS shape receiver registers exactly like a
-        // Call-form arg: its span entering `background_arg_inferred_ownership` is what
-        // gates codegen's Shape heap-upgrade. Without it the receiver rides into the
-        // task as a raw pointer to the spawner's dead resume-fn frame — the FRAGO 025
-        // handle-form twin of the FRAGO 024 statement-form use-after-free.
+        // large-copy warning reads it. The spawn target is normalized to its Call-form first
+        // (`background_spawn_call_form` — the one normalization both spawn forms consume), so
+        // a UFCS shape receiver registers exactly like a Call-form arg: its span entering
+        // `background_arg_inferred_ownership` is what gates codegen's Shape heap-upgrade.
+        // Without it the receiver rides into the task as a raw pointer to the spawner's dead
+        // resume-fn frame — the FRAGO 025 handle-form twin of the FRAGO 024 statement-form
+        // use-after-free.
         //
-        // v0.3-M8 Phase 5: labels come from the ONE shared recording function. With no
-        // remaining-statement view here the liveness-Give rule cannot run (Copy is the safe
-        // default), but a binding the callee's signature declares `give` is recorded `Give`
-        // — parked item 16: the handle form used to record `Copy` unconditionally, so a hint
-        // over this map would have said "copied" for a value that was given. An Arc entry
-        // the group admission already placed (the `check_stmts` loop runs it before this
-        // `let` is checked) is never overwritten.
-        let call_form = self.background_spawn_call_form(inner);
-        if let Some((callee, args)) = &call_form {
-            let callee_for_sig: Option<String> = callee.map(str::to_string);
-            for (position, &arg) in args.iter().enumerate() {
-                let ident = match arg {
-                    Expr::Ident(n, _) => Some(n.as_str()),
-                    _ => None,
-                };
-                let _ = self.record_spawn_arg_ownership(
-                    SpawnArgSite {
-                        arg,
-                        ident,
-                        callee: callee_for_sig.as_deref(),
-                        position,
-                        later_args: &args[position + 1..],
-                    },
-                    None,
-                    false,
-                );
-            }
-        }
+        // The labels come from the ONE shared recording function, with the statements after
+        // this `let` in hand, so a last-use binding is `Give` (and consumed below) exactly as
+        // on the statement form. An Arc entry the group admission already placed (the
+        // `check_stmts` loop runs it before this `let` is checked) is never overwritten.
+        let spawn = self.record_spawn_arguments(inner, Some(remaining));
 
         // Standard Background checks (kernel gate, call enforcement, borrow rejects,
         // large-copy warnings). Its Type::Nothing result is replaced below.
         let _ = self.infer_expr(full_value, None);
+        if let Some(spawn) = &spawn {
+            self.consume_spawn_gives(spawn);
+        }
 
         // Resolve the spawned callee's signature for the handle type — from the SAME
         // Call-form normalization (a UFCS spawn's callee is the method name: `haul` in
         // `let h = background barge.haul()`).
+        let call_form = self.background_spawn_call_form(inner);
         let callee_name = call_form
             .as_ref()
             .and_then(|(callee, _)| callee.map(str::to_string));
@@ -4528,11 +4640,16 @@ impl<'b> Checker<'b> {
             // `Type::Error` so later uses of the handle do not cascade.
             return Type::Error;
         };
-        let Some((suspends, signature_ret, params)) = self
-            .sig_table
-            .fns
-            .get(&callee_name)
-            .map(|sig| (sig.suspends, sig.ret.clone(), sig.params.clone()))
+        let resolved = match self.background_callee_instance_signature(&callee_name, inner) {
+            BackgroundCallee::Resolved(signature) => Some(signature),
+            BackgroundCallee::GenericWithoutInstance => return Type::Error,
+            BackgroundCallee::NotUserDefined => None,
+        };
+        let Some(BackgroundCalleeSignature {
+            suspends,
+            ret: signature_ret,
+            params,
+        }) = resolved
         else {
             self.diags.push(Diagnostic::error(
                 bg_span.clone(),
@@ -4603,6 +4720,46 @@ impl<'b> Checker<'b> {
         self.expr_types
             .insert((vspan.start, vspan.end), handle_ty.clone());
         handle_ty
+    }
+
+    fn background_callee_instance_signature(
+        &self,
+        callee_name: &str,
+        spawn: &Expr,
+    ) -> BackgroundCallee {
+        if let Some(sig) = self.sig_table.fns.get(callee_name) {
+            return BackgroundCallee::Resolved(BackgroundCalleeSignature {
+                suspends: sig.suspends,
+                ret: sig.ret.clone(),
+                params: sig.params.clone(),
+            });
+        }
+        let Some(generic) = self.generic_fn_table.fns.get(callee_name) else {
+            return BackgroundCallee::NotUserDefined;
+        };
+        let span = spawn.span();
+        let Ok(type_args) = self
+            .generic_call_instances
+            .type_args_at((span.start, span.end))
+        else {
+            return BackgroundCallee::GenericWithoutInstance;
+        };
+        let substitution: Substitution = generic
+            .type_params
+            .iter()
+            .cloned()
+            .zip(type_args.iter().cloned())
+            .collect();
+        let params = generic
+            .params
+            .iter()
+            .map(|(name, ty)| (name.clone(), apply_substitution(ty, &substitution)))
+            .collect();
+        BackgroundCallee::Resolved(BackgroundCalleeSignature {
+            suspends: generic.suspends,
+            ret: apply_substitution(&generic.ret, &substitution),
+            params,
+        })
     }
 
     fn check_assign(
@@ -5337,30 +5494,38 @@ impl<'b> Checker<'b> {
     /// True when the loop over `iter` hands its rows over (`crate::loop_row_handover`): `iter` is
     /// a plain binding that owns its list (`let`, or a `give` parameter; not `const`, not
     /// consumed, no non-`give` parameter in its alias class) of `array` or `fixed` items that own
-    /// heap, in a function that never suspends, and neither the binding nor any name sharing its
-    /// value is read inside the body or after the loop (`class_used_after`, the same answer the
-    /// `background` give inference reads). Everything else keeps `Origin::Cell`: a row there needs
-    /// `.copy()`.
+    /// heap, and neither the binding nor any name sharing its value is read inside the body or
+    /// after the loop (`class_used_after`, the same answer the `background` give inference
+    /// reads). In a function that may suspend the list is an `array` whose rows are `array`,
+    /// `map` or `string`. Everything else keeps `Origin::Cell`: a row there needs `.copy()`.
     ///
     /// O(size of the loop body and of what follows the loop) time.
     fn loop_hands_rows_over(&self, iter: &Expr, iter_ty: &Type, body: &Block) -> bool {
         let Expr::Ident(name, _) = iter else {
             return false;
         };
-        if self.current_fn_suspends || self.possibly_cpu_promoted.contains(&self.current_fn_name) {
-            return false;
-        }
+        let may_suspend =
+            self.current_fn_suspends || self.possibly_cpu_promoted.contains(&self.current_fn_name);
         let items = match iter_ty {
             Type::BuiltinArray { elem } => elem,
             // A `fixed` list of shapes keeps each shape in a cell of its own that a take would
             // leak (probed: 2 allocations unfreed), so those rows keep the `.copy()` refusal.
             Type::BuiltinFixed { elem, .. }
-                if !matches!(elem.as_ref(), Type::Shape { .. } | Type::Union { .. }) =>
+                if !may_suspend
+                    && !matches!(elem.as_ref(), Type::Shape { .. } | Type::Union { .. }) =>
             {
                 elem
             }
             _ => return false,
         };
+        if may_suspend
+            && !matches!(
+                **items,
+                Type::BuiltinArray { .. } | Type::BuiltinMap { .. } | Type::String
+            )
+        {
+            return false;
+        }
         // A string row hands over through the same record (`record_string_row_handover`); any
         // other item that is bits owns nothing to hand over.
         if crate::effective_ownership::value_like(items) && !matches!(**items, Type::String) {
@@ -6420,11 +6585,12 @@ impl<'b> Checker<'b> {
         let innermost = self.scope.innermost_frame();
         let frames: Vec<usize> = match kind {
             EdgeKind::BlockEnd => vec![innermost],
-            EdgeKind::Return | EdgeKind::Propagation | EdgeKind::Suspension => {
+            EdgeKind::Return | EdgeKind::Propagation | EdgeKind::Statement => {
                 (0..=innermost).rev().collect()
             }
         };
         let mut entries: Vec<RawEntry> = Vec::new();
+        let mut moved_into_arc_classes: BTreeSet<u64> = BTreeSet::new();
         for frame_index in frames {
             for (name, entry) in self.scope.frame_entries(frame_index).into_iter().rev() {
                 let heap = heap_class_of(
@@ -6437,7 +6603,16 @@ impl<'b> Checker<'b> {
                 if matches!(heap, HeapClass::NoHeap) {
                     continue;
                 }
+                let moved_into_arc = self.arc_moved_in_bindings.contains(&(
+                    name.to_string(),
+                    entry.defined_at.start,
+                    entry.defined_at.end,
+                ));
+                if moved_into_arc {
+                    moved_into_arc_classes.insert(entry.alias_class);
+                }
                 let moved = match (&entry.consumed, entry.consumed_on_every_path) {
+                    (None, _) if moved_into_arc => Moved::EveryPath,
                     (None, _) => Moved::No,
                     (Some(_), true) => Moved::EveryPath,
                     (Some(_), false) => Moved::SomePaths,
@@ -6463,7 +6638,8 @@ impl<'b> Checker<'b> {
                 });
             }
         }
-        let consumed_classes = self.scope.consumed_classes();
+        let mut consumed_classes = self.scope.consumed_classes();
+        consumed_classes.extend(moved_into_arc_classes);
         self.release.note_exit(
             kind,
             span,
@@ -6494,6 +6670,18 @@ impl<'b> Checker<'b> {
             .get(&(value.span().start, value.span().end))
             .cloned()
             .unwrap_or(Type::Error);
+        if let Some(verdict) = self.returned_container_verdict_of(value) {
+            return match verdict {
+                crate::returned_containers::ContainerReturn::HandOver => self
+                    .heap_holders_of(value)
+                    .into_iter()
+                    .map(|(_, holder)| holder)
+                    .collect(),
+                crate::returned_containers::ContainerReturn::CopyAtReturn
+                | crate::returned_containers::ContainerReturn::MoveOut
+                | crate::returned_containers::ContainerReturn::Refuse => Vec::new(),
+            };
+        }
         // A `maybe` copies its payload at every `return`, a moved one included (a moved shape keeps
         // only its own bytes; its strings are cloned), so no binding is left holding what it returns.
         if crate::owned_copy::copied_at_return(&ty)
@@ -6526,10 +6714,267 @@ impl<'b> Checker<'b> {
         }
     }
 
+    fn returned_container_verdict_of(
+        &self,
+        value: &Expr,
+    ) -> Option<crate::returned_containers::ContainerReturn> {
+        let span = value.span();
+        self.returned_containers.verdict_of(span.start, span.end)
+    }
+
+    fn reads_a_text_element(&self, value: &Expr) -> bool {
+        let type_of = |expr: &Expr| {
+            let span = expr.span();
+            self.expr_types.get(&(span.start, span.end)).cloned()
+        };
+        crate::returned_containers::is_text_element_read(value, &type_of)
+    }
+
+    fn returns_a_container_maybe(&self, value: &Expr) -> bool {
+        let span = value.span();
+        matches!(
+            self.expr_types.get(&(span.start, span.end)),
+            Some(Type::Maybe { inner })
+                if crate::owned_copy::maybe_payload(inner)
+                    == crate::owned_copy::MaybePayload::Container
+        )
+    }
+
+    fn returns_a_maybe_of_type_parameter(&self, value: &Expr) -> bool {
+        let span = value.span();
+        matches!(
+            self.expr_types.get(&(span.start, span.end)),
+            Some(Type::Maybe { inner }) if matches!(inner.as_ref(), Type::TypeParam { .. })
+        )
+    }
+
+    fn holder_after_return(&self, name: &str) -> crate::returned_containers::HolderAfterReturn {
+        use crate::returned_containers::HolderAfterReturn;
+        match self.scope.lookup(name) {
+            Some(entry) if self.non_give_param_in_class(entry.alias_class).is_none() => {
+                HolderAfterReturn::DiesWithTheCall
+            }
+            _ => HolderAfterReturn::OutlivesTheCall,
+        }
+    }
+
+    fn element_owner_dies_with_the_call(&self, owner: &Expr) -> bool {
+        if self.current_fn_suspends || self.possibly_cpu_promoted.contains(&self.current_fn_name) {
+            return false;
+        }
+        match owner {
+            Expr::Ident(name, _) => self.scope.lookup(name).is_some_and(|entry| {
+                !entry.is_const
+                    && entry.consumed.is_none()
+                    && origin_owns_value(&entry.origin)
+                    && self.non_give_param_in_class(entry.alias_class).is_none()
+            }),
+            _ => self.provenance_of(owner) == Provenance::Fresh,
+        }
+    }
+
+    fn let_takes_element_out(
+        &self,
+        is_const: bool,
+        annotation: Option<&AstType>,
+        name: &str,
+        value: &Expr,
+        remaining: &[Stmt],
+    ) -> bool {
+        let returned_next = remaining.iter().any(|stmt| {
+            matches!(
+                stmt,
+                Stmt::Return { value: Some(Expr::Ident(returned, _)), .. } if returned == name
+            )
+        });
+        if is_const
+            || annotation.is_some()
+            || !returned_next
+            || !self.returns_a_container_maybe(value)
+        {
+            return false;
+        }
+        let type_of = |expr: &Expr| {
+            let span = expr.span();
+            self.expr_types.get(&(span.start, span.end)).cloned()
+        };
+        let Some(owner) = crate::returned_containers::element_taken_from(value, &type_of) else {
+            return false;
+        };
+        if !self.element_owner_dies_with_the_call(owner) {
+            return false;
+        }
+        match owner {
+            Expr::Ident(owner_name, _) => self.scope.lookup(owner_name).is_some_and(|entry| {
+                let members = self.scope.visible_members_of(entry.alias_class);
+                !self.class_used_after(owner_name, &members, &[], remaining)
+            }),
+            _ => true,
+        }
+    }
+
+    fn record_default_read_take(&mut self, value: &Expr) {
+        let Expr::MethodCall {
+            receiver, method, ..
+        } = value
+        else {
+            return;
+        };
+        if method != "or" || !self.returns_a_container_maybe(receiver) {
+            return;
+        }
+        let type_of = |expr: &Expr| {
+            let span = expr.span();
+            self.expr_types.get(&(span.start, span.end)).cloned()
+        };
+        let dies = crate::returned_containers::element_taken_from(receiver, &type_of)
+            .is_some_and(|owner| self.element_owner_dies_with_the_call(owner));
+        if dies {
+            self.record_element_take(receiver);
+        }
+    }
+
+    fn record_element_take(&mut self, value: &Expr) {
+        let type_of = |expr: &Expr| {
+            let span = expr.span();
+            self.expr_types.get(&(span.start, span.end)).cloned()
+        };
+        let Some(owner) = crate::returned_containers::element_taken_from(value, &type_of) else {
+            return;
+        };
+        let owner_text = expr_source_text(owner);
+        let span = value.span();
+        self.returned_containers
+            .insert_move_out(span.start, span.end, owner_text);
+    }
+
+    fn returned_source_of(&self, value: &Expr) -> crate::returned_containers::ReturnedSource {
+        use crate::returned_containers::ReturnedSource;
+        let type_of = |expr: &Expr| {
+            let span = expr.span();
+            self.expr_types.get(&(span.start, span.end)).cloned()
+        };
+        if crate::returned_containers::element_taken_from(value, &type_of)
+            .is_some_and(|owner| self.element_owner_dies_with_the_call(owner))
+        {
+            return ReturnedSource::CellOfDyingOwner;
+        }
+        match self.provenance_of(value) {
+            Provenance::Fresh => ReturnedSource::Fresh,
+            Provenance::Whole(_) if self.return_moves(value) => ReturnedSource::OwnedLocalAtLastUse,
+            Provenance::Whole(name) => ReturnedSource::Held(vec![self.holder_after_return(&name)]),
+            Provenance::Reaches(roots) if roots.is_empty() => ReturnedSource::PieceOfTemporary,
+            Provenance::Reaches(roots) => ReturnedSource::Held(
+                roots
+                    .iter()
+                    .map(|root| self.holder_after_return(root))
+                    .collect(),
+            ),
+            Provenance::Unknown => ReturnedSource::Untraceable,
+        }
+    }
+
+    fn returned_container_reason(
+        &self,
+        value: &Expr,
+        source: &crate::returned_containers::ReturnedSource,
+    ) -> String {
+        use crate::returned_containers::ReturnedSource;
+        let fn_name = &self.current_fn_name;
+        let held = match (self.provenance_of(value), source) {
+            (Provenance::Whole(name), _) => match self.scope.lookup(&name) {
+                Some(entry) => match &entry.origin {
+                    Origin::Cell(reason) | Origin::Reaches(reason) => reason.clone(),
+                    Origin::Unknown => "a value the compiler cannot trace to one owner".to_string(),
+                    _ if entry.is_const => {
+                        format!("a `const`, which `{name}` keeps for its whole life")
+                    }
+                    _ => format!("a local of `{fn_name}`"),
+                },
+                None => "a value the compiler cannot trace to one owner".to_string(),
+            },
+            (_, ReturnedSource::PieceOfTemporary) => {
+                return format!(
+                    "a piece of a temporary value, which `{fn_name}` frees when it returns"
+                )
+            }
+            (_, ReturnedSource::Untraceable) => {
+                return "a value the compiler cannot trace to one owner".to_string()
+            }
+            _ => self.reaches_reason(value),
+        };
+        format!("{held}, which `{fn_name}` frees when it returns")
+    }
+
+    fn record_container_return(
+        &mut self,
+        value: &Expr,
+    ) -> Option<crate::returned_containers::ContainerReturn> {
+        let payload_is_a_type_parameter = self.returns_a_maybe_of_type_parameter(value);
+        if !self.returns_a_container_maybe(value) && !payload_is_a_type_parameter {
+            return None;
+        }
+        let source = self.returned_source_of(value);
+        let verdict = crate::returned_containers::returned_container_verdict(&source);
+        if payload_is_a_type_parameter
+            && !matches!(
+                verdict,
+                crate::returned_containers::ContainerReturn::MoveOut
+                    | crate::returned_containers::ContainerReturn::CopyAtReturn
+            )
+        {
+            return None;
+        }
+        let span = value.span().clone();
+        if verdict == crate::returned_containers::ContainerReturn::MoveOut {
+            self.record_element_take(value);
+        } else {
+            self.returned_containers
+                .insert(span.start, span.end, verdict);
+        }
+        let consumed_read_already_reported = matches!(
+            self.provenance_of(value),
+            Provenance::Whole(ref name)
+                if self.scope.lookup(name).is_some_and(|entry| entry.consumed.is_some())
+        );
+        if verdict == crate::returned_containers::ContainerReturn::Refuse
+            && !consumed_read_already_reported
+        {
+            let text = expr_source_text(value);
+            let type_text = self.expr_type_name(value);
+            let reason = self.returned_container_reason(value, &source);
+            let fn_name = self.current_fn_name.clone();
+            self.diags.push(registry_diag(
+                span,
+                DiagnosticKind::ReturnedPieceNeedsCopy,
+                &[
+                    ("expr", &text),
+                    ("fn", &fn_name),
+                    ("type", &type_text),
+                    ("reason", &reason),
+                    ("fix", &format!("{text}.copy()")),
+                ],
+            ));
+        }
+        Some(verdict)
+    }
+
     /// A `return`: every binding holding (a piece of) the returned value escapes.
     fn record_return(&mut self, value: &Expr) {
-        for (_, holder) in self.heap_holders_of(value) {
-            self.transfers.escape(&holder, Escape::Returned);
+        let container_verdict = self.record_container_return(value);
+        self.record_default_read_take(value);
+        let holders_escape = !matches!(
+            container_verdict,
+            Some(
+                crate::returned_containers::ContainerReturn::CopyAtReturn
+                    | crate::returned_containers::ContainerReturn::MoveOut
+                    | crate::returned_containers::ContainerReturn::Refuse
+            )
+        );
+        if holders_escape {
+            for (_, holder) in self.heap_holders_of(value) {
+                self.transfers.escape(&holder, Escape::Returned);
+            }
         }
         // A fresh value, or an owned local at its last use (nothing runs after a `return`), is
         // handed to the caller whole; a parameter, a `const`, a field or an element stays with
@@ -6538,7 +6983,9 @@ impl<'b> Checker<'b> {
             .expr_types
             .get(&(value.span().start, value.span().end))
             .is_some_and(|ty| matches!(ty, Type::Maybe { .. }));
-        if self.return_moves(value) && !returns_a_maybe {
+        let hands_a_container_over =
+            container_verdict == Some(crate::returned_containers::ContainerReturn::HandOver);
+        if self.return_moves(value) && (!returns_a_maybe || hands_a_container_over) {
             self.record_heap_move(value);
         }
     }
@@ -6549,7 +6996,10 @@ impl<'b> Checker<'b> {
     fn consume_binding(&mut self, name: &str, cause: ConsumedBy, span: &SourceSpan) {
         let declaration = self.declaration_of(name);
         let reached = self.scope.consume(name, cause.clone());
-        if let Some(declaration) = &declaration {
+        let takes_loop_row = self
+            .loop_row_handovers
+            .is_handover_store(span.start, span.end);
+        if let (Some(declaration), false) = (&declaration, takes_loop_row) {
             self.release.note_move_site(span, declaration.clone());
         }
         if let Some(declaration) = &declaration {
@@ -6820,13 +7270,6 @@ impl<'b> Checker<'b> {
             }
         };
 
-        // Test-only functions (only compiled in test builds).
-        #[cfg(test)]
-        if let Some(sig) = self.intrinsics.lookup_test_fn(&callee_name) {
-            let sig = sig.clone();
-            return self.check_test_fn_call(call, &callee_name, &sig);
-        }
-
         // Phase 6: explicit `wait` on a known-CPU-only intrinsic — the `wait` has no effect.
         // Only fires for non-suspending builtins. `sleep` and `__testFallibleAsync` are
         // may-block so they are excluded. User-defined function dispatch handles `suspends`
@@ -7077,7 +7520,8 @@ impl<'b> Checker<'b> {
     /// - Zero args → default capacity 64 (the P0-locked constant); one arg → an `int` capacity.
     /// - A non-positive integer LITERAL capacity is rejected at compile time (bounded by
     ///   construction, no unbounded constructor — stdlib-design Rule 4). A dynamic (non-literal)
-    ///   int capacity is allowed; the runtime shim clamps `< 1 → 1` as a defensive floor.
+    ///   int capacity is allowed; the runtime checks it and stops with a named runtime error.
+    ///   A literal above `ynz_abi::MAX_CHANNEL_CAPACITY` is rejected the same way.
     /// - Kernel-mode gate (R7): channel construction is a COMPILE ERROR under `--kernel` (the
     ///   scheduler runtime the channel needs does not run there), matching the `wait`/`background`
     ///   gates.
@@ -7506,8 +7950,7 @@ impl<'b> Checker<'b> {
         // discipline: a clean teaching error, never a silent dangling read). The admitted
         // set is DERIVED from the ONE element-kind classification (`channel_elem_supported`
         // over `channel_elem_drop`) — never a third hand-maintained list.
-        let elem_supported = elem == Type::Error /* already diagnosed upstream — don't cascade */
-                || crate::types::channel_elem_supported(&elem);
+        let elem_supported = elem == Type::Error || crate::types::channel_elem_supported(&elem);
         if !elem_supported {
             self.diags.push(Diagnostic::error(
                 call.span.clone(),
@@ -7558,7 +8001,7 @@ impl<'b> Checker<'b> {
                 // Reject a non-positive literal capacity at compile time (no unbounded/empty
                 // channel — stdlib-design Rule 4). Handles both `channel<int>(0)` (`IntLit`) and
                 // `channel<int>(-5)` (unary-negated literal). A dynamic int capacity is allowed;
-                // the runtime clamps `< 1 → 1` defensively.
+                // the runtime checks it (named runtime error, never a clamp).
                 let literal_cap: Option<(i64, SourceSpan)> = match &call.args[0] {
                     Expr::IntLit(v, span) => Some((*v, span.clone())),
                     Expr::UnaryOp {
@@ -7578,6 +8021,16 @@ impl<'b> Checker<'b> {
                             format!("A channel's capacity must be at least 1, but got {v}."),
                             format!("Use a positive capacity: `Channel<Int>({DEFAULT_CHANNEL_CAPACITY})`. For very large buffering, pass a large explicit number — there is deliberately no unbounded channel."),
                             "A zero- or negative-capacity channel could never accept a value (or would be unbounded), so it is rejected. Bounded capacity is what makes `send()` apply backpressure instead of growing memory without limit.",
+                        ));
+                    } else if v > ynz_abi::MAX_CHANNEL_CAPACITY {
+                        self.diags.push(Diagnostic::error(
+                            span,
+                            format!(
+                                "A channel's capacity can be at most {}, but got {v}.",
+                                ynz_abi::MAX_CHANNEL_CAPACITY
+                            ),
+                            format!("Use a smaller capacity, for example `Channel<Int>({DEFAULT_CHANNEL_CAPACITY})` or `Channel<Int>(1000000)`."),
+                            "A channel counts its free slots in a number that cannot go past that limit, so a bigger capacity cannot be stored. A bounded channel is also what makes `send()` apply backpressure instead of growing memory without limit.",
                         ));
                     }
                 }
@@ -8006,7 +8459,15 @@ impl<'b> Checker<'b> {
     /// site that sees the read.
     fn check_transfer(&mut self, expr: &Expr, sink: &TransferSink<'_>) -> bool {
         let span = expr.span().clone();
-        match self.provenance_of(expr) {
+        let provenance = match self.provenance_of(expr) {
+            Provenance::Fresh
+                if matches!(sink, TransferSink::Give { .. }) && self.reads_a_text_element(expr) =>
+            {
+                Provenance::Reaches(Vec::new())
+            }
+            other => other,
+        };
+        match provenance {
             Provenance::Fresh => true,
             Provenance::Whole(name) => {
                 let Some(entry) = self.scope.lookup(&name) else {
@@ -8067,9 +8528,9 @@ impl<'b> Checker<'b> {
                         // The row is taken out of its list: only the loop variable is consumed
                         // (it has a class of its own), and codegen blanks the cell where this
                         // read hands the row over.
+                        self.loop_row_handovers.insert_store(span.start, span.end);
                         let cause = sink.cause(&name);
                         self.consume_binding(&name, cause, &span);
-                        self.loop_row_handovers.insert_store(span.start, span.end);
                         true
                     }
                     Origin::Cell(reason) | Origin::Reaches(reason) => {
@@ -9113,6 +9574,9 @@ impl<'b> Checker<'b> {
         let concrete_ret = apply_substitution(&sig.ret, &subst);
         if self.refuse_bound_union_out_of_slot_order(call, name, sig, &subst, &concrete_ret) {
             return Type::Error;
+        }
+        if sig.suspends {
+            self.reject_wide_suspending_return(&call.span, &concrete_ret);
         }
 
         // Record the instantiation.
@@ -10278,6 +10742,7 @@ impl<'b> Checker<'b> {
             }
             // M7 P3a: `-> T errors` — resolve to ErrorsCapable wrapping the inner type.
             AstType::ErrorCapable { inner, .. } => {
+                self.signature_top_pending = at_signature_top;
                 let inner_ty = self.ast_type_to_type(inner);
                 Type::ErrorsCapable {
                     inner: Box::new(inner_ty),
@@ -10565,48 +11030,6 @@ impl<'b> Checker<'b> {
             what_instead,
             "Yinz does not convert between types automatically. Both sides of an expression must have the same type.",
         ));
-    }
-
-    #[cfg(test)]
-    fn check_test_fn_call(
-        &mut self,
-        call: &CallExpr,
-        name: &str,
-        sig: &crate::intrinsics::FreeFnSig,
-    ) -> Type {
-        if call.args.len() != sig.params.len() {
-            self.diags.push(Diagnostic::error(
-                call.span.clone(),
-                format!(
-                    "`{name}` takes {} argument(s), but {} were given.",
-                    sig.params.len(),
-                    call.args.len()
-                ),
-                format!("Call it with {} argument(s).", sig.params.len()),
-                "Every function call must match the number of arguments the function expects.",
-            ));
-            return Type::Error;
-        }
-        for (i, (arg, expected)) in call.args.iter().zip(&sig.params).enumerate() {
-            let actual = self.infer_expr(arg, None);
-            if actual != *expected && actual != Type::Error {
-                self.diags.push(Diagnostic::error(
-                    arg.span().clone(),
-                    format!(
-                        "Argument {} to `{name}` should be `{}`, but got `{}`.",
-                        i + 1,
-                        type_name(expected),
-                        type_name(&actual)
-                    ),
-                    format!("Pass a `{}` here.", type_name(expected)),
-                    format!(
-                        "`{name}` expects `{}` in this position.",
-                        type_name(expected)
-                    ),
-                ));
-            }
-        }
-        sig.ret.clone()
     }
 
     // ── M4 P3b: inheritance + follows contract verification ──────────────────
@@ -12201,16 +12624,6 @@ impl<'b> Checker<'b> {
     /// Typecheck an `OptionName` arm in a multi-case `if`.
     ///
     /// Validates: scrutinee is an options type; variant name is valid for that type.
-    /// Resolve an AST type annotation to a typeck `Type` for the crossing-local guard.
-    ///
-    /// Handles union aliases, maybe, dynamic, and inline union types. Returns `None` for
-    /// types that cannot be classified without mutating the checker (e.g., unknown type names
-    /// that would push an error). Callers use the result only for the
-    /// UnsupportedCrossingLocalType guard; unresolved annotations are silently skipped.
-    fn resolve_type_for_guard(&self, ast_ty: &AstType) -> Option<Type> {
-        resolve_type_for_guard_free(ast_ty, &self.union_aliases)
-    }
-
     fn check_option_name_arm(
         &mut self,
         scrutinee_ty: &Type,
@@ -12655,40 +13068,33 @@ fn union_coercion_for(slot_ty: &Type, value_ty: &Type) -> Option<UnionCoercion> 
     })
 }
 
-/// Is `candidate` the result of receiving a background task that returned a `fixed` list
-/// (`fixed<T, N> errors`)? Codegen copies the cells into a block on the receiving resume
-/// function's stack, which no frame region holds across a `wait` (C1h, #433). O(1).
-fn is_errors_of_fixed(candidate: &Type) -> bool {
+/// The first of `candidates` (annotation, value, loop variable, in that order) whose type cannot
+/// cross a `wait`: a `dynamic` value, a stored range, or an `errors` result of a `fixed` list of no
+/// known length (no frame region can hold its cells). The ONE verdict `check_function` reports and
+/// `suspension_guards_fire_for_fn` probes. O(candidates).
+fn unsupported_crossing_type(candidates: &[&Option<Type>]) -> Option<Type> {
+    candidates
+        .iter()
+        .find_map(|candidate| {
+            candidate.as_ref().filter(|ty| {
+                matches!(ty, Type::Dynamic { .. } | Type::Range { .. })
+                    || is_errors_of_unsized_fixed(ty)
+            })
+        })
+        .cloned()
+}
+
+/// Is `candidate` an `errors` result of a `fixed` list whose length typeck did not fix? Codegen
+/// homes the cells of a sized one in a frame region; an unsized one has no region to size. O(1).
+fn is_errors_of_unsized_fixed(candidate: &Type) -> bool {
     matches!(
         candidate,
-        Type::ErrorsCapable { inner } if matches!(inner.as_ref(), Type::BuiltinFixed { .. })
+        Type::ErrorsCapable { inner }
+            if matches!(
+                inner.as_ref(),
+                Type::BuiltinFixed { size, .. } if !matches!(size, crate::types::FixedLength::Known(_))
+            )
     )
-}
-
-/// `is_errors_of_fixed` for a list whose items own heap, which a release must free: a list of
-/// plain values has nothing to release, so a local that crosses only through its release is safe.
-fn is_errors_of_fixed_with_heap_items(candidate: &Type) -> bool {
-    match candidate {
-        Type::ErrorsCapable { inner } => match inner.as_ref() {
-            Type::BuiltinFixed { elem, .. } => crate::fixed_length_use::items_own_heap(elem),
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-/// An `errors` result whose success value is a `maybe` of an envelope union
-/// (`maybe<Thing> errors`). Its `ok` word views a slot on the stack of the function that bound it,
-/// and no frame region holds that slot across a `wait` (a `maybe<Thing>` binding is refused the
-/// same way), so such a binding cannot yet cross one.
-fn is_errors_maybe_of_envelope_union(candidate: &Type) -> bool {
-    match candidate {
-        Type::ErrorsCapable { inner } => match inner.as_ref() {
-            Type::Maybe { inner: maybe_inner } => is_envelope_union(maybe_inner),
-            _ => false,
-        },
-        _ => false,
-    }
 }
 
 /// The variant a union that is NOT an envelope union ([`is_envelope_union`]) holds as its raw
@@ -13055,6 +13461,15 @@ pub fn expr_is_conduit_suspend(expr: &Expr, expr_types: &HashMap<(usize, usize),
         Some(Type::BuiltinChannel { .. } | Type::BackgroundHandle { .. })
     );
     crate::suspension_source::channel_method_suspends(receiver_is_conduit, method)
+}
+
+pub fn expr_is_conduit_send(expr: &Expr, expr_types: &HashMap<(usize, usize), Type>) -> bool {
+    let inner = match expr {
+        Expr::Wait(inner, _) => inner.as_ref(),
+        other => other,
+    };
+    matches!(inner, Expr::MethodCall { method, .. } if method.as_str() == "send")
+        && expr_is_conduit_suspend(expr, expr_types)
 }
 
 /// v0.3-M6 P1-1: true when `expr` is a UFCS suspending method call at its ROOT —
@@ -13737,7 +14152,7 @@ pub(crate) fn param_has_nested_let_shadow(stmts: &[Stmt], target: &str) -> bool 
 /// and, when it is a call statement, the run of call statements after it. Codegen overlaps such a
 /// run as one group (independent I/O, CPU or fused) that parks once for all its members, so a read
 /// inside any of them may have handed a value over before the park
-/// (`ReleasePlan::suspension_edge`). O(run length) time.
+/// (`ReleasePlan::statement_edge`). O(run length) time.
 fn group_reach_end(stmts: &[Stmt], index: usize) -> usize {
     let mut end = crate::release_plan::stmt_span(&stmts[index]).1;
     if !stmt_is_call_statement(&stmts[index]) {
@@ -13764,6 +14179,42 @@ fn stmt_is_call_statement(stmt: &Stmt) -> bool {
     )
 }
 
+fn collect_reassigned_names(stmts: &[Stmt], out: &mut HashSet<String>) {
+    for stmt in stmts {
+        if let Stmt::Assign { target, .. } = stmt {
+            out.insert(target.clone());
+        }
+        for nested in crate::release_plan::nested_blocks(stmt) {
+            collect_reassigned_names(&nested.stmts, out);
+        }
+    }
+}
+
+fn loop_body_of(stmt: &Stmt) -> Option<&Block> {
+    match stmt {
+        Stmt::While { body, .. } | Stmt::For { body, .. } => Some(body),
+        _ => None,
+    }
+}
+
+fn collect_spawn_statements<'s>(block: &'s Block, out: &mut Vec<&'s Stmt>) {
+    for stmt in &block.stmts {
+        if matches!(
+            stmt,
+            Stmt::Expr(Expr::Background(..))
+                | Stmt::Let {
+                    value: Expr::Background(..),
+                    ..
+                }
+        ) {
+            out.push(stmt);
+        }
+        for nested in crate::release_plan::nested_blocks(stmt) {
+            collect_spawn_statements(nested, out);
+        }
+    }
+}
+
 fn stmt_contains_return(stmt: &Stmt) -> bool {
     let block = |b: &Block| b.stmts.iter().any(stmt_contains_return);
     match stmt {
@@ -13777,106 +14228,6 @@ fn stmt_contains_return(stmt: &Stmt) -> bool {
         | Stmt::Assign { .. }
         | Stmt::FieldAssign { .. }
         | Stmt::IndexAssign { .. } => false,
-    }
-}
-
-/// May `stmt` suspend the enclosing function? CONSERVATIVE and purely syntactic — an
-/// Auto-Arc group boundary (`admit_arc_group_for` item 1), judged over statements whose
-/// expression types are not yet inferred, so it cannot use `stmt_is_conduit_suspend`'s
-/// `expr_types` view. Anything that COULD be a suspension point counts: an explicit `wait`,
-/// a call to a function the may-block fixpoint marked `suspends` or to a base suspension
-/// intrinsic, a call through a non-identifier callee, or a `send`/`receive` method call on
-/// ANY receiver (a conduit's suspending methods, by name). A `background` spawn is never a
-/// suspension of the parent. Over-approximating only declines a group to the shipped copy
-/// path; under-approximating would hand a straight-line transient across a frame boundary.
-fn stmt_may_suspend_conservative(stmt: &Stmt, sigs: &SignatureTable) -> bool {
-    let expr = |e: &Expr| expr_may_suspend_conservative(e, sigs);
-    let block = |b: &Block| {
-        b.stmts
-            .iter()
-            .any(|s| stmt_may_suspend_conservative(s, sigs))
-    };
-    match stmt {
-        Stmt::Expr(e) => expr(e),
-        Stmt::Let { value, .. } | Stmt::Assign { value, .. } => expr(value),
-        Stmt::If { cond, body, .. } => expr(cond) || block(body),
-        Stmt::Match {
-            scrutinee,
-            arms,
-            else_arm,
-            ..
-        } => {
-            expr(scrutinee)
-                || arms.iter().any(|a| block(&a.body))
-                || else_arm.as_ref().is_some_and(block)
-        }
-        Stmt::While { cond, body, .. } => expr(cond) || block(body),
-        Stmt::For { iter, body, .. } => expr(iter) || block(body),
-        Stmt::Return { value, .. } => value.as_ref().is_some_and(expr),
-        Stmt::FieldAssign { target, value, .. } => expr(target) || expr(value),
-        Stmt::IndexAssign {
-            receiver,
-            index,
-            value,
-            ..
-        } => expr(receiver) || expr(index) || expr(value),
-    }
-}
-
-fn expr_may_suspend_conservative(expr: &Expr, sigs: &SignatureTable) -> bool {
-    let r = |e: &Expr| expr_may_suspend_conservative(e, sigs);
-    let fn_suspends = |name: &str| {
-        sigs.fns.get(name).is_some_and(|s| s.suspends) || is_base_suspension_intrinsic(name)
-    };
-    match expr {
-        Expr::Wait(..) => true,
-        // A spawn is not a suspension of the parent: the spawned CALLEE's suspension belongs
-        // to the task. Its ARGUMENTS are evaluated by the parent — typeck rejects a suspending
-        // call there, but walking them anyway keeps this predicate a true over-approximation of
-        // the may-block fixpoint on EVERY input (`suspends_parity_tests`), not only on accepted
-        // programs; on an accepted program the walk returns `false` exactly as before.
-        Expr::Background(inner, _) => match inner.as_ref() {
-            Expr::Call(c) => c.args.iter().any(r),
-            Expr::MethodCall { receiver, args, .. } => r(receiver) || args.iter().any(r),
-            other => r(other),
-        },
-        Expr::Call(c) => match &c.callee {
-            Expr::Ident(name, _) => fn_suspends(name) || c.args.iter().any(r),
-            _ => true,
-        },
-        Expr::MethodCall {
-            receiver,
-            method,
-            args,
-            ..
-        } => {
-            CHANNEL_SUSPENDING_METHODS.contains(&method.as_str())
-                || fn_suspends(method)
-                || r(receiver)
-                || args.iter().any(r)
-        }
-        Expr::BinOp { lhs, rhs, .. } => r(lhs) || r(rhs),
-        Expr::UnaryOp { operand, .. } => r(operand),
-        Expr::FieldAccess { receiver, .. } | Expr::PostfixOp { receiver, .. } => r(receiver),
-        Expr::IndexAccess {
-            receiver, index, ..
-        } => r(receiver) || r(index),
-        Expr::StructLit { fields, .. } => fields.iter().any(|f| r(&f.value)),
-        Expr::ArrayLit { elements, .. } => elements.iter().any(r),
-        Expr::MapLit { entries, .. } => entries.iter().any(|(k, v)| r(k) || r(v)),
-        Expr::Is { expr: inner, .. } => r(inner),
-        Expr::InterpolatedString(parts, _) => parts.iter().any(|p| match p {
-            ynz_ast::nodes::StringPart::Expr(e, _) => r(e),
-            ynz_ast::nodes::StringPart::Lit(_, _) => false,
-        }),
-        Expr::Ident(_, _)
-        | Expr::StringLit(_, _)
-        | Expr::IntLit(_, _)
-        | Expr::NumberLit(_, _)
-        | Expr::BoolLit(_, _)
-        | Expr::SelfValue { .. }
-        | Expr::NoneLit { .. }
-        | Expr::Error(_) => false,
     }
 }
 
@@ -14225,8 +14576,7 @@ pub struct LocalCrossesWait {
 ///     can resume at its header after a yield.
 ///   - `for` over `fixed<T>` — EXCLUDED: fixed arrays are stack-allocated in the resume
 ///     function's stack frame, which dies on Pending; a yield mid-iteration would leave
-///     the header re-reading a dangling alloca (the same hazard Check 1b
-///     FixedArrayIterWithWait rejects for explicit waits).
+///     the header re-reading a dangling alloca.
 ///   - `for` over a string / shape-iterable / stored-range variable — EXCLUDED: these
 ///     forms lower through the SM walker's non-frame-backed fallback and cannot host a
 ///     suspension point. Both exclusions are named residuals in
@@ -14442,8 +14792,6 @@ pub(crate) fn back_edge_yield_admission(
     ret_ty: &Type,
     is_sm: bool,
     suspending_fns: &std::collections::HashSet<&str>,
-    shape_table: &ShapeTable,
-    union_aliases: &HashMap<String, Type>,
     expr_types: &HashMap<(usize, usize), Type>,
     kernel_mode: bool,
     release_reads: &ReleaseReads,
@@ -14466,8 +14814,6 @@ pub(crate) fn back_edge_yield_admission(
         f,
         ret_ty,
         suspending_fns,
-        shape_table,
-        union_aliases,
         expr_types,
         kernel_mode,
         true, // back_edge_yield: probe the WIDENED crossing set
@@ -14697,7 +15043,7 @@ pub fn crossing_local_names_with_provenance(
     // existing crossing-local slot machinery. The name is deterministic and collision-free
     // (user code cannot declare names starting with `__ynz_`).
     // Only `wait`/may-block loop bodies suspend here: a CPU spike-group inside a loop body
-    // DECLINES to sequential lowering (the codegen `spike_nested_blocks` excludes loop
+    // DECLINES to sequential lowering (`cpu_admission::nested_blocks` excludes loop
     // bodies), so it is never a suspension point and needs no synthetic iteration slot.
     collect_for_loop_synthetic_crossings(
         stmts,
@@ -15103,11 +15449,15 @@ fn collect_for_loop_synthetic_crossings_inner(
                 // widening (THE one containment predicate; never a re-derived twin).
                 || (back_edge_yield && stmt_contains_back_edge_yield(stmt, expr_types)) =>
             {
-                let syn_name = format!("__ynz_for_idx_{counter}");
-                *counter += 1;
-                if seen.insert(syn_name.clone()) {
-                    names.push(syn_name);
+                let iter_ty = expr_types.get(&(iter.span().start, iter.span().end));
+                for syn_name in
+                    crate::frame_home::suspending_for_slot_names(*counter, iter, body, iter_ty)
+                {
+                    if seen.insert(syn_name.clone()) {
+                        names.push(syn_name);
+                    }
                 }
+                *counter += 1;
                 // Add the loop variable as a crossing local so it survives suspension,
                 // UNLESS the iterator is a map type. Map loops create a fresh {key,value}
                 // entry struct on each body-bb entry from ynz_map_iter_get — the entry
@@ -15189,69 +15539,6 @@ fn collect_for_loop_synthetic_crossings_inner(
             _ => {}
         }
     }
-}
-
-/// Scan `stmts` for `for` loops whose body contains an explicit `wait` AND whose
-/// iterator resolves to a `fixed<T>` array (an `Expr::Ident` with `Type::BuiltinFixed`).
-///
-/// `fixed<T>` arrays are stack-allocated in the resume function's stack frame. After
-/// suspension the stack frame is freed; the pointer stored in the crossing-local frame
-/// slot becomes dangling. Returns the span of the first such `for`, or `None`.
-pub(crate) fn find_fixed_array_iter_wait_in_for(
-    stmts: &[Stmt],
-    expr_types: &std::collections::HashMap<(usize, usize), Type>,
-) -> Option<SourceSpan> {
-    for stmt in stmts {
-        match stmt {
-            Stmt::For {
-                iter, body, span, ..
-            } if block_contains_wait(body) => {
-                // A fixed-array iterator is an identifier whose expr_types entry is BuiltinFixed.
-                if let Expr::Ident(_, ident_span) = iter {
-                    let key = (ident_span.start, ident_span.end);
-                    if matches!(expr_types.get(&key), Some(Type::BuiltinFixed { .. })) {
-                        return Some(span.clone());
-                    }
-                }
-                // An inline literal `[...]` annotated as fixed<T> is also a BuiltinFixed.
-                // Check the array literal's own span.
-                if let Expr::ArrayLit { span: lit_span, .. } = iter {
-                    let key = (lit_span.start, lit_span.end);
-                    if matches!(expr_types.get(&key), Some(Type::BuiltinFixed { .. })) {
-                        return Some(span.clone());
-                    }
-                }
-                if let Some(s) = find_fixed_array_iter_wait_in_for(&body.stmts, expr_types) {
-                    return Some(s);
-                }
-            }
-            Stmt::If { body, .. } => {
-                if let Some(s) = find_fixed_array_iter_wait_in_for(&body.stmts, expr_types) {
-                    return Some(s);
-                }
-            }
-            Stmt::While { body, .. } | Stmt::For { body, .. } => {
-                if let Some(s) = find_fixed_array_iter_wait_in_for(&body.stmts, expr_types) {
-                    return Some(s);
-                }
-            }
-            Stmt::Match { arms, else_arm, .. } => {
-                for arm in arms {
-                    if let Some(s) = find_fixed_array_iter_wait_in_for(&arm.body.stmts, expr_types)
-                    {
-                        return Some(s);
-                    }
-                }
-                if let Some(eb) = else_arm {
-                    if let Some(s) = find_fixed_array_iter_wait_in_for(&eb.stmts, expr_types) {
-                        return Some(s);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 /// Scan `stmts` for `for` loops whose body contains an explicit `wait` AND whose
@@ -15585,7 +15872,7 @@ pub fn locals_crossing_wait(
 /// A spike group member is `let x = callee(...)` (or a bare `callee(...)`) where `callee`
 /// is NOT in `suspending` (it is pure CPU, not a state machine) and IS in `cpu_supported`
 /// (its return class fits the join's 16-byte result ABI). Mirrors the codegen eligibility
-/// filter in `spike_pair_in_block` so the two sides recognize the same members.
+/// filter in `cpu_admission::admitted_cpu_group` so the two sides recognize the same members.
 ///
 /// Time: O(1)  Space: O(1)
 fn stmt_is_cpu_spike_member(
@@ -15610,7 +15897,7 @@ fn stmt_is_cpu_spike_member(
 /// Index of the first member of an adjacent CPU spike pair in `stmts`, or `None`.
 ///
 /// The M3d codegen spike-hosts the FIRST adjacent pair of eligible CPU members in a block
-/// (`spike_pair_in_block`); the join after that pair is the block's suspension point. Returns
+/// (`cpu_admission::admitted_cpu_group`); the join after that pair is the block's suspension point. Returns
 /// the index of the first member so the crossing analysis can mark every prior local as
 /// crossing and treat the two member binds as result-bindings (safe across their own join).
 ///
@@ -15755,7 +16042,17 @@ fn collect_crossings_in_stmts(
         // `declared_since_suspension` (safe across their own join, crossing candidates only for a
         // LATER suspension), and the second member is consumed here so it is not re-processed as
         // a plain `let` that would push it into `declared` prematurely.
-        if !past_wait && spike_first_idx == Some(idx) {
+        if spike_first_idx == Some(idx) {
+            if past_wait {
+                for member_idx in [idx, idx + 1] {
+                    collect_ident_refs_in_stmt(&stmts[member_idx], declared, out);
+                }
+                for name in declared_since_suspension.drain(..) {
+                    if !declared.contains(&name) {
+                        declared.push(name);
+                    }
+                }
+            }
             past_wait = true;
             for member_idx in [idx, idx + 1] {
                 if let Stmt::Let { name, .. } = &stmts[member_idx] {
@@ -16540,7 +16837,7 @@ pub(crate) fn suspending_calls_in_subexpr_position(
 ///
 /// It REUSES the exact guard predicates the diagnostic-emitting `check_function`
 /// path runs (`suspending_calls_in_subexpr_position`, `crossing_local_names`,
-/// `find_stored_range_wait_in_for`, `find_fixed_array_iter_wait_in_for`,
+/// `find_stored_range_wait_in_for`,
 /// `find_expr_iter_wait_in_for`, `find_map_entry_field_after_wait`,
 /// the wide-return classifier, the
 /// nested-shape / unsupported-crossing-type / shadow checks). The gating mirrors
@@ -16560,8 +16857,6 @@ pub(crate) fn suspension_guards_fire_for_fn(
     f: &ynz_ast::nodes::FunctionDecl,
     ret_ty: &Type,
     suspending_fns: &std::collections::HashSet<&str>,
-    shape_table: &ShapeTable,
-    union_aliases: &HashMap<String, Type>,
     expr_types: &HashMap<(usize, usize), Type>,
     kernel_mode: bool,
     back_edge_yield: bool,
@@ -16587,12 +16882,9 @@ pub(crate) fn suspension_guards_fire_for_fn(
         return true;
     }
 
-    // StoredRangeWithWait / FixedArrayIterWithWait / ExpressionIterWithWait — explicit-wait gated.
+    // StoredRangeWithWait / ExpressionIterWithWait — explicit-wait gated.
     if has_explicit_waits {
         if find_stored_range_wait_in_for(&f.body.stmts, expr_types).is_some() {
-            return true;
-        }
-        if find_fixed_array_iter_wait_in_for(&f.body.stmts, expr_types).is_some() {
             return true;
         }
         if find_expr_iter_wait_in_for(&f.body.stmts).is_some() {
@@ -16600,72 +16892,24 @@ pub(crate) fn suspension_guards_fire_for_fn(
         }
     }
 
-    // Crossing-local guards (nested-shape, UnsupportedCrossingLocalType, shadow).
-    // Provenance-aware (v0.3-M6 Phase 1c): the probe must mirror Check 2's
-    // arg-escape-only union skip AND Check 2b's arg-escape-only maybe/union skips
-    // below, or it would decline CPU promotion for hosts the real checker accepts —
-    // the silent-envelope-narrowing drift class. Same ONE producer as
-    // `check_function` (authoritative-derivation.md).
     let param_names_ref: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
     let CrossingNames {
         names: crossings,
-        arg_escape_only,
         release_only,
+        ..
     } = crossing_local_names_with_provenance(
         &f.body.stmts,
         &param_names_ref,
         suspending_fns,
         &std::collections::HashSet::new(),
         expr_types,
-        // `back_edge_yield = true` ONLY when probing for Phase 6 admission
-        // (back_edge_yield_admission): the probe then evaluates the guards over the
-        // WIDENED crossing set, so a function whose loop yields would force an
-        // un-frame-backable type to cross is DECLINED rather than miscompiled. Every
-        // other caller (the M3d decline probe) passes false — baseline behavior.
         back_edge_yield,
         release_reads,
     );
 
     for crossing_name in &crossings {
-        // Annotation type, resolved through union aliases — computed up front because
-        // BOTH guards below consume it: the nested-shape guard's union skip and the
-        // UnsupportedCrossingLocalType guard's [ann, rhs, for_var] preference order.
         let ann_ty = find_let_annotation_type_in_stmts(&f.body.stmts, crossing_name.as_str())
-            .and_then(|ast_ty| resolve_type_for_guard_free(&ast_ty, union_aliases));
-        // Arg-escape-only union: its frame region (`flush_crossing_union`) handles the
-        // crossing — mirrors Check 2's AND Check 2b's union skips exactly (step 3c).
-        let arg_escape_union_ok = arg_escape_only.contains(crossing_name.as_str())
-            && matches!(ann_ty, Some(Type::Union { .. }));
-
-        // Nested-shape crossing (skipped for the arg-escape-only union case, exactly
-        // as Check 2 skips it: nothing is frame-embedded for a promoted union, and the
-        // RHS of a union-annotated let types as the concrete variant shape).
-        let resolved_ty = find_crossing_local_typeck_type_in_map(
-            &f.body.stmts,
-            crossing_name.as_str(),
-            expr_types,
-        )
-        .or_else(|| {
-            find_for_loop_var_type_in_stmts(&f.body.stmts, crossing_name.as_str(), expr_types)
-        });
-        if let Some(Type::Shape { name: shape_name }) = &resolved_ty {
-            let has_nested_shape = shape_table
-                .shapes
-                .get(shape_name.as_str())
-                .is_some_and(|def| {
-                    def.fields
-                        .iter()
-                        .any(|field| matches!(&field.ty, Type::Shape { .. }))
-                });
-            if has_nested_shape
-                && !arg_escape_union_ok
-                && !release_only.contains(crossing_name.as_str())
-            {
-                return true;
-            }
-        }
-
-        // UnsupportedCrossingLocalType: union/maybe/dynamic/fixed/range crossing.
+            .and_then(|ast_ty| dynamic_annotation_type(&ast_ty));
         let rhs_ty = find_crossing_local_typeck_type_in_map(
             &f.body.stmts,
             crossing_name.as_str(),
@@ -16673,26 +16917,7 @@ pub(crate) fn suspension_guards_fire_for_fn(
         );
         let for_var_ty =
             find_for_loop_var_type_in_stmts(&f.body.stmts, crossing_name.as_str(), expr_types);
-        // Same first-match preference order ([ann, rhs, for_var]) and the same
-        // arg-escape-only `maybe`/`union` skips as Check 2b — the two verdicts must
-        // agree exactly (see the provenance comment above the crossing collection).
-        let effective_ty = [&ann_ty, &rhs_ty, &for_var_ty].iter().find_map(|opt| {
-            opt.as_ref().filter(|ty| {
-                matches!(
-                    ty,
-                    Type::Union { .. }
-                        | Type::Maybe { .. }
-                        | Type::Dynamic { .. }
-                        | Type::BuiltinFixed { .. }
-                        | Type::Range { .. }
-                )
-            })
-        });
-        let arg_escape_maybe_ok = arg_escape_only.contains(crossing_name.as_str())
-            && matches!(effective_ty, Some(Type::Maybe { .. }));
-        if effective_ty.is_some()
-            && !arg_escape_maybe_ok
-            && !arg_escape_union_ok
+        if unsupported_crossing_type(&[&ann_ty, &rhs_ty, &for_var_ty]).is_some()
             && !release_only.contains(crossing_name.as_str())
         {
             return true;
@@ -16753,23 +16978,11 @@ pub(crate) fn suspension_guards_fire_for_fn(
     false
 }
 
-/// Free-function form of `Checker::resolve_type_for_guard` — resolves a crossing
-/// local's annotation type for the UnsupportedCrossingLocalType probe. Reuses the
-/// same union-alias map the checker uses; no other checker state is consulted.
-fn resolve_type_for_guard_free(
-    ast_ty: &ynz_ast::nodes::Type,
-    union_aliases: &HashMap<String, Type>,
-) -> Option<Type> {
-    use ynz_ast::nodes::Type as AstType;
+/// The `dynamic` type a crossing local is annotated with, the one annotation a crossing local
+/// carries that its value's type does not. O(1).
+fn dynamic_annotation_type(ast_ty: &ynz_ast::nodes::Type) -> Option<Type> {
     match ast_ty {
-        AstType::Named(n, _) if union_aliases.contains_key(n) => Some(union_aliases[n].clone()),
-        AstType::Union { variants, .. } if variants.len() >= 2 => Some(Type::Union {
-            variants: vec![Type::Int; variants.len()],
-        }),
-        AstType::Maybe { .. } => Some(Type::Maybe {
-            inner: Box::new(Type::Int),
-        }),
-        AstType::Dynamic { contract, .. } => Some(Type::Dynamic {
+        ynz_ast::nodes::Type::Dynamic { contract, .. } => Some(Type::Dynamic {
             contract: contract.clone(),
         }),
         _ => None,
@@ -17561,198 +17774,3 @@ pub fn simple_ident_name(expr: &Expr) -> Option<&str> {
 // `root_binding_name` is THE one in `effective_ownership` (v0.3-M8 Phase 4 collapsed the
 // twin that lived here — it lacked the `IndexAccess` arm; parked item 27).
 use crate::effective_ownership::root_binding_name;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ynz_ast::nodes::{Block, CallExpr, Expr, FunctionDecl, Item, Module, Stmt};
-    use ynz_diagnostics::SourceSpan;
-
-    fn span(start: usize, end: usize) -> SourceSpan {
-        SourceSpan::new("test.ynz", start, end)
-    }
-
-    #[test]
-    fn type_mismatch_produces_three_part_diagnostic() {
-        // WHY: this is the load-bearing test for the type-mismatch code path.
-        // The test uses a test-only intrinsic to avoid needing full M2 types.
-        let module = Module {
-            items: vec![Item::Function(FunctionDecl {
-                name: "entrypoint".into(),
-                generics: vec![],
-                params: vec![],
-                return_type: AstType::Nothing,
-                body: Block {
-                    stmts: vec![Stmt::Expr(Expr::Call(Box::new(CallExpr {
-                        callee: Expr::Ident("_test_takes_nothing".into(), span(29, 48)),
-                        type_args: None,
-                        args: vec![Expr::StringLit(b"hi".to_vec(), span(49, 53))],
-                        span: span(29, 54),
-                    })))],
-                    span: span(28, 56),
-                },
-                span: span(0, 57),
-                name_span: span(9, 13),
-                // test-ratchet: M7 P1 adds errors_capable field to FunctionDecl
-                errors_capable: false,
-                // test-ratchet: M8 P1 adds is_exported
-                is_exported: false,
-                // test-ratchet: M8 P3 adds doc
-                doc: None,
-            })],
-            span: span(0, 57),
-        };
-
-        let intrinsics = PrimitiveIntrinsicTable::m3().with_test_intrinsic(
-            "_test_takes_nothing",
-            vec![Type::Nothing],
-            Type::Nothing,
-        );
-        let shape_table = crate::shapes::collect_shapes(
-            &module,
-            &Default::default(),
-            &Default::default(),
-            &mut DiagnosticBucket::new(),
-        );
-        let generic_shape_table =
-            crate::shapes::collect_generic_shapes(&module, &mut DiagnosticBucket::new());
-        let sig_table = crate::signatures::collect_signatures(
-            &module,
-            &mut DiagnosticBucket::new(),
-            &shape_table,
-        );
-        let generic_fn_table = crate::signatures::collect_generic_signatures(
-            &module,
-            &mut DiagnosticBucket::new(),
-            &shape_table,
-        );
-        let (_, _, diags, _) = check(
-            &module,
-            &sig_table,
-            &shape_table,
-            &generic_fn_table,
-            &generic_shape_table,
-            &intrinsics,
-            &std::collections::HashMap::new(),
-            &crate::effective_ownership::EffectiveOwnershipReport::empty(),
-            &HashSet::new(),
-        );
-        let diags: Vec<_> = diags.into_iter().collect();
-        assert_eq!(
-            diags.len(),
-            1,
-            "Expected 1 type-mismatch diagnostic, got: {diags:#?}"
-        );
-
-        let d = &diags[0];
-        assert!(!d.what.is_empty(), "what must be non-empty");
-        assert!(!d.what_instead.is_empty(), "what_instead must be non-empty");
-        assert!(!d.why.is_empty(), "why must be non-empty");
-    }
-}
-
-/// v0.3-M8 Phase 5 (fix round 2) — the compile-time link between the may-block fixpoint and
-/// the Auto-Arc admission's conservative suspension boundary (`authoritative-derivation.md`
-/// "If two predicates genuinely must live apart, give them a compile-time link").
-///
-/// `may_block::analyze` is THE producer of "which functions suspend"; `stmt_may_suspend_
-/// conservative` is a syntactic OVER-approximation of "does this statement contain a
-/// suspension" that the admission consults before expression types exist. The one direction
-/// that matters for soundness: every function the fixpoint marks suspending must contain at
-/// least one statement the conservative predicate flags — otherwise a group could be admitted
-/// across a real suspension the boundary test did not see (R2's hazard: the caller-side
-/// transient crossing a frame). The other direction (the predicate flags a statement the
-/// fixpoint does not) is the intended over-approximation and is not asserted.
-#[cfg(test)]
-mod suspends_parity_tests {
-    use super::*;
-    use std::collections::HashSet;
-
-    /// Every single-file fixture the driver suite ships, parsed standalone. Files that do not
-    /// parse alone or import another module are skipped (their suspends set depends on a unit
-    /// this test does not assemble); the non-vacuity floor below keeps the skip honest.
-    #[test]
-    fn every_suspending_fn_has_a_stmt_the_conservative_predicate_flags() {
-        let dir =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ynz-driver/tests/fixtures");
-        let mut paths: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap_or_else(|e| panic!("fixture dir {}: {e}", dir.display()))
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x == "ynz"))
-            .collect();
-        paths.sort();
-        let mut checked_fns = 0usize;
-        let mut checked_files = 0usize;
-        let mut failures: Vec<String> = Vec::new();
-        for path in &paths {
-            let src = std::fs::read_to_string(path).expect("fixture readable");
-            let db = ynz_parser::CompilerDb::default();
-            let sf = ynz_parser::SourceFile::new(
-                &db,
-                path.file_name().unwrap().to_string_lossy().into_owned(),
-                src,
-            );
-            let parsed = ynz_parser::parse_query(&db, sf);
-            if parsed.diagnostics.iter().next().is_some() {
-                continue;
-            }
-            let module = parsed.module.clone();
-            if module
-                .items
-                .iter()
-                .any(|i| matches!(i, Item::ImportDecl(_)))
-            {
-                continue;
-            }
-            let no_imports: HashSet<String> = HashSet::new();
-            let suspends = crate::may_block::analyze(&module, &no_imports, &no_imports).suspends;
-            let shape_table = crate::shapes::collect_shapes(
-                &module,
-                &Default::default(),
-                &Default::default(),
-                &mut DiagnosticBucket::new(),
-            );
-            let mut sigs = crate::signatures::collect_signatures(
-                &module,
-                &mut DiagnosticBucket::new(),
-                &shape_table,
-            );
-            // Mirror `check_query`: the fixpoint's answer is what `FunctionSig.suspends` carries.
-            for (name, sig) in sigs.fns.iter_mut() {
-                sig.suspends = sig.suspends || suspends.contains(name.as_str());
-            }
-            checked_files += 1;
-            for item in &module.items {
-                let Item::Function(f) = item else {
-                    continue;
-                };
-                if !suspends.contains(&f.name) {
-                    continue;
-                }
-                checked_fns += 1;
-                let flagged = f
-                    .body
-                    .stmts
-                    .iter()
-                    .any(|s| stmt_may_suspend_conservative(s, &sigs));
-                if !flagged {
-                    failures.push(format!(
-                        "{}::{} is in the may-block suspends set but no statement of its body \
-                         is flagged by stmt_may_suspend_conservative",
-                        path.file_name().unwrap().to_string_lossy(),
-                        f.name
-                    ));
-                }
-            }
-        }
-        assert!(
-            checked_files >= 100 && checked_fns >= 50,
-            "vacuous parity sweep: {checked_files} files / {checked_fns} suspending fns checked"
-        );
-        assert!(
-            failures.is_empty(),
-            "suspends-set / conservative-predicate parity broken:\n{}",
-            failures.join("\n")
-        );
-    }
-}

@@ -1,0 +1,28 @@
+// v0.3-M8 Phase 5 (card #626) — ONE spawn of a binding the caller reads after a `wait` is not a
+// sharing case: no group, no `ynz_arc_*` call.
+//
+// Expected output:
+//   task saw 42
+//   caller keeps Mazeroski 6x7
+shape Scene {
+  name: String
+  width: Int
+  height: Int
+}
+
+function render(scene: Scene, results: Channel<Int>) -> Nothing {
+  wait sleep(2)
+  results.send(scene.width * scene.height)
+}
+
+function entrypoint() -> Nothing {
+  let results: Channel<Int> = Channel<Int>()
+  let scene: Scene = { name: `Mazeroski`, width: 6, height: 7 }
+  background render(scene, results)
+  wait sleep(1)
+  let got = results.receive()
+  if (got.exists()) {
+    print(`task saw ${got.value}`)
+  }
+  print(`caller keeps ${scene.name} ${scene.width}x${scene.height}`)
+}
