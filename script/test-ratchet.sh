@@ -100,10 +100,11 @@ expect_equal "counter sees all 7 bypass forms and no false positive" "7 src/sile
 # High: an exemption that matches too much hides a stray file. Only the exact doc patterns pass.
 stray="$(printf '%s\n' \
   docs/reference/REF-modules.md docs/internal/implementation/IMP-modules.md docs/README.md \
+  docs/guides/coming-from-python.md docs/guides/notes.md docs/guides/sub/coming-from-x.md \
   .claude/rules/golden-rules.md \
   docs/reference/notes.md docs/reference/sub/REF-x.md docs/internal/scratchpad/SCRATCH-a.md NOTES.md \
   | stray_markdown_counts_for_paths)"
-expect_equal "only the exact exempt doc patterns pass" "$(printf '1 docs/reference/notes.md\n1 docs/reference/sub/REF-x.md\n1 docs/internal/scratchpad/SCRATCH-a.md\n1 NOTES.md')" "${stray}"
+expect_equal "only the exact exempt doc patterns pass" "$(printf '1 docs/guides/notes.md\n1 docs/guides/sub/coming-from-x.md\n1 docs/reference/notes.md\n1 docs/reference/sub/REF-x.md\n1 docs/internal/scratchpad/SCRATCH-a.md\n1 NOTES.md')" "${stray}"
 
 # High: prose hidden in a form the counter skips (doc, trailing, block) escapes the ratchet, and a
 # counted SAFETY comment or URL string would punish what clippy requires or what is not a comment.
