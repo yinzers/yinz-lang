@@ -24471,14 +24471,14 @@ fn lower_expr_node<'ctx>(
                             .map_err(|e| format!("fixed literal held cell: {e}"))?;
                         cg.hold_in_flight(
                             elem_expr.span(),
-                            ynz_typeck::temporaries::InFlightKind::LiteralField,
+                            ynz_typeck::temporaries::InFlightKind::FixedElement,
                             held,
                         )?;
                     }
                     for elem_expr in elements.iter() {
                         cg.clear_in_flight(
                             elem_expr.span(),
-                            ynz_typeck::temporaries::InFlightKind::LiteralField,
+                            ynz_typeck::temporaries::InFlightKind::FixedElement,
                         )?;
                     }
                     let _ = elem;
@@ -32663,6 +32663,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                     (Type::String, ReleaseForm::StringBuilder)
                 }
                 ynz_typeck::temporaries::InFlightKind::LiteralField
+                | ynz_typeck::temporaries::InFlightKind::FixedElement
                 | ynz_typeck::temporaries::InFlightKind::CollectionLiteral
                 | ynz_typeck::temporaries::InFlightKind::CallArgument => {
                     let coerced_slot = self
@@ -33066,19 +33067,24 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         ty: &Type,
         kind: ynz_typeck::temporaries::InFlightKind,
     ) -> ReleaseForm {
-        let owns_cell = kind == ynz_typeck::temporaries::InFlightKind::LiteralField
-            && matches!(
-                release_step(ty),
-                ReleaseStep::Shape { .. } | ReleaseStep::Maybe { .. }
-            );
-        let is_envelope_argument = kind == ynz_typeck::temporaries::InFlightKind::CallArgument
-            && matches!(
-                release_step(ty),
-                ReleaseStep::Maybe { .. } | ReleaseStep::Union { .. }
-            );
+        use ynz_typeck::temporaries::InFlightKind;
+        let owns_cell = matches!(
+            kind,
+            InFlightKind::LiteralField | InFlightKind::FixedElement
+        ) && matches!(
+            release_step(ty),
+            ReleaseStep::Shape { .. } | ReleaseStep::Maybe { .. }
+        );
+        let is_envelope_view = matches!(
+            kind,
+            InFlightKind::CallArgument | InFlightKind::FixedElement
+        ) && matches!(
+            release_step(ty),
+            ReleaseStep::Maybe { .. } | ReleaseStep::Union { .. }
+        );
         if owns_cell {
             ReleaseForm::Cell
-        } else if is_envelope_argument {
+        } else if is_envelope_view {
             ReleaseForm::Local
         } else {
             ReleaseForm::Value

@@ -114,6 +114,7 @@ pub struct Temporaries {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InFlightKind {
     LiteralField,
+    FixedElement,
     InterpolationBuffer,
     CollectionLiteral,
     CallArgument,
@@ -816,7 +817,7 @@ impl Walk<'_> {
                 })
                 && elements[position + 1..].iter().any(may_raise);
             if held {
-                self.record_in_flight(span_of(element), InFlightKind::LiteralField, key);
+                self.record_in_flight(span_of(element), InFlightKind::FixedElement, key);
             }
         }
     }
