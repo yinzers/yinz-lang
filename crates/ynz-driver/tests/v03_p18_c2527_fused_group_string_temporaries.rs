@@ -1,6 +1,9 @@
 mod support;
 
-use support::{assert_built_balanced_and_asan_clean, at_both_optimization_levels, build_source};
+use support::{
+    assert_built_balanced_and_asan_clean, at_both_optimization_levels,
+    build_source_forming_fused_group,
+};
 
 const MIXED_FUNCTIONS: &str = "
 function crunch(n: Int) -> Int {
@@ -28,14 +31,7 @@ fn assert_mixed_group_balanced(label: &str, entrypoint_body: &str, expected: &st
     let source =
         format!("{MIXED_FUNCTIONS}\nfunction entrypoint() -> Nothing {{\n{entrypoint_body}\n}}\n");
     at_both_optimization_levels(|no_optimize| {
-        let built = build_source(&source, label, no_optimize);
-        let formed_fused_group = std::fs::read_to_string(&built.ir)
-            .expect("read emitted IR")
-            .contains("fused_cf_init_");
-        assert!(
-            formed_fused_group,
-            "{label}: the program must form the group this test is about, or it proves nothing"
-        );
+        let built = build_source_forming_fused_group(&source, label, no_optimize);
         assert_built_balanced_and_asan_clean(label, &built, expected, no_optimize);
     });
 }

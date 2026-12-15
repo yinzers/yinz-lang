@@ -2314,7 +2314,7 @@ struct Cg<'ctx, 'g> {
     unwind_helpers: std::cell::Cell<usize>,
     unwind_reload: Option<(Vec<String>, &'g FunctionDecl)>,
     unwind_cpu_handles: Option<Vec<u64>>,
-    unwind_cpu_failed_member: Option<usize>,
+    unwind_cpu_failure: Option<CpuGroupFailure>,
     // C1f round 2: the heap values (a shape, union or `maybe` that may own boxes) the expression
     // that produced them says a store takes by MOVE (typeck's `TypedModule::heap_moves`), keyed by
     // the LLVM value: the pointer an identifier read loads (a fresh `load` per read), a literal's
@@ -8912,7 +8912,7 @@ fn plain_cg<'ctx, 'g>(
         unwind_helpers: std::cell::Cell::new(0),
         unwind_reload: None,
         unwind_cpu_handles: None,
-        unwind_cpu_failed_member: None,
+        unwind_cpu_failure: None,
         unwinds_enabled: false,
         moved_cell_values: std::collections::HashSet::new(),
         minted_maybe_copies: std::collections::HashSet::new(),
@@ -9409,7 +9409,7 @@ fn lower_function_with_waits<'ctx, 'g>(
         unwind_helpers: std::cell::Cell::new(0),
         unwind_reload: Some((param_names.clone(), f)),
         unwind_cpu_handles: None,
-        unwind_cpu_failed_member: None,
+        unwind_cpu_failure: None,
         unwinds_enabled: !is_main,
         moved_cell_values: std::collections::HashSet::new(),
         minted_maybe_copies: std::collections::HashSet::new(),
@@ -16557,14 +16557,17 @@ fn emit_cpu_member_poll<'ctx, 'g>(
 
     cg.builder.position_at_end(poll_bb);
     let result_slot = frame_byte_ptr(cg, result_offset, &format!("{name_prefix}_rslot_{idx}"))?;
-    cg.unwind_cpu_failed_member = cg.unwind_cpu_handles.as_ref().map(|_| idx);
+    cg.unwind_cpu_failure = cg
+        .unwind_cpu_handles
+        .as_ref()
+        .map(|_| CpuGroupFailure::CpuMember(idx));
     let poll_site = cg.call_that_may_raise(
         cg.rt.ynz_rt_join_poll,
         &[handle.into(), waker_ctx.into(), result_slot.into()],
         &Vec::new(),
         &format!("{name_prefix}_poll_{idx}"),
     );
-    cg.unwind_cpu_failed_member = None;
+    cg.unwind_cpu_failure = None;
     let poll_result = poll_site?
         .try_as_basic_value()
         .basic()
@@ -16745,14 +16748,28 @@ fn emit_io_member_poll<'ctx, 'g>(
         child_frame_name,
     )?;
 
-    let poll = cg
-        .builder
-        .build_call(
+    cg.unwind_cpu_failure = cg
+        .unwind_cpu_handles
+        .as_ref()
+        .map(|_| CpuGroupFailure::IoMember);
+    let poll_site = if cg.unwind_cpu_handles.is_some() {
+        cg.call_that_may_raise(
             resume_fn,
             &[child_frame.into(), waker_ctx.into()],
+            &Vec::new(),
             poll_call_name,
         )
-        .map_err(|e| format!("io member poll {callee_name}: {e}"))?
+    } else {
+        cg.builder
+            .build_call(
+                resume_fn,
+                &[child_frame.into(), waker_ctx.into()],
+                poll_call_name,
+            )
+            .map_err(|e| format!("io member poll {callee_name}: {e}"))
+    };
+    cg.unwind_cpu_failure = None;
+    let poll = poll_site?
         .try_as_basic_value()
         .basic()
         .ok_or_else(|| format!("io member poll {callee_name} returned void"))?
@@ -17734,6 +17751,12 @@ fn emit_fused_group_spawn_poll<'ctx, 'g>(
         .map(|s| (s.handle_offset, s.result_offset))
         .unzip();
 
+    cg.enter_statement_unwind(
+        &f.body.stmts[members[0].0],
+        ynz_typeck::release_plan::stmt_span(&f.body.stmts[members[0].0]),
+    );
+    cg.unwind_cpu_handles = Some(handle_offsets.clone());
+
     // --- Build one trampoline per CPU member (shared packing helper). ---
     let mut trampoline_fns: Vec<FunctionValue<'ctx>> = Vec::with_capacity(cpu_count);
     for (idx, child) in cpu_members.iter().enumerate() {
@@ -18044,6 +18067,8 @@ fn emit_fused_group_spawn_poll<'ctx, 'g>(
         }
     }
 
+    cg.unwind_cpu_handles = None;
+    cg.leave_statement_unwind();
     *current_state = poll_state_idx + 1;
     Ok(())
 }
@@ -24224,8 +24249,13 @@ fn lower_expr_node<'ctx>(
                         if gives {
                             val = own_given_maybe(cg, arg, val)?;
                         }
+                        if gives {
+                            cg.hold_in_flight_argument(arg, val)?;
+                        }
                         call_args.push(val);
                     }
+                    let call_arguments: Vec<&Expr> = call.args.iter().collect();
+                    cg.clear_in_flight_arguments(&call_arguments)?;
                     // Phase 6 Step 5 (R6 re-measurement): budget tick before every direct
                     // user call when the experiment toggle is on — see
                     // `callsite_preempt_checks_enabled`.
@@ -24455,6 +24485,11 @@ fn lower_expr_node<'ctx>(
                     ));
                 }
                 let map_ptr = cg.map_new(&key_ty, &val_ty, "map_new")?;
+                cg.hold_in_flight(
+                    expr.span(),
+                    ynz_typeck::temporaries::InFlightKind::CollectionLiteral,
+                    map_ptr,
+                )?;
                 for f in fields {
                     let key_global = build_string_global(cg.ctx, cg.module, &f.name, "imap_key");
                     let key_ptr = key_global.as_pointer_value();
@@ -24468,6 +24503,10 @@ fn lower_expr_node<'ctx>(
                         "imap_set",
                     )?;
                 }
+                cg.clear_in_flight(
+                    expr.span(),
+                    ynz_typeck::temporaries::InFlightKind::CollectionLiteral,
+                )?;
                 Ok(map_ptr.into())
             } else {
                 lower_struct_lit(cg, expr, fields)
@@ -24532,6 +24571,21 @@ fn lower_expr_node<'ctx>(
                         cg.builder
                             .build_store(gep, bits)
                             .map_err(|e| format!("{e}"))?;
+                        let held = cg
+                            .builder
+                            .build_int_to_ptr(bits, cg.ptr(), "fixed_lit_held")
+                            .map_err(|e| format!("fixed literal held cell: {e}"))?;
+                        cg.hold_in_flight(
+                            elem_expr.span(),
+                            ynz_typeck::temporaries::InFlightKind::LiteralField,
+                            held,
+                        )?;
+                    }
+                    for elem_expr in elements.iter() {
+                        cg.clear_in_flight(
+                            elem_expr.span(),
+                            ynz_typeck::temporaries::InFlightKind::LiteralField,
+                        )?;
                     }
                     let _ = elem;
                     Ok(slot.into())
@@ -24540,6 +24594,11 @@ fn lower_expr_node<'ctx>(
                     // BuiltinArray: heap-allocate via the by-value choke point.
                     let elem_ty = elem.as_ref().clone();
                     let arr_ptr = cg.array_new(&elem_ty, "arr_new")?;
+                    cg.hold_in_flight(
+                        expr.span(),
+                        ynz_typeck::temporaries::InFlightKind::CollectionLiteral,
+                        arr_ptr,
+                    )?;
                     for elem_expr in elements.iter() {
                         let elem_ty2 = cg.expr_type(elem_expr);
                         // The element's 16 bytes are copied into the array cell by the runtime
@@ -24551,6 +24610,10 @@ fn lower_expr_node<'ctx>(
                         // reaches this arm.
                         cg.array_elem_push(arr_ptr, elem_val, &elem_ty2, "arr_push", None)?;
                     }
+                    cg.clear_in_flight(
+                        expr.span(),
+                        ynz_typeck::temporaries::InFlightKind::CollectionLiteral,
+                    )?;
                     Ok(arr_ptr.into())
                 }
                 other => Err(format!(
@@ -24707,6 +24770,11 @@ fn lower_expr_node<'ctx>(
             };
 
             let map_ptr = cg.map_new(&key_ty, &val_ty, "map_new")?;
+            cg.hold_in_flight(
+                expr.span(),
+                ynz_typeck::temporaries::InFlightKind::CollectionLiteral,
+                map_ptr,
+            )?;
 
             for (key_expr, val_expr) in entries {
                 let key_val = lower_expr(cg, key_expr)?;
@@ -24716,6 +24784,10 @@ fn lower_expr_node<'ctx>(
                 let key_operand = cg.map_key_operand(key_val, &key_expr_ty, key_kind)?;
                 cg.map_val_set(map_ptr, key_operand, key_kind, val_val, &val_ty, "map_set")?;
             }
+            cg.clear_in_flight(
+                expr.span(),
+                ynz_typeck::temporaries::InFlightKind::CollectionLiteral,
+            )?;
             Ok(map_ptr.into())
         }
 
@@ -28097,6 +28169,12 @@ fn lower_ufcs_call<'ctx>(
     } else {
         recv_val
     };
+    if matches!(
+        cg.plain_callee_param_ownership(method, 0),
+        Some(Some(OwnershipModifier::Give))
+    ) {
+        cg.hold_in_flight_argument(receiver, recv_val)?;
+    }
     let mut args: Vec<BasicMetadataValueEnum<'ctx>> = vec![recv_val.into()];
     for (extra_index, arg) in extra_args.iter().enumerate() {
         // The receiver is parameter 0, so the extra arguments start at parameter 1.
@@ -28109,8 +28187,14 @@ fn lower_ufcs_call<'ctx>(
         if gives {
             arg_val = own_given_maybe(cg, arg, arg_val)?;
         }
+        if gives {
+            cg.hold_in_flight_argument(arg, arg_val)?;
+        }
         args.push(arg_val.into());
     }
+    let mut passed_arguments: Vec<&Expr> = vec![receiver];
+    passed_arguments.extend(extra_args.iter());
+    cg.clear_in_flight_arguments(&passed_arguments)?;
 
     let call = cg
         .builder
@@ -28462,7 +28546,7 @@ fn lower_struct_lit<'ctx>(
 
         let val = lower_expr(cg, &lit_field.value)?;
         store_field(cg, val, &field_ty, gep)?;
-        cg.hold_in_flight_field(&lit_field.value, gep)?;
+        cg.hold_in_flight_field(&lit_field.value, &field_ty, gep)?;
     }
     for lit_field in fields {
         cg.clear_in_flight_field(&lit_field.value)?;
@@ -30624,13 +30708,19 @@ struct UnwindRelease<'ctx> {
     value: PointerValue<'ctx>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum CpuGroupFailure {
+    CpuMember(usize),
+    IoMember,
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct UnwindPadKey {
     statement: (usize, usize),
     temporaries: usize,
     loop_copies: usize,
     held_collections: usize,
-    cpu_failed_member: Option<usize>,
+    cpu_failure: Option<CpuGroupFailure>,
 }
 
 /// One temporary of a statement: the entry-block slot that holds the value it builds (null until it
@@ -32690,19 +32780,23 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 ynz_typeck::temporaries::InFlightKind::InterpolationBuffer => {
                     (Type::String, ReleaseForm::StringBuilder)
                 }
-                ynz_typeck::temporaries::InFlightKind::LiteralField => {
-                    let ty = self
-                        .typed
-                        .expr_types
-                        .get(&in_flight.span)
-                        .cloned()
+                ynz_typeck::temporaries::InFlightKind::LiteralField
+                | ynz_typeck::temporaries::InFlightKind::CollectionLiteral
+                | ynz_typeck::temporaries::InFlightKind::CallArgument => {
+                    let coerced_slot = self
+                        .coercion_at(in_flight.span)
+                        .map(|coercion| coercion.slot.clone());
+                    let ty = coerced_slot
+                        .or_else(|| self.typed.expr_types.get(&in_flight.span).cloned())
                         .ok_or_else(|| {
                             format!(
-                                "internal: the in-flight field at {}..{} has no recorded type",
+                                "internal: the in-flight value at {}..{} has no recorded type",
                                 in_flight.span.0, in_flight.span.1
                             )
                         })?;
-                    (self.resolve_type(&ty), ReleaseForm::Local)
+                    let ty = self.resolve_type(&ty);
+                    let form = self.in_flight_release_form(&ty, in_flight.kind);
+                    (ty, form)
                 }
             };
             let (slot, frame_slot) = if frame_backed {
@@ -33085,17 +33179,74 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         self.hold_in_flight(span, kind, self.ptr().const_null())
     }
 
-    fn hold_in_flight_field(&self, value: &Expr, field: PointerValue<'ctx>) -> Result<(), String> {
+    fn in_flight_release_form(
+        &self,
+        ty: &Type,
+        kind: ynz_typeck::temporaries::InFlightKind,
+    ) -> ReleaseForm {
+        let owns_cell = kind == ynz_typeck::temporaries::InFlightKind::LiteralField
+            && matches!(
+                release_step(ty),
+                ReleaseStep::Shape { .. } | ReleaseStep::Maybe { .. }
+            );
+        let is_envelope_argument = kind == ynz_typeck::temporaries::InFlightKind::CallArgument
+            && matches!(
+                release_step(ty),
+                ReleaseStep::Maybe { .. } | ReleaseStep::Union { .. }
+            );
+        if owns_cell {
+            ReleaseForm::Cell
+        } else if is_envelope_argument {
+            ReleaseForm::Local
+        } else {
+            ReleaseForm::Value
+        }
+    }
+
+    fn hold_in_flight_field(
+        &self,
+        value: &Expr,
+        field_ty: &Type,
+        field: PointerValue<'ctx>,
+    ) -> Result<(), String> {
         let kind = ynz_typeck::temporaries::InFlightKind::LiteralField;
         if self.in_flight_slot(value.span(), kind).is_none() {
             return Ok(());
         }
-        let stored = self
-            .builder
-            .build_load(self.ptr(), field, "in_flight_field")
-            .map_err(|err| format!("load an in-flight field: {err}"))?
-            .into_pointer_value();
-        self.hold_in_flight(value.span(), kind, stored)
+        let held = match self.stored_release(field_ty, ReleaseHome::Field)? {
+            Some((_, true)) => field,
+            _ => self
+                .builder
+                .build_load(self.ptr(), field, "in_flight_field")
+                .map_err(|err| format!("load an in-flight field: {err}"))?
+                .into_pointer_value(),
+        };
+        self.hold_in_flight(value.span(), kind, held)
+    }
+
+    fn hold_in_flight_argument(
+        &self,
+        argument: &Expr,
+        value: BasicValueEnum<'ctx>,
+    ) -> Result<(), String> {
+        if value.is_pointer_value() {
+            self.hold_in_flight(
+                argument.span(),
+                ynz_typeck::temporaries::InFlightKind::CallArgument,
+                value.into_pointer_value(),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn clear_in_flight_arguments(&self, arguments: &[&Expr]) -> Result<(), String> {
+        for argument in arguments {
+            self.clear_in_flight(
+                argument.span(),
+                ynz_typeck::temporaries::InFlightKind::CallArgument,
+            )?;
+        }
+        Ok(())
     }
 
     fn clear_in_flight_field(&self, value: &Expr) -> Result<(), String> {
@@ -33887,7 +34038,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         let (key, entries) = (statement.key, statement.entries);
         let temporaries = self.temporary_frames.iter().map(Vec::len).sum::<usize>();
         let mut releases_something = !copies.is_empty()
-            || self.unwind_cpu_failed_member.is_some()
+            || self.unwind_cpu_failure.is_some()
             || temporaries > 0
             || !self.open_loop_copies.is_empty()
             || !self.loop_held.is_empty();
@@ -33905,7 +34056,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             temporaries,
             loop_copies: self.open_loop_copies.len(),
             held_collections: self.loop_held.len(),
-            cpu_failed_member: self.unwind_cpu_failed_member,
+            cpu_failure: self.unwind_cpu_failure,
         };
         let cacheable = copies.is_empty() && !(self.sm_frame_ptr.is_some() && temporaries > 0);
         if cacheable {
@@ -33953,10 +34104,10 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     }
 
     fn release_unwind_cpu_handles(&self) -> Result<(), String> {
-        let (Some(frame_ptr), Some(offsets), Some(failed_member)) = (
+        let (Some(frame_ptr), Some(offsets), Some(failure)) = (
             self.sm_frame_ptr,
             self.unwind_cpu_handles.as_ref(),
-            self.unwind_cpu_failed_member,
+            self.unwind_cpu_failure,
         ) else {
             return Ok(());
         };
@@ -33971,7 +34122,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                     )
                     .map_err(|err| format!("unwind handle slot gep: {err}"))?
             };
-            if member != failed_member {
+            if failure != CpuGroupFailure::CpuMember(member) {
                 let handle = self
                     .builder
                     .build_load(self.ptr(), slot, "unwind_handle")

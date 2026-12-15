@@ -192,6 +192,18 @@ fn build_fixture(
     )
 }
 
+pub fn build_source_forming_fused_group(program: &str, label: &str, no_optimize: bool) -> Built {
+    let built = build_source(program, label, no_optimize);
+    let formed_fused_group = std::fs::read_to_string(&built.ir)
+        .expect("read emitted IR")
+        .contains("fused_cf_init_");
+    assert!(
+        formed_fused_group,
+        "{label}: the program must form the group this test is about, or it proves nothing"
+    );
+    built
+}
+
 /// [`build`] for a program given as text: for the suites that generate a family of programs from
 /// a template (one per spawn count, say) rather than keeping a file for each.
 pub fn build_source(program: &str, label: &str, no_optimize: bool) -> Built {
@@ -874,7 +886,16 @@ pub fn sweep_in_parallel<'items, Result: Send>(
 /// leak, one given back twice is a free).
 pub fn assert_asan_and_leaks_clean(label: &str, program: &str, expected: &str, no_optimize: bool) {
     let built = build_source(program, label, no_optimize);
-    let mut command = Command::new(build_asan(&built));
+    assert_built_asan_and_leaks_clean(label, &built, expected, no_optimize);
+}
+
+pub fn assert_built_asan_and_leaks_clean(
+    label: &str,
+    built: &Built,
+    expected: &str,
+    no_optimize: bool,
+) {
+    let mut command = Command::new(build_asan(built));
     command.env("ASAN_OPTIONS", "detect_leaks=1:free_fill_byte=0");
     let run = run_with_watchdog(command);
     assert!(
