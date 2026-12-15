@@ -815,7 +815,7 @@ Output:
 
 **Collection types start with a capital letter — `array`, `fixed` and `map` are not type names:**
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let scores: array<Int> = []
   print(scores.count())

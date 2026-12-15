@@ -28,22 +28,22 @@ The compiler maps which line needs which value. Lines that don't need each other
 
 ```ynz
 function fetchCurrentUser() -> Int {
-  wait sleep(10)
+  sleep(10)
   return 1
 }
 
 function fetchFeed(user: Int) -> Int {
-  wait sleep(10)
+  sleep(10)
   return user + 10
 }
 
 function fetchMessages(user: Int) -> Int {
-  wait sleep(10)
+  sleep(10)
   return user + 20
 }
 
 function fetchStats(user: Int) -> Int {
-  wait sleep(10)
+  sleep(10)
   return user + 30
 }
 
@@ -127,7 +127,8 @@ function entrypoint() -> Nothing {
 
 ## `wait` — when you need explicit ordering
 
-**Calling a function that waits is automatic — you never type `wait` before it.** When a function you call has to wait for the outside world, the compiler pauses your function until the call is done. The base pause itself is the one place you write `wait`: `wait sleep(10)` pauses for 10 milliseconds. A bare `sleep(10)` does not pause.
+**Calling a function that waits is automatic — you never type `wait` before it.** When a function you call has to wait for the outside world, the compiler pauses your function until the call is done. The base pause is `sleep`: `sleep(10)` on its own line pauses for 10 milliseconds. Writing `wait` in front (`wait sleep(10)`) does the same thing.
+<!-- code: crates/ynz-parser/src/parser.rs:1492-1492, crates/ynz-parser/src/parser.rs:4498-4508, crates/ynz-ast/src/nodes.rs:632-634 -->
 
 **`wait` is only for ordering.** Use it when one call must finish before the next line runs, but the compiler can't see that. That happens when the two calls touch different things and no value passes between them.
 
@@ -137,7 +138,7 @@ Most code never needs `wait`. The compiler orders reads and writes from the owne
 
 ```ynz
 function chargePayment(orderId: Int) -> Nothing {
-  wait sleep(20)
+  sleep(20)
   print(`charged order ${orderId.toString()}`)
 }
 
@@ -166,7 +167,7 @@ Each call passes no value to the next, so `wait chargePayment(orderId)` is how y
 
 ```ynz
 function fetchPage(page: Int) -> Int {
-  wait sleep(10)
+  sleep(10)
   return page * 100
 }
 
@@ -186,12 +187,12 @@ A loop already runs one pass at a time, so this loop would fetch the pages in or
 
 ```ynz
 function fetchUser(id: Int) -> Int {
-  wait sleep(10)
+  sleep(10)
   return id + 1000
 }
 
 function fetchPermissions(user: Int) -> Int {
-  wait sleep(10)
+  sleep(10)
   return user + 1
 }
 
@@ -212,6 +213,69 @@ function entrypoint() -> Nothing {
 
 ---
 
+## Values that wait with you
+
+A function that waits keeps its local values while it is paused, and it can take and return any kind of value. Shapes, `Maybe<T>`, `options`, unions, `Fixed<T>` lists, arrays, maps, strings and numbers all work. So does a generic function:
+
+```ynz
+options Status {
+  active
+  retired
+}
+
+shape Player {
+  name: String
+  status: Status
+}
+
+function loadPlayer(name: String) -> Player {
+  sleep(10)
+  let player: Player = { name: name, status: Status.active }
+  return player
+}
+
+function findNickname(names: Array<String>, index: Int) -> Maybe<String> {
+  sleep(10)
+  return names.get(index)
+}
+
+function slowEcho<T>(value: T) -> T {
+  sleep(10)
+  return value
+}
+
+function entrypoint() -> Nothing {
+  let player = loadPlayer(`Ana`)
+  let nicknames: Array<String> = [`Ace`, `Bo`]
+  let nickname = findNickname(nicknames, 1)
+  let games = slowEcho(12)
+  sleep(10)
+  print(player.name)
+  print(nickname.or(`none`))
+  print(games.toString())
+}
+```
+
+Output:
+
+```text
+Ana
+Bo
+12
+```
+
+`player`, `nickname` and `games` are all still there after the second pause. The program prints the same with `--no-auto-parallel`.
+
+A few things cannot be held across a pause yet. Each has a compile error that says what to write instead:
+
+- **A range you stored in a variable.** Write the range inside the `for` header, `for (lap in range(0, 3))`, not `let laps = range(0, 3)` before a pause.
+- **A map entry's `key` or `value` read after a pause inside `for (entry in map)`.** Read both before the pause and keep them in their own variables.
+- **A `dynamic` value.** A local declared `dynamic Printable` cannot be used after a pause. Read the plain values you need from it before the pause.
+
+<!-- code: crates/ynz-typeck/src/frame_home.rs:7-58, crates/ynz-typeck/src/check.rs:12994-13004, crates/ynz-typeck/src/check.rs:15584-15635, crates/ynz-codegen/src/suspending_instance.rs:21-66, crates/ynz-codegen/src/emit.rs:3031-3073, crates/ynz-codegen/src/emit.rs:20106-20141 -->
+
+---
+
 ## Loops run one pass at a time
 
 Separate statements that don't need each other run at the same time. The passes of a loop do not: each pass finishes before the next one starts.
@@ -226,7 +290,7 @@ Separate statements that don't need each other run at the same time. The passes 
 
 ```ynz
 function sendWelcomeEmail(userId: Int) -> Nothing {
-  wait sleep(10)
+  sleep(10)
   print(`welcome email sent to ${userId.toString()}`)
 }
 
@@ -238,7 +302,7 @@ function entrypoint() -> Nothing {
   background sendWelcomeEmail(7)
   background logAnalytics(3)
   // the function carries on right away — these tasks run on their own
-  wait sleep(50)
+  sleep(50)
 }
 ```
 
@@ -490,7 +554,7 @@ Because of that, the function you start must take a channel parameter to receive
 
 ```ynz
 function slowCount() -> Int errors {
-  wait sleep(10)
+  sleep(10)
   return 3
 }
 
@@ -512,7 +576,7 @@ Add a `Channel<T>` parameter to the task's function and pass a channel when you 
 
 ```ynz
 function divide(top: Int, bottom: Int) -> Int errors {
-  wait sleep(10)
+  sleep(10)
   return top / bottom
 }
 
@@ -527,15 +591,19 @@ function entrypoint() -> Nothing {
 
 The program prints the `RUNTIME ERROR` text for the division on stderr, then `the task failed: This task stopped with a runtime error and produced no value: division by zero (Int) at ...` on stdout, and exits normally. If you skip the `.failed()` check, the error goes up like any other `errors` value; `.or(fallback)` is you choosing to ignore it. The same runtime error outside any task, in `entrypoint` or in a function it calls, still stops the whole program with the `RUNTIME ERROR` text, after writing out what it printed so far.
 
+A task that fails gives back everything it held, so a failed task leaks nothing: its arguments, the strings, arrays and maps it had built, and a value it was still building when the error hit. A task with no handle fails the same way: the `RUNTIME ERROR` text goes to stderr, the task ends, and the rest of the program carries on.
+<!-- code: crates/ynz-runtime/src/lib.rs:124-141, crates/ynz-runtime/src/lib.rs:151-167, crates/ynz-runtime/src/task_failure.rs:10-46, crates/ynz-runtime/src/runtime.rs:1307-1350, crates/ynz-runtime/src/handle.rs:264-280, crates/ynz-codegen/src/emit.rs:34482-34545, crates/ynz-typeck/src/release_plan.rs:1321-1323 -->
+
+
 One more rule: the handle form needs a function that can pause (one that uses `wait` or a channel, or calls something that does). For a plain calculation that never pauses, use fire-and-forget `background crunch()`. Handles for those are not supported yet, and the compile error says so.
 
 **When the handle goes out of scope, the task stops.** A handle belongs to the block it was declared in. When that block ends (or the function returns), the task stops at its next pause, and anything it would have done after that never runs:
 
 ```ynz
 function worker() -> Int errors {
-  wait sleep(20)
+  sleep(20)
   print(`worker: after first sleep`)
-  wait sleep(20)
+  sleep(20)
   print(`worker: done`)
   return 42
 }
@@ -547,7 +615,7 @@ function entrypoint() -> Nothing {
   }
   // `h` is gone, so `worker` was stopped. "worker: done" never prints.
   print(`block exited`)
-  wait sleep(150)
+  sleep(150)
   print(`finished`)
 }
 ```
@@ -585,9 +653,38 @@ Cannot use `background` with a function that borrows its arguments.
 
 Change the parameter to `give`, or pass a copy: `background processData(data.copy())` to a function that takes `give`.
 
-A `share` parameter only works while the original owner still has the value. A background task might still be running after the current function returns and the value is gone. So the function you start with `background` must take its parameters as `give`, or the caller passes a `.copy()` (an independent value the task owns).
+A `share` parameter only works while the original owner still has the value. A background task might still be running after the current function returns and the value is gone. So the function you start with `background` cannot declare a parameter `share` or `lend`. A `lend` parameter is refused with "Cannot use `background` with a function that mutates its arguments via `lend`." A parameter with no word, or with `give`, works: the compiler gives your value to the task or copies it for the task, as described below. You can always pass `.copy()` yourself (an independent value the task owns).
+<!-- code: crates/ynz-typeck/src/check.rs:6151-6180, crates/ynz-typeck/src/check.rs:2954-3128 -->
 
 **The one special case: `Channel<T>` parameters.** A channel is made to be held by two tasks at once, so passing a channel to a background task is always allowed, and you keep using your end afterward. Everything in the channels section above relies on this.
+
+**The task sees its arguments as a plain call would.** `background` reads every argument from left to right before it copies or gives any of them away. If a later argument changes an earlier one, the task gets the changed value:
+
+```ynz
+function addBonus(lend scores: Array<Int>) -> Int {
+  scores.add(99)
+  return scores.count()
+}
+
+function report(scores: Array<Int>, count: Int) -> Nothing {
+  print(`${scores.count()} scores, ${count} counted`)
+}
+
+function entrypoint() -> Nothing {
+  let scores: Array<Int> = [70, 80, 90]
+  background report(scores, addBonus(scores))
+  sleep(50)
+}
+```
+
+Output:
+
+```text
+4 scores, 4 counted
+```
+
+The same rule holds when you keep the handle (`let h = background report(...)`): a value you do not use again after the call is given to the task, and a value you do use again is copied.
+<!-- code: crates/ynz-codegen/src/emit.rs:25169-25174, crates/ynz-codegen/src/emit.rs:26317-26317, crates/ynz-codegen/src/emit.rs:26630-26630, crates/ynz-typeck/src/check.rs:3155-3206 -->
 
 **A union cannot go to a generic parameter of a `background` function.** A task keeps its own copy of a union argument, and it can make that copy only when the function declares the union type. A generic parameter gives the task no union slot to copy into, so the compiler refuses it:
 
@@ -640,7 +737,7 @@ function entrypoint() -> Nothing {
   let event: WebhookEvent = { id: 1, kind: `push` }
   let status = handleWebhook(event)
   print(status.toString())
-  wait sleep(50)
+  sleep(50)
 }
 ```
 
@@ -666,11 +763,61 @@ function entrypoint() -> Nothing {
   let event: WebhookEvent = { id: 1, kind: `push` }
   let status = handleWebhook(event)
   print(status.toString())
-  wait sleep(50)
+  sleep(50)
 }
 ```
 
 **The IDE warns about large copies.** When a `.copy()` handed to a `background` task is larger than 64 bytes and you could give the value away instead, the IDE shows a hint at the call suggesting `give`. Move the later use of the value above the `background` call to avoid the copy.
+
+---
+
+## Tasks that only read a value share it
+
+When two or more `background` tasks only read the same value, the compiler makes one copy and gives every task a counted reference to it. The count says how many holders the copy has, and the last one to finish frees it. You write nothing, and your own variable is untouched:
+
+```ynz
+shape Roster {
+  team: String
+  players: Int
+}
+
+function countPlayers(roster: Roster, results: Channel<Int>) -> Nothing {
+  sleep(10)
+  results.send(roster.players)
+}
+
+function entrypoint() -> Nothing {
+  let results: Channel<Int> = Channel<Int>()
+  let roster: Roster = { team: `Pirates`, players: 26 }
+  background countPlayers(roster, results)
+  background countPlayers(roster, results)
+  let first = results.receive()
+  let second = results.receive()
+  let total = first.or(0) + second.or(0)
+  print(`tasks counted ${total}`)
+  print(`${roster.team} still has ${roster.players}`)
+}
+```
+
+Output:
+
+```text
+tasks counted 52
+Pirates still has 26
+```
+
+The program prints the same as it would with a copy per task. Sharing only saves the copies. The editor shows `// shared by reference count with 2 tasks — read-only` after the `background` lines.
+
+The compiler shares a value when all of these hold:
+
+- Two or more `background` lines in one block pass the whole variable, or one `background` line inside a loop does. A loop shares one copy for all its passes. A `wait` between the `background` lines does not stop the sharing.
+- Every function you start only reads that parameter, all the way down through the functions it calls.
+- Nothing changes or reassigns the variable between the `background` lines.
+- The value is a shape, an `Array` or a `Map` that holds only `Int`, `Float`, `Boolean` and `String` values, `Number` fields of 34 digits or fewer, and arrays, maps (with `Int`, `Float`, `Boolean` or `String` keys) and shapes of those. A `Maybe`, a union, a `Channel` or a `Fixed` inside it means each task gets its own copy.
+- The function that starts the tasks does not declare `errors`.
+
+When any of these fails, each task gets its own copy, as in the section above. To give one task its own copy on purpose, write `.copy()` at that `background` line: `background countPlayers(roster.copy(), results)`.
+<!-- code: crates/ynz-typeck/src/check.rs:3224-3242, crates/ynz-typeck/src/check.rs:3270-3357, crates/ynz-typeck/src/check.rs:3359-3480, crates/ynz-typeck/src/types.rs:450-497, crates/ynz-typeck/src/effective_ownership.rs:559-598, crates/ynz-typeck/src/inlay_hint_passes.rs:958-978 -->
 
 ---
 
@@ -684,12 +831,12 @@ function fetchCurrentUser() -> Int errors {
 }
 
 function fetchFeed(user: Int) -> Int errors {
-  wait sleep(10)
+  sleep(10)
   return user + 10
 }
 
 function fetchMessages(user: Int) -> Int errors {
-  wait sleep(10)
+  sleep(10)
   return user + 20
 }
 
@@ -754,6 +901,9 @@ You don't write anything special.  No `background`, no `wait`.  Just normal code
 The compiler only does this when `crunchStat` does heavy work (a loop or
 lots of math inside).  A small function that returns right away isn't worth it:
 starting work on another core would take longer than just running it.
+
+Each call must also pass exactly one argument, written as a whole number or as a variable name, and its type must be `Int` (or `Number`, for a variable). A call that passes a `Float`, a `String`, a `Boolean` or an expression such as `seed + 1`, or that passes more than one argument, runs in order with the other lines. It prints the same result, only without the extra cores.
+<!-- code: crates/ynz-typeck/src/cpu_admission.rs:295-308, crates/ynz-typeck/src/cpu_admission.rs:502-621 -->
 
 Your editor shows what is happening in muted text. Line numbers count from the top of the example above:
 

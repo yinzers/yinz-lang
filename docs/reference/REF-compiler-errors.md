@@ -126,7 +126,7 @@ Every type name starts with a capital letter, built-in types included. Two mista
 
 **A lowercase built-in type name.** Writing `int`, `float`, `number`, `boolean`, `string`, `range`, `maybe`, `array`, `fixed`, `map`, `channel` or `nothing` where a type goes is an error. The editor offers a quick-fix titled ``Write `Int` instead of `int` `` (with the names you wrote) that rewrites the name:
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let health: int = 100
 }

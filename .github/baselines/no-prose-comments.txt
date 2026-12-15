@@ -204,7 +204,7 @@
 8 crates/ynz-parser/src/trivia.rs
 25 crates/ynz-parser/src/type_positions.rs
 3 crates/ynz-parser/tests/common/mod.rs
-20 crates/ynz-parser/tests/error_recovery.rs
+7 crates/ynz-parser/tests/error_recovery.rs
 29 crates/ynz-parser/tests/keyword_sync.rs
 54 crates/ynz-parser/tests/lex.rs
 80 crates/ynz-parser/tests/parse.rs
@@ -232,7 +232,7 @@
 43 crates/ynz-runtime/src/sync.rs
 8 crates/ynz-runtime/tests/bignum_compare.rs
 5 crates/ynz-runtime/tests/bignum_to_float.rs
-8 crates/ynz-runtime/tests/channel_capacity_edges.rs
+7 crates/ynz-runtime/tests/channel_capacity_edges.rs
 26 crates/ynz-runtime/tests/container_string_release.rs
 171 crates/ynz-runtime/tests/m2_runtime.rs
 17 crates/ynz-runtime/tests/m2_spike.rs

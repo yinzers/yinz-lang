@@ -174,7 +174,7 @@ const ERRORS_CAPABLE_ACROSS_WAIT: &str = "function launch() -> Int errors {
 }
 ";
 
-macro_rules! arc_cases {
+macro_rules! arc_admitted_cases {
     ($($case:ident: $body:expr, |$output:ident| $check:block;)+) => { $(
         #[test]
         fn $case() {
@@ -184,15 +184,26 @@ macro_rules! arc_cases {
     )+ };
 }
 
-arc_cases! {
-    a_wait_between_two_spawns_keeps_one_group: ACROSS_WAIT_GROUP, |output| {
+macro_rules! arc_declined_cases {
+    ($($case:ident: $body:expr;)+) => { $(
+        #[test]
+        fn $case() {
+            let output = clean(&program($body));
+            assert_eq!(arc_members(&output), Vec::new());
+            assert!(output.typed_module.arc_loop_hoists.is_empty());
+        }
+    )+ };
+}
+
+arc_admitted_cases! {
+    high_wait_between_two_spawns_splits_the_group_or_misses_its_first_and_last_member: ACROSS_WAIT_GROUP, |output| {
         let members = arc_members(&output);
         assert_eq!(members.len(), 2);
         assert_eq!(members[0].0, members[1].0);
         assert!(members.contains(&(members[0].0, true, false)));
         assert!(members.contains(&(members[0].0, false, true)));
     };
-    a_wait_between_the_spawns_gives_the_transient_a_frame_slot: ACROSS_WAIT_GROUP, |output| {
+    high_wait_between_the_spawns_leaves_the_transient_out_of_the_frame_and_it_is_lost_across_the_wait: ACROSS_WAIT_GROUP, |output| {
         let slot = arc_transient_name(only_group(&output));
         assert!(
             crossing_names(&output, "launch").contains(&slot),
@@ -200,14 +211,11 @@ arc_cases! {
             crossing_names(&output, "launch")
         );
     };
-    spawns_with_no_wait_between_keep_the_transient_out_of_the_crossing_set: STRAIGHT_LINE_GROUP, |output| {
+    high_spawns_with_no_wait_between_put_the_transient_in_the_crossing_set: STRAIGHT_LINE_GROUP, |output| {
         let slot = arc_transient_name(only_group(&output));
         assert!(!crossing_names(&output, "launch").contains(&slot));
     };
-    a_lone_spawn_before_a_wait_records_no_group: LONE_SPAWN_THEN_WAIT, |output| {
-        assert_eq!(arc_members(&output), Vec::new());
-    };
-    a_loop_spawning_a_read_only_binding_records_one_hoist_with_clone_only_members: LOOP_ONE_SITE, |output| {
+    high_loop_spawning_a_read_only_binding_mints_a_block_per_trip_or_records_a_first_or_last_member: LOOP_ONE_SITE, |output| {
         assert_eq!(arc_members(&output).len(), 1);
         let (_, first, last) = arc_members(&output)[0];
         assert!(!first && !last, "a loop member only clones");
@@ -216,25 +224,17 @@ arc_cases! {
             1
         );
     };
-    a_loop_whose_body_waits_gives_the_loop_transient_a_frame_slot: LOOP_WITH_WAIT_IN_BODY, |output| {
+    high_loop_whose_body_waits_leaves_the_loop_transient_out_of_the_frame_and_it_is_lost_across_the_wait: LOOP_WITH_WAIT_IN_BODY, |output| {
         let slot = arc_transient_name(only_group(&output));
         assert!(crossing_names(&output, "launch").contains(&slot));
     };
-    a_loop_that_writes_the_binding_records_nothing: LOOP_WRITES_BINDING, |output| {
-        assert_eq!(arc_members(&output), Vec::new());
-        assert!(output.typed_module.arc_loop_hoists.is_empty());
-    };
-    a_loop_that_rebinds_the_binding_records_nothing: LOOP_REBINDS_BINDING, |output| {
-        assert_eq!(arc_members(&output), Vec::new());
-        assert!(output.typed_module.arc_loop_hoists.is_empty());
-    };
-    a_loop_with_a_return_records_nothing: LOOP_WITH_RETURN, |output| {
-        assert_eq!(arc_members(&output), Vec::new());
-    };
-    an_errors_capable_function_declines_the_loop_hoist: ERRORS_CAPABLE_LOOP, |output| {
-        assert_eq!(arc_members(&output), Vec::new());
-    };
-    an_errors_capable_function_still_ends_the_group_at_a_wait: ERRORS_CAPABLE_ACROSS_WAIT, |output| {
-        assert_eq!(arc_members(&output), Vec::new());
-    };
+}
+
+arc_declined_cases! {
+    high_lone_spawn_before_a_wait_is_admitted_as_a_group_of_one: LONE_SPAWN_THEN_WAIT;
+    high_loop_that_writes_the_binding_shares_it_with_a_task_that_would_see_the_write: LOOP_WRITES_BINDING;
+    high_loop_that_rebinds_the_binding_shares_it_with_a_task_that_would_see_the_rebind: LOOP_REBINDS_BINDING;
+    high_loop_with_a_return_hoists_a_block_that_the_early_exit_never_releases: LOOP_WITH_RETURN;
+    high_errors_capable_function_hoists_a_loop_block_that_an_error_exit_never_releases: ERRORS_CAPABLE_LOOP;
+    high_errors_capable_function_keeps_a_group_open_across_a_wait_and_leaks_its_block_on_an_error_exit: ERRORS_CAPABLE_ACROSS_WAIT;
 }
