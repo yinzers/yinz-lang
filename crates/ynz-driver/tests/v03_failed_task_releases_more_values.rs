@@ -129,6 +129,16 @@ field_cases! {
     high_2541_finished_state_machine_task_releases_text_coerced_into_union_field_of_half_built_shape_literal_once, COERCED_TEXT_UNION, true, 1, "5\nstill running\n";
 }
 
+const MAYBE_AND_EITHER_HELPERS: &str = "shape Either = Tag | Ring
+function maybeLabel(labels: Array<String>, divisor: Int) -> Maybe<String> {
+  return labels.get(5 / divisor - 5)
+}
+function eitherTag(divisor: Int) -> Either {
+  let tag: Tag = { name: (5 / divisor).toString() }
+  return tag
+}
+";
+
 fn literal_program(form: &str, suspends: bool, seed: i64) -> String {
     let (helpers, built) = match form {
         "array" => (
@@ -178,6 +188,22 @@ fn literal_program(form: &str, suspends: bool, seed: i64) -> String {
         "fixed_local_string" => (
             "",
             "let text: String = `ab`.toUpperCase()\n  let xs: Fixed<String> = [text, (5 / seed).toString()]\n  print(xs.count().toString())",
+        ),
+        "fixed_maybe_string" => (
+            MAYBE_AND_EITHER_HELPERS,
+            "let labels: Array<String> = [`m`.toUpperCase()]\n  let xs: Fixed<Maybe<String> > = [labels.get(0), maybeLabel(labels, seed)]\n  print(xs.count().toString())",
+        ),
+        "fixed_local_maybe_string" => (
+            MAYBE_AND_EITHER_HELPERS,
+            "let labels: Array<String> = [`m`.toUpperCase()]\n  let first: Maybe<String> = labels.get(0)\n  let xs: Fixed<Maybe<String> > = [first, maybeLabel(labels, seed)]\n  print(xs.count().toString())",
+        ),
+        "fixed_call_union" => (
+            MAYBE_AND_EITHER_HELPERS,
+            "let xs: Fixed<Either> = [eitherTag(1), eitherTag(seed)]\n  print(xs.count().toString())",
+        ),
+        "fixed_local_union" => (
+            MAYBE_AND_EITHER_HELPERS,
+            "let tag: Tag = { name: `u`.toUpperCase() }\n  let first: Either = tag.copy()\n  let xs: Fixed<Either> = [first, eitherTag(seed)]\n  print(xs.count().toString())",
         ),
         _ => unreachable!(),
     };
@@ -242,4 +268,20 @@ literal_cases! {
     high_2541_failed_state_machine_task_leaks_local_string_element_before_raising_element_of_fixed_literal, "fixed_local_string", true, 0, "still running\n";
     high_2541_finished_cpu_task_releases_local_string_element_before_raising_element_of_fixed_literal_once, "fixed_local_string", false, 1, "2\nstill running\n";
     high_2541_finished_state_machine_task_releases_local_string_element_before_raising_element_of_fixed_literal_once, "fixed_local_string", true, 1, "2\nstill running\n";
+    high_2635_failed_cpu_task_leaks_maybe_string_element_before_raising_element_of_fixed_literal, "fixed_maybe_string", false, 0, "still running\n";
+    high_2635_failed_state_machine_task_leaks_maybe_string_element_before_raising_element_of_fixed_literal, "fixed_maybe_string", true, 0, "still running\n";
+    high_2635_finished_cpu_task_releases_maybe_string_element_before_raising_element_of_fixed_literal_once, "fixed_maybe_string", false, 1, "2\nstill running\n";
+    high_2635_finished_state_machine_task_releases_maybe_string_element_before_raising_element_of_fixed_literal_once, "fixed_maybe_string", true, 1, "2\nstill running\n";
+    high_2635_failed_cpu_task_leaks_local_maybe_string_element_before_raising_element_of_fixed_literal, "fixed_local_maybe_string", false, 0, "still running\n";
+    high_2635_failed_state_machine_task_leaks_local_maybe_string_element_before_raising_element_of_fixed_literal, "fixed_local_maybe_string", true, 0, "still running\n";
+    high_2635_finished_cpu_task_releases_local_maybe_string_element_before_raising_element_of_fixed_literal_once, "fixed_local_maybe_string", false, 1, "2\nstill running\n";
+    high_2635_finished_state_machine_task_releases_local_maybe_string_element_before_raising_element_of_fixed_literal_once, "fixed_local_maybe_string", true, 1, "2\nstill running\n";
+    high_2635_failed_cpu_task_leaks_call_union_element_before_raising_element_of_fixed_literal, "fixed_call_union", false, 0, "still running\n";
+    high_2635_failed_state_machine_task_leaks_call_union_element_before_raising_element_of_fixed_literal, "fixed_call_union", true, 0, "still running\n";
+    high_2635_finished_cpu_task_releases_call_union_element_before_raising_element_of_fixed_literal_once, "fixed_call_union", false, 1, "2\nstill running\n";
+    high_2635_finished_state_machine_task_releases_call_union_element_before_raising_element_of_fixed_literal_once, "fixed_call_union", true, 1, "2\nstill running\n";
+    high_2635_failed_cpu_task_leaks_local_union_element_before_raising_element_of_fixed_literal, "fixed_local_union", false, 0, "still running\n";
+    high_2635_failed_state_machine_task_leaks_local_union_element_before_raising_element_of_fixed_literal, "fixed_local_union", true, 0, "still running\n";
+    high_2635_finished_cpu_task_releases_local_union_element_before_raising_element_of_fixed_literal_once, "fixed_local_union", false, 1, "2\nstill running\n";
+    high_2635_finished_state_machine_task_releases_local_union_element_before_raising_element_of_fixed_literal_once, "fixed_local_union", true, 1, "2\nstill running\n";
 }
