@@ -9,7 +9,7 @@
 ///   - `ynz_rt_run_entrypoint(resume_fn, frame_ptr, frame_size)` — program-entry state-machine driver (M2)
 ///   - `ynz_rt_check_preempt()` — cooperative yield point at loop back-edges + call sites
 ///   - `ynz_rt_shutdown()` — drain the runtime at program end
-///   - `ynz_rt_spawn_blocking_joinable(fn_ptr, ctx_ptr, ctx_size)` — blocking-pool CPU task returning a joinable handle (M3d)
+///   - `ynz_rt_spawn_blocking_joinable(fn_ptr, ctx_ptr, ctx_size, release_result)` — blocking-pool CPU task returning a joinable handle (M3d)
 ///   - `ynz_rt_join_poll(handle, waker_ctx, result_out)` — poll a CPU join handle (M3d)
 ///   - `ynz_rt_join_handle_free(handle)` — detach/drop a CPU join handle (M3d)
 ///
@@ -1056,7 +1056,7 @@ unsafe impl Send for SpawnStateFnFuture {}
 /// region is a contiguous run of `count` slots starting at `SPIKE_HANDLE_BASE_OFFSET`.
 ///
 /// For each non-null handle slot: drops the Box<CpuJoinHandle>, detaching the blocking-pool
-/// task (it runs to completion; results are discarded). Null slots are skipped — they were
+/// task (it runs to completion; its heap result is released by the release function given at spawn). Null slots are skipped — they were
 /// either never spawned or already consumed by a Ready poll.
 ///
 /// Called from `SpawnStateFnFuture::drop` on cancellation, at BOTH frame grains: on the
@@ -1963,7 +1963,8 @@ pub unsafe extern "C" fn ynz_rt_spawn_blocking_joinable(
     // See PendingBlockingGuard's doc comment (ynz_rt_spawn_blocking, above) — same
     // confirmed-under-TSan task-loss race applies here; the guard must survive the
     // `resume_unwind` panic path below, which it does since Drop still runs on unwind.
-    let detachable_result = release_result.map(|release| std::sync::Arc::new(DetachableCpuResult::new(release)));
+    let detachable_result =
+        release_result.map(|release| std::sync::Arc::new(DetachableCpuResult::new(release)));
     let detachable_result_for_child = detachable_result.clone();
     let join_handle = handle.spawn_blocking(move || {
         // Drop `_pending` FIRST — see the identical rationale in `ynz_rt_spawn_blocking`,
@@ -2141,7 +2142,7 @@ pub unsafe extern "C-unwind" fn ynz_rt_join_poll(
 /// Called by the parent frame's drop shim when the parent is cancelled mid-join:
 /// a frame handle slot that is non-null at drop time has an in-flight child that was
 /// never polled to Ready. Dropping the JoinHandle detaches it — the blocking-pool task
-/// runs to completion, results are discarded. No UAF: the child owns its ctx copy.
+/// runs to completion, its heap result is released by the release function given at spawn. No UAF: the child owns its ctx copy.
 ///
 /// This mirrors the sleep-handle free discipline: `SpawnStateFnFuture::drop` frees the
 /// sleep_handle slot on cancellation; this function frees the join handle slot on
@@ -2155,7 +2156,7 @@ pub unsafe extern "C-unwind" fn ynz_rt_join_poll(
 ///
 /// # Side effects
 /// Time: O(1)  Space: O(1) — drops one `Box<CpuJoinHandle>`, no loop.
-/// Frees the heap Box; the detached child runs to completion and its result is discarded.
+/// Frees the heap Box; the detached child runs to completion and its heap result goes to the release function given at spawn (none: nothing to release).
 ///
 /// # Idempotence
 /// Never called after a Ready poll — the parent frame's drop shim only fires on slots

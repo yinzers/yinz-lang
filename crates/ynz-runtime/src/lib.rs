@@ -4232,7 +4232,8 @@ mod m3d_join_shims {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn high_unclaimed_cpu_child_result_leaks_when_the_handle_is_freed_after_the_child_finished() {
+    async fn high_unclaimed_cpu_child_result_leaks_when_the_handle_is_freed_after_the_child_finished(
+    ) {
         let handle_ptr = unsafe {
             ynz_rt_spawn_blocking_joinable(
                 returns_at_once,
@@ -4242,7 +4243,9 @@ mod m3d_join_shims {
             )
         };
         assert!(!handle_ptr.is_null());
-        wait_until(|| unsafe { (*(handle_ptr as *mut runtime::CpuJoinHandle)).child_is_finished() });
+        wait_until(|| unsafe {
+            (*(handle_ptr as *mut runtime::CpuJoinHandle)).child_is_finished()
+        });
         assert_eq!(FINISHED_RELEASE_COUNT.load(Ordering::SeqCst), 0);
 
         unsafe { ynz_rt_join_handle_free(handle_ptr) };
@@ -4293,7 +4296,8 @@ mod m3d_join_shims {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn high_cpu_child_result_is_released_twice_or_never_when_the_handle_is_freed_as_the_child_finishes() {
+    async fn high_cpu_child_result_is_released_twice_or_never_when_the_handle_is_freed_as_the_child_finishes(
+    ) {
         const RACES: usize = 400;
         for round in 0..RACES {
             let handle_ptr = unsafe {

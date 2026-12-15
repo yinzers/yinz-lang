@@ -331,8 +331,6 @@ pub struct RuntimeDecls<'ctx> {
     //   fn_ptr: extern "C" fn(*mut u8) -> YnzCpuResult  (trampoline calling the real fn)
     //   ctx_ptr: pointer to the ctx bytes to copy into the child's heap buffer
     //   ctx_size: number of bytes to copy (0 = pass null to fn_ptr)
-    //   release_result: void(i64 low, i64 high) that frees the heap the result owns, or null when
-    //            it owns none. The runtime calls it once for a result nobody joined.
     //   Returns: Box::into_raw(Box<CpuJoinHandle>) cast to *mut u8.
     //            Null when called before ynz_rt_init or after ynz_rt_shutdown.
     pub ynz_rt_spawn_blocking_joinable: FunctionValue<'ctx>,

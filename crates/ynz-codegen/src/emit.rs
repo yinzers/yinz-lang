@@ -11372,7 +11372,8 @@ fn build_cpu_result_release<'ctx>(
     let release_name = format!("{}_release", trampoline_fn.get_name().to_string_lossy());
     let release_fn = cg.module.add_function(
         &release_name,
-        ctx.void_type().fn_type(&[i64_ty.into(), i64_ty.into()], false),
+        ctx.void_type()
+            .fn_type(&[i64_ty.into(), i64_ty.into()], false),
         None,
     );
     let entry = ctx.append_basic_block(release_fn, "entry");
@@ -11398,7 +11399,8 @@ fn emit_cpu_result_release_body<'ctx>(
         .ctx
         .i8_type()
         .array_type((ynz_abi::FRAME_OFFSET_RETURN_SLOT + 16) as u32);
-    let synthetic_frame = cg.alloca_in_entry_llvm(synthetic_frame_bytes, "released_result_frame")?;
+    let synthetic_frame =
+        cg.alloca_in_entry_llvm(synthetic_frame_bytes, "released_result_frame")?;
     for (word_index, parameter) in release_fn.get_param_iter().enumerate() {
         let offset = ynz_abi::FRAME_OFFSET_RETURN_SLOT + 8 * word_index as u64;
         // SAFETY: the offset is inside the synthetic frame allocated above.
