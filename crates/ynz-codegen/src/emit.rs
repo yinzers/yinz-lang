@@ -11482,6 +11482,24 @@ fn release_finished_cpu_member<'ctx>(
     Ok(())
 }
 
+fn release_cpu_result_in_frame<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    synthetic_frame: PointerValue<'ctx>,
+    result: &CpuDropResult,
+    site: &str,
+) -> Result<(), String> {
+    match result {
+        CpuDropResult::Value(result_type) => {
+            cg.release_returned_value(synthetic_frame, result_type)
+        }
+        CpuDropResult::NumberCell => {
+            let (error_bits, ok_bits) =
+                state_machine::load_return_value_errors(cg.ctx, &cg.builder, synthetic_frame)?;
+            cg.free_number_ok_cell_if_ok(error_bits, ok_bits, site)
+        }
+    }
+}
+
 /// The type of the heap value the suspending callee `callee_name` hands back through its return
 /// slot, when the group's drop state must release it (`DropMember::returned_value`): a string,
 /// array, map or shape; a `maybe` of a string, flat shape, decimal or envelope union; an envelope union; or
@@ -11592,16 +11610,7 @@ fn release_unclaimed_cpu_result<'ctx>(
         frame_ptr,
         result_offset - ynz_abi::FRAME_OFFSET_RETURN_SLOT,
     )?;
-    match result {
-        CpuDropResult::Value(result_type) => {
-            cg.release_returned_value(synthetic_frame, result_type)
-        }
-        CpuDropResult::NumberCell => {
-            let (error_bits, ok_bits) =
-                state_machine::load_return_value_errors(cg.ctx, &cg.builder, synthetic_frame)?;
-            cg.free_number_ok_cell_if_ok(error_bits, ok_bits, site)
-        }
-    }
+    release_cpu_result_in_frame(cg, synthetic_frame, result, site)
 }
 
 fn release_bare_cpu_member_result<'ctx>(
@@ -11634,6 +11643,72 @@ fn cpu_drop_members(cg: &Cg<'_, '_>, callees: &[&str], slots: &[(u64, u64)]) -> 
             })
         })
         .collect()
+}
+
+fn build_cpu_result_release<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    trampoline_fn: FunctionValue<'ctx>,
+    callee: &str,
+) -> Result<Option<FunctionValue<'ctx>>, String> {
+    let Some(result) = cpu_member_result(cg, callee) else {
+        return Ok(None);
+    };
+    let ctx = cg.ctx;
+    let i64_ty = ctx.i64_type();
+    let release_name = format!("{}_release", trampoline_fn.get_name().to_string_lossy());
+    let release_fn = cg.module.add_function(
+        &release_name,
+        ctx.void_type()
+            .fn_type(&[i64_ty.into(), i64_ty.into()], false),
+        None,
+    );
+    let entry = ctx.append_basic_block(release_fn, "entry");
+    let spawning_block = cg.builder.get_insert_block();
+    let spawning_fn = std::mem::replace(&mut cg.current_fn, release_fn);
+    cg.builder.position_at_end(entry);
+    let released = emit_cpu_result_release_body(cg, release_fn, &result);
+    cg.current_fn = spawning_fn;
+    if let Some(block) = spawning_block {
+        cg.builder.position_at_end(block);
+    }
+    released?;
+    Ok(Some(release_fn))
+}
+
+fn emit_cpu_result_release_body<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    release_fn: FunctionValue<'ctx>,
+    result: &CpuDropResult,
+) -> Result<(), String> {
+    let i64_ty = cg.ctx.i64_type();
+    let synthetic_frame_bytes = cg
+        .ctx
+        .i8_type()
+        .array_type((ynz_abi::FRAME_OFFSET_RETURN_SLOT + 16) as u32);
+    let synthetic_frame =
+        cg.alloca_in_entry_llvm(synthetic_frame_bytes, "released_result_frame")?;
+    for (word_index, parameter) in release_fn.get_param_iter().enumerate() {
+        let offset = ynz_abi::FRAME_OFFSET_RETURN_SLOT + 8 * word_index as u64;
+        // SAFETY: the offset is inside the synthetic frame allocated above.
+        let word_slot = unsafe {
+            cg.builder
+                .build_gep(
+                    cg.ctx.i8_type(),
+                    synthetic_frame,
+                    &[i64_ty.const_int(offset, false)],
+                    "released_result_word_slot",
+                )
+                .map_err(|e| format!("cpu result release gep: {e}"))?
+        };
+        cg.builder
+            .build_store(word_slot, parameter)
+            .map_err(|e| format!("cpu result release store: {e}"))?;
+    }
+    release_cpu_result_in_frame(cg, synthetic_frame, result, "drop_cpu_number")?;
+    cg.builder
+        .build_return(None)
+        .map_err(|e| format!("cpu result release ret: {e}"))?;
+    Ok(())
 }
 
 /// Return Ready (0) from a resume function: mark the frame returned
@@ -16150,7 +16225,7 @@ fn spike_extract_cpu_group<'s>(
 /// 1. **Spawn state** (state `*current_state`, which is 0 for a pure-spike function):
 ///    - Build a trampoline function per callee invocation (`ptr → YnzCpuResult`)
 ///      that unpacks the i64 arg from a ctx copy, calls the compiled callee, packs result.
-///    - `ynz_rt_spawn_blocking_joinable(trampoline, ctx_ptr, ctx_size)` → handle ptr
+///    - `ynz_rt_spawn_blocking_joinable(trampoline, ctx_ptr, ctx_size, release_result)` → handle ptr
 ///    - Store each handle ptr in a dedicated frame slot (SPIKE_HANDLE_0/1_OFFSET).
 ///    - Store resume_point = next_state (the poll state), then branch to pending_block.
 ///
@@ -16510,6 +16585,11 @@ fn emit_cpu_member_spawn<'ctx, 'g>(
         .build_store(ctx_alloca, arg_llvm)
         .map_err(|e| format!("{name_prefix} ctx store {idx}: {e}"))?;
 
+    let release_fn = build_cpu_result_release(cg, trampoline_fn, callee)?;
+    let release_arg = match release_fn {
+        Some(release_fn) => release_fn.as_global_value().as_pointer_value(),
+        None => cg.ptr().const_null(),
+    };
     let handle = cg
         .builder
         .build_call(
@@ -16518,6 +16598,7 @@ fn emit_cpu_member_spawn<'ctx, 'g>(
                 trampoline_fn.as_global_value().as_pointer_value().into(),
                 ctx_alloca.into(),
                 i64_ty.const_int(8, false).into(),
+                release_arg.into(),
             ],
             &format!("{name_prefix}_handle_{idx}"),
         )
@@ -24134,30 +24215,11 @@ fn lower_expr_node<'ctx>(
                         .ok_or("ynz_channel_create returned void")?;
                     Ok(chan)
                 }
-                // v0.3-M2: sleep(ms: int) — non-blocking sleep; lowers to state-machine wait point.
-                // Only reaches here when called WITHOUT `wait` wrapping (e.g., bare `sleep(100)`).
-                // With `wait`, the call is handled by emit_wait_point / lower_sm_body.
-                // Without `wait`, evaluate to a no-op (discards the sleep handle immediately).
-                // WHY: typeck emits `unawaited_sleep` warning for this case; codegen still
-                // needs to produce valid IR without crashing.
-                "sleep" if call.args.len() == 1 => {
-                    // Evaluate the ms argument for side effects but discard the sleep handle.
-                    let ms = lower_expr(cg, &call.args[0])?.into_int_value();
-                    let handle = cg
-                        .builder
-                        .build_call(
-                            cg.rt.ynz_rt_async_sleep_create,
-                            &[ms.into()],
-                            "sleep_handle",
-                        )
-                        .map_err(|e| format!("sleep: {e}"))?
-                        .try_as_basic_value()
-                        .basic()
-                        .ok_or("ynz_rt_async_sleep_create void")?;
-                    // Immediately discard the handle — typeck warned the user; this is intentional.
-                    let _ = handle;
-                    Ok(cg.i32().const_int(0, false).into())
-                }
+                "sleep" if call.args.len() == 1 => Err(
+                    "BUG: `sleep` reached expression lowering outside a statement; a `sleep` \
+                     statement is lowered as a wait point."
+                        .to_string(),
+                ),
                 // v0.3-M2: __testFallibleAsync(should_fail: bool) -> int errors
                 // Internal test intrinsic for validating errors-cascade through suspension.
                 // Returns {0, 42} (success, value=42) when should_fail=false,

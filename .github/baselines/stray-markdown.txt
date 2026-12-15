@@ -81,11 +81,7 @@
 1 crates/ynz-fmt/PERFORMANCE.md
 1 crates/ynz-lsp/_spike/MEASUREMENTS.md
 1 crates/ynz-lsp/_spike/README.md
-1 docs/guides/coming-from-typescript.md
 1 docs/internal/scratchpad/SCRATCH-future-arena.md
-1 docs/internal/scratchpad/SCRATCH-future-array-by-value-element-storage.md
-1 docs/internal/scratchpad/SCRATCH-future-auto-soa.md
-1 docs/internal/scratchpad/SCRATCH-future-cross-module-frame-serialization.md
 1 docs/internal/scratchpad/SCRATCH-future-designs-index.md
 1 docs/internal/scratchpad/SCRATCH-future-doc-generator.md
 1 docs/internal/scratchpad/SCRATCH-future-gui-architecture.md
@@ -101,7 +97,6 @@
 1 docs/internal/scratchpad/SCRATCH-future-string-ptr-len-overhaul.md
 1 docs/internal/scratchpad/SCRATCH-future-supervisor.md
 1 docs/internal/scratchpad/SCRATCH-open-questions.md
-1 docs/internal/scratchpad/SCRATCH-rules-audit-2026-07-11.md
 1 docs/internal/scratchpad/SCRATCH-stdlib-cli.md
 1 docs/internal/scratchpad/SCRATCH-stdlib-concurrency.md
 1 docs/internal/scratchpad/SCRATCH-stdlib-data.md
@@ -115,7 +110,6 @@
 1 docs/internal/scratchpad/SCRATCH-stdlib-network.md
 1 docs/internal/scratchpad/SCRATCH-stdlib-overview.md
 1 docs/internal/scratchpad/SCRATCH-stdlib-strings.md
-1 docs/internal/scratchpad/SCRATCH-teaching-audit-2026-07-11.md
 1 docs/mockups/lsp-replacement-marker.md
 1 examples/README.md
 1 examples/burgh-poem/README.md

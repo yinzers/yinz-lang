@@ -13,9 +13,10 @@ fix_message="Do not add a markdown file: put what it says in the commit message,
 # Exempt: files a project rule requires or the hub writes.
 #   docs/reference/REF-*.md, docs/internal/implementation/IMP-*.md, docs/README.md: the Yinz Docs
 #     Protocol requires them for every language feature.
+#   docs/guides/coming-from-*.md: the Coming-from guides for readers arriving from another language.
 #   .claude/rules/*.md: written by the hub's rules sync, never by hand.
 stray_markdown_counts_for_paths() {
-  { grep -vE '^(docs/reference/REF-[^/]*\.md|docs/internal/implementation/IMP-[^/]*\.md|docs/README\.md|\.claude/rules/[^/]*\.md)$' || true; } \
+  { grep -vE '^(docs/reference/REF-[^/]*\.md|docs/internal/implementation/IMP-[^/]*\.md|docs/README\.md|docs/guides/coming-from-[^/]*\.md|\.claude/rules/[^/]*\.md)$' || true; } \
     | awk '{ print "1 " $0 }'
 }
 

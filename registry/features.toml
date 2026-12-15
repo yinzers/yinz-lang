@@ -2743,7 +2743,7 @@ hover_why = "The collection is about to be freed, so copying its element only to
 
 # Cross-module frame serialization shipped in v0.3-M3e.
 # The deferred_language_feature entry has been retired — the feature is live.
-# See docs/internal/scratchpad/SCRATCH-future-cross-module-frame-serialization.md for the full design record.
+# See docs/internal/implementation/IMP-no-function-coloring.md "Cross-Module Frame Layouts" for the design.
 
 # ---------------------------------------------------------------------------
 # [[lint_rule]] — Tier 3 lint rules per docs/internal/implementation/IMP-linting.md.
