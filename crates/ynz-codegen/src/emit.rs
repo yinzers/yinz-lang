@@ -32389,9 +32389,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         }
     }
 
-    /// The shape's name when `ret` is a bare shape (not an `errors` result: that one rides its ok
-    /// word as a counted heap cell already). A background task's such result rides the moved cell
-    /// a union result rides (`HANDLE_RET_KIND_UNION`). O(1).
     fn shape_result_name(&self, ret: &Type) -> Option<String> {
         match self.resolve_type(ret) {
             Type::Shape { name } => Some(name),
@@ -38483,7 +38480,7 @@ mod tests {
                 bare_expected: false,
                 ec_expected: false,
             },
-                        Resolved::Shape { .. } => ParityCase::Reachable {
+            Resolved::Shape { .. } => ParityCase::Reachable {
                 label: "Shape",
                 resolved: Resolved::Shape {
                     name: "Player".to_string(),

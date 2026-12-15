@@ -5,6 +5,80 @@ use support::{
     build_source, build_source_no_auto_parallel,
 };
 
+const PERSON: &str = "shape Person {
+  name: String
+  age: Int
+}
+";
+
+const PERSON_WITH_NICKNAMES: &str = "shape Person {
+  name: String
+  nicknames: Array<String>
+}
+";
+
+const REPORT: &str = "shape Report {
+  title: String
+  tags: Array<String>
+}
+";
+
+const MAKE_REPORT_AFTER_SLEEP: &str = "function makeReport() -> Report {
+  wait sleep(1)
+  let tags: Array<String> = [`a`.toUpperCase()]
+  let report: Report = { title: `q3`.toUpperCase(), tags: tags }
+  return report
+}
+";
+
+const MAKE_PERSON_WITH_NICKNAME_AFTER_SLEEP: &str = "function makePerson() -> Person {
+  wait sleep(1)
+  let nicknames: Array<String> = [`a`.toUpperCase()]
+  let person: Person = { name: `ada`.toUpperCase().toLowerCase(), nicknames: nicknames }
+  return person
+}
+";
+
+const MAKE_PERSON_FAILING_AFTER_BUILDING: &str = "function makePerson() -> Person errors {
+  let person: Person = { name: `ada`.toUpperCase().toLowerCase(), age: 36 }
+  let ready = wait __testFallibleAsync(true)
+  let unused = ready + 1
+  return person
+}
+";
+
+const CALL_AND_PRINT_WITH_FALLBACK: &str = "function entrypoint() -> Nothing {
+  let got = makePerson()
+  let fallback: Person = { name: `none`, age: 0 }
+  let person = got.or(fallback)
+  print(`${person.name} ${person.age}`)
+}
+";
+
+const RECEIVE_AND_PRINT_WITH_FALLBACK: &str = "function entrypoint() -> Nothing {
+  let task = background makePerson()
+  wait sleep(20)
+  let got = task.receive()
+  let fallback: Person = { name: `none`, age: 0 }
+  let person = got.or(fallback)
+  print(`${person.name} ${person.age}`)
+}
+";
+
+fn never_received_background_entrypoint(callee: &str) -> String {
+    "function entrypoint() -> Nothing {
+  let task = background CALLEE()
+  wait sleep(20)
+  print(`done`)
+}
+"
+    .replace("CALLEE", callee)
+}
+
+fn program(parts: &[&str]) -> String {
+    parts.join("\n")
+}
+
 fn assert_whole_and_sequential_identical(label: &str, source: &str, expected: &str) {
     at_both_optimization_levels(|no_optimize| {
         let default_build = build_source(source, label, no_optimize);
@@ -40,21 +114,16 @@ suspending_shape_return_fixture_high_case! {
 }
 
 macro_rules! suspending_shape_return_high_case {
-    ($($case_name:ident, $expected:literal, $source:literal;)+) => { $(
+    ($($case_name:ident, $expected:literal, $source:expr;)+) => { $(
         #[test]
         fn $case_name() {
-            assert_whole_and_sequential_identical(stringify!($case_name), $source, $expected);
+            assert_whole_and_sequential_identical(stringify!($case_name), &$source, $expected);
         }
     )+ };
 }
 
 suspending_shape_return_high_case! {
-    high_a_suspending_function_returning_a_flat_shape_is_refused_with_its_fields_lost, "ada 36\n", "
-shape Person {
-  name: String
-  age: Int
-}
-
+    high_a_suspending_function_returning_a_flat_shape_is_refused_with_its_fields_lost, "ada 36\n", program(&[PERSON, "
 function makePerson() -> Person {
   wait sleep(1)
   let person: Person = { name: `ada`.toUpperCase().toLowerCase(), age: 36 }
@@ -65,13 +134,8 @@ function entrypoint() -> Nothing {
   let person = makePerson()
   print(`${person.name} ${person.age}`)
 }
-";
-    high_a_suspending_function_returning_a_shape_that_holds_a_shape_is_refused_with_the_inner_shape_lost, "ada 36 grace 41 2\n", "
-shape Person {
-  name: String
-  age: Int
-}
-
+"]);
+    high_a_suspending_function_returning_a_shape_that_holds_a_shape_is_refused_with_the_inner_shape_lost, "ada 36 grace 41 2\n", program(&[PERSON, "
 shape Team {
   lead: Person
   deputy: Person
@@ -90,8 +154,8 @@ function entrypoint() -> Nothing {
   let team = makeTeam()
   print(`${team.lead.name} ${team.lead.age} ${team.deputy.name} ${team.deputy.age} ${team.size}`)
 }
-";
-    high_a_suspending_function_returning_a_shape_with_string_array_and_number_fields_is_refused_or_leaks_them, "q3 3 20 2.5 b\n", "
+"]);
+    high_a_suspending_function_returning_a_shape_with_string_array_and_number_fields_is_refused_or_leaks_them, "q3 3 20 2.5 b\n", program(&["
 shape Report {
   title: String
   scores: Array<Int>
@@ -112,65 +176,22 @@ function entrypoint() -> Nothing {
   let report = makeReport()
   print(`${report.title} ${report.scores.count()} ${report.scores[1].or(-1)} ${report.mean} ${report.tags[1].or(`?`)}`)
 }
-";
-    high_a_suspending_function_returning_a_shape_errors_is_refused_instead_of_returning_the_shape, "ada 36\n", "
-shape Person {
-  name: String
-  age: Int
-}
-
+"]);
+    high_a_suspending_function_returning_a_shape_errors_is_refused_instead_of_returning_the_shape, "ada 36\n", program(&[PERSON, "
 function makePerson() -> Person errors {
   let ready = wait __testFallibleAsync(false)
   let person: Person = { name: `ada`.toUpperCase().toLowerCase(), age: 36 + ready - ready }
   return person
 }
-
-function entrypoint() -> Nothing {
-  let got = makePerson()
-  let fallback: Person = { name: `none`, age: 0 }
-  let person = got.or(fallback)
-  print(`${person.name} ${person.age}`)
-}
-";
-    high_a_failed_suspending_shape_errors_call_leaks_the_half_built_shape_or_loses_its_error, "none 0\n", "
-shape Person {
-  name: String
-  age: Int
-}
-
-function makePerson() -> Person errors {
-  let person: Person = { name: `ada`.toUpperCase().toLowerCase(), age: 36 }
-  let ready = wait __testFallibleAsync(true)
-  let unused = ready + 1
-  return person
-}
-
-function entrypoint() -> Nothing {
-  let got = makePerson()
-  let fallback: Person = { name: `none`, age: 0 }
-  let person = got.or(fallback)
-  print(`${person.name} ${person.age}`)
-}
-";
-    high_a_discarded_suspending_shape_result_leaks_the_shape_s_strings_and_arrays, "done\n", "
-shape Report {
-  title: String
-  tags: Array<String>
-}
-
-function makeReport() -> Report {
-  wait sleep(1)
-  let tags: Array<String> = [`a`.toUpperCase()]
-  let report: Report = { title: `q3`.toUpperCase(), tags: tags }
-  return report
-}
-
+", CALL_AND_PRINT_WITH_FALLBACK]);
+    high_a_failed_suspending_shape_errors_call_leaks_the_half_built_shape_or_loses_its_error, "none 0\n", program(&[PERSON, MAKE_PERSON_FAILING_AFTER_BUILDING, CALL_AND_PRINT_WITH_FALLBACK]);
+    high_a_discarded_suspending_shape_result_leaks_the_shape_s_strings_and_arrays, "done\n", program(&[REPORT, MAKE_REPORT_AFTER_SLEEP, "
 function entrypoint() -> Nothing {
   makeReport()
   print(`done`)
 }
-";
-    high_a_background_task_returning_a_shape_loses_the_shape_on_receive, "ada 36 2\n", "
+"]);
+    high_a_background_task_returning_a_shape_loses_the_shape_on_receive, "ada 36 2\n", program(&["
 shape Person {
   name: String
   age: Int
@@ -192,13 +213,8 @@ function entrypoint() -> Nothing {
   let person = got.or(fallback)
   print(`${person.name} ${person.age} ${person.nicknames.count()}`)
 }
-";
-    high_a_background_task_returning_a_nested_shape_with_a_number_loses_the_inner_shape_or_misaligns_it, "ada 36 1.5 7\n", "
-shape Person {
-  name: String
-  age: Int
-}
-
+"]);
+    high_a_background_task_returning_a_nested_shape_with_a_number_loses_the_inner_shape_or_misaligns_it, "ada 36 1.5 7\n", program(&[PERSON, "
 shape Scored {
   holder: Person
   weight: Number
@@ -223,113 +239,19 @@ function entrypoint() -> Nothing {
   let scored = got.or(fallback)
   print(`${scored.holder.name} ${scored.holder.age} ${scored.weight} ${scored.rank}`)
 }
-";
-    high_an_unreceived_background_shape_result_leaks_the_shape_s_strings_and_arrays, "done\n", "
-shape Report {
-  title: String
-  tags: Array<String>
-}
-
-function makeReport() -> Report {
-  wait sleep(1)
-  let tags: Array<String> = [`a`.toUpperCase()]
-  let report: Report = { title: `q3`.toUpperCase(), tags: tags }
-  return report
-}
-
-function entrypoint() -> Nothing {
-  let task = background makeReport()
-  wait sleep(20)
-  print(`done`)
-}
-";
-    high_a_background_shape_errors_task_returns_its_shape_to_the_parent, "ada 36\n", "
-shape Person {
-  name: String
-  age: Int
-}
-
+"]);
+    high_an_unreceived_background_shape_result_leaks_the_shape_s_strings_and_arrays, "done\n", program(&[REPORT, MAKE_REPORT_AFTER_SLEEP, &never_received_background_entrypoint("makeReport")]);
+    high_a_background_shape_errors_task_returns_its_shape_to_the_parent, "ada 36\n", program(&[PERSON, "
 function makePerson() -> Person errors {
   wait sleep(1)
   let person: Person = { name: `ada`.toUpperCase().toLowerCase(), age: 36 }
   return person
 }
-
-function entrypoint() -> Nothing {
-  let task = background makePerson()
-  wait sleep(20)
-  let got = task.receive()
-  let fallback: Person = { name: `none`, age: 0 }
-  let person = got.or(fallback)
-  print(`${person.name} ${person.age}`)
-}
-";
-    high_a_failing_background_shape_errors_task_leaks_the_half_built_shape_or_loses_its_error, "none 0\n", "
-shape Person {
-  name: String
-  age: Int
-}
-
-function makePerson() -> Person errors {
-  let person: Person = { name: `ada`.toUpperCase().toLowerCase(), age: 36 }
-  let ready = wait __testFallibleAsync(true)
-  let unused = ready + 1
-  return person
-}
-
-function entrypoint() -> Nothing {
-  let task = background makePerson()
-  wait sleep(20)
-  let got = task.receive()
-  let fallback: Person = { name: `none`, age: 0 }
-  let person = got.or(fallback)
-  print(`${person.name} ${person.age}`)
-}
-";
-    high_an_unreceived_failing_background_shape_errors_task_leaks_the_half_built_shape, "done\n", "
-shape Person {
-  name: String
-  age: Int
-}
-
-function makePerson() -> Person errors {
-  let person: Person = { name: `ada`.toUpperCase().toLowerCase(), age: 36 }
-  let ready = wait __testFallibleAsync(true)
-  let unused = ready + 1
-  return person
-}
-
-function entrypoint() -> Nothing {
-  let task = background makePerson()
-  wait sleep(20)
-  print(`done`)
-}
-";
-    high_an_unreceived_successful_background_shape_errors_task_leaks_the_shape_s_cell_and_strings, "done\n", "
-shape Person {
-  name: String
-  nicknames: Array<String>
-}
-
-function makePerson() -> Person errors {
-  wait sleep(1)
-  let nicknames: Array<String> = [`a`.toUpperCase()]
-  let person: Person = { name: `ada`.toUpperCase().toLowerCase(), nicknames: nicknames }
-  return person
-}
-
-function entrypoint() -> Nothing {
-  let task = background makePerson()
-  wait sleep(20)
-  print(`done`)
-}
-";
-    high_two_independent_suspending_shape_calls_leak_or_misread_a_returned_shape, "ada 36 grace 41\n", "
-shape Person {
-  name: String
-  age: Int
-}
-
+", RECEIVE_AND_PRINT_WITH_FALLBACK]);
+    high_a_failing_background_shape_errors_task_leaks_the_half_built_shape_or_loses_its_error, "none 0\n", program(&[PERSON, MAKE_PERSON_FAILING_AFTER_BUILDING, RECEIVE_AND_PRINT_WITH_FALLBACK]);
+    high_an_unreceived_failing_background_shape_errors_task_leaks_the_half_built_shape, "done\n", program(&[PERSON, MAKE_PERSON_FAILING_AFTER_BUILDING, &never_received_background_entrypoint("makePerson")]);
+    high_an_unreceived_successful_background_shape_errors_task_leaks_the_shape_s_cell_and_strings, "done\n", program(&[PERSON_WITH_NICKNAMES, &MAKE_PERSON_WITH_NICKNAME_AFTER_SLEEP.replace("-> Person {", "-> Person errors {"), &never_received_background_entrypoint("makePerson")]);
+    high_two_independent_suspending_shape_calls_leak_or_misread_a_returned_shape, "ada 36 grace 41\n", program(&[PERSON, "
 function makeAda() -> Person {
   wait sleep(2)
   let person: Person = { name: `ada`.toUpperCase().toLowerCase(), age: 36 }
@@ -347,32 +269,15 @@ function entrypoint() -> Nothing {
   let second = makeGrace()
   print(`${first.name} ${first.age} ${second.name} ${second.age}`)
 }
-";
-    high_a_discarded_suspending_shape_call_beside_a_used_one_leaks_the_discarded_shape, "ada 36\n", "
-shape Person {
-  name: String
-  nicknames: Array<String>
-}
-
-function makePerson() -> Person {
-  wait sleep(1)
-  let nicknames: Array<String> = [`a`.toUpperCase()]
-  let person: Person = { name: `ada`.toUpperCase().toLowerCase(), nicknames: nicknames }
-  return person
-}
-
+"]);
+    high_a_discarded_suspending_shape_call_beside_a_used_one_leaks_the_discarded_shape, "ada 36\n", program(&[PERSON_WITH_NICKNAMES, MAKE_PERSON_WITH_NICKNAME_AFTER_SLEEP, "
 function entrypoint() -> Nothing {
   makePerson()
   let kept = makePerson()
   print(`${kept.name} ${kept.nicknames.count() + 35}`)
 }
-";
-    high_a_returned_shape_with_heap_fields_held_across_a_later_wait_is_lost_or_leaked, "ada 2 grace 1\n", "
-shape Person {
-  name: String
-  nicknames: Array<String>
-}
-
+"]);
+    high_a_returned_shape_with_heap_fields_held_across_a_later_wait_is_lost_or_leaked, "ada 2 grace 1\n", program(&[PERSON_WITH_NICKNAMES, "
 function makePerson(label: String) -> Person {
   wait sleep(1)
   let nicknames: Array<String> = [label.toUpperCase()]
@@ -386,20 +291,8 @@ function entrypoint() -> Nothing {
   wait sleep(1)
   print(`${first.name} ${first.nicknames.count() + 1} ${second.name} ${second.nicknames.count()}`)
 }
-";
-    high_a_finished_group_member_returning_a_shape_leaks_it_when_the_task_is_dropped_before_the_group_joins, "parent\n", "
-shape Person {
-  name: String
-  nicknames: Array<String>
-}
-
-function quick() -> Person {
-  wait sleep(1)
-  let nicknames: Array<String> = [`a`.toUpperCase()]
-  let person: Person = { name: `ada`.toUpperCase().toLowerCase(), nicknames: nicknames }
-  return person
-}
-
+"]);
+    high_a_finished_group_member_returning_a_shape_leaks_it_when_the_task_is_dropped_before_the_group_joins, "parent\n", program(&[PERSON_WITH_NICKNAMES, &MAKE_PERSON_WITH_NICKNAME_AFTER_SLEEP.replace("makePerson", "quick"), "
 function slow() -> Int {
   wait sleep(500)
   return 1
@@ -416,5 +309,5 @@ function entrypoint() -> Nothing {
   wait sleep(100)
   print(`parent`)
 }
-";
+"]);
 }
