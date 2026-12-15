@@ -1,6 +1,9 @@
 mod support;
 
-use support::{assert_source_asan_and_leaks_clean, assert_source_balanced_and_asan_clean};
+use support::{
+    assert_source_asan_and_leaks_clean, assert_source_balanced_and_asan_clean,
+    background_task_source,
+};
 
 const PRELUDE: &str = "
 shape Tag {
@@ -20,7 +23,6 @@ function eitherTag(divisor: Int) -> Either {
 ";
 
 fn program(form: &str, suspends: bool, seed: i64) -> String {
-    let pause = if suspends { "\n  wait sleep(10)" } else { "" };
     let built = match form {
         "fixed_maybe_string" => {
             "let labels: Array<String> = [`m`.toUpperCase()]\n  let xs: Fixed<Maybe<String> > = [labels.get(0), maybeLabel(labels, seed)]\n  print(xs.count().toString())"
@@ -36,18 +38,7 @@ fn program(form: &str, suspends: bool, seed: i64) -> String {
         }
         _ => unreachable!(),
     };
-    format!(
-        "{PRELUDE}
-function task(seed: Int) -> Nothing {{{pause}
-  {built}
-}}
-function entrypoint() -> Nothing {{
-  background task({seed})
-  wait sleep(100)
-  print(`still running`)
-}}
-"
-    )
+    background_task_source(PRELUDE, suspends, built, seed)
 }
 
 fn check(label: &str, source: &str, expected: &str) {

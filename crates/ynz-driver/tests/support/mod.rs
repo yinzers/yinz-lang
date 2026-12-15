@@ -834,6 +834,27 @@ pub fn assert_source_balanced_and_asan_clean(label: &str, source: &str, expected
     });
 }
 
+pub fn background_task_source(
+    declarations: &str,
+    suspends: bool,
+    task_body: &str,
+    seed: i64,
+) -> String {
+    let pause = if suspends { "\n  wait sleep(10)" } else { "" };
+    format!(
+        "{declarations}
+function task(seed: Int) -> Nothing {{{pause}
+  {task_body}
+}}
+function entrypoint() -> Nothing {{
+  background task({seed})
+  wait sleep(100)
+  print(`still running`)
+}}
+"
+    )
+}
+
 /// The fixture names under `tests/fixtures` that contain `filter` (all of them when it is empty),
 /// sorted.
 pub fn fixture_names(filter: &str) -> Vec<String> {
