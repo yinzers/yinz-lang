@@ -1,0 +1,26 @@
+name: Verify baselines only shrink
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  baselines-only-shrink:
+    name: Baselines only shrink
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Fetch the base branch
+        env:
+          BASE_BRANCH: ${{ github.base_ref }}
+        run: git fetch --depth=1 origin "${BASE_BRANCH}"
+
+      - name: Compare every baseline with the base branch
+        env:
+          BASE_BRANCH: ${{ github.base_ref }}
+        run: BASE_REF="origin/${BASE_BRANCH}" script/check-baselines-shrink

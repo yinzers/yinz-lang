@@ -198,6 +198,7 @@ pub struct TemporaryFacts<'a> {
     /// unknown callee is assumed to take its arguments, which left a temporary passed to a
     /// generic function unreleased.
     pub generic_signatures: &'a HashMap<String, crate::generics::GenericFnSig>,
+    pub returned_containers: &'a crate::returned_containers::ReturnedContainers,
     /// The shape tables `heap_class_of` reads.
     pub tables: TypeTables<'a>,
 }
@@ -325,6 +326,10 @@ impl Walk<'_> {
     /// Walk `expr`, used as `usage`, whose temporaries are released at `key`. `suppress` is true
     /// inside a place read taken whole into a type the copy does not cover.
     fn value(&mut self, expr: &Expr, usage: Use, key: Span, suppress: bool) {
+        if let Expr::Wait(awaited, _) = expr {
+            self.value(awaited, usage, key, suppress);
+            return;
+        }
         let suppress_inside = suppress
             || (usage == Use::Taken
                 && self.is_piece_read(expr)
@@ -354,6 +359,15 @@ impl Walk<'_> {
     /// it) before the temporary behind the place dies. A `fixed` list is covered only for the
     /// reads the store seam copies (`store_seam_copies_fixed_read`).
     fn copy_covers(&self, expr: &Expr, ty: Option<&Type>) -> bool {
+        let span = expr.span();
+        if self
+            .facts
+            .returned_containers
+            .verdict_of(span.start, span.end)
+            == Some(crate::returned_containers::ContainerReturn::MoveOut)
+        {
+            return true;
+        }
         match ty {
             Some(Type::BuiltinFixed { .. }) => store_seam_copies_fixed_read(expr),
             Some(
@@ -519,27 +533,28 @@ impl Walk<'_> {
         }
     }
 
-    /// An argument of a Yinz function that builds a shape or `maybe` value and that no
-    /// temporary covers (it is at a `give` position, or its shape owns no heap), or a decimal128
-    /// `number` that is not a named local (a literal or an expression; a named local is frame-backed
-    /// as a crossing local): recorded so codegen keeps its bytes in the frame while a suspending
-    /// callee runs (`Temporaries::is_staged_argument`).
-    /// A value that enters a union slot is staged as a union, not as a shape. A `maybe` of an envelope
-    /// union has no frame home yet and is not staged.
     ///
     /// O(1) time.
     fn staged_argument(&mut self, arg: &Expr) {
         let span = span_of(arg);
         if self.out.temporaries.contains_key(&span)
             || self.facts.union_coercions.contains_key(&span)
-            || !(self.builds_a_value(arg) || self.is_unnamed_decimal(arg))
+            || !(self.builds_a_value(arg)
+                || self.is_unnamed_decimal(arg)
+                || self.is_unplaced_maybe(arg))
             || !self
                 .type_of(arg)
-                .is_some_and(|ty| self.has_staging_region(ty))
+                .is_some_and(|ty| crate::frame_home::frame_home(ty).stages_an_argument())
         {
             return;
         }
         self.out.staged_arguments.insert(span);
+    }
+
+    fn is_unplaced_maybe(&self, expr: &Expr) -> bool {
+        !matches!(expr, Expr::Ident(..) | Expr::FieldAccess { .. })
+            && !self.is_user_call(expr)
+            && matches!(self.type_of(expr), Some(Type::Maybe { .. }))
     }
 
     /// True when `expr` is a decimal128 `number` that is not a named local: its value sits in a stack
@@ -551,19 +566,6 @@ impl Walk<'_> {
             && self
                 .type_of(expr)
                 .is_some_and(|ty| matches!(ty, Type::Number { precision } if *precision <= DECIMAL128_MAX_PRECISION))
-    }
-
-    /// True for the kinds a staged argument keeps in a frame region: a shape, a decimal128 `number` and a `maybe` that is not
-    /// of an envelope union (a `fixed` call result has no known size: its signature type is unsized).
-    ///
-    /// O(1) time.
-    fn has_staging_region(&self, ty: &Type) -> bool {
-        match ty {
-            Type::Shape { .. } => true,
-            Type::Maybe { inner } => !crate::check::is_envelope_union(inner),
-            Type::Number { precision } => *precision <= DECIMAL128_MAX_PRECISION,
-            _ => false,
-        }
     }
 
     /// An argument of a Yinz function that typeck coerces into a union parameter (`kind(`text`)`) is
@@ -637,7 +639,8 @@ impl Walk<'_> {
             | Expr::NumberLit(..)
             | Expr::BoolLit(..)
             | Expr::SelfValue { .. }
-            | Expr::NoneLit { .. } => {}
+            | Expr::NoneLit { .. }
+            | Expr::Wait(..) => {}
             Expr::Call(call) => {
                 let Expr::Ident(name, _) = &call.callee else {
                     for arg in &call.args {
@@ -749,10 +752,6 @@ impl Walk<'_> {
                     }
                 }
             }
-            // The value a `wait` produces is taken by its position like any call result. What the
-            // awaited call is handed is judged as for a plain call: a temporary of the statement
-            // that survives the suspension in a frame slot (C8 slice 2, `open_wait_temporaries`).
-            Expr::Wait(inner, _) => self.value(inner, Use::Taken, key, suppress),
             // A `background` call hands its arguments to the task: a whole value it is given is
             // not a temporary of this statement (the spawn releases it, `prepare_bg_arg_for_ctx`).
             // A PIECE of a fresh value (`make().items`) is different: the task gets a copy of the

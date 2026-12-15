@@ -1,8 +1,10 @@
+#![allow(clippy::undocumented_unsafe_blocks)]
 pub mod arc;
 pub mod channel;
 pub mod handle;
 pub mod runtime;
 pub(crate) mod sync;
+pub(crate) mod task_failure;
 
 /// Loom model-checking harness (v0.3-M8 Phase 3) — compiled ONLY under
 /// `RUSTFLAGS='--cfg loom' cargo test`; see `sync.rs` for the swap and the boundary.
@@ -119,7 +121,7 @@ pub extern "C" fn ynz_decimal_to_string(a: *const D128) -> *const u8 {
 /// # Safety
 /// `op_name` and `file` must be valid, null-terminated C strings or null.
 #[no_mangle]
-pub unsafe extern "C" fn ynz_panic_overflow(
+pub unsafe extern "C-unwind" fn ynz_panic_overflow(
     op_name: *const u8,
     file: *const u8,
     line: u32,
@@ -135,7 +137,7 @@ pub unsafe extern "C" fn ynz_panic_overflow(
          Use .wrappingAdd() if wrap-around is intentional.\n\n  \
          Why: Yinz panics on integer overflow by default to prevent silent data corruption."
     );
-    std::process::abort();
+    task_failure::raise(format!("{msg} at {src}:{line}:{col}"));
 }
 
 /// Called by compiled code on division by zero.
@@ -146,7 +148,7 @@ pub unsafe extern "C" fn ynz_panic_overflow(
 /// # Safety
 /// `op_name` and `file` must be valid, null-terminated C strings or null.
 #[no_mangle]
-pub unsafe extern "C" fn ynz_panic_div_by_zero(
+pub unsafe extern "C-unwind" fn ynz_panic_div_by_zero(
     op_name: *const u8,
     file: *const u8,
     line: u32,
@@ -161,7 +163,7 @@ pub unsafe extern "C" fn ynz_panic_div_by_zero(
          Why: Dividing by zero produces an undefined result. Yinz panics rather\n  \
          than silently producing garbage."
     );
-    std::process::abort();
+    task_failure::raise(format!("{msg} at {src}:{line}:{col}"));
 }
 
 /// Write `x`'s decimal digits at the end of `buffer`, with a NUL after them, and return the
@@ -561,6 +563,20 @@ pub extern "C" fn ynz_alloc_count_reset() {
     YNZ_STRING_ALLOC_BYTES.store(0, Ordering::Relaxed);
     YNZ_STRING_FREE_COUNT.store(0, Ordering::Relaxed);
     YNZ_STRING_FREE_BYTES.store(0, Ordering::Relaxed);
+}
+
+#[inline]
+pub(crate) fn channel_reference_counter_record_alloc() {
+    if alloc_counter_enabled() {
+        YNZ_ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[inline]
+pub(crate) fn channel_reference_counter_record_free() {
+    if alloc_counter_enabled() {
+        YNZ_FREE_COUNT.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// Record one `CpuJoinHandle` creation. No-op unless the alloc counter is enabled
@@ -1379,6 +1395,30 @@ pub unsafe extern "C" fn ynz_map_get_str(map: *const YnzMap, key: *const u8, out
             0
         }
     }
+}
+
+unsafe fn blank_value_slot(map: *const YnzMap, slot: Option<usize>) {
+    if let Some(slot_index) = slot {
+        std::ptr::write_bytes(val_slot(map, slot_index), 0, (*map).elem_size as usize);
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn ynz_map_blank_value(map: *mut YnzMap, key: i64) {
+    let hash = ynz_siphash_i64(key);
+    blank_value_slot(map, find_slot(map, hash, key));
+}
+
+#[no_mangle]
+unsafe extern "C" fn ynz_map_blank_value_str(map: *mut YnzMap, key: *const u8) {
+    let hash = ynz_siphash_str(key);
+    blank_value_slot(map, find_slot_str(map, hash, key));
+}
+
+#[no_mangle]
+unsafe extern "C" fn ynz_map_blank_value_decimal(map: *mut YnzMap, key: *const u8) {
+    let hash = decimal_key_hash(decimal_key_bits(key));
+    blank_value_slot(map, find_slot_decimal(map, hash, key));
 }
 
 /// Release the value a `set` is about to overwrite at slot `idx`, with the glue for the value type
@@ -4224,6 +4264,50 @@ mod m3d_join_shims {
             handle_ptr.is_null(),
             "spawn before ynz_rt_init (no Tokio context) must return a null handle (discard), \
              not a live handle"
+        );
+    }
+
+    // bug: ynz_rt_join_poll panics or frees the handle Box when Tokio cancels a cpu child during shutdown, so the parent's drop ladder frees it again | tier: High
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn cancelled_child_polls_pending_and_leaves_the_box_to_the_drop_ladder() {
+        use crate::runtime::CpuJoinHandle;
+        let cancelled_child = tokio::spawn(async {
+            std::future::pending::<()>().await;
+            YnzCpuResult([0, 0])
+        });
+        cancelled_child.abort();
+        while !cancelled_child.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        let drop_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut handle = CpuJoinHandle::new(cancelled_child);
+        handle.set_drop_probe(Arc::clone(&drop_count));
+        let handle_ptr = Box::into_raw(Box::new(handle)) as *mut u8;
+
+        let mut result_slot = AlignedResultSlot([0i64; 2]);
+        let result_ptr = result_slot.0.as_mut_ptr() as *mut u8;
+        for poll_number in 0..3 {
+            let status = with_cx(|cx| {
+                let waker_ctx = cx as *mut std::task::Context<'_> as *mut u8;
+                unsafe { ynz_rt_join_poll(handle_ptr, waker_ctx, result_ptr) }
+            })
+            .await;
+            assert_eq!(
+                status, 1,
+                "poll {poll_number}: a cancelled child must stay Pending (parent suspended until \
+                 the runtime drops it), never Ready and never a panic"
+            );
+        }
+        assert_eq!(
+            drop_count.load(Ordering::SeqCst),
+            0,
+            "join_poll must leave the Box to the parent's drop ladder; freeing it here is a double free"
+        );
+        unsafe { ynz_rt_join_handle_free(handle_ptr) };
+        assert_eq!(
+            drop_count.load(Ordering::SeqCst),
+            1,
+            "the drop ladder's free must release the cancelled handle exactly once"
         );
     }
 

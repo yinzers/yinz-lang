@@ -491,6 +491,11 @@ function pausePirate(name: String) -> Nothing {
   print(`${name}: done`)
 }
 
+function restPirate(name: String) -> String errors {
+  wait sleep(100)
+  return name
+}
+
 // announcePirate — NO explicit `wait` written here. The compiler's transitive
 // may-block analysis sees that pausePirate() suspends, so announcePirate() is
 // also a state machine. The IDE shows a muted `wait` hint before pausePirate().
@@ -532,19 +537,39 @@ function m3m2_demo() -> Nothing {
   print(`v0.3-M2 — wait actually suspends (8 pirates, ~100ms total):`)
   print(`scheduling 8 pirates...`)
 
-  background pausePirate(`Clemente`)
-  background pausePirate(`Stargell`)
-  background pausePirate(`Mazeroski`)
-  background pausePirate(`Bonds`)
-  background pausePirate(`Kiner`)
-  background pausePirate(`McCutchen`)
-  background pausePirate(`Wagner`)
-  background pausePirate(`Beaumont`)
+  let clemente = background restPirate(`Clemente`)
+  let stargell = background restPirate(`Stargell`)
+  let mazeroski = background restPirate(`Mazeroski`)
+  let bonds = background restPirate(`Bonds`)
+  let kiner = background restPirate(`Kiner`)
+  let mccutchen = background restPirate(`McCutchen`)
+  let wagner = background restPirate(`Wagner`)
+  let beaumont = background restPirate(`Beaumont`)
 
-  // Keep main alive while background pirates suspend concurrently.
-  // All 8 complete in ~100ms total (not 800ms) because each suspends
-  // and yields its OS thread back to the pool.
-  wait sleep(150)
+  let clementeRested = clemente.receive()
+  let clementeName = clementeRested.or(``)
+  print(`${clementeName}: done`)
+  let stargellRested = stargell.receive()
+  let stargellName = stargellRested.or(``)
+  print(`${stargellName}: done`)
+  let mazeroskiRested = mazeroski.receive()
+  let mazeroskiName = mazeroskiRested.or(``)
+  print(`${mazeroskiName}: done`)
+  let bondsRested = bonds.receive()
+  let bondsName = bondsRested.or(``)
+  print(`${bondsName}: done`)
+  let kinerRested = kiner.receive()
+  let kinerName = kinerRested.or(``)
+  print(`${kinerName}: done`)
+  let mccutchenRested = mccutchen.receive()
+  let mccutchenName = mccutchenRested.or(``)
+  print(`${mccutchenName}: done`)
+  let wagnerRested = wagner.receive()
+  let wagnerName = wagnerRested.or(``)
+  print(`${wagnerName}: done`)
+  let beaumontRested = beaumont.receive()
+  let beaumontName = beaumontRested.or(``)
+  print(`${beaumontName}: done`)
 
   print(`all 8 pirates done`)
 

@@ -1,0 +1,14 @@
+function eat(count: Int, v: String, w: String) -> Int {
+  wait sleep(1)
+  print(v)
+  print(w)
+  return count
+}
+function entrypoint() -> Nothing {
+  let n = 3
+  let v = `first ${n}`
+  let w = `second ${n}`
+  let h = background eat(n, v, w)
+  let r = h.receive()
+  print(`got ${r.or(0)}`)
+}

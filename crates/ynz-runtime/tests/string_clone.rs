@@ -1,3 +1,4 @@
+#![allow(clippy::undocumented_unsafe_blocks)]
 //! v0.3-M9 C3b: `ynz_string_clone` and `ynz_map_clone_strings` give a copy bytes of its own.
 //!
 //! Tier: High (memory safety: a copy that shares a string with its source frees it twice once

@@ -1,0 +1,17 @@
+// #470: a suspending callee returns a Fixed<Int> errors
+// Before: the ok word of a `Fixed<T> errors` result pointed into the callee's dead stack frame, so `count()` read 0 and every item read `none`.
+// Expected output: 3 then 30
+
+function build(n: Int) -> Fixed<Int> errors {
+  wait sleep(1)
+  let xs: Fixed<Int> = [10, 20, 30]
+  return xs
+}
+
+function entrypoint() -> Nothing {
+  let r = build(1)
+  let fallback: Fixed<Int> = [1, 2, 3]
+  let got = r.or(fallback)
+  print(got.count())
+  print(got[2].or(-1))
+}

@@ -1,0 +1,23 @@
+// P18 W2 (P4): a `return` inside a `for ((key, value) in map)` loop releases the key and value
+// copies the loop made, in a function that waits above the loop. The body writes the map, so the
+// loop owns a copy of each entry.
+// Expected output: sam, none.
+
+function whoIs(target: Int) -> String {
+  wait sleep(1)
+  let ages: Map<String, Int> = { `pat`: 31, `sam`: 42 }
+  for ((who, age) in ages) {
+    ages.set(`other`, 1)
+    if (age == target) {
+      return who
+    }
+  }
+  return `none`
+}
+
+function entrypoint() -> Nothing {
+  let found = whoIs(42)
+  print(found)
+  let missing = whoIs(7)
+  print(missing)
+}

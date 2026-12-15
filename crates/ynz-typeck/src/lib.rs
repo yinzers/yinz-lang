@@ -49,6 +49,7 @@ pub mod exports;
 pub mod false_sharing;
 pub mod fixed_length;
 pub mod fixed_length_use;
+pub mod frame_home;
 pub mod generics;
 pub mod heap_moves;
 pub mod independence;
@@ -64,6 +65,7 @@ pub mod queries;
 pub mod release_plan;
 pub mod resolve_import;
 pub mod return_paths;
+pub mod returned_containers;
 pub mod scope;
 pub mod shapes;
 pub mod signatures;
@@ -81,10 +83,10 @@ pub mod walked_place;
 pub use check::{
     block_contains_back_edge_yield, check, check_with_kernel_mode, crossing_local_names,
     crossing_local_names_with_cpu_spike, crossing_local_names_with_provenance,
-    expr_is_conduit_suspend, expr_is_ufcs_suspending_call, find_let_annotation_type_in_stmts,
-    loop_stmt_back_edge_yields, stmt_contains_back_edge_yield, stmt_contains_conduit_suspend,
-    stmt_is_conduit_suspend, type_attached_const_type, CrossingNames, LocalCrossesWait,
-    TypedModule, DEFAULT_CHANNEL_CAPACITY,
+    expr_is_conduit_send, expr_is_conduit_suspend, expr_is_ufcs_suspending_call,
+    find_let_annotation_type_in_stmts, loop_stmt_back_edge_yields, stmt_contains_back_edge_yield,
+    stmt_contains_conduit_suspend, stmt_is_conduit_suspend, type_attached_const_type,
+    CrossingNames, LocalCrossesWait, TypedModule, DEFAULT_CHANNEL_CAPACITY,
 };
 pub use effective_ownership::{EffectiveOwnership, EffectiveOwnershipReport};
 pub use exports::ExportTable;
@@ -97,10 +99,11 @@ pub use generics::{
 };
 pub use inlay_hint_passes::{
     array_to_fixed_promotion_hints, auto_arc_hints, background_routing_hints,
-    channel_capacity_hints, copy_point_hints, let_to_const_promotion_hints,
-    ownership_call_site_hints, parallel_group_hints, variable_type_hints, wait_points_hints,
-    AutoArcHint, BackgroundRoutingHint, ChannelCapacityHint, CopyHint, OwnershipHint,
-    ParallelGroupHint, PromotionHint, PromotionKind, TypeHint, WaitPointHint,
+    channel_capacity_hints, copy_point_hints, element_taken_out_hints,
+    let_to_const_promotion_hints, ownership_call_site_hints, parallel_group_hints,
+    variable_type_hints, wait_points_hints, AutoArcHint, BackgroundRoutingHint,
+    ChannelCapacityHint, CopyHint, ElementTakenOutHint, OwnershipHint, ParallelGroupHint,
+    PromotionHint, PromotionKind, TypeHint, WaitPointHint,
 };
 pub use intrinsics::PrimitiveIntrinsicTable;
 pub use lints::lint_diagnostic;

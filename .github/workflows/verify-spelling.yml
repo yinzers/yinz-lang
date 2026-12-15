@@ -1,0 +1,39 @@
+name: Verify spelling
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  TYPOS_VERSION: "1.53.0"
+  TYPOS_SHA256: e9f7ad767336661a22b4977e929bdb8fef3d3d1ddb630e0cace651058e762681
+
+jobs:
+  spelling:
+    name: Spelling (typos)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install typos
+        run: |
+          set -euo pipefail
+          mkdir -p "${HOME}/bin"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-all-errors -o typos.tar.gz \
+            "https://github.com/crate-ci/typos/releases/download/v${TYPOS_VERSION}/typos-v${TYPOS_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          echo "${TYPOS_SHA256}  typos.tar.gz" | sha256sum --check
+          tar -xzf typos.tar.gz -C "${HOME}/bin" ./typos
+          echo "${HOME}/bin" >> "${GITHUB_PATH}"
+
+      - name: Check spelling
+        run: |
+          typos --format brief || {
+            echo "::error::Fix the misspelling at each reported line. Add a word to _typos.toml only when this exact spelling is intended (a deliberate test input, a name fixed elsewhere), never to get green: an allowlisted typo is a typo every later reader trusts."
+            exit 1
+          }
