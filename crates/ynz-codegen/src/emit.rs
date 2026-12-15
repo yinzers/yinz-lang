@@ -24140,30 +24140,11 @@ fn lower_expr_node<'ctx>(
                         .ok_or("ynz_channel_create returned void")?;
                     Ok(chan)
                 }
-                // v0.3-M2: sleep(ms: int) — non-blocking sleep; lowers to state-machine wait point.
-                // Only reaches here when called WITHOUT `wait` wrapping (e.g., bare `sleep(100)`).
-                // With `wait`, the call is handled by emit_wait_point / lower_sm_body.
-                // Without `wait`, evaluate to a no-op (discards the sleep handle immediately).
-                // WHY: typeck emits `unawaited_sleep` warning for this case; codegen still
-                // needs to produce valid IR without crashing.
-                "sleep" if call.args.len() == 1 => {
-                    // Evaluate the ms argument for side effects but discard the sleep handle.
-                    let ms = lower_expr(cg, &call.args[0])?.into_int_value();
-                    let handle = cg
-                        .builder
-                        .build_call(
-                            cg.rt.ynz_rt_async_sleep_create,
-                            &[ms.into()],
-                            "sleep_handle",
-                        )
-                        .map_err(|e| format!("sleep: {e}"))?
-                        .try_as_basic_value()
-                        .basic()
-                        .ok_or("ynz_rt_async_sleep_create void")?;
-                    // Immediately discard the handle — typeck warned the user; this is intentional.
-                    let _ = handle;
-                    Ok(cg.i32().const_int(0, false).into())
-                }
+                "sleep" if call.args.len() == 1 => Err(
+                    "BUG: `sleep` reached expression lowering outside a statement; a `sleep` \
+                     statement is lowered as a wait point."
+                        .to_string(),
+                ),
                 // v0.3-M2: __testFallibleAsync(should_fail: bool) -> int errors
                 // Internal test intrinsic for validating errors-cascade through suspension.
                 // Returns {0, 42} (success, value=42) when should_fail=false,

@@ -724,6 +724,7 @@ pub fn emit_expr(e: &Expr, min_bp: u8) -> String {
 
         Expr::Is { expr, ty, .. } => format!("{} is {}", emit_expr(expr, 0), ty.name),
 
+        Expr::Wait(inner, _) if e.is_implicit_wait() => emit_expr(inner, 0),
         Expr::Wait(inner, _) => format!("wait {}", emit_expr(inner, 0)),
 
         Expr::Background(inner, _) => format!("background {}", emit_expr(inner, 0)),
