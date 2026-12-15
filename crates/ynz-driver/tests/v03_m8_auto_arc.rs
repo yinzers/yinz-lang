@@ -132,8 +132,8 @@ auto_arc_cost_medium_case! {
     single_reader_emits_no_arc_call, "m8_arc_one_spawn_noop.ynz", (0, 0, 0);
     // case: spawns 1-2 and 3-4 are two groups (two `new`, four `clone`s, two `free`s)
     rebinding_boundary_forms_two_groups, "m8_arc_rebind_boundary.ynz", (2, 4, 2);
-    // case: the CPU arm carries three task releases and one transient release in the IR
-    cpu_arm_group_carries_closure_body_releases, "m8_arc_cpu_arm_group.ynz", (1, 3, 4);
+    // case: the CPU arm carries three task releases, the same three again in the unwind pads, and one transient release in the IR
+    cpu_arm_group_carries_closure_body_releases, "m8_arc_cpu_arm_group.ynz", (1, 3, 7);
 }
 
 #[test]
