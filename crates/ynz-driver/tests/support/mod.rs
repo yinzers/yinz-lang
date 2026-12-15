@@ -342,7 +342,7 @@ pub fn run_counted(built: &Built) -> (RunOutput, Counters) {
 /// cancels the rest, so a task still spinning at that cut-off prints nothing: with the default,
 /// such a test passes or fails by how loaded the machine is. Here the exit itself is the
 /// completion signal, and only [`RUN_WATCHDOG`] bounds the wait. Decided (search history for
-/// "shutdown budget"): this is not a loosened timeout, and only the C6 spawn tests call it.
+/// "shutdown budget"): not a loosened timeout; the C6 spawn tests and the group helpers call it.
 pub fn run_counted_until_tasks_finish(built: &Built) -> (RunOutput, Counters) {
     run_counted_with_drain_budget(built, Some(TASK_DRAIN_BUDGET_MS))
 }
@@ -757,7 +757,32 @@ pub fn assert_built_balanced_and_asan_clean_printing_one_of(
     accepted: &[&str],
     no_optimize: bool,
 ) {
-    let (run, counters) = run_counted(built);
+    assert_built_balanced_and_asan_clean_with_exit(
+        label,
+        built,
+        accepted,
+        no_optimize,
+        ExitWait::Bounded,
+    );
+}
+
+#[derive(Clone, Copy)]
+enum ExitWait {
+    Bounded,
+    UntilTasksFinish,
+}
+
+fn assert_built_balanced_and_asan_clean_with_exit(
+    label: &str,
+    built: &Built,
+    accepted: &[&str],
+    no_optimize: bool,
+    exit_wait: ExitWait,
+) {
+    let (run, counters) = match exit_wait {
+        ExitWait::Bounded => run_counted(built),
+        ExitWait::UntilTasksFinish => run_counted_until_tasks_finish(built),
+    };
     assert_eq!(
         run.exit_code, 0,
         "{label} (no_optimize={no_optimize}) must exit 0; stderr:\n{}",
@@ -780,7 +805,15 @@ pub fn assert_built_balanced_and_asan_clean_printing_one_of(
         counters.string_free, counters.string_alloc,
         "{label} (no_optimize={no_optimize}): every string must be freed: {counters:?}"
     );
-    assert_built_asan_clean(label, built, no_optimize);
+    let sanitized = match exit_wait {
+        ExitWait::Bounded => run_asan_binary(&build_asan(built)),
+        ExitWait::UntilTasksFinish => run_asan_binary_until_tasks_finish(&build_asan(built)),
+    };
+    assert!(
+        !sanitized.stderr.contains("AddressSanitizer") && sanitized.exit_code == 0,
+        "{label} (no_optimize={no_optimize}): AddressSanitizer reported an error:\n{}",
+        sanitized.stderr
+    );
 }
 
 /// Run `built` under AddressSanitizer and check it exits 0 and reports nothing.
@@ -869,26 +902,61 @@ function entrypoint() -> Nothing {{
 
 const TASK_SPAWNER_LAST_LINE: &str = "still running\n";
 
-pub fn assert_background_task_program_clean(
-    label: &str,
-    source: &str,
+pub struct BackgroundTaskCase {
+    name: String,
+    source: String,
+    suspends: bool,
+    expected: String,
+}
+
+pub fn background_task_case(
+    name: &str,
+    source: String,
     suspends: bool,
     expected: &str,
-) {
-    let task_output = expected
-        .strip_suffix(TASK_SPAWNER_LAST_LINE)
-        .expect("expected output ends with the spawner's `still running` line");
-    let spawner_first = format!("{TASK_SPAWNER_LAST_LINE}{task_output}");
-    let accepted: Vec<&str> = if suspends {
-        vec![expected]
-    } else {
-        vec![expected, spawner_first.as_str()]
-    };
-    at_both_optimization_levels(|no_optimize| {
-        let built = build_source(source, label, no_optimize);
-        assert_built_balanced_and_asan_clean_printing_one_of(label, &built, &accepted, no_optimize);
-        assert_built_asan_and_leaks_clean_printing_one_of(label, &built, &accepted, no_optimize);
-    });
+) -> BackgroundTaskCase {
+    BackgroundTaskCase {
+        name: name.to_string(),
+        source,
+        suspends,
+        expected: expected.to_string(),
+    }
+}
+
+pub fn check_background_task_cases(cases: Vec<BackgroundTaskCase>) {
+    check_cases_in_parallel(
+        &cases,
+        |case| case.name.clone(),
+        |case| {
+            let task_output = case
+                .expected
+                .strip_suffix(TASK_SPAWNER_LAST_LINE)
+                .expect("expected output ends with the spawner's `still running` line");
+            let spawner_first = format!("{TASK_SPAWNER_LAST_LINE}{task_output}");
+            let accepted: Vec<&str> = if case.suspends {
+                vec![case.expected.as_str()]
+            } else {
+                vec![case.expected.as_str(), spawner_first.as_str()]
+            };
+            at_both_optimization_levels(|no_optimize| {
+                let built = build_source(&case.source, &case.name, no_optimize);
+                assert_built_balanced_and_asan_clean_with_exit(
+                    &case.name,
+                    &built,
+                    &accepted,
+                    no_optimize,
+                    ExitWait::UntilTasksFinish,
+                );
+                assert_built_asan_and_leaks_clean_with_exit(
+                    &case.name,
+                    &built,
+                    &accepted,
+                    no_optimize,
+                    ExitWait::UntilTasksFinish,
+                );
+            });
+        },
+    );
 }
 
 /// The fixture names under `tests/fixtures` that contain `filter` (all of them when it is empty),
@@ -937,6 +1005,81 @@ pub fn sweep_in_parallel<'items, Result: Send>(
     results
 }
 
+pub fn check_cases_in_parallel<Case: Sync>(
+    cases: &[Case],
+    case_name: impl Fn(&Case) -> String + Sync,
+    check: impl Fn(&Case) + Sync,
+) {
+    let names: Vec<String> = cases.iter().map(&case_name).collect();
+    let results = sweep_in_parallel(&names, |name| {
+        let position = names
+            .iter()
+            .position(|candidate| candidate == name)
+            .expect("case name is in the table");
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(&cases[position])))
+            .err()
+            .map(|payload| {
+                payload
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| payload.downcast_ref::<&str>().map(|text| text.to_string()))
+                    .unwrap_or_else(|| "panicked with a non-text payload".to_string())
+            })
+    });
+    let failures: Vec<String> = results
+        .into_iter()
+        .filter_map(|(name, failure)| failure.map(|message| format!("--- case {name}:\n{message}")))
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "{} of {} cases failed:\n{}",
+        failures.len(),
+        cases.len(),
+        failures.join("\n")
+    );
+}
+
+pub struct NamedCase {
+    pub name: String,
+    pub run: Box<dyn Fn() + Send + Sync>,
+}
+
+pub fn named_case(name: &str, run: impl Fn() + Send + Sync + 'static) -> NamedCase {
+    NamedCase {
+        name: name.to_string(),
+        run: Box::new(run),
+    }
+}
+
+pub fn check_named_cases(cases: Vec<NamedCase>) {
+    check_cases_in_parallel(&cases, |case| case.name.clone(), |case| (case.run)());
+}
+
+pub struct SourceCase {
+    pub name: String,
+    pub source: String,
+    pub expected: String,
+}
+
+pub fn source_case(name: &str, source: impl Into<String>, expected: &str) -> SourceCase {
+    SourceCase {
+        name: name.to_string(),
+        source: source.into(),
+        expected: expected.to_string(),
+    }
+}
+
+pub fn check_source_cases_balanced_and_leak_free(cases: Vec<SourceCase>) {
+    check_cases_in_parallel(
+        &cases,
+        |case| case.name.clone(),
+        |case| {
+            assert_source_balanced_and_asan_clean(&case.name, &case.source, &case.expected);
+            assert_source_asan_and_leaks_clean(&case.name, &case.source, &case.expected);
+        },
+    );
+}
+
 /// Build `program`, run it under AddressSanitizer with LeakSanitizer on and check it exits 0,
 /// prints `expected` and reports nothing. For what the alloc counters cannot see: a box the Tokio
 /// runtime owns (a `Sleep`), a counted `Arc` a channel shares (a reference nobody gives back is a
@@ -952,17 +1095,27 @@ pub fn assert_built_asan_and_leaks_clean(
     expected: &str,
     no_optimize: bool,
 ) {
-    assert_built_asan_and_leaks_clean_printing_one_of(label, built, &[expected], no_optimize);
+    assert_built_asan_and_leaks_clean_with_exit(
+        label,
+        built,
+        &[expected],
+        no_optimize,
+        ExitWait::Bounded,
+    );
 }
 
-pub fn assert_built_asan_and_leaks_clean_printing_one_of(
+fn assert_built_asan_and_leaks_clean_with_exit(
     label: &str,
     built: &Built,
     accepted: &[&str],
     no_optimize: bool,
+    exit_wait: ExitWait,
 ) {
     let mut command = Command::new(build_asan(built));
     command.env("ASAN_OPTIONS", "detect_leaks=1:free_fill_byte=0");
+    if matches!(exit_wait, ExitWait::UntilTasksFinish) {
+        command.env("YNZ_SHUTDOWN_TIMEOUT_MS", TASK_DRAIN_BUDGET_MS);
+    }
     let run = run_with_watchdog(command);
     assert!(
         run.exit_code == 0 && !run.stderr.contains("Sanitizer"),
@@ -1041,8 +1194,20 @@ function entrypoint() -> Nothing {{
             formed_the_group,
             "{label}: the program must form the group this test is about, or it proves nothing"
         );
-        assert_built_balanced_and_asan_clean(label, &built, "start\nstill running\n", no_optimize);
-        assert_built_asan_and_leaks_clean(label, &built, "start\nstill running\n", no_optimize);
+        assert_built_balanced_and_asan_clean_with_exit(
+            label,
+            &built,
+            &["start\nstill running\n"],
+            no_optimize,
+            ExitWait::UntilTasksFinish,
+        );
+        assert_built_asan_and_leaks_clean_with_exit(
+            label,
+            &built,
+            &["start\nstill running\n"],
+            no_optimize,
+            ExitWait::UntilTasksFinish,
+        );
     });
 }
 pub fn assert_prints_what_the_no_auto_parallel_build_prints(fixture: &str, expected: &str) {

@@ -1,16 +1,6 @@
 mod support;
 
-use support::{assert_source_asan_and_leaks_clean, assert_source_balanced_and_asan_clean};
-
-macro_rules! failed_task_high_case {
-    ($($case_name:ident, $label:literal, $source:expr, $expected_stdout:literal;)+) => { $(
-        #[test]
-        fn $case_name() {
-            assert_source_balanced_and_asan_clean($label, $source, $expected_stdout);
-            assert_source_asan_and_leaks_clean($label, $source, $expected_stdout);
-        }
-    )+ };
-}
+use support::{check_source_cases_balanced_and_leak_free as check_every_case, source_case as case};
 
 const RECEIVE_FAILED_ENTRYPOINT: &str = "
 function entrypoint() -> Nothing {
@@ -26,8 +16,12 @@ fn failed_task_received_program(failing_task: &str) -> String {
     format!("{failing_task}{RECEIVE_FAILED_ENTRYPOINT}")
 }
 
-failed_task_high_case! {
-    high_n4_failed_cpu_task_division_leaks_string_array_and_shape, "failed_cpu_task_holding_values", "
+#[test]
+fn high_n4_failed_task_leaks_string_array_and_shape_locals_held_when_it_fails() {
+    check_every_case(vec![
+        case(
+            "failed cpu task division",
+            "
 shape Tag {
   name: String
 }
@@ -46,8 +40,13 @@ function entrypoint() -> Nothing {
   wait sleep(100)
   print(`still running`)
 }
-", "start\nstill running\n";
-    high_n4_failed_state_machine_task_leaks_string_array_and_shape, "failed_sm_task_holding_values", &failed_task_received_program("
+",
+            "start\nstill running\n",
+        ),
+        case(
+            "failed state machine task",
+            failed_task_received_program(
+                "
 shape Tag {
   name: String
 }
@@ -61,8 +60,14 @@ function failingTask(seed: Int) -> Int errors {
   print(name)
   return broken
 }
-"), "failed\n";
-    high_n4_failed_state_machine_task_leaks_local_made_after_a_wait, "failed_sm_task_local_after_wait", &failed_task_received_program("
+",
+            ),
+            "failed\n",
+        ),
+        case(
+            "failed state machine task, locals made after a wait",
+            failed_task_received_program(
+                "
 function failingTask(seed: Int) -> Int errors {
   wait sleep(10)
   let name: String = `ab`.toUpperCase()
@@ -71,8 +76,19 @@ function failingTask(seed: Int) -> Int errors {
   print(name)
   return broken
 }
-"), "failed\n";
-    high_547_failed_cpu_group_member_in_a_state_machine_host_leaks_its_values, "failed_cpu_group_member_in_state_machine_host", "
+",
+            ),
+            "failed\n",
+        ),
+    ]);
+}
+
+#[test]
+fn high_547_failed_cpu_group_leaks_values_and_sibling_handles_held_when_a_member_fails() {
+    check_every_case(vec![
+        case(
+            "failed cpu group member in a state machine host",
+            "
 shape Tag {
   name: String
 }
@@ -106,8 +122,12 @@ function entrypoint() -> Nothing {
   wait sleep(300)
   print(`still running`)
 }
-", "start\nstill running\n";
-    high_547_failed_cpu_group_root_host_leaks_values_and_sibling_handles, "failed_cpu_group_root_host", "
+",
+            "start\nstill running\n",
+        ),
+        case(
+            "failed cpu group root host",
+            "
 function crunch(seed: Int) -> Int {
   let total = 0
   let i = 0
@@ -134,8 +154,17 @@ function entrypoint() -> Nothing {
   wait sleep(300)
   print(`still running`)
 }
-", "start\nstill running\n";
-    high_n4_failed_bare_number_group_member_leaks_its_staged_cell, "failed_number_group_member", "
+",
+            "start\nstill running\n",
+        ),
+    ]);
+}
+
+#[test]
+fn high_n4_failed_bare_number_group_member_leaks_its_staged_cell() {
+    check_every_case(vec![case(
+        "failed number group member",
+        "
 function heavyGrow(n: Number) -> Number {
   let total = 0
   let i = 0
@@ -174,7 +203,9 @@ function entrypoint() -> Nothing {
   wait sleep(300)
   print(`still running`)
 }
-", "start\nstill running\n";
+",
+        "start\nstill running\n",
+    )]);
 }
 
 fn background_failing_task_entrypoint(held_setup: &str, call: &str) -> String {
@@ -189,20 +220,45 @@ function entrypoint() -> Nothing {{
     )
 }
 
-fn given_value_program(kind_type: &str, make: &str, variant: &str) -> String {
+#[derive(Clone, Copy)]
+enum GivenVariant {
+    ParamCpu,
+    ParamStateMachine,
+    PassedToCalleeCpu,
+    PassedToCalleeStateMachine,
+}
+
+const GIVEN_VARIANTS: [(&str, GivenVariant); 4] = [
+    ("failed cpu task, given param", GivenVariant::ParamCpu),
+    (
+        "failed state machine task, given param",
+        GivenVariant::ParamStateMachine,
+    ),
+    (
+        "failed cpu task, value passed to callee",
+        GivenVariant::PassedToCalleeCpu,
+    ),
+    (
+        "failed state machine task, value passed to callee",
+        GivenVariant::PassedToCalleeStateMachine,
+    ),
+];
+
+fn given_value_program(kind_type: &str, make: &str, variant: GivenVariant) -> String {
     let prelude = "
 shape Tag {
   name: String
 }
 ";
-    let suspension = if variant.ends_with("_sm") {
-        "  wait sleep(10)\n"
-    } else {
-        ""
+    let suspension = match variant {
+        GivenVariant::ParamStateMachine | GivenVariant::PassedToCalleeStateMachine => {
+            "  wait sleep(10)\n"
+        }
+        GivenVariant::ParamCpu | GivenVariant::PassedToCalleeCpu => "",
     };
     let held_setup = format!("  let held: {kind_type} = {make}\n");
     let body = match variant {
-        "param_cpu" | "param_sm" => {
+        GivenVariant::ParamCpu | GivenVariant::ParamStateMachine => {
             let entrypoint =
                 background_failing_task_entrypoint(&held_setup, "failingTask(held, 0)");
             format!(
@@ -213,7 +269,7 @@ function failingTask(give held: {kind_type}, seed: Int) -> Nothing {{
 }}{entrypoint}"
             )
         }
-        "given_cpu" | "given_sm" => {
+        GivenVariant::PassedToCalleeCpu | GivenVariant::PassedToCalleeStateMachine => {
             let entrypoint = background_failing_task_entrypoint("", "failingTask(0)");
             format!(
                 "
@@ -227,46 +283,42 @@ function failingTask(seed: Int) -> Nothing {{
 }}{entrypoint}"
             )
         }
-        unknown => panic!("unknown given-value variant {unknown}"),
     };
     format!("{prelude}{body}")
 }
 
-const STRING_KIND: (&str, &str) = ("String", "`ab`.toUpperCase()");
-const ARRAY_KIND: (&str, &str) = ("Array<String>", "[`a`.toUpperCase(), `b`.toUpperCase()]");
-const SHAPE_KIND: (&str, &str) = ("Tag", "{ name: `t`.toUpperCase() }");
-const CHANNEL_KIND: (&str, &str) = ("Channel<Int>", "Channel<Int>(2)");
-
-macro_rules! given_kind_high_case {
-    ($($case_name:ident, $kind:expr, $variant:literal;)+) => { $(
-        #[test]
-        fn $case_name() {
-            let (kind_type, make) = $kind;
-            let label = stringify!($case_name);
-            let source = given_value_program(kind_type, make, $variant);
-            assert_source_balanced_and_asan_clean(label, &source, "still running\n");
-            assert_source_asan_and_leaks_clean(label, &source, "still running\n");
-        }
-    )+ };
+fn check_given_kind(kind_type: &str, make: &str) {
+    let cases = GIVEN_VARIANTS
+        .iter()
+        .map(|(name, variant)| {
+            case(
+                name,
+                given_value_program(kind_type, make, *variant),
+                "still running\n",
+            )
+        })
+        .collect();
+    check_every_case(cases);
 }
 
-given_kind_high_case! {
-    high_n4_failed_cpu_task_releases_given_string_param_once, STRING_KIND, "param_cpu";
-    high_n4_failed_state_machine_task_releases_given_string_param_once, STRING_KIND, "param_sm";
-    high_n4_failed_cpu_task_releases_string_passed_to_callee_once, STRING_KIND, "given_cpu";
-    high_n4_failed_state_machine_task_releases_string_passed_to_callee_once, STRING_KIND, "given_sm";
-    high_n4_failed_cpu_task_releases_given_array_param_once, ARRAY_KIND, "param_cpu";
-    high_n4_failed_state_machine_task_releases_given_array_param_once, ARRAY_KIND, "param_sm";
-    high_n4_failed_cpu_task_releases_array_passed_to_callee_once, ARRAY_KIND, "given_cpu";
-    high_n4_failed_state_machine_task_releases_array_passed_to_callee_once, ARRAY_KIND, "given_sm";
-    high_n4_failed_cpu_task_releases_given_shape_param_once, SHAPE_KIND, "param_cpu";
-    high_n4_failed_state_machine_task_releases_given_shape_param_once, SHAPE_KIND, "param_sm";
-    high_n4_failed_cpu_task_releases_shape_passed_to_callee_once, SHAPE_KIND, "given_cpu";
-    high_n4_failed_state_machine_task_releases_shape_passed_to_callee_once, SHAPE_KIND, "given_sm";
-    high_n4_failed_cpu_task_releases_given_channel_param_once, CHANNEL_KIND, "param_cpu";
-    high_n4_failed_state_machine_task_releases_given_channel_param_once, CHANNEL_KIND, "param_sm";
-    high_n4_failed_cpu_task_releases_channel_passed_to_callee_once, CHANNEL_KIND, "given_cpu";
-    high_n4_failed_state_machine_task_releases_channel_passed_to_callee_once, CHANNEL_KIND, "given_sm";
+#[test]
+fn high_n4_failed_task_leaks_given_string_param_or_string_passed_to_callee() {
+    check_given_kind("String", "`ab`.toUpperCase()");
+}
+
+#[test]
+fn high_n4_failed_task_leaks_given_array_param_or_array_passed_to_callee() {
+    check_given_kind("Array<String>", "[`a`.toUpperCase(), `b`.toUpperCase()]");
+}
+
+#[test]
+fn high_n4_failed_task_leaks_given_shape_param_or_shape_passed_to_callee() {
+    check_given_kind("Tag", "{ name: `t`.toUpperCase() }");
+}
+
+#[test]
+fn high_n4_failed_task_leaks_given_channel_param_or_channel_passed_to_callee() {
+    check_given_kind("Channel<Int>", "Channel<Int>(2)");
 }
 
 fn half_built_program(form: &str, suspends: bool, seed: i64) -> String {
@@ -295,25 +347,29 @@ function task(seed: Int) -> Nothing {{{pause}{built}
     )
 }
 
-macro_rules! half_built_high_case {
-    ($($case_name:ident, $form:literal, $suspends:literal, $seed:literal, $expected_stdout:literal;)+) => { $(
-        #[test]
-        fn $case_name() {
-            let label = stringify!($case_name);
-            let source = half_built_program($form, $suspends, $seed);
-            assert_source_balanced_and_asan_clean(label, &source, $expected_stdout);
-            assert_source_asan_and_leaks_clean(label, &source, $expected_stdout);
-        }
-    )+ };
+fn check_half_built_form(form: &str, finished_stdout: &str) {
+    let mut cases = Vec::new();
+    for (path, suspends) in [("cpu", false), ("state machine", true)] {
+        cases.push(case(
+            &format!("failed {path} task"),
+            half_built_program(form, suspends, 0),
+            "still running\n",
+        ));
+        cases.push(case(
+            &format!("finished {path} task"),
+            half_built_program(form, suspends, 1),
+            &format!("{finished_stdout}still running\n"),
+        ));
+    }
+    check_every_case(cases);
 }
 
-half_built_high_case! {
-    high_2538_failed_cpu_task_leaks_string_moved_into_half_built_shape_literal, "literal", false, 0, "still running\n";
-    high_2538_failed_state_machine_task_leaks_string_moved_into_half_built_shape_literal, "literal", true, 0, "still running\n";
-    high_2538_failed_cpu_task_leaks_partial_string_interpolation_buffer, "interpolation", false, 0, "still running\n";
-    high_2538_failed_state_machine_task_leaks_partial_string_interpolation_buffer, "interpolation", true, 0, "still running\n";
-    high_2538_finished_cpu_task_releases_shape_literal_field_once, "literal", false, 1, "AB5\nstill running\n";
-    high_2538_finished_state_machine_task_releases_shape_literal_field_once, "literal", true, 1, "AB5\nstill running\n";
-    high_2538_finished_cpu_task_releases_string_interpolation_buffer_once, "interpolation", false, 1, "AB X 5\nstill running\n";
-    high_2538_finished_state_machine_task_releases_string_interpolation_buffer_once, "interpolation", true, 1, "AB X 5\nstill running\n";
+#[test]
+fn high_2538_failed_task_leaks_string_moved_into_half_built_shape_literal() {
+    check_half_built_form("literal", "AB5\n");
+}
+
+#[test]
+fn high_2538_failed_task_leaks_partial_string_interpolation_buffer() {
+    check_half_built_form("interpolation", "AB X 5\n");
 }
