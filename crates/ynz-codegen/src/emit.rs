@@ -18724,10 +18724,11 @@ fn lower_let_background_handle<'ctx>(
             return Ok(());
         }
     };
-    let callee_name = match &call.callee {
+    let written_callee = match &call.callee {
         Expr::Ident(n, _) => n.clone(),
         _ => return Err("handle spawn: non-ident callee reached codegen".to_string()),
     };
+    let callee_name = cg.suspending_callee_symbol(&written_callee, &call.span)?;
     // Completion-extraction kind from the callee's declared return type (the ynz-abi
     // HANDLE_RET_KIND_* contract shared with ynz-runtime's HandleStateFnFuture).
     let sig_ret = cg.callee_result_type(&callee_name)?;
@@ -31695,6 +31696,12 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 self.imported_fns
                     .get(callee)
                     .map(|signature| signature.ret.clone())
+            })
+            .or_else(|| {
+                self.globals
+                    .instance_signatures
+                    .get(callee)
+                    .map(|signature| signature.ret_type.clone())
             })
             .ok_or_else(|| format!("handle spawn: signature for `{callee}` not found"))
     }

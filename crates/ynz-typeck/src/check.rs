@@ -2054,6 +2054,18 @@ struct Checker<'b> {
     reported_consumed_reads: HashSet<(usize, usize)>,
 }
 
+struct BackgroundCalleeSignature {
+    suspends: bool,
+    ret: Type,
+    params: Vec<(String, Type)>,
+}
+
+enum BackgroundCallee {
+    Resolved(BackgroundCalleeSignature),
+    GenericWithoutInstance,
+    NotUserDefined,
+}
+
 impl<'b> Checker<'b> {
     fn check_module(&mut self, module: &Module) {
         // `main` existence and signature are validated in `collect_signatures`.
@@ -4346,11 +4358,16 @@ impl<'b> Checker<'b> {
             // `Type::Error` so later uses of the handle do not cascade.
             return Type::Error;
         };
-        let Some((suspends, signature_ret, params)) = self
-            .sig_table
-            .fns
-            .get(&callee_name)
-            .map(|sig| (sig.suspends, sig.ret.clone(), sig.params.clone()))
+        let resolved = match self.background_callee_instance_signature(&callee_name, inner) {
+            BackgroundCallee::Resolved(signature) => Some(signature),
+            BackgroundCallee::GenericWithoutInstance => return Type::Error,
+            BackgroundCallee::NotUserDefined => None,
+        };
+        let Some(BackgroundCalleeSignature {
+            suspends,
+            ret: signature_ret,
+            params,
+        }) = resolved
         else {
             self.diags.push(Diagnostic::error(
                 bg_span.clone(),
@@ -4421,6 +4438,46 @@ impl<'b> Checker<'b> {
         self.expr_types
             .insert((vspan.start, vspan.end), handle_ty.clone());
         handle_ty
+    }
+
+    fn background_callee_instance_signature(
+        &self,
+        callee_name: &str,
+        spawn: &Expr,
+    ) -> BackgroundCallee {
+        if let Some(sig) = self.sig_table.fns.get(callee_name) {
+            return BackgroundCallee::Resolved(BackgroundCalleeSignature {
+                suspends: sig.suspends,
+                ret: sig.ret.clone(),
+                params: sig.params.clone(),
+            });
+        }
+        let Some(generic) = self.generic_fn_table.fns.get(callee_name) else {
+            return BackgroundCallee::NotUserDefined;
+        };
+        let span = spawn.span();
+        let Ok(type_args) = self
+            .generic_call_instances
+            .type_args_at((span.start, span.end))
+        else {
+            return BackgroundCallee::GenericWithoutInstance;
+        };
+        let substitution: Substitution = generic
+            .type_params
+            .iter()
+            .cloned()
+            .zip(type_args.iter().cloned())
+            .collect();
+        let params = generic
+            .params
+            .iter()
+            .map(|(name, ty)| (name.clone(), apply_substitution(ty, &substitution)))
+            .collect();
+        BackgroundCallee::Resolved(BackgroundCalleeSignature {
+            suspends: generic.suspends,
+            ret: apply_substitution(&generic.ret, &substitution),
+            params,
+        })
     }
 
     fn check_assign(
