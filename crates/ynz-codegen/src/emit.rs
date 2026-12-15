@@ -24230,8 +24230,13 @@ fn lower_expr_node<'ctx>(
                         if gives {
                             val = own_given_maybe(cg, arg, val)?;
                         }
+                        if gives {
+                            cg.hold_in_flight_argument(arg, val)?;
+                        }
                         call_args.push(val);
                     }
+                    let call_arguments: Vec<&Expr> = call.args.iter().collect();
+                    cg.clear_in_flight_arguments(&call_arguments)?;
                     // Phase 6 Step 5 (R6 re-measurement): budget tick before every direct
                     // user call when the experiment toggle is on — see
                     // `callsite_preempt_checks_enabled`.
@@ -24461,6 +24466,11 @@ fn lower_expr_node<'ctx>(
                     ));
                 }
                 let map_ptr = cg.map_new(&key_ty, &val_ty, "map_new")?;
+                cg.hold_in_flight(
+                    expr.span(),
+                    ynz_typeck::temporaries::InFlightKind::CollectionLiteral,
+                    map_ptr,
+                )?;
                 for f in fields {
                     let key_global = build_string_global(cg.ctx, cg.module, &f.name, "imap_key");
                     let key_ptr = key_global.as_pointer_value();
@@ -24474,6 +24484,10 @@ fn lower_expr_node<'ctx>(
                         "imap_set",
                     )?;
                 }
+                cg.clear_in_flight(
+                    expr.span(),
+                    ynz_typeck::temporaries::InFlightKind::CollectionLiteral,
+                )?;
                 Ok(map_ptr.into())
             } else {
                 lower_struct_lit(cg, expr, fields)
@@ -24538,6 +24552,21 @@ fn lower_expr_node<'ctx>(
                         cg.builder
                             .build_store(gep, bits)
                             .map_err(|e| format!("{e}"))?;
+                        let held = cg
+                            .builder
+                            .build_int_to_ptr(bits, cg.ptr(), "fixed_lit_held")
+                            .map_err(|e| format!("fixed literal held cell: {e}"))?;
+                        cg.hold_in_flight(
+                            elem_expr.span(),
+                            ynz_typeck::temporaries::InFlightKind::LiteralField,
+                            held,
+                        )?;
+                    }
+                    for elem_expr in elements.iter() {
+                        cg.clear_in_flight(
+                            elem_expr.span(),
+                            ynz_typeck::temporaries::InFlightKind::LiteralField,
+                        )?;
                     }
                     let _ = elem;
                     Ok(slot.into())
@@ -24546,6 +24575,11 @@ fn lower_expr_node<'ctx>(
                     // BuiltinArray: heap-allocate via the by-value choke point.
                     let elem_ty = elem.as_ref().clone();
                     let arr_ptr = cg.array_new(&elem_ty, "arr_new")?;
+                    cg.hold_in_flight(
+                        expr.span(),
+                        ynz_typeck::temporaries::InFlightKind::CollectionLiteral,
+                        arr_ptr,
+                    )?;
                     for elem_expr in elements.iter() {
                         let elem_ty2 = cg.expr_type(elem_expr);
                         // The element's 16 bytes are copied into the array cell by the runtime
@@ -24557,6 +24591,10 @@ fn lower_expr_node<'ctx>(
                         // reaches this arm.
                         cg.array_elem_push(arr_ptr, elem_val, &elem_ty2, "arr_push", None)?;
                     }
+                    cg.clear_in_flight(
+                        expr.span(),
+                        ynz_typeck::temporaries::InFlightKind::CollectionLiteral,
+                    )?;
                     Ok(arr_ptr.into())
                 }
                 other => Err(format!(
@@ -24713,6 +24751,11 @@ fn lower_expr_node<'ctx>(
             };
 
             let map_ptr = cg.map_new(&key_ty, &val_ty, "map_new")?;
+            cg.hold_in_flight(
+                expr.span(),
+                ynz_typeck::temporaries::InFlightKind::CollectionLiteral,
+                map_ptr,
+            )?;
 
             for (key_expr, val_expr) in entries {
                 let key_val = lower_expr(cg, key_expr)?;
@@ -24722,6 +24765,10 @@ fn lower_expr_node<'ctx>(
                 let key_operand = cg.map_key_operand(key_val, &key_expr_ty, key_kind)?;
                 cg.map_val_set(map_ptr, key_operand, key_kind, val_val, &val_ty, "map_set")?;
             }
+            cg.clear_in_flight(
+                expr.span(),
+                ynz_typeck::temporaries::InFlightKind::CollectionLiteral,
+            )?;
             Ok(map_ptr.into())
         }
 
@@ -28103,6 +28150,12 @@ fn lower_ufcs_call<'ctx>(
     } else {
         recv_val
     };
+    if matches!(
+        cg.plain_callee_param_ownership(method, 0),
+        Some(Some(OwnershipModifier::Give))
+    ) {
+        cg.hold_in_flight_argument(receiver, recv_val)?;
+    }
     let mut args: Vec<BasicMetadataValueEnum<'ctx>> = vec![recv_val.into()];
     for (extra_index, arg) in extra_args.iter().enumerate() {
         // The receiver is parameter 0, so the extra arguments start at parameter 1.
@@ -28115,8 +28168,14 @@ fn lower_ufcs_call<'ctx>(
         if gives {
             arg_val = own_given_maybe(cg, arg, arg_val)?;
         }
+        if gives {
+            cg.hold_in_flight_argument(arg, arg_val)?;
+        }
         args.push(arg_val.into());
     }
+    let mut passed_arguments: Vec<&Expr> = vec![receiver];
+    passed_arguments.extend(extra_args.iter());
+    cg.clear_in_flight_arguments(&passed_arguments)?;
 
     let call = cg
         .builder
@@ -28468,7 +28527,7 @@ fn lower_struct_lit<'ctx>(
 
         let val = lower_expr(cg, &lit_field.value)?;
         store_field(cg, val, &field_ty, gep)?;
-        cg.hold_in_flight_field(&lit_field.value, gep)?;
+        cg.hold_in_flight_field(&lit_field.value, &field_ty, gep)?;
     }
     for lit_field in fields {
         cg.clear_in_flight_field(&lit_field.value)?;
@@ -32702,19 +32761,23 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 ynz_typeck::temporaries::InFlightKind::InterpolationBuffer => {
                     (Type::String, ReleaseForm::StringBuilder)
                 }
-                ynz_typeck::temporaries::InFlightKind::LiteralField => {
-                    let ty = self
-                        .typed
-                        .expr_types
-                        .get(&in_flight.span)
-                        .cloned()
+                ynz_typeck::temporaries::InFlightKind::LiteralField
+                | ynz_typeck::temporaries::InFlightKind::CollectionLiteral
+                | ynz_typeck::temporaries::InFlightKind::CallArgument => {
+                    let coerced_slot = self
+                        .coercion_at(in_flight.span)
+                        .map(|coercion| coercion.slot.clone());
+                    let ty = coerced_slot
+                        .or_else(|| self.typed.expr_types.get(&in_flight.span).cloned())
                         .ok_or_else(|| {
                             format!(
-                                "internal: the in-flight field at {}..{} has no recorded type",
+                                "internal: the in-flight value at {}..{} has no recorded type",
                                 in_flight.span.0, in_flight.span.1
                             )
                         })?;
-                    (self.resolve_type(&ty), ReleaseForm::Local)
+                    let ty = self.resolve_type(&ty);
+                    let form = self.in_flight_release_form(&ty, in_flight.kind);
+                    (ty, form)
                 }
             };
             let (slot, frame_slot) = if frame_backed {
@@ -33097,17 +33160,74 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         self.hold_in_flight(span, kind, self.ptr().const_null())
     }
 
-    fn hold_in_flight_field(&self, value: &Expr, field: PointerValue<'ctx>) -> Result<(), String> {
+    fn in_flight_release_form(
+        &self,
+        ty: &Type,
+        kind: ynz_typeck::temporaries::InFlightKind,
+    ) -> ReleaseForm {
+        let owns_cell = kind == ynz_typeck::temporaries::InFlightKind::LiteralField
+            && matches!(
+                release_step(ty),
+                ReleaseStep::Shape { .. } | ReleaseStep::Maybe { .. }
+            );
+        let is_envelope_argument = kind == ynz_typeck::temporaries::InFlightKind::CallArgument
+            && matches!(
+                release_step(ty),
+                ReleaseStep::Maybe { .. } | ReleaseStep::Union { .. }
+            );
+        if owns_cell {
+            ReleaseForm::Cell
+        } else if is_envelope_argument {
+            ReleaseForm::Local
+        } else {
+            ReleaseForm::Value
+        }
+    }
+
+    fn hold_in_flight_field(
+        &self,
+        value: &Expr,
+        field_ty: &Type,
+        field: PointerValue<'ctx>,
+    ) -> Result<(), String> {
         let kind = ynz_typeck::temporaries::InFlightKind::LiteralField;
         if self.in_flight_slot(value.span(), kind).is_none() {
             return Ok(());
         }
-        let stored = self
-            .builder
-            .build_load(self.ptr(), field, "in_flight_field")
-            .map_err(|err| format!("load an in-flight field: {err}"))?
-            .into_pointer_value();
-        self.hold_in_flight(value.span(), kind, stored)
+        let held = match self.stored_release(field_ty, ReleaseHome::Field)? {
+            Some((_, true)) => field,
+            _ => self
+                .builder
+                .build_load(self.ptr(), field, "in_flight_field")
+                .map_err(|err| format!("load an in-flight field: {err}"))?
+                .into_pointer_value(),
+        };
+        self.hold_in_flight(value.span(), kind, held)
+    }
+
+    fn hold_in_flight_argument(
+        &self,
+        argument: &Expr,
+        value: BasicValueEnum<'ctx>,
+    ) -> Result<(), String> {
+        if value.is_pointer_value() {
+            self.hold_in_flight(
+                argument.span(),
+                ynz_typeck::temporaries::InFlightKind::CallArgument,
+                value.into_pointer_value(),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn clear_in_flight_arguments(&self, arguments: &[&Expr]) -> Result<(), String> {
+        for argument in arguments {
+            self.clear_in_flight(
+                argument.span(),
+                ynz_typeck::temporaries::InFlightKind::CallArgument,
+            )?;
+        }
+        Ok(())
     }
 
     fn clear_in_flight_field(&self, value: &Expr) -> Result<(), String> {
