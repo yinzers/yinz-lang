@@ -4,7 +4,7 @@ description: "Design notes locking Yinz's panic-safety model for v0.2: no try/ca
 tags:
   - "yinz-compiler"
 created_at: "2026-05-14"
-updated_at: "2026-07-01"
+updated_at: "2026-12-15"
 status: "active"
 author: "patrick"
 metadata:
@@ -13,7 +13,7 @@ metadata:
 
 # Panic Safety — No Try/Catch, Task-Isolated Panics
 
-**Status**: Locked, v0.2 implementation.
+**Status**: Locked, v0.2 implementation. **Built**: a runtime error in a `background` task ends only that task, releases what it held and reaches the handle's `receive()` (one home: [`IMP-concurrency.md`](../implementation/IMP-concurrency.md) "Runtime Errors Inside Tasks"; the release is [`IMP-ownership.md`](../implementation/IMP-ownership.md) "A failed task releases its values"; the user view is [`REF-errors.md`](../../reference/REF-errors.md) "A runtime error inside a task"). **Not built**: everything below on supervisors (`onPanic`, `onError`, `supervise.*`) and on the structured stderr event and `process.diagnostics()`.
 
 User spec target: [`docs/reference/REF-errors.md`](../../reference/REF-errors.md) (already documents the `errors` keyword; this design adds the panic side).
 
@@ -24,9 +24,9 @@ User spec target: [`docs/reference/REF-errors.md`](../../reference/REF-errors.md
 Yinz has two failure mechanisms, and **NEITHER uses try/catch**:
 
 1. **Errors** — KNOWN failure modes the caller MUST handle. Declared in function signatures with the `errors` keyword. Auto-propagate up the call stack until handled.
-2. **Panics** — UNKNOWN/unexpected failures (bugs, invariant violations). NOT declared in signatures. Auto-isolate to the `background` task they happen in; bubble up to the task supervisor.
+2. **Panics** — UNKNOWN/unexpected failures (bugs, invariant violations). NOT declared in signatures. Auto-isolate to the `background` task they happen in (built); a task supervisor that receives them is not built.
 
-No `try { } catch { }` syntax. No mutex poisoning. Cleanup happens via drop-on-scope-exit during stack unwind. Supervisor pattern at the task boundary handles recovery.
+No `try { } catch { }` syntax. No mutex poisoning. Cleanup happens via the release plan during stack unwind (built). Supervisor pattern at the task boundary handles recovery (not built).
 
 ---
 
@@ -82,42 +82,17 @@ For ERRORS: `errors` keyword + auto-propagation. The function that wants to hand
 
 For PANICS: **task isolation via `background`** + **supervisor pattern** + **automatic resource cleanup**.
 
-### Task isolation
+### Task isolation and cleanup (built)
 
-```ynz
-function entrypoint() -> Nothing {
-  while (true) {
-    let order = getNextOrder()
-    background processOrder(order)  // each order runs in its own task
-  }
-}
+A runtime error (division by zero, overflow) in a `background` task ends only that task, which releases what it held before the handle is told. The main thread keeps running. Where it lives:
 
-function processOrder(order: Order) -> Nothing {
-  // If THIS panics:
-  //   - just this task dies
-  //   - all resources it held drop cleanly via stack unwind
-  //   - the supervisor (whoever spawned this background task) is notified
-  //   - main loop keeps running, continues processing other orders
-}
-```
-
-A panic in a `background` task kills ONLY that task. Its resources (file handles, locks, allocated memory) get released via the standard drop-on-scope-exit mechanism during unwind. The main thread keeps running.
-
-Main-thread panics are different: they terminate the process (exit code != 0). External orchestration (Docker, systemd, k8s) handles process restart per industry standard. The language doesn't build process-level restart in — that's the wrong layer.
-
-### Resource cleanup via drop-on-scope-exit
-
-When a panic unwinds the stack:
-
-1. Each scope's owned values run their drop logic (file handles closed, locks released, memory freed, decrement-on-Arc, etc.)
-2. Resources held by the panicking task are released BEFORE the supervisor is notified
-3. No partial state lingers in the runtime; the next task sees a clean slate
-
-This is automatic — same mechanism as scope-exit cleanup, just triggered by panic-unwind instead of normal return.
+- The raise: `raise` unwinds to the task boundary inside a task and aborts outside one (`crates/ynz-runtime/src/task_failure.rs:48-53`, `stop_program` `task_failure.rs:43-46`); the division and overflow sites call it (`crates/ynz-runtime/src/lib.rs:124-141`, `lib.rs:151-167`).
+- The catch: `SpawnStateFnFuture::poll` catches the `TaskFailure` and finishes the task (`crates/ynz-runtime/src/runtime.rs:1307-1350`); the handle form hands the failure to `receive()` (`deliver_failure`, `crates/ynz-runtime/src/handle.rs:264-280`).
+- The main thread: a runtime error outside every task flushes stdout and aborts the process (`crates/ynz-runtime/src/runtime.rs:1622-1675`).
 
 ### Supervisor pattern (no try/catch needed)
 
-Patterns from Erlang/BEAM and BullMQ. The parent of a `background` task gets notified on child panic:
+Patterns from Erlang/BEAM and BullMQ. The parent of a `background` task gets notified on child panic (not built; today the handle's `receive()` carries the failure):
 
 ```ynz
 let task = background processOrder(order)
@@ -132,7 +107,7 @@ supervise.alwaysRestart(processOrders, onPanic: (e) => log.error(e))
 // see docs/internal/scratchpad/SCRATCH-future-supervisor.md for the full API
 ```
 
-The supervisor doesn't "catch" the panic — the panic has already killed the task. The supervisor is notified AFTER cleanup and decides what to do next (log, restart, escalate, ignore).
+The supervisor doesn't "catch" the panic — the panic has already killed the task. The supervisor is notified AFTER cleanup (the order the runtime already follows) and decides what to do next (log, restart, escalate, ignore).
 
 ---
 
@@ -148,7 +123,7 @@ The pattern: a fire-and-forget task hits an error, no one is waiting to observe 
 
 ### The Yinz contract
 
-When a `background` task's body returns an error (or the task panics), the runtime ALWAYS does ONE of these — never silent:
+When a `background` task's body returns an error (or the task panics), the runtime ALWAYS does ONE of these — never silent. Built today: item 1 for a runtime error, through `receive()` (`crates/ynz-runtime/src/handle.rs:264-280`), and the `RUNTIME ERROR` text on stderr for a task with no handle (`crates/ynz-runtime/src/lib.rs:124-141`). Not built: `waitForResult()`, `failed()` on the handle, `onPanic`/`onError`, and the structured event of item 3.
 
 1. **The handle is observed**: if the spawning code retains the `background` handle and reads from it (`task.waitForResult()`, `task.failed()`, etc.), the error/panic is delivered to that observer normally.
 
@@ -217,7 +192,7 @@ Programs that need "did the previous holder die mid-update?" semantics can build
 
 ## What about main()? — External orchestration
 
-A panic in `main()` (or in any code path NOT inside a `background` task) terminates the process. The Yinz runtime prints the stack trace + WHAT/WHAT-INSTEAD/WHY (where applicable), then exits with non-zero exit code.
+A runtime error in `entrypoint` (or in any code path NOT inside a `background` task) terminates the process: it prints the `RUNTIME ERROR` text, flushes stdout and aborts (built: `crates/ynz-runtime/src/task_failure.rs:43-53`, `crates/ynz-runtime/src/runtime.rs:1622-1675`).
 
 **Restart is NOT a language responsibility.** External orchestration (Docker, systemd, k8s, PM2, your hand-rolled supervisor script) handles process restart. This is the same model every modern language uses for production resilience — Go, Rust, Node, Python, Ruby. Language-level main-restart has problems:
 
@@ -256,10 +231,8 @@ Yinz with the supervisor pattern + auto-isolated background tasks gives you PHP-
 
 ## Implementation notes (v0.2)
 
-- Panic unwind: standard libunwind-style stack unwinding. Drop runs for every owned value as the stack pops.
 - Supervisor notification: each `background` task has a handle the parent can attach `onPanic` to. Panic notifications go through the channel/queue primitives the stdlib provides.
 - Performance: panic itself is slow (stack unwind isn't free). Normal control flow has zero overhead — no `try/catch` infrastructure that costs even for non-panicking code.
-- Codegen: panic call sites get a special unwind table entry. The runtime walks the table during unwind.
 
 The v0.2 work must state these costs, what the feature needs at runtime, and whether it works in the no-runtime `--kernel` mode.
 
