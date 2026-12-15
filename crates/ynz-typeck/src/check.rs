@@ -1053,6 +1053,7 @@ pub struct TypedModule {
     /// C1h (#433): the return type of each function whose return type is a `fixed` without a
     /// written length, with the length worked out from its `return` statements.
     pub inferred_return_types: std::collections::BTreeMap<String, Type>,
+    pub cpu_supported_callees: HashSet<String>,
 }
 
 impl TypedModule {
@@ -1108,6 +1109,7 @@ impl TypedModule {
             callable_fns: self.callable_fns.clone(),
             fixed_instances: self.fixed_instances.clone(),
             inferred_return_types: self.inferred_return_types.clone(),
+            cpu_supported_callees: self.cpu_supported_callees.clone(),
         })
     }
 
@@ -1357,6 +1359,10 @@ fn check_one_pass(
         callable_fns: callable_fns_of(&checker.local_fn_names, checker.imported_fn_names),
         fixed_instances,
         inferred_return_types: std::collections::BTreeMap::new(),
+        cpu_supported_callees: crate::independence::cpu_supported_callees(
+            module,
+            checker.sig_table,
+        ),
     };
     (
         typed,
@@ -1517,6 +1523,10 @@ pub fn check_with_kernel_mode(
         callable_fns: callable_fns_of(&checker.local_fn_names, checker.imported_fn_names),
         fixed_instances: FixedInstances::default(),
         inferred_return_types: std::collections::BTreeMap::new(),
+        cpu_supported_callees: crate::independence::cpu_supported_callees(
+            module,
+            checker.sig_table,
+        ),
     };
     (typed, checker.mono_table, checker.diags)
 }
@@ -1962,8 +1972,7 @@ struct Checker<'b> {
     current_fn_suspends: bool,
     current_fn_reassigned_names: HashSet<String>,
     /// The functions that may be state machines although they do not suspend: CPU-promotion
-    /// candidates and their callers (`queries::possibly_cpu_promoted`). Their statements record a
-    /// suspension edge too (C8 slice 6).
+    /// candidates and their callers (`queries::possibly_cpu_promoted`).
     possibly_cpu_promoted: HashSet<String>,
 
     /// Inferred ownership modifier for each plain-ident argument at a `background` call site.
@@ -2082,6 +2091,18 @@ struct Checker<'b> {
     /// (`report_consumed_read`): a sink reports a consumed argument unless its read was reported
     /// here, which is how an operand consumed by a LATER operand of the same statement is caught.
     reported_consumed_reads: HashSet<(usize, usize)>,
+}
+
+struct BackgroundCalleeSignature {
+    suspends: bool,
+    ret: Type,
+    params: Vec<(String, Type)>,
+}
+
+enum BackgroundCallee {
+    Resolved(BackgroundCalleeSignature),
+    GenericWithoutInstance,
+    NotUserDefined,
 }
 
 impl<'b> Checker<'b> {
@@ -3655,19 +3676,12 @@ impl<'b> Checker<'b> {
         // Indexed iteration so that `background` inference can look at stmts[i+1..].
         for (i, stmt) in stmts.iter().enumerate() {
             self.finish_arc_move_ins(&mut move_ins, i);
-            // A function that suspends may park in this statement: record what a task dropped there
-            // still owns (the scope as it is before the statement runs). A function that never
-            // suspends records nothing (C8 slice 6).
-            if self.current_fn_suspends
-                || self.possibly_cpu_promoted.contains(&self.current_fn_name)
-            {
-                self.record_exit(
-                    EdgeKind::Suspension,
-                    crate::release_plan::stmt_source_span(stmt),
-                    group_reach_end(stmts, i),
-                    Vec::new(),
-                );
-            }
+            self.record_exit(
+                EdgeKind::Statement,
+                crate::release_plan::stmt_source_span(stmt),
+                group_reach_end(stmts, i),
+                Vec::new(),
+            );
             // Apply any early-return narrowing facts from previous `if (!x.exists()) { return }`.
             for name in &early_return_narrowed {
                 self.maybe_non_none.insert(name.clone());
@@ -4626,11 +4640,16 @@ impl<'b> Checker<'b> {
             // `Type::Error` so later uses of the handle do not cascade.
             return Type::Error;
         };
-        let Some((suspends, signature_ret, params)) = self
-            .sig_table
-            .fns
-            .get(&callee_name)
-            .map(|sig| (sig.suspends, sig.ret.clone(), sig.params.clone()))
+        let resolved = match self.background_callee_instance_signature(&callee_name, inner) {
+            BackgroundCallee::Resolved(signature) => Some(signature),
+            BackgroundCallee::GenericWithoutInstance => return Type::Error,
+            BackgroundCallee::NotUserDefined => None,
+        };
+        let Some(BackgroundCalleeSignature {
+            suspends,
+            ret: signature_ret,
+            params,
+        }) = resolved
         else {
             self.diags.push(Diagnostic::error(
                 bg_span.clone(),
@@ -4701,6 +4720,46 @@ impl<'b> Checker<'b> {
         self.expr_types
             .insert((vspan.start, vspan.end), handle_ty.clone());
         handle_ty
+    }
+
+    fn background_callee_instance_signature(
+        &self,
+        callee_name: &str,
+        spawn: &Expr,
+    ) -> BackgroundCallee {
+        if let Some(sig) = self.sig_table.fns.get(callee_name) {
+            return BackgroundCallee::Resolved(BackgroundCalleeSignature {
+                suspends: sig.suspends,
+                ret: sig.ret.clone(),
+                params: sig.params.clone(),
+            });
+        }
+        let Some(generic) = self.generic_fn_table.fns.get(callee_name) else {
+            return BackgroundCallee::NotUserDefined;
+        };
+        let span = spawn.span();
+        let Ok(type_args) = self
+            .generic_call_instances
+            .type_args_at((span.start, span.end))
+        else {
+            return BackgroundCallee::GenericWithoutInstance;
+        };
+        let substitution: Substitution = generic
+            .type_params
+            .iter()
+            .cloned()
+            .zip(type_args.iter().cloned())
+            .collect();
+        let params = generic
+            .params
+            .iter()
+            .map(|(name, ty)| (name.clone(), apply_substitution(ty, &substitution)))
+            .collect();
+        BackgroundCallee::Resolved(BackgroundCalleeSignature {
+            suspends: generic.suspends,
+            ret: apply_substitution(&generic.ret, &substitution),
+            params,
+        })
     }
 
     fn check_assign(
@@ -6526,7 +6585,7 @@ impl<'b> Checker<'b> {
         let innermost = self.scope.innermost_frame();
         let frames: Vec<usize> = match kind {
             EdgeKind::BlockEnd => vec![innermost],
-            EdgeKind::Return | EdgeKind::Propagation | EdgeKind::Suspension => {
+            EdgeKind::Return | EdgeKind::Propagation | EdgeKind::Statement => {
                 (0..=innermost).rev().collect()
             }
         };
@@ -14093,7 +14152,7 @@ pub(crate) fn param_has_nested_let_shadow(stmts: &[Stmt], target: &str) -> bool 
 /// and, when it is a call statement, the run of call statements after it. Codegen overlaps such a
 /// run as one group (independent I/O, CPU or fused) that parks once for all its members, so a read
 /// inside any of them may have handed a value over before the park
-/// (`ReleasePlan::suspension_edge`). O(run length) time.
+/// (`ReleasePlan::statement_edge`). O(run length) time.
 fn group_reach_end(stmts: &[Stmt], index: usize) -> usize {
     let mut end = crate::release_plan::stmt_span(&stmts[index]).1;
     if !stmt_is_call_statement(&stmts[index]) {
@@ -14984,7 +15043,7 @@ pub fn crossing_local_names_with_provenance(
     // existing crossing-local slot machinery. The name is deterministic and collision-free
     // (user code cannot declare names starting with `__ynz_`).
     // Only `wait`/may-block loop bodies suspend here: a CPU spike-group inside a loop body
-    // DECLINES to sequential lowering (the codegen `spike_nested_blocks` excludes loop
+    // DECLINES to sequential lowering (`cpu_admission::nested_blocks` excludes loop
     // bodies), so it is never a suspension point and needs no synthetic iteration slot.
     collect_for_loop_synthetic_crossings(
         stmts,
@@ -15813,7 +15872,7 @@ pub fn locals_crossing_wait(
 /// A spike group member is `let x = callee(...)` (or a bare `callee(...)`) where `callee`
 /// is NOT in `suspending` (it is pure CPU, not a state machine) and IS in `cpu_supported`
 /// (its return class fits the join's 16-byte result ABI). Mirrors the codegen eligibility
-/// filter in `spike_pair_in_block` so the two sides recognize the same members.
+/// filter in `cpu_admission::admitted_cpu_group` so the two sides recognize the same members.
 ///
 /// Time: O(1)  Space: O(1)
 fn stmt_is_cpu_spike_member(
@@ -15838,7 +15897,7 @@ fn stmt_is_cpu_spike_member(
 /// Index of the first member of an adjacent CPU spike pair in `stmts`, or `None`.
 ///
 /// The M3d codegen spike-hosts the FIRST adjacent pair of eligible CPU members in a block
-/// (`spike_pair_in_block`); the join after that pair is the block's suspension point. Returns
+/// (`cpu_admission::admitted_cpu_group`); the join after that pair is the block's suspension point. Returns
 /// the index of the first member so the crossing analysis can mark every prior local as
 /// crossing and treat the two member binds as result-bindings (safe across their own join).
 ///
