@@ -139,6 +139,18 @@ fn literal_program(form: &str, suspends: bool, seed: i64) -> String {
             "function show(give text: String, count: Int) -> Int {\n  return count\n}\n",
             "let text: String = `ab`.toUpperCase()\n  let shown = show(text, 5 / seed)\n  print(shown.toString())",
         ),
+        "call_given_maybe" => (
+            "function show(give label: Maybe<String>, count: Int) -> Int {\n  return count\n}\n",
+            "let labels: Array<String> = [`m`.toUpperCase()]\n  let label: Maybe<String> = labels.get(0)\n  let shown = show(label, 5 / seed)\n  print(shown.toString())",
+        ),
+        "call_given_union" => (
+            "function show(give either: Tag | Ring, count: Int) -> Int {\n  return count\n}\n",
+            "let tag: Tag = { name: `ab`.toUpperCase() }\n  let either: Tag | Ring = tag.copy()\n  let shown = show(either, 5 / seed)\n  print(shown.toString())",
+        ),
+        "map_named_keys" => (
+            "",
+            "let xs: Map<String, String> = { first: `ab`.toUpperCase(), second: (5 / seed).toString() }\n  print(xs.count().toString())",
+        ),
         _ => unreachable!(),
     };
     format!(
@@ -189,4 +201,16 @@ literal_cases! {
     high_2541_failed_state_machine_task_leaks_given_local_argument_before_raising_argument, "call_given_local", true, 0, "still running\n";
     high_2541_finished_cpu_task_releases_given_local_argument_before_raising_argument_once, "call_given_local", false, 1, "5\nstill running\n";
     high_2541_finished_state_machine_task_releases_given_local_argument_before_raising_argument_once, "call_given_local", true, 1, "5\nstill running\n";
+    high_2541_failed_cpu_task_leaks_given_maybe_argument_before_raising_argument, "call_given_maybe", false, 0, "still running\n";
+    high_2541_failed_state_machine_task_leaks_given_maybe_argument_before_raising_argument, "call_given_maybe", true, 0, "still running\n";
+    high_2541_finished_cpu_task_releases_given_maybe_argument_before_raising_argument_once, "call_given_maybe", false, 1, "5\nstill running\n";
+    high_2541_finished_state_machine_task_releases_given_maybe_argument_before_raising_argument_once, "call_given_maybe", true, 1, "5\nstill running\n";
+    high_2541_failed_cpu_task_leaks_given_union_argument_before_raising_argument, "call_given_union", false, 0, "still running\n";
+    high_2541_failed_state_machine_task_leaks_given_union_argument_before_raising_argument, "call_given_union", true, 0, "still running\n";
+    high_2541_finished_cpu_task_releases_given_union_argument_before_raising_argument_once, "call_given_union", false, 1, "5\nstill running\n";
+    high_2541_finished_state_machine_task_releases_given_union_argument_before_raising_argument_once, "call_given_union", true, 1, "5\nstill running\n";
+    high_2541_failed_cpu_task_leaks_owned_value_before_raising_value_of_named_key_map_literal, "map_named_keys", false, 0, "still running\n";
+    high_2541_failed_state_machine_task_leaks_owned_value_before_raising_value_of_named_key_map_literal, "map_named_keys", true, 0, "still running\n";
+    high_2541_finished_cpu_task_releases_owned_value_before_raising_value_of_named_key_map_literal_once, "map_named_keys", false, 1, "2\nstill running\n";
+    high_2541_finished_state_machine_task_releases_owned_value_before_raising_value_of_named_key_map_literal_once, "map_named_keys", true, 1, "2\nstill running\n";
 }

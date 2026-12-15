@@ -752,10 +752,17 @@ impl Walk<'_> {
             | Type::BuiltinArray { .. }
             | Type::BuiltinMap { .. }
             | Type::BuiltinChannel { .. } => true,
-            Type::Shape { .. } => matches!(
+            Type::Shape { .. } | Type::Maybe { .. } => matches!(
                 heap_class_of(argument, &self.facts.tables),
                 HeapClass::Heap(_)
             ),
+            Type::Union { .. } => {
+                crate::check::is_envelope_union(argument)
+                    && matches!(
+                        heap_class_of(argument, &self.facts.tables),
+                        HeapClass::Heap(_)
+                    )
+            }
             _ => false,
         }
     }
@@ -906,6 +913,8 @@ impl Walk<'_> {
                     self.value(&field.value, Use::Taken, key, suppress);
                 }
                 self.record_in_flight_fields(expr, fields, key);
+                let raises = fields.iter().any(|field| may_raise(&field.value));
+                self.record_in_flight_collection(expr, raises, key);
             }
             Expr::ArrayLit { elements, .. } => {
                 for element in elements {

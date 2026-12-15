@@ -24379,6 +24379,11 @@ fn lower_expr_node<'ctx>(
                     ));
                 }
                 let map_ptr = cg.map_new(&key_ty, &val_ty, "map_new")?;
+                cg.hold_in_flight(
+                    expr.span(),
+                    ynz_typeck::temporaries::InFlightKind::CollectionLiteral,
+                    map_ptr,
+                )?;
                 for f in fields {
                     let key_global = build_string_global(cg.ctx, cg.module, &f.name, "imap_key");
                     let key_ptr = key_global.as_pointer_value();
@@ -24392,6 +24397,10 @@ fn lower_expr_node<'ctx>(
                         "imap_set",
                     )?;
                 }
+                cg.clear_in_flight(
+                    expr.span(),
+                    ynz_typeck::temporaries::InFlightKind::CollectionLiteral,
+                )?;
                 Ok(map_ptr.into())
             } else {
                 lower_struct_lit(cg, expr, fields)
@@ -33047,8 +33056,15 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 release_step(ty),
                 ReleaseStep::Shape { .. } | ReleaseStep::Maybe { .. }
             );
+        let is_envelope_argument = kind == ynz_typeck::temporaries::InFlightKind::CallArgument
+            && matches!(
+                release_step(ty),
+                ReleaseStep::Maybe { .. } | ReleaseStep::Union { .. }
+            );
         if owns_cell {
             ReleaseForm::Cell
+        } else if is_envelope_argument {
+            ReleaseForm::Local
         } else {
             ReleaseForm::Value
         }
