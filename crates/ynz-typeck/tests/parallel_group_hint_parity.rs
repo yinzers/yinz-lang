@@ -12,7 +12,9 @@
 use std::collections::HashSet;
 
 use ynz_parser::{CompilerDb, SourceFile};
-use ynz_typeck::cpu_admission::{admitted_cpu_group, admitted_fused_group, SuspendSet};
+use ynz_typeck::cpu_admission::{
+    admitted_cpu_group, admitted_fused_group, AdmittedCpuGroup, SuspendSet,
+};
 use ynz_typeck::parallel_group_hints;
 use ynz_typeck::queries::{check_query, module_signatures_query};
 use ynz_typeck::signatures::build_effective_suspend_set;
@@ -567,11 +569,9 @@ fn assert_type_checks(db: &CompilerDb, sf: SourceFile, src: &str) {
     );
 }
 
-fn entrypoint_cpu_group_size(src: &str) -> (Option<usize>, HashSet<usize>) {
-    let (db, sf) = single_file(src);
-    assert_type_checks(&db, sf, src);
-    let parse = ynz_parser::parse_query(&db, sf);
-    let (suspends, supported, expr_types) = admission_inputs(&db, sf);
+fn admitted_entrypoint_group(db: &CompilerDb, sf: SourceFile) -> Option<AdmittedCpuGroup> {
+    let parse = ynz_parser::parse_query(db, sf);
+    let (suspends, supported, expr_types) = admission_inputs(db, sf);
     let entry = parse
         .module
         .items
@@ -581,14 +581,28 @@ fn entrypoint_cpu_group_size(src: &str) -> (Option<usize>, HashSet<usize>) {
             _ => None,
         })
         .expect("entrypoint present");
-    let admitted = admitted_cpu_group(entry, &suspends, &supported, &expr_types)
-        .map(|group| group.member_indices.len());
+    admitted_cpu_group(entry, &suspends, &supported, &expr_types)
+}
+
+fn entrypoint_cpu_group_size(src: &str) -> (Option<usize>, HashSet<usize>) {
+    let (db, sf) = single_file(src);
+    assert_type_checks(&db, sf, src);
+    let admitted = admitted_entrypoint_group(&db, sf).map(|group| group.member_indices.len());
     (admitted, cpu_hint_lines(&db, sf))
 }
 
-fn two_member_group_source(param_type: &str, local_binding: &str, argument: &str) -> String {
+const LOOP_BODY: &str = "  let total = 0\n  let i = 0\n  while (i < 30) {\n    total = total + i\n    i = i + 1\n  }\n  return total\n";
+
+fn first_and_second_functions(param_type: &str) -> String {
     format!(
-        "function first(x: {param_type}) -> Int {{\n  let total = 0\n  let i = 0\n  while (i < 30) {{\n    total = total + i\n    i = i + 1\n  }}\n  return total\n}}\n\nfunction second(x: {param_type}) -> Int {{\n  let total = 0\n  let i = 0\n  while (i < 30) {{\n    total = total + i\n    i = i + 1\n  }}\n  return total\n}}\n\nfunction entrypoint() -> Nothing {{\n  {local_binding}\n  let a = first({argument})\n  let b = second({argument})\n  print(a)\n  print(b)\n}}\n"
+        "function first(x: {param_type}) -> Int {{\n{LOOP_BODY}}}\n\nfunction second(x: {param_type}) -> Int {{\n{LOOP_BODY}}}\n"
+    )
+}
+
+fn two_member_group_source(param_type: &str, local_binding: &str, argument: &str) -> String {
+    let functions = first_and_second_functions(param_type);
+    format!(
+        "{functions}\nfunction entrypoint() -> Nothing {{\n  {local_binding}\n  let a = first({argument})\n  let b = second({argument})\n  print(a)\n  print(b)\n}}\n"
     )
 }
 
@@ -636,23 +650,11 @@ mod high_cpu_member_argument_type_the_spawn_ctx_cannot_carry_is_admitted {
 }
 
 fn admitted_placement(entry_body: &str) -> Option<(usize, usize)> {
-    let src = format!(
-        "function first(x: Int) -> Int {{\n  let total = 0\n  let i = 0\n  while (i < 30) {{\n    total = total + i\n    i = i + 1\n  }}\n  return total\n}}\n\nfunction second(x: Int) -> Int {{\n  let total = 0\n  let i = 0\n  while (i < 30) {{\n    total = total + i\n    i = i + 1\n  }}\n  return total\n}}\n\nfunction entrypoint() -> Nothing {{\n{entry_body}}}\n"
-    );
+    let functions = first_and_second_functions("Int");
+    let src = format!("{functions}\nfunction entrypoint() -> Nothing {{\n{entry_body}}}\n");
     let (db, sf) = single_file(&src);
     assert_type_checks(&db, sf, &src);
-    let parse = ynz_parser::parse_query(&db, sf);
-    let (suspends, supported, expr_types) = admission_inputs(&db, sf);
-    let entry = parse
-        .module
-        .items
-        .iter()
-        .find_map(|it| match it {
-            ynz_ast::nodes::Item::Function(f) if f.name == "entrypoint" => Some(f),
-            _ => None,
-        })
-        .expect("entrypoint present");
-    let admitted = admitted_cpu_group(entry, &suspends, &supported, &expr_types)
+    let admitted = admitted_entrypoint_group(&db, sf)
         .map(|group| (group.block_path.len(), group.member_indices.len()));
     let hinted = cpu_hint_lines(&db, sf).len();
     assert_eq!(
