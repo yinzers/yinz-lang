@@ -16,7 +16,7 @@ use lsp_types::{Range, Url, WorkspaceEdit};
 use ynz_typeck::RenameError;
 
 use crate::{
-    goto_definition::span_to_range,
+    position::LineTable,
     progress::ProgressTracker,
     rename_edit_builder::RenameEditBuilder,
     state::{uri_for_source_file, ServerState},
@@ -144,7 +144,7 @@ pub fn prepare_rename_response(
     let (_, use_site_span) =
         ynz_typeck::ast_offset::identifier_use_site_at_offset(&parse.module, byte_offset)?;
 
-    span_to_range(text, &use_site_span, state.encoding)
+    Some(table.span_to_range(text, use_site_span.start, use_site_span.end, state.encoding))
 }
 
 /// Compute the `textDocument/rename` response.
@@ -220,12 +220,14 @@ pub fn rename_response(
     let mut builder = RenameEditBuilder::new();
     for (loc_sf, span) in &locations {
         let loc_text = loc_sf.text(&state.db);
-        // skip locations whose span conversion fails (e.g. stale byte offsets
-        // from a concurrent edit — the client's ContentModified check handles this)
-        if let Some(range) = span_to_range(&loc_text, span, state.encoding) {
-            let file_uri = uri_for_source_file(&state.db, *loc_sf);
-            builder.add(file_uri, range, new_name.to_string());
-        }
+        let range = LineTable::new(&loc_text).span_to_range(
+            &loc_text,
+            span.start,
+            span.end,
+            state.encoding,
+        );
+        let file_uri = uri_for_source_file(&state.db, *loc_sf);
+        builder.add(file_uri, range, new_name.to_string());
     }
 
     if let Some(p) = progress {
