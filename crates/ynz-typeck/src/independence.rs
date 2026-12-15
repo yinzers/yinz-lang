@@ -227,7 +227,7 @@ pub struct CpuCandidacy<'a> {
 /// - is NOT suspending (suspending calls take the existing I/O candidacy path),
 /// - `does_real_work` (the worth-it proxy — trivial/leaf callees run inline),
 /// - returns a class representable in the 16-byte `YnzCpuResult` ABI (NOT a bare
-///   `Shape` or `Shape errors` — those are the WideValueSuspendingReturn decline),
+///   `Shape` or `Shape errors`: a shape does not fit the 16-byte slot),
 /// - is not the enclosing function itself (a self-recursive spawn).
 fn stmt_cpu_callee(
     stmt: &Stmt,
@@ -281,8 +281,7 @@ fn stmt_cpu_callee(
 ///
 /// **DECLINES** (sequential lowering is always correct — declining is a first-class
 /// auto-promotion outcome, never an error):
-/// - `Shape` / `Shape errors` — a by-value shape needs variable-size frame staging not built
-///   here (WideValueSuspendingReturn).
+/// - `Shape` / `Shape errors` — a by-value shape does not fit the 16-byte `YnzCpuResult` slot.
 /// - `maybe` / `union` / `dynamic` / `range` / `options` / a `MapEntry` / a `Sensitive`
 ///   wrapper / any non-(array|fixed|map) `Generic` — outside this milestone's carried set;
 ///   sequential is correct.

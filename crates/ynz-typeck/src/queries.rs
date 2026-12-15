@@ -1530,7 +1530,7 @@ function fib(n: Int) -> Int {
         promoted: [],
         declined: ["pingHost", "pongHost"]
     );
-    // Case bug (WideValueSuspendingReturn): a host returning a bare shape is promoted into a suspending function the wide-return guard rejects.
+    // Case bug: a host returning a bare shape is promoted although parallel admission carries no shape result.
     promotion_case!(
         a_host_returning_a_wide_shape_declines,
         source: [FIB, "shape Point {\n    x: Int\n    y: Int\n}\nfunction makePoint() -> Point {\n    let a = fib(20)\n    let b = fib(21)\n    return { x: a, y: b }\n}\nfunction entrypoint() -> Nothing {\n    let p = makePoint()\n    print(p.x)\n}\n"].concat(),

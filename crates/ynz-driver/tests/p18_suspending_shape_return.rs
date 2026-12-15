@@ -1,8 +1,8 @@
 mod support;
 
 use support::{
-    assert_built_balanced_and_asan_clean, at_both_optimization_levels, build_source,
-    build_source_no_auto_parallel,
+    assert_built_balanced_and_asan_clean, at_both_optimization_levels, build, build_sequential,
+    build_source, build_source_no_auto_parallel,
 };
 
 fn assert_whole_and_sequential_identical(label: &str, source: &str, expected: &str) {
@@ -12,6 +12,31 @@ fn assert_whole_and_sequential_identical(label: &str, source: &str, expected: &s
         let sequential_build = build_source_no_auto_parallel(source, label, no_optimize);
         assert_built_balanced_and_asan_clean(label, &sequential_build, expected, no_optimize);
     });
+}
+
+fn assert_fixture_whole_and_sequential_identical(fixture: &str, expected: &str) {
+    at_both_optimization_levels(|no_optimize| {
+        let default_build = build(fixture, no_optimize);
+        assert_built_balanced_and_asan_clean(fixture, &default_build, expected, no_optimize);
+        let sequential_build = build_sequential(fixture, no_optimize);
+        assert_built_balanced_and_asan_clean(fixture, &sequential_build, expected, no_optimize);
+    });
+}
+
+macro_rules! suspending_shape_return_fixture_high_case {
+    ($($case_name:ident, $expected:literal, $fixture:literal;)+) => { $(
+        #[test]
+        fn $case_name() {
+            assert_fixture_whole_and_sequential_identical($fixture, $expected);
+        }
+    )+ };
+}
+
+suspending_shape_return_fixture_high_case! {
+    high_a_suspending_shape_errors_function_is_rejected_or_leaks_the_shape_pointer, "100\n", "v0_3_m3a_p1_shape_errors_returning_suspending_fn.ynz";
+    high_a_suspending_shape_function_clobbers_the_child_sub_frame_when_it_returns_its_shape, "30\n", "v0_3_m3a_p1_shape_returning_suspending_fn.ynz";
+    high_a_suspending_anonymous_shape_function_is_rejected_instead_of_returning_the_shape, "42\n", "v0_3_m3a_p1_anon_shape_returning_suspending_fn.ynz";
+    high_a_returned_shape_read_after_a_second_wait_is_lost_with_its_frame, "10\n", "v0_3_m3a_p1_shape_result_crosses_second_wait.ynz";
 }
 
 macro_rules! suspending_shape_return_high_case {

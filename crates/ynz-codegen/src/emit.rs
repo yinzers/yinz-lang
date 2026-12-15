@@ -15811,8 +15811,8 @@ const SPIKE_FRAME_TAG: u32 = ynz_abi::SPIKE_FRAME_TAG;
 ///
 /// **DECLINES** (sequential lowering is always correct — declining is a first-class
 /// auto-promotion outcome, never an error):
-/// - bare `Shape` / `Shape errors` — by-value shape needs variable-size staging
-///   (WideValueSuspendingReturn). At the AST level a shape is a `Named` that is not `string`.
+/// - bare `Shape` / `Shape errors` — a by-value shape does not fit the 16-byte `YnzCpuResult`
+///   slot. At the AST level a shape is a `Named` that is not `string`.
 /// - `Fixed<_>` — the non-suspending `Fixed`-return path returns a count of 0 (a separate
 ///   pre-existing base-codegen bug, byte-identical in both modes so not a parallel divergence);
 ///   admitting it would be dead anyway (it never fires), so it declines here to keep both
@@ -37739,8 +37739,7 @@ mod tests {
                 bare_expected: false,
                 ec_expected: false,
             },
-            // A by-value shape needs variable-size frame staging (WideValueSuspendingReturn).
-            Resolved::Shape { .. } => ParityCase::Reachable {
+                        Resolved::Shape { .. } => ParityCase::Reachable {
                 label: "Shape",
                 ast: Ast::Named("Player".to_string(), span.clone()),
                 resolved: Resolved::Shape {
