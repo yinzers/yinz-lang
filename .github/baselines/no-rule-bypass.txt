@@ -1,4 +1,4 @@
-33 crates/ynz-codegen/src/emit.rs
+32 crates/ynz-codegen/src/emit.rs
 1 crates/ynz-codegen/src/state_machine.rs
 1 crates/ynz-diagnostics/src/render.rs
 1 crates/ynz-driver/benches/rust-equivalents/src/bin/soa_physics.rs
