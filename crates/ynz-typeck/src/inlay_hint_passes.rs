@@ -708,35 +708,31 @@ fn collect_type_hints_block(
     expr_types: &std::collections::HashMap<(usize, usize), Type>,
     out: &mut Vec<TypeHint>,
 ) {
+    for_each_stmt_deep(block, &mut |stmt| {
+        if let Stmt::Let {
+            ty: None,
+            name_span,
+            value,
+            ..
+        } = stmt
+        {
+            if let Some(t) = expr_types.get(&expr_span_key(value)) {
+                if !matches!(t, Type::Error | Type::Nothing) {
+                    out.push(TypeHint {
+                        position: name_span.end,
+                        type_text: type_name(t),
+                    });
+                }
+            }
+        }
+    });
+}
+
+fn for_each_stmt_deep<'a>(block: &'a Block, visit: &mut impl FnMut(&'a Stmt)) {
     for stmt in &block.stmts {
-        match stmt {
-            Stmt::Let {
-                ty: None,
-                name_span,
-                value,
-                ..
-            } => {
-                if let Some(t) = expr_types.get(&expr_span_key(value)) {
-                    if !matches!(t, Type::Error | Type::Nothing) {
-                        out.push(TypeHint {
-                            position: name_span.end,
-                            type_text: type_name(t),
-                        });
-                    }
-                }
-            }
-            Stmt::If { body, .. } | Stmt::While { body, .. } | Stmt::For { body, .. } => {
-                collect_type_hints_block(body, expr_types, out);
-            }
-            Stmt::Match { arms, else_arm, .. } => {
-                for arm in arms {
-                    collect_type_hints_block(&arm.body, expr_types, out);
-                }
-                if let Some(eb) = else_arm {
-                    collect_type_hints_block(eb, expr_types, out);
-                }
-            }
-            _ => {}
+        visit(stmt);
+        for nested in crate::release_plan::nested_blocks(stmt) {
+            for_each_stmt_deep(nested, visit);
         }
     }
 }
@@ -808,52 +804,35 @@ fn collect_background_ownership_hints_block(
     bg_inferred: &std::collections::HashMap<(usize, usize), crate::check::BgOwnership>,
     out: &mut Vec<OwnershipHint>,
 ) {
-    for stmt in &block.stmts {
-        match stmt {
-            // Both spawn statement forms — the bare `background f(v)` and the handle form
-            // `let h = background f(v)` — record through the ONE `record_spawn_arg_ownership`
-            // in typeck (parked item 16), so both render the recorded label here. Before
-            // v0.3-M8 Phase 5 fix round 2 the handle form was never visited: the recorded
-            // `give` on a handle-form spawn had no reader.
-            Stmt::Expr(Expr::Background(inner, _))
-            | Stmt::Let {
-                value: Expr::Background(inner, _),
-                ..
-            } => {
-                if let Expr::Call(call) = inner.as_ref() {
-                    for arg in &call.args {
-                        if let Expr::Ident(_, span) = arg {
-                            let key = (span.start, span.end);
-                            if let Some(modifier) =
-                                bg_inferred.get(&key).and_then(bg_ownership_modifier_str)
-                            {
-                                out.push(OwnershipHint {
-                                    position: span.end,
-                                    modifier: modifier.to_string(),
-                                });
-                            }
+    for_each_stmt_deep(block, &mut |stmt| {
+        // Both spawn statement forms — the bare `background f(v)` and the handle form
+        // `let h = background f(v)` — record through the ONE `record_spawn_arg_ownership`
+        // in typeck (parked item 16), so both render the recorded label here. Before
+        // v0.3-M8 Phase 5 fix round 2 the handle form was never visited: the recorded
+        // `give` on a handle-form spawn had no reader.
+        if let Stmt::Expr(Expr::Background(inner, _))
+        | Stmt::Let {
+            value: Expr::Background(inner, _),
+            ..
+        } = stmt
+        {
+            if let Expr::Call(call) = inner.as_ref() {
+                for arg in &call.args {
+                    if let Expr::Ident(_, span) = arg {
+                        let key = (span.start, span.end);
+                        if let Some(modifier) =
+                            bg_inferred.get(&key).and_then(bg_ownership_modifier_str)
+                        {
+                            out.push(OwnershipHint {
+                                position: span.end,
+                                modifier: modifier.to_string(),
+                            });
                         }
                     }
                 }
             }
-            // Recurse into blocks so nested `background` statements are also covered.
-            Stmt::If { body, .. } => {
-                collect_background_ownership_hints_block(body, bg_inferred, out);
-            }
-            Stmt::While { body, .. } | Stmt::For { body, .. } => {
-                collect_background_ownership_hints_block(body, bg_inferred, out);
-            }
-            Stmt::Match { arms, else_arm, .. } => {
-                for arm in arms {
-                    collect_background_ownership_hints_block(&arm.body, bg_inferred, out);
-                }
-                if let Some(eb) = else_arm {
-                    collect_background_ownership_hints_block(eb, bg_inferred, out);
-                }
-            }
-            _ => {}
         }
-    }
+    });
 }
 
 fn collect_ownership_hints_block(
@@ -863,53 +842,28 @@ fn collect_ownership_hints_block(
     generic_fn_table: &GenericFnTable,
     out: &mut Vec<OwnershipHint>,
 ) {
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Expr(e) | Stmt::Let { value: e, .. } => {
-                collect_ownership_hints_expr(e, sig_table, imported, generic_fn_table, out);
-            }
-            Stmt::Assign { value, .. } | Stmt::FieldAssign { value, .. } => {
-                collect_ownership_hints_expr(value, sig_table, imported, generic_fn_table, out);
-            }
-            Stmt::IndexAssign { index, value, .. } => {
-                collect_ownership_hints_expr(index, sig_table, imported, generic_fn_table, out);
-                collect_ownership_hints_expr(value, sig_table, imported, generic_fn_table, out);
-            }
-            Stmt::If { cond, body, .. } => {
-                collect_ownership_hints_expr(cond, sig_table, imported, generic_fn_table, out);
-                collect_ownership_hints_block(body, sig_table, imported, generic_fn_table, out);
-            }
-            Stmt::Match {
-                scrutinee,
-                arms,
-                else_arm,
-                ..
-            } => {
-                collect_ownership_hints_expr(scrutinee, sig_table, imported, generic_fn_table, out);
-                for arm in arms {
-                    collect_ownership_hints_block(
-                        &arm.body,
-                        sig_table,
-                        imported,
-                        generic_fn_table,
-                        out,
-                    );
-                }
-                if let Some(eb) = else_arm {
-                    collect_ownership_hints_block(eb, sig_table, imported, generic_fn_table, out);
-                }
-            }
-            Stmt::While { cond, body, .. } => {
-                collect_ownership_hints_expr(cond, sig_table, imported, generic_fn_table, out);
-                collect_ownership_hints_block(body, sig_table, imported, generic_fn_table, out);
-            }
-            Stmt::For { iter, body, .. } => {
-                collect_ownership_hints_expr(iter, sig_table, imported, generic_fn_table, out);
-                collect_ownership_hints_block(body, sig_table, imported, generic_fn_table, out);
-            }
-            _ => {}
+    for_each_stmt_deep(block, &mut |stmt| match stmt {
+        Stmt::Expr(e) | Stmt::Let { value: e, .. } => {
+            collect_ownership_hints_expr(e, sig_table, imported, generic_fn_table, out);
         }
-    }
+        Stmt::Assign { value, .. } | Stmt::FieldAssign { value, .. } => {
+            collect_ownership_hints_expr(value, sig_table, imported, generic_fn_table, out);
+        }
+        Stmt::IndexAssign { index, value, .. } => {
+            collect_ownership_hints_expr(index, sig_table, imported, generic_fn_table, out);
+            collect_ownership_hints_expr(value, sig_table, imported, generic_fn_table, out);
+        }
+        Stmt::If { cond, .. } | Stmt::While { cond, .. } => {
+            collect_ownership_hints_expr(cond, sig_table, imported, generic_fn_table, out);
+        }
+        Stmt::Match { scrutinee, .. } => {
+            collect_ownership_hints_expr(scrutinee, sig_table, imported, generic_fn_table, out);
+        }
+        Stmt::For { iter, .. } => {
+            collect_ownership_hints_expr(iter, sig_table, imported, generic_fn_table, out);
+        }
+        _ => {}
+    });
 }
 
 /// Map an `OwnershipModifier` to the Yinz keyword string shown in the hint.
@@ -1036,51 +990,38 @@ fn collect_auto_arc_hints_block(
     group_labels: &HashMap<u32, String>,
     out: &mut Vec<AutoArcHint>,
 ) {
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Expr(Expr::Background(inner, bg_span))
-            | Stmt::Let {
-                value: Expr::Background(inner, bg_span),
-                ..
-            } => {
-                // Both spawn forms; a UFCS receiver is argument 0 in typeck's record, and
-                // its span is the receiver's own span, so scanning receiver + args covers
-                // every recorded position without a second normalization.
-                let positions: Vec<&Expr> = match inner.as_ref() {
-                    Expr::Call(call) => call.args.iter().collect(),
-                    Expr::MethodCall { receiver, args, .. } => std::iter::once(receiver.as_ref())
-                        .chain(args.iter())
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                for arg in positions {
-                    let sp = arg.span();
-                    if let Some(crate::check::BgOwnership::Arc { group, .. }) =
-                        bg_inferred.get(&(sp.start, sp.end))
-                    {
-                        if let Some(label) = group_labels.get(group) {
-                            out.push(AutoArcHint {
-                                position: bg_span.end,
-                                label: label.clone(),
-                            });
-                        }
+    for_each_stmt_deep(block, &mut |stmt| {
+        if let Stmt::Expr(Expr::Background(inner, bg_span))
+        | Stmt::Let {
+            value: Expr::Background(inner, bg_span),
+            ..
+        } = stmt
+        {
+            // Both spawn forms; a UFCS receiver is argument 0 in typeck's record, and
+            // its span is the receiver's own span, so scanning receiver + args covers
+            // every recorded position without a second normalization.
+            let positions: Vec<&Expr> = match inner.as_ref() {
+                Expr::Call(call) => call.args.iter().collect(),
+                Expr::MethodCall { receiver, args, .. } => std::iter::once(receiver.as_ref())
+                    .chain(args.iter())
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for arg in positions {
+                let sp = arg.span();
+                if let Some(crate::check::BgOwnership::Arc { group, .. }) =
+                    bg_inferred.get(&(sp.start, sp.end))
+                {
+                    if let Some(label) = group_labels.get(group) {
+                        out.push(AutoArcHint {
+                            position: bg_span.end,
+                            label: label.clone(),
+                        });
                     }
                 }
             }
-            Stmt::If { body, .. } | Stmt::While { body, .. } | Stmt::For { body, .. } => {
-                collect_auto_arc_hints_block(body, bg_inferred, group_labels, out);
-            }
-            Stmt::Match { arms, else_arm, .. } => {
-                for arm in arms {
-                    collect_auto_arc_hints_block(&arm.body, bg_inferred, group_labels, out);
-                }
-                if let Some(eb) = else_arm {
-                    collect_auto_arc_hints_block(eb, bg_inferred, group_labels, out);
-                }
-            }
-            _ => {}
         }
-    }
+    });
 }
 
 /// Resolve a callee name to its `param_ownerships` vector.
@@ -1242,35 +1183,18 @@ fn collect_copy_hints_block(
     expr_types: &std::collections::HashMap<(usize, usize), Type>,
     out: &mut Vec<CopyHint>,
 ) {
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Expr(e) | Stmt::Let { value: e, .. } => {
-                collect_copy_hints_expr(e, expr_types, out);
-            }
-            Stmt::If { cond, body, .. } => {
-                collect_copy_hints_expr(cond, expr_types, out);
-                collect_copy_hints_block(body, expr_types, out);
-            }
-            Stmt::Match {
-                scrutinee,
-                arms,
-                else_arm,
-                ..
-            } => {
-                collect_copy_hints_expr(scrutinee, expr_types, out);
-                for arm in arms {
-                    collect_copy_hints_block(&arm.body, expr_types, out);
-                }
-                if let Some(eb) = else_arm {
-                    collect_copy_hints_block(eb, expr_types, out);
-                }
-            }
-            Stmt::While { body, .. } | Stmt::For { body, .. } => {
-                collect_copy_hints_block(body, expr_types, out);
-            }
-            _ => {}
+    for_each_stmt_deep(block, &mut |stmt| match stmt {
+        Stmt::Expr(e) | Stmt::Let { value: e, .. } => {
+            collect_copy_hints_expr(e, expr_types, out);
         }
-    }
+        Stmt::If { cond, .. } => {
+            collect_copy_hints_expr(cond, expr_types, out);
+        }
+        Stmt::Match { scrutinee, .. } => {
+            collect_copy_hints_expr(scrutinee, expr_types, out);
+        }
+        _ => {}
+    });
 }
 
 fn collect_copy_hints_expr(
@@ -1347,59 +1271,62 @@ pub fn array_to_fixed_promotion_hints(
                 &sigs.generic_fn_table,
                 &mut mutated,
             );
-            collect_array_hints_block(&f.body, &mutated, &text, &mut hints);
+            collect_promotion_hints_block(
+                &f.body,
+                &mutated,
+                &text,
+                array_to_fixed_hint_for_stmt,
+                &mut hints,
+            );
         }
     }
     hints
 }
 
-fn collect_array_hints_block(
+fn collect_promotion_hints_block(
     block: &Block,
     mutated: &HashSet<String>,
     text: &str,
+    promotion_hint_for_stmt: fn(&Stmt, &HashSet<String>, &str) -> Option<PromotionHint>,
     out: &mut Vec<PromotionHint>,
 ) {
-    for stmt in &block.stmts {
-        if let Stmt::Let {
-            ty: Some(ty_ann),
-            name,
-            span,
-            ..
-        } = stmt
-        {
-            if ast_ty_is_array(ty_ann) && !mutated.contains(name) {
-                // Extract the span of `array` keyword from the type annotation.
-                // `Type::Generic { name_span, .. }` carries the span of the type
-                // constructor name (e.g. `array` in `array<int>`), which is exactly
-                // the byte range the TextEdit must replace with `fixed`.
-                let keyword_span = if let ynz_ast::nodes::Type::Generic { name_span, .. } = ty_ann {
-                    Some(name_span.clone())
-                } else {
-                    None
-                };
-                out.push(PromotionHint {
-                    position: hint_position_end_of_stmt_or_before_comment(text, span.start),
-                    kind: PromotionKind::ArrayToFixed,
-                    label: "// promoted to fixed — never grown".to_string(),
-                    keyword_span,
-                });
-            }
-        }
-        match stmt {
-            Stmt::If { body, .. } | Stmt::While { body, .. } | Stmt::For { body, .. } => {
-                collect_array_hints_block(body, mutated, text, out);
-            }
-            Stmt::Match { arms, else_arm, .. } => {
-                for arm in arms {
-                    collect_array_hints_block(&arm.body, mutated, text, out);
-                }
-                if let Some(eb) = else_arm {
-                    collect_array_hints_block(eb, mutated, text, out);
-                }
-            }
-            _ => {}
-        }
+    for_each_stmt_deep(block, &mut |stmt| {
+        out.extend(promotion_hint_for_stmt(stmt, mutated, text));
+    });
+}
+
+fn array_to_fixed_hint_for_stmt(
+    stmt: &Stmt,
+    mutated: &HashSet<String>,
+    text: &str,
+) -> Option<PromotionHint> {
+    let Stmt::Let {
+        ty: Some(ty_ann),
+        name,
+        span,
+        ..
+    } = stmt
+    else {
+        return None;
+    };
+    if !ast_ty_is_array(ty_ann) || mutated.contains(name) {
+        return None;
     }
+    // Extract the span of `array` keyword from the type annotation.
+    // `Type::Generic { name_span, .. }` carries the span of the type
+    // constructor name (e.g. `array` in `array<int>`), which is exactly
+    // the byte range the TextEdit must replace with `fixed`.
+    let keyword_span = if let ynz_ast::nodes::Type::Generic { name_span, .. } = ty_ann {
+        Some(name_span.clone())
+    } else {
+        None
+    };
+    Some(PromotionHint {
+        position: hint_position_end_of_stmt_or_before_comment(text, span.start),
+        kind: PromotionKind::ArrayToFixed,
+        label: "// promoted to fixed — never grown".to_string(),
+        keyword_span,
+    })
 }
 
 /// Emit `// effectively const` decorations on `let` bindings never reassigned/mutated.
@@ -1432,50 +1359,41 @@ pub fn let_to_const_promotion_hints(
                 &sigs.generic_fn_table,
                 &mut mutated,
             );
-            collect_const_hints_block(&f.body, &mutated, &text, &mut hints);
+            collect_promotion_hints_block(
+                &f.body,
+                &mutated,
+                &text,
+                let_to_const_hint_for_stmt,
+                &mut hints,
+            );
         }
     }
     hints
 }
 
-fn collect_const_hints_block(
-    block: &Block,
+fn let_to_const_hint_for_stmt(
+    stmt: &Stmt,
     mutated: &HashSet<String>,
     text: &str,
-    out: &mut Vec<PromotionHint>,
-) {
-    for stmt in &block.stmts {
-        if let Stmt::Let {
-            is_const: false,
-            name,
-            span,
-            ..
-        } = stmt
-        {
-            if !mutated.contains(name) {
-                out.push(PromotionHint {
-                    position: hint_position_end_of_stmt_or_before_comment(text, span.start),
-                    kind: PromotionKind::LetToConst,
-                    label: "// effectively const — never reassigned".to_string(),
-                    keyword_span: let_keyword_span(text, &span.file, span.start),
-                });
-            }
-        }
-        match stmt {
-            Stmt::If { body, .. } | Stmt::While { body, .. } | Stmt::For { body, .. } => {
-                collect_const_hints_block(body, mutated, text, out);
-            }
-            Stmt::Match { arms, else_arm, .. } => {
-                for arm in arms {
-                    collect_const_hints_block(&arm.body, mutated, text, out);
-                }
-                if let Some(eb) = else_arm {
-                    collect_const_hints_block(eb, mutated, text, out);
-                }
-            }
-            _ => {}
-        }
+) -> Option<PromotionHint> {
+    let Stmt::Let {
+        is_const: false,
+        name,
+        span,
+        ..
+    } = stmt
+    else {
+        return None;
+    };
+    if mutated.contains(name) {
+        return None;
     }
+    Some(PromotionHint {
+        position: hint_position_end_of_stmt_or_before_comment(text, span.start),
+        kind: PromotionKind::LetToConst,
+        label: "// effectively const — never reassigned".to_string(),
+        keyword_span: let_keyword_span(text, &span.file, span.start),
+    })
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1526,49 +1444,22 @@ fn collect_wait_point_hints_block(
     suspends_set: &HashSet<String>,
     out: &mut Vec<WaitPointHint>,
 ) {
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Expr(e) | Stmt::Let { value: e, .. } => {
-                collect_wait_point_hints_expr(e, suspends_set, out);
-            }
-            Stmt::Assign { value, .. } | Stmt::FieldAssign { value, .. } => {
-                collect_wait_point_hints_expr(value, suspends_set, out);
-            }
-            Stmt::IndexAssign { index, value, .. } => {
-                collect_wait_point_hints_expr(index, suspends_set, out);
-                collect_wait_point_hints_expr(value, suspends_set, out);
-            }
-            Stmt::Return { value: Some(e), .. } => {
-                collect_wait_point_hints_expr(e, suspends_set, out);
-            }
-            Stmt::If { cond, body, .. } => {
-                collect_wait_point_hints_expr(cond, suspends_set, out);
-                collect_wait_point_hints_block(body, suspends_set, out);
-            }
-            Stmt::While { cond, body, .. } => {
-                collect_wait_point_hints_expr(cond, suspends_set, out);
-                collect_wait_point_hints_block(body, suspends_set, out);
-            }
-            Stmt::For { iter, body, .. } => {
-                collect_wait_point_hints_expr(iter, suspends_set, out);
-                collect_wait_point_hints_block(body, suspends_set, out);
-            }
-            Stmt::Match {
-                scrutinee,
-                arms,
-                else_arm,
-                ..
-            } => {
-                collect_wait_point_hints_expr(scrutinee, suspends_set, out);
-                for arm in arms {
-                    collect_wait_point_hints_block(&arm.body, suspends_set, out);
-                }
-                if let Some(eb) = else_arm {
-                    collect_wait_point_hints_block(eb, suspends_set, out);
-                }
-            }
-            _ => {}
+    for_each_stmt_deep(block, &mut |stmt| {
+        for expr in stmt_hint_exprs(stmt) {
+            collect_wait_point_hints_expr(expr, suspends_set, out);
         }
+    });
+}
+
+fn stmt_hint_exprs(stmt: &Stmt) -> Vec<&Expr> {
+    match stmt {
+        Stmt::Expr(e) | Stmt::Let { value: e, .. } => vec![e],
+        Stmt::Assign { value, .. } | Stmt::FieldAssign { value, .. } => vec![value],
+        Stmt::IndexAssign { index, value, .. } => vec![index, value],
+        Stmt::Return { value, .. } => value.iter().collect(),
+        Stmt::If { cond, .. } | Stmt::While { cond, .. } => vec![cond],
+        Stmt::For { iter, .. } => vec![iter],
+        Stmt::Match { scrutinee, .. } => vec![scrutinee],
     }
 }
 
@@ -1739,50 +1630,11 @@ pub fn channel_capacity_hints(
 /// Walk a block collecting `ChannelCapacityHint`s for default-capacity
 /// channel constructions.
 fn collect_channel_capacity_hints_block(block: &Block, out: &mut Vec<ChannelCapacityHint>) {
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Expr(e) | Stmt::Let { value: e, .. } => {
-                collect_channel_capacity_hints_expr(e, out);
-            }
-            Stmt::Assign { value, .. } | Stmt::FieldAssign { value, .. } => {
-                collect_channel_capacity_hints_expr(value, out);
-            }
-            Stmt::IndexAssign { index, value, .. } => {
-                collect_channel_capacity_hints_expr(index, out);
-                collect_channel_capacity_hints_expr(value, out);
-            }
-            Stmt::Return { value: Some(e), .. } => {
-                collect_channel_capacity_hints_expr(e, out);
-            }
-            Stmt::If { cond, body, .. } => {
-                collect_channel_capacity_hints_expr(cond, out);
-                collect_channel_capacity_hints_block(body, out);
-            }
-            Stmt::While { cond, body, .. } => {
-                collect_channel_capacity_hints_expr(cond, out);
-                collect_channel_capacity_hints_block(body, out);
-            }
-            Stmt::For { iter, body, .. } => {
-                collect_channel_capacity_hints_expr(iter, out);
-                collect_channel_capacity_hints_block(body, out);
-            }
-            Stmt::Match {
-                scrutinee,
-                arms,
-                else_arm,
-                ..
-            } => {
-                collect_channel_capacity_hints_expr(scrutinee, out);
-                for arm in arms {
-                    collect_channel_capacity_hints_block(&arm.body, out);
-                }
-                if let Some(eb) = else_arm {
-                    collect_channel_capacity_hints_block(eb, out);
-                }
-            }
-            _ => {}
+    for_each_stmt_deep(block, &mut |stmt| {
+        for expr in stmt_hint_exprs(stmt) {
+            collect_channel_capacity_hints_expr(expr, out);
         }
-    }
+    });
 }
 
 /// Collect `ChannelCapacityHint`s for an expression (recursive — a channel
@@ -1933,55 +1785,17 @@ fn collect_background_routing_hints_block(
     suspends_set: &HashSet<String>,
     out: &mut Vec<BackgroundRoutingHint>,
 ) {
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Expr(Expr::Background(inner, bg_span)) => {
-                emit_background_routing_hint(inner, bg_span, suspends_set, out);
-                // Recurse into the inner call's args for nested background/wait sites.
-                collect_background_routing_hints_expr(inner, suspends_set, out);
+    for_each_stmt_deep(block, &mut |stmt| {
+        if let Stmt::Expr(Expr::Background(inner, bg_span)) = stmt {
+            emit_background_routing_hint(inner, bg_span, suspends_set, out);
+            // Recurse into the inner call's args for nested background/wait sites.
+            collect_background_routing_hints_expr(inner, suspends_set, out);
+        } else {
+            for expr in stmt_hint_exprs(stmt) {
+                collect_background_routing_hints_expr(expr, suspends_set, out);
             }
-            Stmt::Expr(e) | Stmt::Let { value: e, .. } => {
-                collect_background_routing_hints_expr(e, suspends_set, out);
-            }
-            Stmt::Assign { value, .. } | Stmt::FieldAssign { value, .. } => {
-                collect_background_routing_hints_expr(value, suspends_set, out);
-            }
-            Stmt::IndexAssign { index, value, .. } => {
-                collect_background_routing_hints_expr(index, suspends_set, out);
-                collect_background_routing_hints_expr(value, suspends_set, out);
-            }
-            Stmt::Return { value: Some(e), .. } => {
-                collect_background_routing_hints_expr(e, suspends_set, out);
-            }
-            Stmt::If { cond, body, .. } => {
-                collect_background_routing_hints_expr(cond, suspends_set, out);
-                collect_background_routing_hints_block(body, suspends_set, out);
-            }
-            Stmt::While { cond, body, .. } => {
-                collect_background_routing_hints_expr(cond, suspends_set, out);
-                collect_background_routing_hints_block(body, suspends_set, out);
-            }
-            Stmt::For { iter, body, .. } => {
-                collect_background_routing_hints_expr(iter, suspends_set, out);
-                collect_background_routing_hints_block(body, suspends_set, out);
-            }
-            Stmt::Match {
-                scrutinee,
-                arms,
-                else_arm,
-                ..
-            } => {
-                collect_background_routing_hints_expr(scrutinee, suspends_set, out);
-                for arm in arms {
-                    collect_background_routing_hints_block(&arm.body, suspends_set, out);
-                }
-                if let Some(eb) = else_arm {
-                    collect_background_routing_hints_block(eb, suspends_set, out);
-                }
-            }
-            _ => {}
         }
-    }
+    });
 }
 
 /// Emit a `BackgroundRoutingHint` for a `background inner` spawn site.
@@ -2271,21 +2085,9 @@ fn collect_io_overlap_hints_in_nested_blocks(
     out: &mut Vec<ParallelGroupHint>,
 ) {
     for stmt in stmts {
-        let nested: Vec<&[Stmt]> = match stmt {
-            Stmt::If { body, .. } => vec![body.stmts.as_slice()],
-            Stmt::While { body, .. } | Stmt::For { body, .. } => vec![body.stmts.as_slice()],
-            Stmt::Match { arms, else_arm, .. } => {
-                let mut v: Vec<&[Stmt]> = arms.iter().map(|a| a.body.stmts.as_slice()).collect();
-                if let Some(eb) = else_arm {
-                    v.push(eb.stmts.as_slice());
-                }
-                v
-            }
-            _ => vec![],
-        };
-        for block in nested {
+        for block in crate::release_plan::nested_blocks(stmt) {
             collect_io_overlap_hints(
-                block,
+                &block.stmts,
                 suspend_set,
                 sig_table,
                 imported_fns,
