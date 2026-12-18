@@ -48,7 +48,6 @@
 12 crates/ynz-driver/tests/build_json.rs
 365 crates/ynz-driver/tests/cross_impl_consistency.rs
 36 crates/ynz-driver/tests/d5_frame_slot_collision_planned_red.rs
-175 crates/ynz-driver/tests/error_galleries.rs
 7 crates/ynz-driver/tests/float_int_literal.rs
 29 crates/ynz-driver/tests/fmt_cli.rs
 286 crates/ynz-driver/tests/fr23_uaf_planned_red.rs
