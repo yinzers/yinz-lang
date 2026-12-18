@@ -8,7 +8,7 @@
 199 crates/ynz-codegen/src/queries.rs
 235 crates/ynz-codegen/src/runtime_decls.rs
 135 crates/ynz-codegen/src/shape_types.rs
-433 crates/ynz-codegen/src/state_machine.rs
+431 crates/ynz-codegen/src/state_machine.rs
 19 crates/ynz-codegen/src/vtable.rs
 19 crates/ynz-codegen/tests/false_sharing_padding.rs
 33 crates/ynz-codegen/tests/frame_layouts_query.rs

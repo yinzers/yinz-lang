@@ -3651,13 +3651,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         &self,
         bits: inkwell::values::IntValue<'ctx>,
     ) -> Result<inkwell::values::IntValue<'ctx>, String> {
-        if bits.get_type().get_bit_width() < 64 {
-            self.builder
-                .build_int_z_extend(bits, self.i64(), "elem_bits64")
-                .map_err(|e| format!("array elem zext: {e}"))
-        } else {
-            Ok(bits)
-        }
+        state_machine::zext_to_i64(self.ctx, &self.builder, bits, "elem_bits64")
     }
 
     /// COMPARE-side element marshalling (the `contains` target) — full-width
