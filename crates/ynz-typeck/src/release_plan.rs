@@ -626,8 +626,13 @@ pub fn stmt_source_span(stmt: &Stmt) -> &SourceSpan {
 ///
 /// O(arms) time.
 pub fn nested_blocks(stmt: &Stmt) -> Vec<&Block> {
+    nested_blocks_by_loop_policy(stmt, true)
+}
+
+pub fn nested_blocks_by_loop_policy(stmt: &Stmt, include_loops: bool) -> Vec<&Block> {
     match stmt {
-        Stmt::If { body, .. } | Stmt::While { body, .. } | Stmt::For { body, .. } => vec![body],
+        Stmt::If { body, .. } => vec![body],
+        Stmt::While { body, .. } | Stmt::For { body, .. } if include_loops => vec![body],
         Stmt::Match { arms, else_arm, .. } => arms
             .iter()
             .map(|arm| &arm.body)

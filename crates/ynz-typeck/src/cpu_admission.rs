@@ -626,17 +626,10 @@ fn block_cpu_group_members(
 ///
 /// Time: O(A) where A = match arms  Space: O(A)
 pub fn nested_blocks(stmt: &Stmt) -> Vec<&[Stmt]> {
-    match stmt {
-        Stmt::If { body, .. } => vec![body.stmts.as_slice()],
-        Stmt::Match { arms, else_arm, .. } => {
-            let mut v: Vec<&[Stmt]> = arms.iter().map(|a| a.body.stmts.as_slice()).collect();
-            if let Some(eb) = else_arm {
-                v.push(eb.stmts.as_slice());
-            }
-            v
-        }
-        _ => Vec::new(),
-    }
+    crate::release_plan::nested_blocks_by_loop_policy(stmt, false)
+        .into_iter()
+        .map(|block| block.stmts.as_slice())
+        .collect()
 }
 
 /// Count admissible CPU groups across `stmts` and every nested block reachable from it. Enforces
