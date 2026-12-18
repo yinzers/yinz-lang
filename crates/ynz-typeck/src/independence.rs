@@ -813,7 +813,7 @@ fn call_site_write_set(args: &[Expr], write_positions: &[usize]) -> HashSet<Stri
 
 /// Returns `(callee_name, args)` when `stmt` is a direct suspending call to a known callee.
 /// Returns `None` for anything else (method calls, wait-prefixed, non-suspending, etc.).
-fn stmt_call_args<'a>(stmt: &'a Stmt) -> Option<(&'a str, &'a [Expr])> {
+pub fn stmt_call_args<'a>(stmt: &'a Stmt) -> Option<(&'a str, &'a [Expr])> {
     let call_expr: &'a Expr = match stmt {
         Stmt::Let { value, .. } | Stmt::Expr(value) => value,
         _ => return None,
@@ -843,21 +843,11 @@ fn stmt_call_args<'a>(stmt: &'a Stmt) -> Option<(&'a str, &'a [Expr])> {
 ///
 /// Explicitly `wait`-prefixed calls are excluded — those are ordering barriers.
 pub fn stmt_direct_suspending_callee(stmt: &Stmt, suspend_set: &HashSet<String>) -> Option<String> {
-    match stmt {
-        Stmt::Let {
-            value: Expr::Call(c),
-            ..
-        }
-        | Stmt::Expr(Expr::Call(c)) => {
-            if let Expr::Ident(name, _) = &c.callee {
-                if suspend_set.contains(name.as_str()) {
-                    return Some(name.clone());
-                }
-            }
-            None
-        }
-        _ => None,
+    if stmt_has_explicit_wait(stmt) {
+        return None;
     }
+    let (name, _args) = stmt_call_args(stmt)?;
+    suspend_set.contains(name).then(|| name.to_string())
 }
 
 /// Returns the direct ident callee name of a `let x = f(args)` or bare `f(args)`
