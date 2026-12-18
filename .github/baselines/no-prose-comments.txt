@@ -140,7 +140,7 @@
 11 crates/ynz-lsp/_spike/lsp_server/src/main.rs
 5 crates/ynz-lsp/src/capabilities.rs
 71 crates/ynz-lsp/src/code_action.rs
-65 crates/ynz-lsp/src/completion.rs
+50 crates/ynz-lsp/src/completion.rs
 19 crates/ynz-lsp/src/diagnostic_transform.rs
 16 crates/ynz-lsp/src/document_link.rs
 50 crates/ynz-lsp/src/document_symbol.rs
