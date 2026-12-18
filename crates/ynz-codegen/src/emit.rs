@@ -3890,10 +3890,37 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 let layout = self.union_layout(&variants)?;
                 self.alloca_in_entry_llvm(self.union_slot_llvm(&layout), &format!("{site}_out"))
             }
-            Type::Number { precision } if precision <= 34 => {
-                self.alloca_in_entry_llvm(self.i128(), &format!("{site}_out"))
+            resolved => {
+                let wide = matches!(resolved, Type::Number { precision } if precision <= 34);
+                self.out_buffer(wide, &format!("{site}_out"))
             }
-            _ => self.alloca_in_entry_llvm(self.i64(), &format!("{site}_out")),
+        }
+    }
+
+    fn out_buffer(&self, wide: bool, name: &str) -> Result<PointerValue<'ctx>, String> {
+        if wide {
+            self.alloca_in_entry_llvm(self.i128(), name)
+        } else {
+            self.alloca_in_entry_llvm(self.i64(), name)
+        }
+    }
+
+    fn bits_from_out(
+        &self,
+        buffer: PointerValue<'ctx>,
+        is_number: bool,
+        address_name: &str,
+        load_name: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        if is_number {
+            self.builder
+                .build_ptr_to_int(buffer, self.i64(), address_name)
+                .map_err(|err| format!("out buffer address: {err}"))
+        } else {
+            self.builder
+                .build_load(self.i64(), buffer, load_name)
+                .map(|value| value.into_int_value())
+                .map_err(|err| format!("out buffer load: {err}"))
         }
     }
 
@@ -3960,25 +3987,16 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         elem_ty: &Type,
         site: &str,
     ) -> Result<inkwell::values::IntValue<'ctx>, String> {
-        if matches!(self.resolve_type(elem_ty), Type::Shape { .. })
-            || self.is_inline_decimal(elem_ty)
-        {
-            return self
-                .builder
-                .build_ptr_to_int(out, self.i64(), &format!("{site}_ptrbits"))
-                .map_err(|e| format!("array out ptr bits: {e}"));
+        let pointer_name = format!("{site}_ptrbits");
+        let is_pointer_kind = matches!(self.resolve_type(elem_ty), Type::Shape { .. })
+            || self.is_inline_decimal(elem_ty);
+        if !is_pointer_kind {
+            if let Some(variants) = self.envelope_union_variants(elem_ty) {
+                let value = self.union_slot_to_value(out, &variants, site)?;
+                return self.bits_from_out(value, true, &pointer_name, &pointer_name);
+            }
         }
-        if let Some(variants) = self.envelope_union_variants(elem_ty) {
-            let value = self.union_slot_to_value(out, &variants, site)?;
-            return self
-                .builder
-                .build_ptr_to_int(value, self.i64(), &format!("{site}_ptrbits"))
-                .map_err(|err| format!("array out union bits: {err}"));
-        }
-        self.builder
-            .build_load(self.i64(), out, &format!("{site}_bits"))
-            .map(|v| v.into_int_value())
-            .map_err(|e| format!("array out load: {e}"))
+        self.bits_from_out(out, is_pointer_kind, &pointer_name, &format!("{site}_bits"))
     }
 
     /// get + `{i64 flag, i64 bits}` maybe-envelope packing — the shared read path
@@ -7763,10 +7781,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// Per-site ENTRY-BLOCK buffer an iteration reads a map key into: 16 bytes for a decimal key,
     /// one i64 cell otherwise (a string key arrives as its stored pointer).
     fn map_key_out_buffer(&self, key_ty: &Type, site: &str) -> Result<PointerValue<'ctx>, String> {
-        match self.map_key_kind(key_ty)? {
-            MapKeyKind::Number => self.alloca_in_entry_llvm(self.i128(), site),
-            MapKeyKind::String | MapKeyKind::Int => self.alloca_in_entry_llvm(self.i64(), site),
-        }
+        let wide = match self.map_key_kind(key_ty)? {
+            MapKeyKind::Number => true,
+            MapKeyKind::String | MapKeyKind::Int => false,
+        };
+        self.out_buffer(wide, site)
     }
 
     /// The i64 bits a filled key buffer stands for in a `MapEntry`: the buffer's ADDRESS for a
@@ -7778,17 +7797,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         key_ty: &Type,
         site: &str,
     ) -> Result<inkwell::values::IntValue<'ctx>, String> {
-        match self.map_key_kind(key_ty)? {
-            MapKeyKind::Number => self
-                .builder
-                .build_ptr_to_int(key_out, self.i64(), site)
-                .map_err(|err| format!("map key address: {err}")),
-            MapKeyKind::String | MapKeyKind::Int => self
-                .builder
-                .build_load(self.i64(), key_out, site)
-                .map(|value| value.into_int_value())
-                .map_err(|err| format!("map key load: {err}")),
-        }
+        let is_number = match self.map_key_kind(key_ty)? {
+            MapKeyKind::Number => true,
+            MapKeyKind::String | MapKeyKind::Int => false,
+        };
+        self.bits_from_out(key_out, is_number, site, site)
     }
 
     /// Allocate a new heap map for `key_ty` keys and `val_ty` values (the ONLY ynz_map_new
