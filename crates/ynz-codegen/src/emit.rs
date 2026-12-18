@@ -3897,6 +3897,23 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         }
     }
 
+    fn call_int(
+        &self,
+        callee: FunctionValue<'ctx>,
+        args: &[BasicMetadataValueEnum<'ctx>],
+        name: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        let call = self
+            .builder
+            .build_call(callee, args, name)
+            .map_err(|err| format!("{name}: {err}"))?;
+        let result = call
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| format!("{name}: call returned void"))?;
+        Ok(result.into_int_value())
+    }
+
     /// Read the element at `idx` into `out` (the ONLY ynz_array_get call site in
     /// codegen). Returns the i64 has-flag (1 = hit; 0 = OOB with `out` zeroed by
     /// the runtime).
@@ -3911,18 +3928,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         if let Some(info) = soa {
             return self.soa_gather_into(info, arr, idx, out, site);
         }
-        let flag = self
-            .builder
-            .build_call(
-                self.rt.ynz_array_get,
-                &[arr.into(), idx.into(), out.into()],
-                site,
-            )
-            .map_err(|e| format!("array_get: {e}"))?
-            .try_as_basic_value()
-            .basic()
-            .ok_or("ynz_array_get returned void")?
-            .into_int_value();
+        let flag = self.call_int(
+            self.rt.ynz_array_get,
+            &[arr.into(), idx.into(), out.into()],
+            site,
+        )?;
         Ok(flag)
     }
 
@@ -7904,14 +7914,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             MapKeyKind::Number => self.rt.ynz_map_get_decimal,
             MapKeyKind::Int => self.rt.ynz_map_get,
         };
-        let flag = self
-            .builder
-            .build_call(callee, &[map.into(), key, out.into()], site)
-            .map_err(|e| format!("map_val_get_into: {e}"))?
-            .try_as_basic_value()
-            .basic()
-            .ok_or("ynz_map_get returned void")?
-            .into_int_value();
+        let flag = self.call_int(callee, &[map.into(), key, out.into()], site)?;
         Ok(flag)
     }
 
@@ -7968,18 +7971,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             MapKeyKind::Number => self.rt.ynz_map_iter_get_decimal,
             MapKeyKind::Int => self.rt.ynz_map_iter_get,
         };
-        let flag = self
-            .builder
-            .build_call(
-                callee,
-                &[map.into(), pos.into(), key_out.into(), val_out.into()],
-                site,
-            )
-            .map_err(|e| format!("map_iter_get_into: {e}"))?
-            .try_as_basic_value()
-            .basic()
-            .ok_or("ynz_map_iter_get returned void")?
-            .into_int_value();
+        let flag = self.call_int(
+            callee,
+            &[map.into(), pos.into(), key_out.into(), val_out.into()],
+            site,
+        )?;
         Ok(flag)
     }
 
@@ -7989,14 +7985,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         map: PointerValue<'ctx>,
         site: &str,
     ) -> Result<inkwell::values::IntValue<'ctx>, String> {
-        let v = self
-            .builder
-            .build_call(self.rt.ynz_map_count, &[map.into()], site)
-            .map_err(|e| format!("map_count_val: {e}"))?
-            .try_as_basic_value()
-            .basic()
-            .ok_or("ynz_map_count returned void")?
-            .into_int_value();
+        let v = self.call_int(self.rt.ynz_map_count, &[map.into()], site)?;
         Ok(v)
     }
 
@@ -8009,14 +7998,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         key_bits: inkwell::values::IntValue<'ctx>,
         site: &str,
     ) -> Result<inkwell::values::IntValue<'ctx>, String> {
-        let v = self
-            .builder
-            .build_call(self.rt.ynz_map_has, &[map.into(), key_bits.into()], site)
-            .map_err(|e| format!("map_has_int: {e}"))?
-            .try_as_basic_value()
-            .basic()
-            .ok_or("ynz_map_has returned void")?
-            .into_int_value();
+        let v = self.call_int(self.rt.ynz_map_has, &[map.into(), key_bits.into()], site)?;
         Ok(v)
     }
 
@@ -8302,18 +8284,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                     // union, which reads a cell only when the tag says the slot owns one.
                     if layout.boxed {
                         let eq_fn = self.boxed_union_eq_fn(&variants)?;
-                        let equal = self
-                            .builder
-                            .build_call(
-                                eq_fn,
-                                &[a_gep.into(), b_gep.into()],
-                                &format!("{site}_ueq_{fname}"),
-                            )
-                            .map_err(|err| format!("{err}"))?
-                            .try_as_basic_value()
-                            .basic()
-                            .ok_or("boxed union equality returned void")?
-                            .into_int_value();
+                        let equal = self.call_int(
+                            eq_fn,
+                            &[a_gep.into(), b_gep.into()],
+                            &format!("{site}_ueq_{fname}"),
+                        )?;
                         acc = self
                             .builder
                             .build_and(acc, equal, &format!("{site}_acc_{fname}"))
@@ -13523,14 +13498,8 @@ fn lower_sm_for<'ctx, 'g>(
         let held_iter = hold_loop_iterable(cg, iter)?;
         let loop_slots = suspending_loop_slots(cg, loop_idx, iter, body)?;
         let walked_array = loop_iterable_pointer(cg, iter, held_iter)?;
-        let walked_count = cg
-            .builder
-            .build_call(cg.rt.ynz_array_count, &[walked_array.into()], "sm_a_cnt")
-            .map_err(|e| format!("{e}"))?
-            .try_as_basic_value()
-            .basic()
-            .ok_or("array_count void")?
-            .into_int_value();
+        let walked_count =
+            cg.call_int(cg.rt.ynz_array_count, &[walked_array.into()], "sm_a_cnt")?;
         let held_before = begin_suspending_collection_loop(
             cg,
             &loop_slots,
@@ -19386,18 +19355,11 @@ fn emit_conduit_suspend_point<'ctx, 'g>(
                     .builder
                     .build_ptr_to_int(frame_ptr, i64t, "conduit_token")
                     .map_err(|e| format!("conduit token: {e}"))?;
-                let code = cg
-                    .builder
-                    .build_call(
-                        cg.rt.ynz_channel_send_poll,
-                        &[conduit.into(), value.into(), waker_ctx.into(), token.into()],
-                        &format!("chan_send_{label}"),
-                    )
-                    .map_err(|e| format!("chan send poll {label}: {e}"))?
-                    .try_as_basic_value()
-                    .basic()
-                    .ok_or("ynz_channel_send_poll returned void")?
-                    .into_int_value();
+                let code = cg.call_int(
+                    cg.rt.ynz_channel_send_poll,
+                    &[conduit.into(), value.into(), waker_ctx.into(), token.into()],
+                    &format!("chan_send_{label}"),
+                )?;
                 Ok((code, None))
             }
             ConduitOp::ChanRecv { .. } => {
@@ -19405,33 +19367,19 @@ fn emit_conduit_suspend_point<'ctx, 'g>(
                     .builder
                     .build_alloca(i64t, &format!("chan_recv_out_{label}"))
                     .map_err(|e| format!("chan recv out {label}: {e}"))?;
-                let code = cg
-                    .builder
-                    .build_call(
-                        cg.rt.ynz_channel_recv_poll,
-                        &[conduit.into(), out.into(), waker_ctx.into()],
-                        &format!("chan_recv_{label}"),
-                    )
-                    .map_err(|e| format!("chan recv poll {label}: {e}"))?
-                    .try_as_basic_value()
-                    .basic()
-                    .ok_or("ynz_channel_recv_poll returned void")?
-                    .into_int_value();
+                let code = cg.call_int(
+                    cg.rt.ynz_channel_recv_poll,
+                    &[conduit.into(), out.into(), waker_ctx.into()],
+                    &format!("chan_recv_{label}"),
+                )?;
                 Ok((code, Some((out, None))))
             }
             ConduitOp::HandleSend => {
-                let code = cg
-                    .builder
-                    .build_call(
-                        cg.rt.ynz_handle_send_poll,
-                        &[conduit.into(), value.into(), waker_ctx.into()],
-                        &format!("handle_send_{label}"),
-                    )
-                    .map_err(|e| format!("handle send poll {label}: {e}"))?
-                    .try_as_basic_value()
-                    .basic()
-                    .ok_or("ynz_handle_send_poll returned void")?
-                    .into_int_value();
+                let code = cg.call_int(
+                    cg.rt.ynz_handle_send_poll,
+                    &[conduit.into(), value.into(), waker_ctx.into()],
+                    &format!("handle_send_{label}"),
+                )?;
                 Ok((code, None))
             }
             ConduitOp::HandleRecv => {
@@ -19443,23 +19391,16 @@ fn emit_conduit_suspend_point<'ctx, 'g>(
                     .builder
                     .build_alloca(i64t, &format!("handle_recv_ok_{label}"))
                     .map_err(|e| format!("handle recv ok out {label}: {e}"))?;
-                let code = cg
-                    .builder
-                    .build_call(
-                        cg.rt.ynz_handle_recv_poll,
-                        &[
-                            conduit.into(),
-                            err_out.into(),
-                            ok_out.into(),
-                            waker_ctx.into(),
-                        ],
-                        &format!("handle_recv_{label}"),
-                    )
-                    .map_err(|e| format!("handle recv poll {label}: {e}"))?
-                    .try_as_basic_value()
-                    .basic()
-                    .ok_or("ynz_handle_recv_poll returned void")?
-                    .into_int_value();
+                let code = cg.call_int(
+                    cg.rt.ynz_handle_recv_poll,
+                    &[
+                        conduit.into(),
+                        err_out.into(),
+                        ok_out.into(),
+                        waker_ctx.into(),
+                    ],
+                    &format!("handle_recv_{label}"),
+                )?;
                 Ok((code, Some((err_out, Some(ok_out)))))
             }
         }
@@ -20003,18 +19944,11 @@ fn emit_wait_point<'ctx, 'g>(
     // returns Pending with no waker, and Tokio's reactor never knows to wake it.
     // P0 Contract #11 locked this protocol: the waker_ctx must be forwarded from the
     // enclosing SpawnStateFnFuture::poll's cx argument.
-    let first_poll_result = cg
-        .builder
-        .build_call(
-            cg.rt.ynz_rt_async_sleep_poll,
-            &[handle.into(), waker_ctx.into()],
-            "first_poll",
-        )
-        .map_err(|e| format!("first_poll call: {e}"))?
-        .try_as_basic_value()
-        .basic()
-        .ok_or("ynz_rt_async_sleep_poll returned void")?
-        .into_int_value();
+    let first_poll_result = cg.call_int(
+        cg.rt.ynz_rt_async_sleep_poll,
+        &[handle.into(), waker_ctx.into()],
+        "first_poll",
+    )?;
 
     // Continuation state index and the state/post_wait blocks.
     let continuation_state = *current_state + 1;
@@ -20345,14 +20279,7 @@ fn emit_sm_loop_back_edge<'ctx, 'g>(
         })?;
     let yield_bb = cg.append_block("sm_backedge_yield");
 
-    let preempt_i8 = cg
-        .builder
-        .build_call(cg.rt.ynz_rt_check_preempt, &[waker_ctx.into()], "preempt")
-        .map_err(|e| format!("{err_label} preempt call: {e}"))?
-        .try_as_basic_value()
-        .basic()
-        .ok_or("ynz_rt_check_preempt returned void")?
-        .into_int_value();
+    let preempt_i8 = cg.call_int(cg.rt.ynz_rt_check_preempt, &[waker_ctx.into()], "preempt")?;
     let should_yield = cg
         .builder
         .build_int_compare(
@@ -21181,14 +21108,7 @@ fn lower_stmt_for<'ctx>(
     // Index-based: count code points, then loop 0..count calling ynz_string_codepoint_at.
     if matches!(iter_ty, Type::String) {
         let s_ptr = lower_expr(cg, iter)?.into_pointer_value();
-        let cnt = cg
-            .builder
-            .build_call(cg.rt.ynz_string_count, &[s_ptr.into()], "si_cnt")
-            .map_err(|e| format!("{e}"))?
-            .try_as_basic_value()
-            .basic()
-            .ok_or("string_count void")?
-            .into_int_value();
+        let cnt = cg.call_int(cg.rt.ynz_string_count, &[s_ptr.into()], "si_cnt")?;
 
         let i_slot = cg
             .builder
@@ -21367,14 +21287,7 @@ fn lower_stmt_for<'ctx>(
         // recorded as a hand-over of such a loop fails loudly in `take_handover_row`.
         let hands_rows_over = hands_rows_over && soa_info.is_none();
         let arr_ptr = lower_expr(cg, iter)?.into_pointer_value();
-        let cnt = cg
-            .builder
-            .build_call(cg.rt.ynz_array_count, &[arr_ptr.into()], "for_cnt")
-            .map_err(|e| format!("{e}"))?
-            .try_as_basic_value()
-            .basic()
-            .ok_or("array_count void")?
-            .into_int_value();
+        let cnt = cg.call_int(cg.rt.ynz_array_count, &[arr_ptr.into()], "for_cnt")?;
 
         let i_slot = cg
             .builder
@@ -28078,14 +27991,7 @@ fn to_text<'ctx>(
 
             append_static(cg, builder_val, "[")?;
 
-            let count = cg
-                .builder
-                .build_call(cg.rt.ynz_array_count, &[arr_ptr.into()], "arr_cnt")
-                .map_err(|e| format!("{e}"))?
-                .try_as_basic_value()
-                .basic()
-                .ok_or("ynz_array_count void")?
-                .into_int_value();
+            let count = cg.call_int(cg.rt.ynz_array_count, &[arr_ptr.into()], "arr_cnt")?;
 
             let cap_const = cg.i64().const_int(PRINT_CAP, false);
             let use_full = cg
@@ -29783,14 +29689,7 @@ fn emit_array_elem_deep_copy<'ctx>(
     site: &str,
 ) -> Result<(), String> {
     let i64_ty = cg.i64();
-    let len = cg
-        .builder
-        .build_call(cg.rt.ynz_array_count, &[arr.into()], &format!("{site}_len"))
-        .map_err(|e| format!("{site} deep count: {e}"))?
-        .try_as_basic_value()
-        .basic()
-        .ok_or_else(|| format!("{site} deep count: returned void"))?
-        .into_int_value();
+    let len = cg.call_int(cg.rt.ynz_array_count, &[arr.into()], &format!("{site}_len"))?;
     let idx_slot = cg
         .builder
         .build_alloca(i64_ty, &format!("{site}_deep_i"))
@@ -29906,14 +29805,7 @@ fn emit_array_shape_deepen<'ctx>(
         .shape_types
         .get(shape_name)
         .ok_or_else(|| format!("{site}: LLVM type for `{shape_name}` not found"))?;
-    let len = cg
-        .builder
-        .build_call(cg.rt.ynz_array_count, &[arr.into()], &format!("{site}_len"))
-        .map_err(|err| format!("{site} shape copy count: {err}"))?
-        .try_as_basic_value()
-        .basic()
-        .ok_or_else(|| format!("{site} shape copy count: returned void"))?
-        .into_int_value();
+    let len = cg.call_int(cg.rt.ynz_array_count, &[arr.into()], &format!("{site}_len"))?;
     let idx_slot = cg.alloca_in_entry_llvm(i64_ty, &format!("{site}_shape_i"))?;
     let element_slot = cg.alloca_in_entry_llvm(struct_ty, &format!("{site}_shape_elem"))?;
     cg.builder
@@ -36200,14 +36092,7 @@ fn lower_array_method<'ctx>(
             Ok(out.into())
         }
         "last" => {
-            let cnt = cg
-                .builder
-                .build_call(cg.rt.ynz_array_count, &[arr.into()], "cnt")
-                .map_err(|e| format!("{e}"))?
-                .try_as_basic_value()
-                .basic()
-                .ok_or("count void")?
-                .into_int_value();
+            let cnt = cg.call_int(cg.rt.ynz_array_count, &[arr.into()], "cnt")?;
             let idx = cg
                 .builder
                 .build_int_sub(cnt, cg.i64().const_int(1, false), "last_idx")
@@ -36250,14 +36135,7 @@ fn lower_array_method<'ctx>(
             //     cells. Pre-existing semantics (pre-M5 compared the same raw
             //     envelope bits); same identity-bits register as D12's
             //     pointer-typed-field verdict, final for M5.
-            let cnt = cg
-                .builder
-                .build_call(cg.rt.ynz_array_count, &[arr.into()], "cnt")
-                .map_err(|e| format!("{e}"))?
-                .try_as_basic_value()
-                .basic()
-                .ok_or("count void")?
-                .into_int_value();
+            let cnt = cg.call_int(cg.rt.ynz_array_count, &[arr.into()], "cnt")?;
             let target_val = lower_expr(cg, &args[0])?;
             let target_ty = cg.expr_type(&args[0]);
             let elem_shape_name = match cg.resolve_type(elem) {
@@ -37566,18 +37444,11 @@ fn lower_string_method<'ctx>(
         // One-arg predicate methods returning bool.
         "contains" => {
             let arg_ptr = lower_expr(cg, &args[0])?.into_pointer_value();
-            let r = cg
-                .builder
-                .build_call(
-                    cg.rt.ynz_string_contains,
-                    &[s_ptr.into(), arg_ptr.into()],
-                    "s_contains",
-                )
-                .map_err(|e| format!("{e}"))?
-                .try_as_basic_value()
-                .basic()
-                .ok_or("ynz_string_contains void")?
-                .into_int_value();
+            let r = cg.call_int(
+                cg.rt.ynz_string_contains,
+                &[s_ptr.into(), arg_ptr.into()],
+                "s_contains",
+            )?;
             // Convert i32 → i1 (bool).
             let b = cg
                 .builder
@@ -37587,18 +37458,11 @@ fn lower_string_method<'ctx>(
         }
         "startsWith" => {
             let arg_ptr = lower_expr(cg, &args[0])?.into_pointer_value();
-            let r = cg
-                .builder
-                .build_call(
-                    cg.rt.ynz_string_starts_with,
-                    &[s_ptr.into(), arg_ptr.into()],
-                    "s_sw",
-                )
-                .map_err(|e| format!("{e}"))?
-                .try_as_basic_value()
-                .basic()
-                .ok_or("ynz_string_starts_with void")?
-                .into_int_value();
+            let r = cg.call_int(
+                cg.rt.ynz_string_starts_with,
+                &[s_ptr.into(), arg_ptr.into()],
+                "s_sw",
+            )?;
             let b = cg
                 .builder
                 .build_int_truncate(r, cg.bool(), "s_sw_b")
@@ -37607,18 +37471,11 @@ fn lower_string_method<'ctx>(
         }
         "endsWith" => {
             let arg_ptr = lower_expr(cg, &args[0])?.into_pointer_value();
-            let r = cg
-                .builder
-                .build_call(
-                    cg.rt.ynz_string_ends_with,
-                    &[s_ptr.into(), arg_ptr.into()],
-                    "s_ew",
-                )
-                .map_err(|e| format!("{e}"))?
-                .try_as_basic_value()
-                .basic()
-                .ok_or("ynz_string_ends_with void")?
-                .into_int_value();
+            let r = cg.call_int(
+                cg.rt.ynz_string_ends_with,
+                &[s_ptr.into(), arg_ptr.into()],
+                "s_ew",
+            )?;
             let b = cg
                 .builder
                 .build_int_truncate(r, cg.bool(), "s_ew_b")
@@ -37707,18 +37564,11 @@ fn lower_string_method<'ctx>(
         // One-arg: byteAt returns maybe<int>.
         "byteAt" => {
             let idx = lower_expr(cg, &args[0])?.into_int_value();
-            let raw = cg
-                .builder
-                .build_call(
-                    cg.rt.ynz_string_byte_at,
-                    &[s_ptr.into(), idx.into()],
-                    "s_bat",
-                )
-                .map_err(|e| format!("{e}"))?
-                .try_as_basic_value()
-                .basic()
-                .ok_or("ynz_string_byte_at void")?
-                .into_int_value();
+            let raw = cg.call_int(
+                cg.rt.ynz_string_byte_at,
+                &[s_ptr.into(), idx.into()],
+                "s_bat",
+            )?;
             // -1 means OOB → none; else → some(value).
             let result_slot = cg
                 .builder
@@ -37770,18 +37620,11 @@ fn lower_string_method<'ctx>(
         // One-arg: indexOf returns maybe<int>.
         "indexOf" => {
             let arg_ptr = lower_expr(cg, &args[0])?.into_pointer_value();
-            let raw = cg
-                .builder
-                .build_call(
-                    cg.rt.ynz_string_index_of,
-                    &[s_ptr.into(), arg_ptr.into()],
-                    "s_iof",
-                )
-                .map_err(|e| format!("{e}"))?
-                .try_as_basic_value()
-                .basic()
-                .ok_or("ynz_string_index_of void")?
-                .into_int_value();
+            let raw = cg.call_int(
+                cg.rt.ynz_string_index_of,
+                &[s_ptr.into(), arg_ptr.into()],
+                "s_iof",
+            )?;
             let result_slot = cg
                 .builder
                 .build_alloca(cg.maybe_type(), "s_iof_res")
