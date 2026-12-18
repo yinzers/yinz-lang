@@ -7,7 +7,7 @@ use ynz_diagnostics::DiagnosticKind;
 use ynz_parser::SourceFileRegistry as _;
 
 use crate::{
-    position::LineTable,
+    position::{contains_inclusive, ranges_overlap, ranges_overlap_inclusive, LineTable},
     replacement_marker::{promotion_edit, promotion_marks},
     state::{import_path_for_file, ServerState},
 };
@@ -53,7 +53,7 @@ pub fn code_action_response(
 
     for diag in check_output.diagnostics.iter() {
         // Only consider diagnostics that overlap the requested range.
-        if diag.span.end <= start_byte || diag.span.start >= end_byte {
+        if !ranges_overlap(&(diag.span.start..diag.span.end), &(start_byte..end_byte)) {
             continue;
         }
 
@@ -130,7 +130,7 @@ fn build_promotion_actions(
 ) -> Vec<CodeAction> {
     promotion_marks(&state.db, sf)
         .iter()
-        .filter(|mark| mark.start <= end_byte && start_byte <= mark.end)
+        .filter(|mark| ranges_overlap_inclusive(&(mark.start..mark.end), &(start_byte..end_byte)))
         .map(|mark| {
             let edit = promotion_edit(text, mark, table, state.encoding);
             CodeAction {
@@ -287,7 +287,7 @@ fn build_remove_import_action(
     // Find the ImportDecl whose byte span contains the diagnostic start offset.
     let import_decl = parse.module.items.iter().find_map(|item| {
         if let Item::ImportDecl(d) = item {
-            if d.span.start <= diag_start && diag_start <= d.span.end {
+            if contains_inclusive(&(d.span.start..d.span.end), diag_start) {
                 Some(d)
             } else {
                 None

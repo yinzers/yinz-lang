@@ -56,7 +56,11 @@ use ynz_typeck::{
     wait_points_hints, DEFAULT_CHANNEL_CAPACITY,
 };
 
-use crate::{capabilities::PositionEncoding, position::LineTable, state::ServerState};
+use crate::{
+    capabilities::PositionEncoding,
+    position::{contains_inclusive, LineTable},
+    state::ServerState,
+};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Internal helpers
@@ -69,10 +73,6 @@ fn byte_to_position(
     encoding: PositionEncoding,
 ) -> Option<Position> {
     Some(table.byte_offset_to_position(text, byte.min(text.len()), encoding))
-}
-
-fn in_viewport(pos: usize, start: usize, end: usize) -> bool {
-    pos >= start && pos <= end
 }
 
 fn tooltip(domain: &str) -> Option<lsp_types::InlayHintTooltip> {
@@ -160,13 +160,14 @@ pub fn inlay_hint_response(
     let vp_end = table
         .position_to_byte_offset(text, range.end, state.encoding)
         .unwrap_or(text.len());
+    let viewport = vp_start..vp_end;
 
     let mut hints: Vec<InlayHint> = Vec::new();
 
     // ── Domain 1: variable_type (Addition) ───────────────────────────────────
 
     for h in variable_type_hints(&state.db, sf) {
-        if !in_viewport(h.position, vp_start, vp_end) {
+        if !contains_inclusive(&viewport, h.position) {
             continue;
         }
         if let Some(pos) = byte_to_position(text, h.position, table, state.encoding) {
@@ -184,7 +185,7 @@ pub fn inlay_hint_response(
     // ── Domain 2: ownership_call_site (Informational) ────────────────────────
 
     for h in ownership_call_site_hints(&state.db, sf) {
-        if !in_viewport(h.position, vp_start, vp_end) {
+        if !contains_inclusive(&viewport, h.position) {
             continue;
         }
         if let Some(pos) = byte_to_position(text, h.position, table, state.encoding) {
@@ -200,7 +201,7 @@ pub fn inlay_hint_response(
     // ── Domain 3: copy_points (Informational) ────────────────────────────────
 
     for h in copy_point_hints(&state.db, sf) {
-        if !in_viewport(h.position, vp_start, vp_end) {
+        if !contains_inclusive(&viewport, h.position) {
             continue;
         }
         if let Some(pos) = byte_to_position(text, h.position, table, state.encoding) {
@@ -227,7 +228,7 @@ pub fn inlay_hint_response(
     for d in check_out.diagnostics.iter() {
         if d.severity == Severity::Warning && d.what.starts_with("Copying ") {
             let hint_pos = d.span.end;
-            if !in_viewport(hint_pos, vp_start, vp_end) {
+            if !contains_inclusive(&viewport, hint_pos) {
                 continue;
             }
             if let Some(pos) = byte_to_position(text, hint_pos, table, state.encoding) {
@@ -244,7 +245,7 @@ pub fn inlay_hint_response(
     // ── Domain 7: wait_points (Addition) — muted `wait` before suspending calls ─
 
     for h in wait_points_hints(&state.db, sf) {
-        if !in_viewport(h.position, vp_start, vp_end) {
+        if !contains_inclusive(&viewport, h.position) {
             continue;
         }
         if let Some(pos) = byte_to_position(text, h.position, table, state.encoding) {
@@ -260,7 +261,7 @@ pub fn inlay_hint_response(
     // ── Domain 8: background_routing (Informational) — I/O vs CPU pool routing ─
 
     for h in background_routing_hints(&state.db, sf) {
-        if !in_viewport(h.position, vp_start, vp_end) {
+        if !contains_inclusive(&viewport, h.position) {
             continue;
         }
         if let Some(pos) = byte_to_position(text, h.position, table, state.encoding) {
@@ -278,7 +279,7 @@ pub fn inlay_hint_response(
     //    Reads the same admission decision codegen spawns from — hint and binary always agree.
 
     for h in parallel_group_hints(&state.db, sf) {
-        if !in_viewport(h.position, vp_start, vp_end) {
+        if !contains_inclusive(&viewport, h.position) {
             continue;
         }
         if let Some(pos) = byte_to_position(text, h.position, table, state.encoding) {
@@ -301,7 +302,7 @@ pub fn inlay_hint_response(
     //    `channel<T>(64)`-style source — identical behavior, now visible.
 
     for h in channel_capacity_hints(&state.db, sf) {
-        if !in_viewport(h.position, vp_start, vp_end) {
+        if !contains_inclusive(&viewport, h.position) {
             continue;
         }
         if let Some(pos) = byte_to_position(text, h.position, table, state.encoding) {
@@ -340,7 +341,7 @@ pub fn inlay_hint_response(
                 .map(|hint| (hint.position, hint.label, "element_taken_out")),
         );
     for (position, label, domain) in comment_hints {
-        if !in_viewport(position, vp_start, vp_end) {
+        if !contains_inclusive(&viewport, position) {
             continue;
         }
         if let Some(pos) = byte_to_position(text, position, table, state.encoding) {

@@ -8,7 +8,7 @@ use ynz_parser::token::Token;
 
 use crate::{
     capabilities::PositionEncoding,
-    position::{encoded_len, LineTable},
+    position::{encoded_len, ranges_overlap, LineTable},
     replacement_marker::promotion_marks,
     state::ServerState,
 };
@@ -189,7 +189,7 @@ fn collect_tokens(
 
         // Viewport filter: include the token if its span overlaps the range.
         if let Some(ref r) = range_filter {
-            if end <= r.start || start >= r.end {
+            if !ranges_overlap(&(start..end), r) {
                 continue;
             }
         }
