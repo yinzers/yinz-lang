@@ -253,7 +253,7 @@
 102 crates/ynz-typeck/src/builtins.rs
 4061 crates/ynz-typeck/src/check.rs
 58 crates/ynz-typeck/src/check/fixed_lengths.rs
-277 crates/ynz-typeck/src/cpu_admission.rs
+265 crates/ynz-typeck/src/cpu_admission.rs
 584 crates/ynz-typeck/src/effective_ownership.rs
 47 crates/ynz-typeck/src/errors_fields.rs
 11 crates/ynz-typeck/src/exports.rs
