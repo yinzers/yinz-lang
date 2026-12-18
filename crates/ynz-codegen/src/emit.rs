@@ -3034,41 +3034,28 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         ty: &Type,
     ) -> Result<BasicValueEnum<'ctx>, String> {
         let resolved = self.resolve_type(ty);
-        match &resolved {
-            Type::Int => Ok(val.into()),
-            Type::Options { .. } => self
+        match bits_repr(&resolved) {
+            Some(BitsRepr::Int) => Ok(val.into()),
+            Some(BitsRepr::Options) => self
                 .builder
                 .build_int_truncate(val, self.ctx.i8_type(), "i_to_options")
                 .map(|v| v.into())
                 .map_err(|e| format!("{e}")),
-            Type::Bool => self
+            Some(BitsRepr::Bool) => self
                 .builder
                 .build_int_truncate(val, self.bool(), "i_to_b")
                 .map(|v| v.into())
                 .map_err(|e| format!("{e}")),
-            Type::Float => self
+            Some(BitsRepr::Float) => self
                 .builder
                 .build_bit_cast(val, self.f64(), "i_to_f")
                 .map_err(|e| format!("{e}")),
-            Type::String
-            | Type::Number { .. }
-            | Type::Shape { .. }
-            | Type::Dynamic { .. }
-            | Type::BuiltinArray { .. }
-            | Type::BuiltinFixed { .. }
-            | Type::Maybe { .. }
-            | Type::BuiltinMap { .. }
-            | Type::MapEntry { .. }
-            | Type::Union { .. }
-            // v0.3-M4: channels and task handles are opaque heap pointers.
-            | Type::BuiltinChannel { .. }
-            | Type::BackgroundHandle { .. }
-            | Type::Sensitive { .. } => self
+            Some(BitsRepr::Pointer) => self
                 .builder
                 .build_int_to_ptr(val, self.ptr(), "i_to_ptr")
                 .map(|v| v.into())
                 .map_err(|e| format!("{e}")),
-            _ => Err(format!("cannot convert i64 bits to {:?}", resolved)),
+            None => Err(format!("cannot convert i64 bits to {:?}", resolved)),
         }
     }
 
@@ -20109,15 +20096,37 @@ fn value_to_i64_bits<'ctx>(
     val: BasicValueEnum<'ctx>,
     resolved: &Type,
 ) -> Result<inkwell::values::IntValue<'ctx>, String> {
-    match resolved {
-        Type::Int | Type::Bool => Ok(val.into_int_value()),
-        Type::Options { .. } => builder
+    match bits_repr(resolved) {
+        Some(BitsRepr::Int | BitsRepr::Bool) => Ok(val.into_int_value()),
+        Some(BitsRepr::Options) => builder
             .build_int_z_extend(val.into_int_value(), i64_ty, "options_to_i")
             .map_err(|e| format!("{e}")),
-        Type::Float => builder
+        Some(BitsRepr::Float) => builder
             .build_bit_cast(val.into_float_value(), i64_ty, "f_to_i")
             .map(|v| v.into_int_value())
             .map_err(|e| format!("{e}")),
+        Some(BitsRepr::Pointer) => builder
+            .build_ptr_to_int(val.into_pointer_value(), i64_ty, "ptr_to_i")
+            .map_err(|e| format!("{e}")),
+        None => Err(format!("cannot convert {:?} to i64 bits", resolved)),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BitsRepr {
+    Pointer,
+    Int,
+    Bool,
+    Float,
+    Options,
+}
+
+fn bits_repr(resolved: &Type) -> Option<BitsRepr> {
+    match resolved {
+        Type::Int => Some(BitsRepr::Int),
+        Type::Bool => Some(BitsRepr::Bool),
+        Type::Options { .. } => Some(BitsRepr::Options),
+        Type::Float => Some(BitsRepr::Float),
         Type::String
         | Type::Number { .. }
         | Type::Shape { .. }
@@ -20127,16 +20136,11 @@ fn value_to_i64_bits<'ctx>(
         | Type::Maybe { .. }
         | Type::BuiltinMap { .. }
         | Type::MapEntry { .. }
-        // v0.3-M4: a channel value is a single owning heap pointer — staged as its i64 pointer
-        // bits (e.g. when a channel local crosses a `wait sleep` suspension point). A
-        // background task handle is likewise a single opaque heap pointer.
         | Type::BuiltinChannel { .. }
         | Type::BackgroundHandle { .. }
         | Type::Union { .. }
-        | Type::Sensitive { .. } => builder
-            .build_ptr_to_int(val.into_pointer_value(), i64_ty, "ptr_to_i")
-            .map_err(|e| format!("{e}")),
-        _ => Err(format!("cannot convert {:?} to i64 bits", resolved)),
+        | Type::Sensitive { .. } => Some(BitsRepr::Pointer),
+        _ => None,
     }
 }
 
