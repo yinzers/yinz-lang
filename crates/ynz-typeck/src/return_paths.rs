@@ -32,7 +32,7 @@ pub fn analyze_stmts(stmts: &[Stmt]) -> ReturnAnalysis {
 
     for stmt in stmts {
         if definite_return {
-            dead.push(stmt_span(stmt));
+            dead.push(stmt.span().clone());
             continue;
         }
 
@@ -77,21 +77,6 @@ pub fn analyze_stmts(stmts: &[Stmt]) -> ReturnAnalysis {
     ReturnAnalysis {
         all_paths_return: definite_return,
         dead_code: dead,
-    }
-}
-
-fn stmt_span(stmt: &Stmt) -> SourceSpan {
-    match stmt {
-        Stmt::Expr(e) => e.span().clone(),
-        Stmt::Let { span, .. }
-        | Stmt::Assign { span, .. }
-        | Stmt::If { span, .. }
-        | Stmt::Match { span, .. }
-        | Stmt::While { span, .. }
-        | Stmt::For { span, .. }
-        | Stmt::Return { span, .. }
-        | Stmt::FieldAssign { span, .. }
-        | Stmt::IndexAssign { span, .. } => span.clone(),
     }
 }
 

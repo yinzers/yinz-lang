@@ -598,6 +598,36 @@ pub struct StructLitField {
     pub value: Expr,
 }
 
+impl Item {
+    pub fn span(&self) -> &SourceSpan {
+        match self {
+            Item::Function(function) => &function.span,
+            Item::ShapeDecl(shape) => &shape.span,
+            Item::OptionsDecl(options) => &options.span,
+            Item::ImportDecl(import) => &import.span,
+            Item::ConstDecl(constant) => &constant.span,
+            Item::ReExport(re_export) => &re_export.span,
+        }
+    }
+}
+
+impl Stmt {
+    pub fn span(&self) -> &SourceSpan {
+        match self {
+            Stmt::Expr(expr) => expr.span(),
+            Stmt::Let { span, .. }
+            | Stmt::Assign { span, .. }
+            | Stmt::If { span, .. }
+            | Stmt::Match { span, .. }
+            | Stmt::While { span, .. }
+            | Stmt::For { span, .. }
+            | Stmt::Return { span, .. }
+            | Stmt::FieldAssign { span, .. }
+            | Stmt::IndexAssign { span, .. } => span,
+        }
+    }
+}
+
 impl Expr {
     pub fn span(&self) -> &SourceSpan {
         match self {

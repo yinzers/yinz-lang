@@ -12,7 +12,7 @@ use ynz_typeck::types::{type_name, type_name_with_length};
 
 use crate::{
     capabilities::PositionEncoding,
-    position::LineTable,
+    position::{contains_inclusive, LineTable},
     replacement_marker::{mark_at_offset, PromotionMark},
 };
 
@@ -35,7 +35,7 @@ pub fn token_at_offset(
     // start ≤ offset, so adjacent tokens never double-match: if offset ==
     // span.end and a next token starts at the same byte, partition_point
     // would have already selected that next token as idx-1 instead.
-    if byte_offset >= tok.span.start && byte_offset <= tok.span.end {
+    if contains_inclusive(&(tok.span.start..tok.span.end), byte_offset) {
         let text = token_text(&tok.value);
         if text.is_empty() {
             return None;

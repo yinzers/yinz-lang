@@ -26,7 +26,7 @@ use std::collections::{HashMap, HashSet};
 
 use ynz_ast::nodes::{Block, Expr, FunctionDecl, Stmt};
 
-use crate::independence::collect_ident_names;
+use crate::independence::{collect_ident_names, stmt_call_args, stmt_has_explicit_wait};
 use crate::release_plan::stmt_span;
 use crate::suspension_source::is_base_suspension_intrinsic;
 use crate::types::Type;
@@ -68,7 +68,7 @@ impl AdmittedCpuGroup {
     pub fn representative_callee(&self, body: &[Stmt]) -> Option<String> {
         let block = self.block(body)?;
         let first_member = *self.member_indices.first()?;
-        let (callee, _) = stmt_direct_call(block.get(first_member)?)?;
+        let (callee, _) = stmt_call_args(block.get(first_member)?)?;
         Some(callee.to_string())
     }
 }
@@ -265,25 +265,6 @@ pub struct AdmittedFusedGroup {
     pub members: Vec<(usize, FusedMemberClass)>,
 }
 
-/// Extract `(callee_name, args)` from a direct ident call statement (`let x = f(a)` or `f(a)`),
-/// or `None` for anything else (method calls, non-ident callees, non-call statements).
-///
-/// Time: O(1).
-fn stmt_direct_call(stmt: &Stmt) -> Option<(&str, &[Expr])> {
-    let c = match stmt {
-        Stmt::Let {
-            value: Expr::Call(c),
-            ..
-        }
-        | Stmt::Expr(Expr::Call(c)) => c,
-        _ => return None,
-    };
-    match &c.callee {
-        Expr::Ident(name, _) => Some((name.as_str(), c.args.as_slice())),
-        _ => None,
-    }
-}
-
 /// True when `args` is exactly one `IntLit`/`Ident` argument — the shape both
 /// [`block_cpu_group_members`] (CPU members) and [`admitted_fused_group`] (both classes) require.
 ///
@@ -354,10 +335,10 @@ pub fn admitted_fused_group(
     // Classify every top-level statement (eligible Cpu / eligible Suspending / ineligible).
     let classify = |i: usize| -> Option<FusedMemberClass> {
         let stmt = &stmts[i];
-        if stmt_has_explicit_wait_stmt(stmt) {
+        if stmt_has_explicit_wait(stmt) {
             return None; // an explicit `wait` is an ordering barrier, never a group member.
         }
-        let (callee, args) = stmt_direct_call(stmt)?;
+        let (callee, args) = stmt_call_args(stmt)?;
         if !single_scalar_arg(args) {
             return None;
         }
@@ -405,7 +386,7 @@ pub fn admitted_fused_group(
     let mut seen_suspending_callees: HashSet<&str> = HashSet::new();
     for &(i, class) in &members {
         if class == FusedMemberClass::Suspending {
-            let (callee, _) = stmt_direct_call(&stmts[i]).expect("classified as a direct call");
+            let (callee, _) = stmt_call_args(&stmts[i]).expect("classified as a direct call");
             if !seen_suspending_callees.insert(callee) {
                 return None;
             }
@@ -420,7 +401,7 @@ pub fn admitted_fused_group(
         }
     };
     let arg_ident = |i: usize| -> Option<&str> {
-        let (_, args) = stmt_direct_call(&stmts[i])?;
+        let (_, args) = stmt_call_args(&stmts[i])?;
         match args.first() {
             Some(Expr::Ident(n, _)) => Some(n.as_str()),
             _ => None,
@@ -463,25 +444,6 @@ pub fn admitted_fused_group(
     // directly in `check.rs`; this fused-group mirror decline is removed for the same reason).
 
     Some(AdmittedFusedGroup { members })
-}
-
-/// True when `stmt` is (or wraps, per the existing `wait`-expr shapes) an explicit `wait`. A
-/// narrower helper than [`stmt_contains_wait_deep`] — this checks only the STATEMENT's own
-/// top-level expression, matching `crate::independence::stmt_has_explicit_wait`'s contract
-/// (an explicit `wait` resets grouping; only the wait-bearing statement itself is excluded, not
-/// its descendants — this function never has descendants to check since a fused-group candidate
-/// is a plain call statement).
-///
-/// Time: O(1).
-fn stmt_has_explicit_wait_stmt(stmt: &Stmt) -> bool {
-    matches!(
-        stmt,
-        Stmt::Expr(Expr::Wait(..))
-            | Stmt::Let {
-                value: Expr::Wait(..),
-                ..
-            }
-    )
 }
 
 /// The member statement indices of the single admissible CPU group in one straight-line block, or
@@ -626,17 +588,10 @@ fn block_cpu_group_members(
 ///
 /// Time: O(A) where A = match arms  Space: O(A)
 pub fn nested_blocks(stmt: &Stmt) -> Vec<&[Stmt]> {
-    match stmt {
-        Stmt::If { body, .. } => vec![body.stmts.as_slice()],
-        Stmt::Match { arms, else_arm, .. } => {
-            let mut v: Vec<&[Stmt]> = arms.iter().map(|a| a.body.stmts.as_slice()).collect();
-            if let Some(eb) = else_arm {
-                v.push(eb.stmts.as_slice());
-            }
-            v
-        }
-        _ => Vec::new(),
-    }
+    crate::release_plan::nested_blocks_by_loop_policy(stmt, false)
+        .into_iter()
+        .map(|block| block.stmts.as_slice())
+        .collect()
 }
 
 /// Count admissible CPU groups across `stmts` and every nested block reachable from it. Enforces

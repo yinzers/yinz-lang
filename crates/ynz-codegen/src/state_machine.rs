@@ -156,13 +156,60 @@ pub fn store_resume_point_returned<'ctx>(
     builder: &inkwell::builder::Builder<'ctx>,
     frame_ptr: PointerValue<'ctx>,
 ) -> Result<(), String> {
-    let returned = ctx
-        .i32_type()
-        .const_int(ynz_abi::FRAME_RESUME_POINT_RETURNED as u64, false);
-    builder
-        .build_store(frame_ptr, returned)
-        .map_err(|e| format!("store_resume_point_returned: {e}"))?;
-    Ok(())
+    store_resume_point(
+        ctx,
+        builder,
+        frame_ptr,
+        ynz_abi::FRAME_RESUME_POINT_RETURNED as u64,
+    )
+}
+
+fn frame_byte_ptr<'ctx>(
+    ctx: &'ctx Context,
+    builder: &inkwell::builder::Builder<'ctx>,
+    frame_ptr: PointerValue<'ctx>,
+    byte_offset: u64,
+    name: &str,
+    error_context: &str,
+) -> Result<PointerValue<'ctx>, String> {
+    // SAFETY: every caller passes an offset inside the frame its layout allocates.
+    unsafe {
+        builder
+            .build_gep(
+                ctx.i8_type(),
+                frame_ptr,
+                &[ctx.i64_type().const_int(byte_offset, false)],
+                name,
+            )
+            .map_err(|e| format!("{error_context}: {e}"))
+    }
+}
+
+fn local_slot_ptr<'ctx>(
+    ctx: &'ctx Context,
+    builder: &inkwell::builder::Builder<'ctx>,
+    frame_ptr: PointerValue<'ctx>,
+    idx: usize,
+    name: &str,
+    error_context: &str,
+) -> Result<PointerValue<'ctx>, String> {
+    let byte_offset = FRAME_OFFSET_LOCALS_START + (idx as u64) * FRAME_LOCAL_SLOT_SIZE;
+    frame_byte_ptr(ctx, builder, frame_ptr, byte_offset, name, error_context)
+}
+
+pub fn zext_to_i64<'ctx>(
+    ctx: &'ctx Context,
+    builder: &inkwell::builder::Builder<'ctx>,
+    value: inkwell::values::IntValue<'ctx>,
+    name: &str,
+) -> Result<inkwell::values::IntValue<'ctx>, String> {
+    if value.get_type().get_bit_width() < 64 {
+        builder
+            .build_int_z_extend(value, ctx.i64_type(), name)
+            .map_err(|e| format!("zext_to_i64 {name}: {e}"))
+    } else {
+        Ok(value)
+    }
 }
 
 /// Return a GEP pointer to the 16-byte return slot at `FRAME_OFFSET_RETURN_SLOT` (offset 16).
@@ -175,18 +222,14 @@ pub fn return_slot_ptr<'ctx>(
     builder: &inkwell::builder::Builder<'ctx>,
     frame_ptr: PointerValue<'ctx>,
 ) -> Result<PointerValue<'ctx>, String> {
-    // SAFETY: FRAME_OFFSET_RETURN_SLOT=16 is within every valid frame (header is 32 bytes).
-    let ptr = unsafe {
-        builder
-            .build_gep(
-                ctx.i8_type(),
-                frame_ptr,
-                &[ctx.i64_type().const_int(FRAME_OFFSET_RETURN_SLOT, false)],
-                "ret_slot_ptr",
-            )
-            .map_err(|e| format!("return_slot_ptr gep: {e}"))?
-    };
-    Ok(ptr)
+    frame_byte_ptr(
+        ctx,
+        builder,
+        frame_ptr,
+        FRAME_OFFSET_RETURN_SLOT,
+        "ret_slot_ptr",
+        "return_slot_ptr gep",
+    )
 }
 
 /// Store a typed i64 (int or bool) return value in the return slot at offset 16.
@@ -203,14 +246,7 @@ pub fn store_return_value_i64<'ctx>(
     value: inkwell::values::IntValue<'ctx>,
 ) -> Result<(), String> {
     let slot = return_slot_ptr(ctx, builder, frame_ptr)?;
-    // Widen to i64 if narrower (e.g., i1 bool or i32).
-    let v_i64 = if value.get_type() != ctx.i64_type() {
-        builder
-            .build_int_z_extend(value, ctx.i64_type(), "ret_widen")
-            .map_err(|e| format!("ret widen: {e}"))?
-    } else {
-        value
-    };
+    let v_i64 = zext_to_i64(ctx, builder, value, "ret_widen")?;
     builder
         .build_store(slot, v_i64)
         .map_err(|e| format!("store_return_value_i64: {e}"))?;
@@ -612,17 +648,14 @@ pub fn load_sleep_handle<'ctx>(
     frame_ptr: PointerValue<'ctx>,
 ) -> Result<PointerValue<'ctx>, String> {
     let ptr_ty = ctx.ptr_type(AddressSpace::default());
-    // SAFETY: FRAME_OFFSET_SLEEP_HANDLE=8 is within every valid frame (header is 32 bytes).
-    let slot = unsafe {
-        builder
-            .build_gep(
-                ctx.i8_type(),
-                frame_ptr,
-                &[ctx.i64_type().const_int(FRAME_OFFSET_SLEEP_HANDLE, false)],
-                "h_slot",
-            )
-            .map_err(|e| format!("sleep_handle gep: {e}"))?
-    };
+    let slot = frame_byte_ptr(
+        ctx,
+        builder,
+        frame_ptr,
+        FRAME_OFFSET_SLEEP_HANDLE,
+        "h_slot",
+        "sleep_handle gep",
+    )?;
     let handle = builder
         .build_load(ptr_ty, slot, "sleep_handle")
         .map_err(|e| format!("load_sleep_handle: {e}"))?
@@ -644,17 +677,14 @@ pub fn store_sleep_handle<'ctx>(
     frame_ptr: PointerValue<'ctx>,
     handle: PointerValue<'ctx>,
 ) -> Result<(), String> {
-    // SAFETY: same offset guarantee as load_sleep_handle.
-    let slot = unsafe {
-        builder
-            .build_gep(
-                ctx.i8_type(),
-                frame_ptr,
-                &[ctx.i64_type().const_int(FRAME_OFFSET_SLEEP_HANDLE, false)],
-                "h_slot_wr",
-            )
-            .map_err(|e| format!("sleep_handle store gep: {e}"))?
-    };
+    let slot = frame_byte_ptr(
+        ctx,
+        builder,
+        frame_ptr,
+        FRAME_OFFSET_SLEEP_HANDLE,
+        "h_slot_wr",
+        "sleep_handle store gep",
+    )?;
     builder
         .build_store(slot, handle)
         .map_err(|e| format!("store_sleep_handle: {e}"))?;
@@ -675,17 +705,14 @@ pub fn load_local_slot<'ctx>(
     idx: usize,
     name: &str,
 ) -> Result<inkwell::values::IntValue<'ctx>, String> {
-    let byte_offset = FRAME_OFFSET_LOCALS_START + (idx as u64) * FRAME_LOCAL_SLOT_SIZE;
-    let slot = unsafe {
-        builder
-            .build_gep(
-                ctx.i8_type(),
-                frame_ptr,
-                &[ctx.i64_type().const_int(byte_offset, false)],
-                &format!("{name}_slot"),
-            )
-            .map_err(|e| format!("local gep [{idx}]: {e}"))?
-    };
+    let slot = local_slot_ptr(
+        ctx,
+        builder,
+        frame_ptr,
+        idx,
+        &format!("{name}_slot"),
+        &format!("local gep [{idx}]"),
+    )?;
     let val = builder
         .build_load(ctx.i64_type(), slot, name)
         .map_err(|e| format!("local load [{idx}]: {e}"))?
@@ -705,25 +732,15 @@ pub fn store_local_slot<'ctx>(
     idx: usize,
     value: inkwell::values::IntValue<'ctx>,
 ) -> Result<(), String> {
-    let byte_offset = FRAME_OFFSET_LOCALS_START + (idx as u64) * FRAME_LOCAL_SLOT_SIZE;
-    let slot = unsafe {
-        builder
-            .build_gep(
-                ctx.i8_type(),
-                frame_ptr,
-                &[ctx.i64_type().const_int(byte_offset, false)],
-                &format!("ls_{idx}"),
-            )
-            .map_err(|e| format!("local store gep [{idx}]: {e}"))?
-    };
-    // Widen to i64 if the value is narrower (e.g., i32 resume_point, i1 bool).
-    let val_i64 = if value.get_type() != ctx.i64_type() {
-        builder
-            .build_int_z_extend(value, ctx.i64_type(), "widen")
-            .map_err(|e| format!("local widen [{idx}]: {e}"))?
-    } else {
-        value
-    };
+    let slot = local_slot_ptr(
+        ctx,
+        builder,
+        frame_ptr,
+        idx,
+        &format!("ls_{idx}"),
+        &format!("local store gep [{idx}]"),
+    )?;
+    let val_i64 = zext_to_i64(ctx, builder, value, "widen")?;
     builder
         .build_store(slot, val_i64)
         .map_err(|e| format!("local store [{idx}]: {e}"))?;
@@ -749,18 +766,14 @@ pub fn number_errors_staging_ptr<'ctx>(
     frame_ptr: PointerValue<'ctx>,
     staging_byte_offset: u64,
 ) -> Result<PointerValue<'ctx>, String> {
-    // SAFETY: staging_byte_offset is within the composed frame (build_frame_layouts guarantees it).
-    let ptr = unsafe {
-        builder
-            .build_gep(
-                ctx.i8_type(),
-                frame_ptr,
-                &[ctx.i64_type().const_int(staging_byte_offset, false)],
-                "num_err_staging_ptr",
-            )
-            .map_err(|e| format!("number_errors_staging_ptr gep: {e}"))?
-    };
-    Ok(ptr)
+    frame_byte_ptr(
+        ctx,
+        builder,
+        frame_ptr,
+        staging_byte_offset,
+        "num_err_staging_ptr",
+        "number_errors_staging_ptr gep",
+    )
 }
 
 /// Return a GEP pointer to the embedded child sub-frame at `child_byte_offset` within `parent_frame`.
@@ -778,18 +791,14 @@ pub fn child_frame_ptr<'ctx>(
     child_byte_offset: u64,
     name: &str,
 ) -> Result<PointerValue<'ctx>, String> {
-    // SAFETY: child_byte_offset is within the parent frame (caller's FrameLayout guarantee).
-    let ptr = unsafe {
-        builder
-            .build_gep(
-                ctx.i8_type(),
-                parent_frame,
-                &[ctx.i64_type().const_int(child_byte_offset, false)],
-                name,
-            )
-            .map_err(|e| format!("child_frame_ptr gep: {e}"))?
-    };
-    Ok(ptr)
+    frame_byte_ptr(
+        ctx,
+        builder,
+        parent_frame,
+        child_byte_offset,
+        name,
+        "child_frame_ptr gep",
+    )
 }
 
 /// Allocate a state-machine frame on the heap using `ynz_alloc`.

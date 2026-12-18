@@ -598,36 +598,26 @@ struct ReadsContext<'a> {
     file: &'a str,
 }
 
-fn span_of(span: &SourceSpan) -> Span {
+/// The `(start, end)` byte pair of `span`.
+pub fn span_tuple(span: &SourceSpan) -> Span {
     (span.start, span.end)
 }
 
 pub fn stmt_span(stmt: &Stmt) -> Span {
-    span_of(stmt_source_span(stmt))
-}
-
-/// The source span of `stmt`.
-pub fn stmt_source_span(stmt: &Stmt) -> &SourceSpan {
-    match stmt {
-        Stmt::Expr(expr) => expr.span(),
-        Stmt::Let { span, .. }
-        | Stmt::Assign { span, .. }
-        | Stmt::If { span, .. }
-        | Stmt::Match { span, .. }
-        | Stmt::While { span, .. }
-        | Stmt::For { span, .. }
-        | Stmt::Return { span, .. }
-        | Stmt::FieldAssign { span, .. }
-        | Stmt::IndexAssign { span, .. } => span,
-    }
+    span_tuple(stmt.span())
 }
 
 /// The blocks nested directly in `stmt`: the body of an `if`, `while` or `for`, every `match` arm and its `else` arm.
 ///
 /// O(arms) time.
 pub fn nested_blocks(stmt: &Stmt) -> Vec<&Block> {
+    nested_blocks_by_loop_policy(stmt, true)
+}
+
+pub fn nested_blocks_by_loop_policy(stmt: &Stmt, include_loops: bool) -> Vec<&Block> {
     match stmt {
-        Stmt::If { body, .. } | Stmt::While { body, .. } | Stmt::For { body, .. } => vec![body],
+        Stmt::If { body, .. } => vec![body],
+        Stmt::While { body, .. } | Stmt::For { body, .. } if include_loops => vec![body],
         Stmt::Match { arms, else_arm, .. } => arms
             .iter()
             .map(|arm| &arm.body)
@@ -718,7 +708,7 @@ impl ReadsContext<'_> {
                     encloses(this_span, (key.0, key.1))
                         && !nested
                             .iter()
-                            .any(|block| encloses(span_of(&block.span), (key.0, key.1)))
+                            .any(|block| encloses(span_tuple(&block.span), (key.0, key.1)))
                 })
                 .collect();
             fired.sort();
@@ -740,7 +730,7 @@ impl ReadsContext<'_> {
 
     fn block(&mut self, block: &Block) -> Block {
         Block {
-            stmts: self.statements(&block.stmts, Some(span_of(&block.span))),
+            stmts: self.statements(&block.stmts, Some(span_tuple(&block.span))),
             span: block.span.clone(),
         }
     }
@@ -818,7 +808,7 @@ impl ReleaseRecorder {
         self.current = Some(FunctionExits {
             name: name.to_string(),
             file: body_span.file.clone(),
-            body_span: span_of(body_span),
+            body_span: span_tuple(body_span),
             edges: Vec::new(),
             move_sites: Vec::new(),
             reassigned: HashSet::new(),
@@ -854,7 +844,7 @@ impl ReleaseRecorder {
             self.outside_function("an exit edge");
             return;
         };
-        let key = span_of(span);
+        let key = span_tuple(span);
         if function
             .edges
             .iter()
@@ -879,7 +869,7 @@ impl ReleaseRecorder {
             self.outside_function("a move site");
             return;
         };
-        let key = span_of(span);
+        let key = span_tuple(span);
         // One read can move several founders (a spawn that gives two arguments): keyed by both.
         if !function
             .move_sites
@@ -913,7 +903,7 @@ impl ReleaseRecorder {
             self.outside_function("a reassignment");
             return;
         };
-        let key = span_of(span);
+        let key = span_tuple(span);
         if !function.assigns.iter().any(|(seen, _)| *seen == key) {
             function.assigns.push((key, decl.clone()));
         }
@@ -1302,37 +1292,41 @@ impl PartialEq for EdgeFacts {
 impl ReleasePlan {
     /// The list for the end of the block at `span`.
     pub fn block_end(&self, span: &SourceSpan) -> Option<&[ReleaseEntry]> {
-        self.block_end.get(&span_of(span)).map(Vec::as_slice)
+        self.block_end.get(&span_tuple(span)).map(Vec::as_slice)
     }
 
     /// The list for the `return` at `span`.
     pub fn return_edge(&self, span: &SourceSpan) -> Option<&[ReleaseEntry]> {
-        self.return_edge.get(&span_of(span)).map(Vec::as_slice)
+        self.return_edge.get(&span_tuple(span)).map(Vec::as_slice)
     }
 
     /// The list for the auto-propagation fired by the identifier read at `span`.
     pub fn propagation_edge(&self, span: &SourceSpan) -> Option<&[ReleaseEntry]> {
-        self.propagation_edge.get(&span_of(span)).map(Vec::as_slice)
+        self.propagation_edge
+            .get(&span_tuple(span))
+            .map(Vec::as_slice)
     }
 
     /// The list for a task dropped while parked in the statement at `span` (a statement of a
     /// function that suspends): the bindings it still owns, as the scope shows them at the start of
     /// the statement, with every founder a read inside the statement moves marked `ReleaseIfLive`.
     pub fn statement_edge(&self, span: &SourceSpan) -> Option<&[ReleaseEntry]> {
-        self.statement_edge.get(&span_of(span)).map(Vec::as_slice)
+        self.statement_edge
+            .get(&span_tuple(span))
+            .map(Vec::as_slice)
     }
 
     /// The release the assignment at `span` makes of the value it replaces; `None` when its
     /// binding is not a released owner (the old value is never freed there).
     pub fn assign_release(&self, span: &SourceSpan) -> Option<&AssignRelease> {
-        self.assign_releases.get(&span_of(span))
+        self.assign_releases.get(&span_tuple(span))
     }
 
     /// The founders a read at `span` takes its value out of (one read can move several: a
     /// `background` spawn that gives two arguments); empty when the read is no move site.
     pub fn move_site(&self, span: &SourceSpan) -> &[MoveSite] {
         self.move_sites
-            .get(&span_of(span))
+            .get(&span_tuple(span))
             .map_or(&[], Vec::as_slice)
     }
 

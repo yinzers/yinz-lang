@@ -1,8 +1,8 @@
 use lsp_types::{
     CompletionItem, CompletionItemKind, CompletionItemTag, CompletionList, Documentation,
-    InsertTextFormat, MarkupContent, MarkupKind, Position, Range, TextEdit,
+    InsertTextFormat, MarkupContent, MarkupKind, Position,
 };
-use ynz_parser::SourceFileRegistry as _;
+use ynz_parser::{is_ident_byte, SourceFileRegistry as _};
 use ynz_registry::{CompletionContext, CompletionKind, RegistryCompletionItem};
 use ynz_typeck::shapes::ShapeTable;
 use ynz_typeck::signatures::SignatureTable;
@@ -14,62 +14,41 @@ use crate::{
     state::{import_path_for_file, ServerState},
 };
 
+fn receiver_text_before_dot(text: &str, cursor_offset: usize) -> Option<&str> {
+    if cursor_offset == 0 || text.is_empty() {
+        return None;
+    }
+    let before = &text[..cursor_offset.min(text.len())];
+    let before_cursor = before.trim_end_matches(|c: char| c.is_ascii_whitespace());
+    if !before_cursor.ends_with('.') {
+        return None;
+    }
+    let before_dot = &before_cursor[..before_cursor.len() - 1];
+    let receiver = before_dot.trim_end_matches(|c: char| c.is_ascii_whitespace());
+    if receiver.is_empty() {
+        return None;
+    }
+    Some(receiver)
+}
+
 /// Detect the completion context from the source text and cursor byte offset.
 pub fn detect_context<'a>(text: &str, cursor_offset: usize) -> CompletionContext<'a> {
-    if cursor_offset == 0 || text.is_empty() {
+    let Some(receiver) = receiver_text_before_dot(text, cursor_offset) else {
         return CompletionContext::BareIdentifier;
+    };
+    let receiver_bytes = receiver.as_bytes();
+    let last_byte = receiver_bytes[receiver_bytes.len() - 1];
+    if last_byte.is_ascii_digit() {
+        let preceded_by_ident = receiver_bytes
+            .get(receiver_bytes.len().wrapping_sub(2))
+            .copied()
+            .is_some_and(is_ident_byte);
+        if !preceded_by_ident {
+            return CompletionContext::BareIdentifier;
+        }
     }
-
-    let before = &text[..cursor_offset.min(text.len())];
-
-    // Walk backwards past the cursor to find the character just before it
-    let bytes = before.as_bytes();
-    let last_char = bytes
-        .iter()
-        .rev()
-        .find(|&&b| !b.is_ascii_whitespace())
-        .copied();
-
-    if last_char == Some(b'.') {
-        // After-dot context: walk left of the '.' to find the receiver token
-        // Numeric literal disambiguation: if the previous non-whitespace byte before
-        // the '.' is an ASCII digit AND the char before THAT digit is NOT an
-        // identifier-continue char, this is a numeric literal — return no context.
-        let pos_of_dot = before
-            .trim_end_matches(|c: char| c.is_ascii_whitespace())
-            .len();
-        if pos_of_dot == 0 {
-            return CompletionContext::BareIdentifier;
-        }
-        let before_dot = &before[..pos_of_dot - 1]; // exclude the '.'
-        let prev_non_ws = before_dot.trim_end_matches(|c: char| c.is_ascii_whitespace());
-
-        if prev_non_ws.is_empty() {
-            return CompletionContext::BareIdentifier;
-        }
-
-        // Check if this looks like a numeric literal (e.g. `5.`)
-        let last_byte = prev_non_ws.as_bytes().last().copied().unwrap_or(0);
-        if last_byte.is_ascii_digit() {
-            let second_last = prev_non_ws
-                .as_bytes()
-                .get(prev_non_ws.len().wrapping_sub(2))
-                .copied();
-            let is_identifier_continue = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-            let preceded_by_ident = second_last.map(is_identifier_continue).unwrap_or(false);
-            if !preceded_by_ident {
-                // e.g. `5.` — numeric literal decimal point, not a method call
-                return CompletionContext::BareIdentifier;
-            }
-        }
-
-        // receiver_type is filled in by the caller (server.rs) via type_of_expression_at_offset;
-        // detect_context itself is a pure text-analysis function with no db access.
-        CompletionContext::AfterDot {
-            receiver_type: None,
-        }
-    } else {
-        CompletionContext::BareIdentifier
+    CompletionContext::AfterDot {
+        receiver_type: None,
     }
 }
 
@@ -82,46 +61,16 @@ pub fn detect_context<'a>(text: &str, cursor_offset: usize) -> CompletionContext
 /// Returns `None` if there is no `.` before the cursor, or if the text before the `.` is not
 /// an identifier (e.g., a numeric literal).
 pub fn receiver_end_offset(text: &str, cursor_offset: usize) -> Option<usize> {
-    if cursor_offset == 0 || text.is_empty() {
-        return None;
-    }
-    let before = &text[..cursor_offset.min(text.len())];
-    let bytes = before.as_bytes();
-    let last_non_ws = bytes
-        .iter()
-        .rev()
-        .find(|&&b| !b.is_ascii_whitespace())
-        .copied()?;
-    if last_non_ws != b'.' {
-        return None;
-    }
-    // Find the position of the dot
-    let dot_pos = before
-        .trim_end_matches(|c: char| c.is_ascii_whitespace())
-        .len();
-    if dot_pos == 0 {
-        return None;
-    }
-    let before_dot = &before[..dot_pos - 1];
-    let prev_non_ws = before_dot.trim_end_matches(|c: char| c.is_ascii_whitespace());
-    if prev_non_ws.is_empty() {
-        return None;
-    }
-    // Walk backwards to find the start of the identifier
-    let end = prev_non_ws.len(); // byte offset of end of receiver in `before`
-    let is_ident_continue = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-    let start = prev_non_ws
+    let receiver = receiver_text_before_dot(text, cursor_offset)?;
+    let ends_with_ident_byte = receiver
         .as_bytes()
-        .iter()
-        .rev()
-        .position(|&b| !is_ident_continue(b))
-        .map(|rpos| end - rpos)
-        .unwrap_or(0);
-    if start == end {
-        return None; // no identifier characters found
+        .last()
+        .copied()
+        .is_some_and(is_ident_byte);
+    if !ends_with_ident_byte {
+        return None;
     }
-    // Return the offset of the LAST character of the identifier (end - 1 is inside the name)
-    Some(end.saturating_sub(1))
+    Some(receiver.len() - 1)
 }
 
 /// Convert a `RegistryCompletionItem` to an LSP `CompletionItem`.
@@ -385,20 +334,16 @@ fn import_completion_item(
     table: &LineTable,
 ) -> CompletionItem {
     let _ = (encoding, text, table); // consumed via insert_pos which is pre-computed
-    let import_text = format!("import {{ {name} }} from `{import_path}`\n");
-    let edit = TextEdit {
-        range: Range {
-            start: insert_pos,
-            end: insert_pos,
-        },
-        new_text: import_text,
-    };
     CompletionItem {
         label: name.to_string(),
         kind: Some(kind),
         detail: Some(format!("{kind_label} — from `{import_path}`")),
         sort_text: Some(format!("{:04}_{name}", CROSS_FILE_SORT_PRIORITY)),
-        additional_text_edits: Some(vec![edit]),
+        additional_text_edits: Some(vec![crate::code_action::import_insert_edit(
+            insert_pos,
+            name,
+            import_path,
+        )]),
         ..Default::default()
     }
 }

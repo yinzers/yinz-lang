@@ -1,5 +1,5 @@
 use lsp_types::{
-    CodeAction, CodeActionKind, CodeActionOrCommand, Range, TextEdit, Url, WorkspaceEdit,
+    CodeAction, CodeActionKind, CodeActionOrCommand, Position, Range, TextEdit, Url, WorkspaceEdit,
 };
 use std::collections::HashMap;
 use ynz_ast::nodes::Item;
@@ -7,7 +7,7 @@ use ynz_diagnostics::DiagnosticKind;
 use ynz_parser::SourceFileRegistry as _;
 
 use crate::{
-    position::LineTable,
+    position::{contains_inclusive, ranges_overlap, ranges_overlap_inclusive, LineTable},
     replacement_marker::{promotion_edit, promotion_marks},
     state::{import_path_for_file, ServerState},
 };
@@ -53,7 +53,7 @@ pub fn code_action_response(
 
     for diag in check_output.diagnostics.iter() {
         // Only consider diagnostics that overlap the requested range.
-        if diag.span.end <= start_byte || diag.span.start >= end_byte {
+        if !ranges_overlap(&(diag.span.start..diag.span.end), &(start_byte..end_byte)) {
             continue;
         }
 
@@ -130,18 +130,13 @@ fn build_promotion_actions(
 ) -> Vec<CodeAction> {
     promotion_marks(&state.db, sf)
         .iter()
-        .filter(|mark| mark.start <= end_byte && start_byte <= mark.end)
+        .filter(|mark| ranges_overlap_inclusive(&(mark.start..mark.end), &(start_byte..end_byte)))
         .map(|mark| {
             let edit = promotion_edit(text, mark, table, state.encoding);
-            let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
-            changes.insert(uri.clone(), vec![edit]);
             CodeAction {
                 title: mark.action_title.to_string(),
                 kind: Some(CodeActionKind::REFACTOR_REWRITE),
-                edit: Some(WorkspaceEdit {
-                    changes: Some(changes),
-                    ..Default::default()
-                }),
+                edit: Some(single_edit(uri, edit)),
                 ..Default::default()
             }
         })
@@ -166,24 +161,7 @@ fn build_banned_keyword_action(
 
     let diag_range = table.span_to_range(text, diag.span.start, diag.span.end, encoding);
 
-    let edit = TextEdit {
-        range: diag_range,
-        new_text: replacement.to_string(),
-    };
-
-    let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
-    changes.insert(uri.clone(), vec![edit]);
-
-    Some(CodeAction {
-        title: label,
-        kind: Some(CodeActionKind::QUICKFIX),
-        edit: Some(WorkspaceEdit {
-            changes: Some(changes),
-            ..Default::default()
-        }),
-        is_preferred: Some(true),
-        ..Default::default()
-    })
+    Some(quick_fix(label, uri, diag_range, replacement.to_string()))
 }
 
 /// Build a quick-fix for an `OldBuiltinTypeName` diagnostic: replace the lowercase spelling
@@ -202,22 +180,12 @@ fn build_old_builtin_type_name_action(
     let new_name =
         ynz_diagnostics::builtin_type_names::pascal_case_name_for_old_builtin_type(old_name)?;
     let diag_range = table.span_to_range(text, diag.span.start, diag.span.end, encoding);
-    let edit = TextEdit {
-        range: diag_range,
-        new_text: new_name.to_string(),
-    };
-    let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
-    changes.insert(uri.clone(), vec![edit]);
-    Some(CodeAction {
-        title: format!("Write `{new_name}` instead of `{old_name}`"),
-        kind: Some(CodeActionKind::QUICKFIX),
-        edit: Some(WorkspaceEdit {
-            changes: Some(changes),
-            ..Default::default()
-        }),
-        is_preferred: Some(true),
-        ..Default::default()
-    })
+    Some(quick_fix(
+        format!("Write `{new_name}` instead of `{old_name}`"),
+        uri,
+        diag_range,
+        new_name.to_string(),
+    ))
 }
 
 /// Build a quick-fix for a `BannedJargon` diagnostic.
@@ -240,24 +208,7 @@ fn build_banned_jargon_action(
 
     let diag_range = table.span_to_range(text, diag.span.start, diag.span.end, encoding);
 
-    let edit = TextEdit {
-        range: diag_range,
-        new_text: replacement.to_string(),
-    };
-
-    let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
-    changes.insert(uri.clone(), vec![edit]);
-
-    Some(CodeAction {
-        title: label,
-        kind: Some(CodeActionKind::QUICKFIX),
-        edit: Some(WorkspaceEdit {
-            changes: Some(changes),
-            ..Default::default()
-        }),
-        is_preferred: Some(true),
-        ..Default::default()
-    })
+    Some(quick_fix(label, uri, diag_range, replacement.to_string()))
 }
 
 /// Search all registered files (excluding `current_uri`) for an exported symbol named `name`.
@@ -299,33 +250,16 @@ fn build_auto_import_action(
     }
 
     let import_path = import_path?;
-    let import_text = format!("import {{ {name} }} from `{import_path}`\n");
 
     // Find insertion byte: after the last existing import declaration, or at file start.
     let insert_byte = import_insert_byte(state, current_uri);
     let insert_pos = table.byte_offset_to_position(text, insert_byte, state.encoding);
 
-    let edit = TextEdit {
-        range: Range {
-            start: insert_pos,
-            end: insert_pos,
-        },
-        new_text: import_text,
-    };
-
-    let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
-    changes.insert(current_uri.clone(), vec![edit]);
-
-    Some(CodeAction {
-        title: format!("Import `{name}` from `{import_path}`"),
-        kind: Some(CodeActionKind::QUICKFIX),
-        edit: Some(WorkspaceEdit {
-            changes: Some(changes),
-            ..Default::default()
-        }),
-        is_preferred: Some(true),
-        ..Default::default()
-    })
+    Some(quick_fix_from_edit(
+        format!("Import `{name}` from `{import_path}`"),
+        current_uri,
+        import_insert_edit(insert_pos, name, &import_path),
+    ))
 }
 
 /// Build a quick-fix that removes an unused import line.
@@ -353,7 +287,7 @@ fn build_remove_import_action(
     // Find the ImportDecl whose byte span contains the diagnostic start offset.
     let import_decl = parse.module.items.iter().find_map(|item| {
         if let Item::ImportDecl(d) = item {
-            if d.span.start <= diag_start && diag_start <= d.span.end {
+            if contains_inclusive(&(d.span.start..d.span.end), diag_start) {
                 Some(d)
             } else {
                 None
@@ -376,24 +310,49 @@ fn build_remove_import_action(
         .map(|n| import_decl.span.end + n + 1)
         .unwrap_or_else(|| import_decl.span.end.min(text.len()));
 
-    let edit = TextEdit {
-        range: table.span_to_range(text, line_start, line_end, state.encoding),
-        new_text: String::new(),
-    };
+    Some(quick_fix(
+        format!("Remove unused import `{name}`"),
+        uri,
+        table.span_to_range(text, line_start, line_end, state.encoding),
+        String::new(),
+    ))
+}
 
+pub fn single_edit(uri: &Url, edit: TextEdit) -> WorkspaceEdit {
     let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
     changes.insert(uri.clone(), vec![edit]);
+    WorkspaceEdit {
+        changes: Some(changes),
+        ..Default::default()
+    }
+}
 
-    Some(CodeAction {
-        title: format!("Remove unused import `{name}`"),
+fn quick_fix_from_edit(title: String, uri: &Url, edit: TextEdit) -> CodeAction {
+    CodeAction {
+        title,
         kind: Some(CodeActionKind::QUICKFIX),
-        edit: Some(WorkspaceEdit {
-            changes: Some(changes),
-            ..Default::default()
-        }),
+        edit: Some(single_edit(uri, edit)),
         is_preferred: Some(true),
         ..Default::default()
-    })
+    }
+}
+
+fn quick_fix(title: String, uri: &Url, range: Range, new_text: String) -> CodeAction {
+    quick_fix_from_edit(title, uri, TextEdit { range, new_text })
+}
+
+pub fn import_line(name: &str, import_path: &str) -> String {
+    format!("import {{ {name} }} from `{import_path}`\n")
+}
+
+pub fn import_insert_edit(insert_pos: Position, name: &str, import_path: &str) -> TextEdit {
+    TextEdit {
+        range: Range {
+            start: insert_pos,
+            end: insert_pos,
+        },
+        new_text: import_line(name, import_path),
+    }
 }
 
 /// Find the byte offset at which to insert a new import statement.

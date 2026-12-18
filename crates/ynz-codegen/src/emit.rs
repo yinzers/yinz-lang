@@ -1950,6 +1950,13 @@ fn declared_return_type(
     }
 }
 
+struct CalleeSig<'a> {
+    declaration: Option<&'a FunctionDecl>,
+    table: Option<&'a ynz_typeck::signatures::FunctionSig>,
+    imported: Option<&'a ynz_typeck::signatures::FunctionSig>,
+    instance: Option<&'a ynz_typeck::generics::MonoSignature>,
+}
+
 /// The type parameter `index` of `function` is declared with: the signature table's for a `fixed` (it
 /// carries the parameter's length placeholder), else the type as written. O(size of the type).
 fn declared_param_type(
@@ -2784,17 +2791,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             // a background task handle likewise.
             | Type::BuiltinChannel { .. }
             | Type::BackgroundHandle { .. }
-            | Type::Union { .. } => self
-                .builder
-                .build_alloca(self.ptr(), name)
-                .map_err(|e| format!("{e}")),
+            | Type::Union { .. }
             // M7 P4a: ErrorsCapable stores a pointer to the {i64, i64} result struct alloca.
-            Type::ErrorsCapable { .. } => self
-                .builder
-                .build_alloca(self.ptr(), name)
-                .map_err(|e| format!("{e}")),
+            | Type::ErrorsCapable { .. }
             // M7 P4c: Range stores a pointer to the {i64 start, i64 end} alloca.
-            Type::Range { .. } => self
+            | Type::Range { .. } => self
                 .builder
                 .build_alloca(self.ptr(), name)
                 .map_err(|e| format!("{e}")),
@@ -2891,6 +2892,55 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(slot)
     }
 
+    fn emit_counted_loop(
+        &self,
+        count: inkwell::values::IntValue<'ctx>,
+        name: &str,
+        body: impl FnOnce(inkwell::values::IntValue<'ctx>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let i64_ty = self.i64();
+        let idx_slot = self.alloca_in_entry_llvm(i64_ty, &format!("{name}_i"))?;
+        self.builder
+            .build_store(idx_slot, i64_ty.const_zero())
+            .map_err(|err| format!("{name} loop idx init: {err}"))?;
+        let head = self.append_block(&format!("{name}_head"));
+        let body_block = self.append_block(&format!("{name}_body"));
+        let done = self.append_block(&format!("{name}_done"));
+        self.builder
+            .build_unconditional_branch(head)
+            .map_err(|err| format!("{name} loop br: {err}"))?;
+
+        self.builder.position_at_end(head);
+        let index = self
+            .builder
+            .build_load(i64_ty, idx_slot, &format!("{name}_iv"))
+            .map_err(|err| format!("{name} loop idx load: {err}"))?
+            .into_int_value();
+        let more = self
+            .builder
+            .build_int_compare(IntPredicate::SLT, index, count, &format!("{name}_more"))
+            .map_err(|err| format!("{name} loop cmp: {err}"))?;
+        self.builder
+            .build_conditional_branch(more, body_block, done)
+            .map_err(|err| format!("{name} loop cond: {err}"))?;
+
+        self.builder.position_at_end(body_block);
+        body(index)?;
+        let next = self
+            .builder
+            .build_int_add(index, i64_ty.const_int(1, false), &format!("{name}_next"))
+            .map_err(|err| format!("{name} loop add: {err}"))?;
+        self.builder
+            .build_store(idx_slot, next)
+            .map_err(|err| format!("{name} loop idx store: {err}"))?;
+        self.builder
+            .build_unconditional_branch(head)
+            .map_err(|err| format!("{name} loop back br: {err}"))?;
+
+        self.builder.position_at_end(done);
+        Ok(())
+    }
+
     /// Capture the stack pointer at a loop's preheader via `llvm.stacksave.p0`.
     ///
     /// Fix for the general hot-loop O0 stack-exhaustion SIGSEGV (roadmap ledger row 439,
@@ -2929,13 +2979,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// evaluation (e.g. a `fixed_arr` literal buffer the loop reads every iteration) —
     /// restore only releases allocas created after the save point.
     fn loop_stack_save(&self) -> Result<PointerValue<'ctx>, String> {
-        let f = match self.module.get_function("llvm.stacksave.p0") {
-            Some(f) => f,
-            None => {
-                let ty = self.ptr().fn_type(&[], false);
-                self.module.add_function("llvm.stacksave.p0", ty, None)
-            }
-        };
+        let f = crate::runtime_decls::declare_fn(
+            self.module,
+            "llvm.stacksave.p0",
+            self.ptr().fn_type(&[], false),
+        );
         self.builder
             .build_call(f, &[], "loop_sp")
             .map_err(|e| format!("loop stacksave: {e}"))?
@@ -2949,17 +2997,37 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// by `loop_stack_save` — emitted at every loop back-edge and at loop exit. See
     /// `loop_stack_save` for the full rationale and safety argument.
     fn loop_stack_restore(&self, sp: PointerValue<'ctx>) -> Result<(), String> {
-        let f = match self.module.get_function("llvm.stackrestore.p0") {
-            Some(f) => f,
-            None => {
-                let ty = self.ctx.void_type().fn_type(&[self.ptr().into()], false);
-                self.module.add_function("llvm.stackrestore.p0", ty, None)
-            }
-        };
+        let f = crate::runtime_decls::declare_fn(
+            self.module,
+            "llvm.stackrestore.p0",
+            self.ctx.void_type().fn_type(&[self.ptr().into()], false),
+        );
         self.builder
             .build_call(f, &[sp.into()], "")
             .map_err(|e| format!("loop stackrestore: {e}"))?;
         Ok(())
+    }
+
+    fn get_or_define_internal_fn(
+        &self,
+        name: &str,
+        fn_type: inkwell::types::FunctionType<'ctx>,
+        build_body: impl FnOnce(FunctionValue<'ctx>) -> Result<(), String>,
+    ) -> Result<FunctionValue<'ctx>, String> {
+        if let Some(existing) = self.module.get_function(name) {
+            return Ok(existing);
+        }
+        let function =
+            self.module
+                .add_function(name, fn_type, Some(inkwell::module::Linkage::Internal));
+        let saved_block = self.builder.get_insert_block();
+        let entry = self.ctx.append_basic_block(function, "entry");
+        self.builder.position_at_end(entry);
+        build_body(function)?;
+        if let Some(block) = saved_block {
+            self.builder.position_at_end(block);
+        }
+        Ok(function)
     }
 
     /// Build an alloca holding a `maybe<T>` with `has_value = 0`.
@@ -2974,32 +3042,16 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(slot)
     }
 
-    /// Build an alloca holding a `maybe<T>` with `has_value = 1` and `bits = value_i64`.
-    #[allow(dead_code)]
-    fn build_maybe_some(
+    /// The `{ flag, bits }` maybe envelope in an entry-block slot of this frame.
+    fn build_maybe_envelope(
         &self,
-        value_i64: inkwell::values::IntValue<'ctx>,
+        flag: inkwell::values::IntValue<'ctx>,
+        bits: inkwell::values::IntValue<'ctx>,
+        site: &str,
     ) -> Result<PointerValue<'ctx>, String> {
-        let slot = self
-            .builder
-            .build_alloca(self.maybe_type(), "maybe_some")
-            .map_err(|e| format!("{e}"))?;
-        let one = self.i64().const_int(1, false);
-        let has_gep = self
-            .builder
-            .build_struct_gep(self.maybe_type(), slot, 0, "has_gep")
-            .map_err(|e| format!("{e}"))?;
-        self.builder
-            .build_store(has_gep, one)
-            .map_err(|e| format!("{e}"))?;
-        let val_gep = self
-            .builder
-            .build_struct_gep(self.maybe_type(), slot, 1, "val_gep")
-            .map_err(|e| format!("{e}"))?;
-        self.builder
-            .build_store(val_gep, value_i64)
-            .map_err(|e| format!("{e}"))?;
-        Ok(slot)
+        let envelope = self.alloca_in_entry_llvm(self.maybe_type(), &format!("{site}_maybe"))?;
+        self.store_errors_pair(envelope, flag, bits, site)?;
+        Ok(envelope)
     }
 
     /// Convert any BasicValueEnum to its i64-bit representation for uniform array/map/frame
@@ -3034,41 +3086,28 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         ty: &Type,
     ) -> Result<BasicValueEnum<'ctx>, String> {
         let resolved = self.resolve_type(ty);
-        match &resolved {
-            Type::Int => Ok(val.into()),
-            Type::Options { .. } => self
+        match bits_repr(&resolved) {
+            Some(BitsRepr::Int) => Ok(val.into()),
+            Some(BitsRepr::Options) => self
                 .builder
                 .build_int_truncate(val, self.ctx.i8_type(), "i_to_options")
                 .map(|v| v.into())
                 .map_err(|e| format!("{e}")),
-            Type::Bool => self
+            Some(BitsRepr::Bool) => self
                 .builder
                 .build_int_truncate(val, self.bool(), "i_to_b")
                 .map(|v| v.into())
                 .map_err(|e| format!("{e}")),
-            Type::Float => self
+            Some(BitsRepr::Float) => self
                 .builder
                 .build_bit_cast(val, self.f64(), "i_to_f")
                 .map_err(|e| format!("{e}")),
-            Type::String
-            | Type::Number { .. }
-            | Type::Shape { .. }
-            | Type::Dynamic { .. }
-            | Type::BuiltinArray { .. }
-            | Type::BuiltinFixed { .. }
-            | Type::Maybe { .. }
-            | Type::BuiltinMap { .. }
-            | Type::MapEntry { .. }
-            | Type::Union { .. }
-            // v0.3-M4: channels and task handles are opaque heap pointers.
-            | Type::BuiltinChannel { .. }
-            | Type::BackgroundHandle { .. }
-            | Type::Sensitive { .. } => self
+            Some(BitsRepr::Pointer) => self
                 .builder
                 .build_int_to_ptr(val, self.ptr(), "i_to_ptr")
                 .map(|v| v.into())
                 .map_err(|e| format!("{e}")),
-            _ => Err(format!("cannot convert i64 bits to {:?}", resolved)),
+            None => Err(format!("cannot convert i64 bits to {:?}", resolved)),
         }
     }
 
@@ -3664,13 +3703,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         &self,
         bits: inkwell::values::IntValue<'ctx>,
     ) -> Result<inkwell::values::IntValue<'ctx>, String> {
-        if bits.get_type().get_bit_width() < 64 {
-            self.builder
-                .build_int_z_extend(bits, self.i64(), "elem_bits64")
-                .map_err(|e| format!("array elem zext: {e}"))
-        } else {
-            Ok(bits)
-        }
+        state_machine::zext_to_i64(self.ctx, &self.builder, bits, "elem_bits64")
     }
 
     /// COMPARE-side element marshalling (the `contains` target) — full-width
@@ -3734,9 +3767,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         // C1f: an envelope union persists as its own slot (payload inline); the runtime memcpys
         // the staged slot bytes into the element cell.
         if let Some(variants) = self.envelope_union_variants(elem_ty) {
-            let layout = self.union_layout(&variants)?;
-            let staging =
-                self.alloca_in_entry_llvm(self.union_slot_llvm(&layout), &format!("{site}_stage"))?;
+            let (staging, _layout) = self.alloca_union_slot(&variants, &format!("{site}_stage"))?;
             self.union_persist_into(val.into_pointer_value(), staging, &variants, site)?;
             return Ok(staging);
         }
@@ -3887,14 +3918,58 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 let variants = self
                     .envelope_union_variants(elem_ty)
                     .ok_or("array out buffer: union lost its variants")?;
-                let layout = self.union_layout(&variants)?;
-                self.alloca_in_entry_llvm(self.union_slot_llvm(&layout), &format!("{site}_out"))
+                let (slot, _layout) = self.alloca_union_slot(&variants, &format!("{site}_out"))?;
+                Ok(slot)
             }
-            Type::Number { precision } if precision <= 34 => {
-                self.alloca_in_entry_llvm(self.i128(), &format!("{site}_out"))
+            resolved => {
+                let wide = matches!(resolved, Type::Number { precision } if precision <= 34);
+                self.out_buffer(wide, &format!("{site}_out"))
             }
-            _ => self.alloca_in_entry_llvm(self.i64(), &format!("{site}_out")),
         }
+    }
+
+    fn out_buffer(&self, wide: bool, name: &str) -> Result<PointerValue<'ctx>, String> {
+        if wide {
+            self.alloca_in_entry_llvm(self.i128(), name)
+        } else {
+            self.alloca_in_entry_llvm(self.i64(), name)
+        }
+    }
+
+    fn bits_from_out(
+        &self,
+        buffer: PointerValue<'ctx>,
+        is_number: bool,
+        address_name: &str,
+        load_name: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        if is_number {
+            self.builder
+                .build_ptr_to_int(buffer, self.i64(), address_name)
+                .map_err(|err| format!("out buffer address: {err}"))
+        } else {
+            self.builder
+                .build_load(self.i64(), buffer, load_name)
+                .map(|value| value.into_int_value())
+                .map_err(|err| format!("out buffer load: {err}"))
+        }
+    }
+
+    fn call_int(
+        &self,
+        callee: FunctionValue<'ctx>,
+        args: &[BasicMetadataValueEnum<'ctx>],
+        name: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        let call = self
+            .builder
+            .build_call(callee, args, name)
+            .map_err(|err| format!("{name}: {err}"))?;
+        let result = call
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| format!("{name}: call returned void"))?;
+        Ok(result.into_int_value())
     }
 
     /// Read the element at `idx` into `out` (the ONLY ynz_array_get call site in
@@ -3911,18 +3986,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         if let Some(info) = soa {
             return self.soa_gather_into(info, arr, idx, out, site);
         }
-        let flag = self
-            .builder
-            .build_call(
-                self.rt.ynz_array_get,
-                &[arr.into(), idx.into(), out.into()],
-                site,
-            )
-            .map_err(|e| format!("array_get: {e}"))?
-            .try_as_basic_value()
-            .basic()
-            .ok_or("ynz_array_get returned void")?
-            .into_int_value();
+        let flag = self.call_int(
+            self.rt.ynz_array_get,
+            &[arr.into(), idx.into(), out.into()],
+            site,
+        )?;
         Ok(flag)
     }
 
@@ -3960,25 +4028,16 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         elem_ty: &Type,
         site: &str,
     ) -> Result<inkwell::values::IntValue<'ctx>, String> {
-        if matches!(self.resolve_type(elem_ty), Type::Shape { .. })
-            || self.is_inline_decimal(elem_ty)
-        {
-            return self
-                .builder
-                .build_ptr_to_int(out, self.i64(), &format!("{site}_ptrbits"))
-                .map_err(|e| format!("array out ptr bits: {e}"));
+        let pointer_name = format!("{site}_ptrbits");
+        let is_pointer_kind = matches!(self.resolve_type(elem_ty), Type::Shape { .. })
+            || self.is_inline_decimal(elem_ty);
+        if !is_pointer_kind {
+            if let Some(variants) = self.envelope_union_variants(elem_ty) {
+                let value = self.union_slot_to_value(out, &variants, site)?;
+                return self.bits_from_out(value, true, &pointer_name, &pointer_name);
+            }
         }
-        if let Some(variants) = self.envelope_union_variants(elem_ty) {
-            let value = self.union_slot_to_value(out, &variants, site)?;
-            return self
-                .builder
-                .build_ptr_to_int(value, self.i64(), &format!("{site}_ptrbits"))
-                .map_err(|err| format!("array out union bits: {err}"));
-        }
-        self.builder
-            .build_load(self.i64(), out, &format!("{site}_bits"))
-            .map(|v| v.into_int_value())
-            .map_err(|e| format!("array out load: {e}"))
+        self.bits_from_out(out, is_pointer_kind, &pointer_name, &format!("{site}_bits"))
     }
 
     /// get + `{i64 flag, i64 bits}` maybe-envelope packing — the shared read path
@@ -4001,22 +4060,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         let out = self.array_elem_out_buffer(elem_ty, site)?;
         let flag = self.array_elem_get_into(arr, idx, out, site, soa)?;
         let bits = self.array_elem_bits_from_out(out, elem_ty, site)?;
-        let maybe_slot = self.alloca_in_entry_llvm(self.maybe_type(), &format!("{site}_maybe"))?;
-        let h = self
-            .builder
-            .build_struct_gep(self.maybe_type(), maybe_slot, 0, &format!("{site}_has"))
-            .map_err(|e| format!("{e}"))?;
-        self.builder
-            .build_store(h, flag)
-            .map_err(|e| format!("{e}"))?;
-        let v = self
-            .builder
-            .build_struct_gep(self.maybe_type(), maybe_slot, 1, &format!("{site}_val"))
-            .map_err(|e| format!("{e}"))?;
-        self.builder
-            .build_store(v, bits)
-            .map_err(|e| format!("{e}"))?;
-        Ok(maybe_slot)
+        self.build_maybe_envelope(flag, bits, site)
     }
 
     /// The ONE shape byte-size lookup for the get-side ownership copies below —
@@ -4058,12 +4102,27 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .ok_or_else(|| format!("shape_bytes_to_owned: LLVM type for `{shape_name}` missing"))?;
         let owned = self.alloca_in_entry_llvm(struct_ty, &format!("{site}_own"))?;
         let size = self.shape_abi_size_const(shape_name, "shape_bytes_to_owned")?;
-        self.builder
-            .build_memcpy(owned, 1, src, 1, size)
-            .map_err(|e| format!("shape_bytes_to_owned memcpy: {e}"))?;
-        self.deepen_unless_moved(src, owned, shape_name)?;
-        self.free_taken_shape_cell(src, size)?;
+        self.copy_shape_bytes_into(owned, src, size, shape_name, true, "shape_bytes_to_owned")?;
         Ok(owned)
+    }
+
+    fn copy_shape_bytes_into(
+        &self,
+        dest: PointerValue<'ctx>,
+        src: PointerValue<'ctx>,
+        size: inkwell::values::IntValue<'ctx>,
+        shape_name: &str,
+        free_taken: bool,
+        context: &str,
+    ) -> Result<(), String> {
+        self.builder
+            .build_memcpy(dest, 1, src, 1, size)
+            .map_err(|err| format!("{context} memcpy: {err}"))?;
+        self.deepen_unless_moved(src, dest, shape_name)?;
+        if free_taken {
+            self.free_taken_shape_cell(src, size)?;
+        }
+        Ok(())
     }
 
     /// A nested shape a `let` took out of a temporary (`lower_taken_field`): its bytes and
@@ -4080,10 +4139,19 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .taken_shape_cells
             .contains(&(src.as_value_ref() as usize))
         {
-            self.builder
-                .build_call(self.rt.ynz_free, &[src.into(), size.into()], "")
-                .map_err(|err| format!("free the taken shape cell: {err}"))?;
+            self.free_shape_cell(src, size)?;
         }
+        Ok(())
+    }
+
+    fn free_shape_cell(
+        &self,
+        cell: PointerValue<'ctx>,
+        size: inkwell::values::IntValue<'ctx>,
+    ) -> Result<(), String> {
+        self.builder
+            .build_call(self.rt.ynz_free, &[cell.into(), size.into()], "")
+            .map_err(|err| format!("free the taken shape cell: {err}"))?;
         Ok(())
     }
 
@@ -4663,11 +4731,8 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 let variants = self
                     .envelope_union_variants(inner)
                     .ok_or("wrap_abi_call_result: maybe lost its union variants")?;
-                let layout = self.union_layout(&variants)?;
-                let slot = self.alloca_in_entry_llvm(
-                    self.union_slot_llvm(&layout),
-                    &format!("{site}_maybe_union_ret"),
-                )?;
+                let (slot, _layout) =
+                    self.alloca_union_slot(&variants, &format!("{site}_maybe_union_ret"))?;
                 self.builder
                     .build_store(slot, val.into_struct_value())
                     .map_err(|err| format!("{err}"))?;
@@ -4726,11 +4791,8 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 let variants = self
                     .envelope_union_variants(&union)
                     .ok_or("wrap_abi_call_result: union lost its variants")?;
-                let layout = self.union_layout(&variants)?;
-                let slot = self.alloca_in_entry_llvm(
-                    self.union_slot_llvm(&layout),
-                    &format!("{site}_union_ret"),
-                )?;
+                let (slot, _layout) =
+                    self.alloca_union_slot(&variants, &format!("{site}_union_ret"))?;
                 self.builder
                     .build_store(slot, val.into_struct_value())
                     .map_err(|err| format!("{err}"))?;
@@ -4911,22 +4973,40 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     ///
     /// Time: O(f) for f items in the module  Space: O(1)
     fn callee_param_type(&self, callee: &str, index: usize) -> Option<Type> {
-        let declared = match self.sig_table.fns.get(callee) {
-            Some(sig) => sig.params.get(index).map(|(_, param_ty)| param_ty.clone()),
-            None if self.globals.instance_signatures.contains_key(callee) => self
-                .globals
-                .instance_signatures
-                .get(callee)
-                .and_then(|signature| signature.param_types.get(index).cloned()),
-            None => self.typed.module.items.iter().find_map(|item| match item {
-                Item::Function(function) if function.name == callee => function
+        let signature = self.callee_signature(callee)?;
+        let declared = if let Some(table) = signature.table {
+            table
+                .params
+                .get(index)
+                .map(|(_, param_ty)| param_ty.clone())
+        } else if let Some(instance) = signature.instance {
+            instance.param_types.get(index).cloned()
+        } else {
+            signature.declaration.and_then(|function| {
+                function
                     .params
                     .get(index)
-                    .map(|param| ast_type_to_typeck_type(&param.ty, self.shape_table)),
-                _ => None,
-            }),
+                    .map(|param| ast_type_to_typeck_type(&param.ty, self.shape_table))
+            })
         };
         declared.map(|param_ty| self.resolve_type(&param_ty))
+    }
+
+    fn callee_signature(&self, callee: &str) -> Option<CalleeSig<'_>> {
+        let signature = CalleeSig {
+            declaration: self.typed.module.items.iter().find_map(|item| match item {
+                Item::Function(function) if function.name == callee => Some(function),
+                _ => None,
+            }),
+            table: self.sig_table.fns.get(callee),
+            imported: self.imported_fns.get(callee),
+            instance: self.globals.instance_signatures.get(callee),
+        };
+        let known = signature.declaration.is_some()
+            || signature.table.is_some()
+            || signature.imported.is_some()
+            || signature.instance.is_some();
+        known.then_some(signature)
     }
 
     /// Whether `expr` is an identifier use that `narrowed_envelope_use` answers with the
@@ -5391,6 +5471,16 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// The LLVM type of one slot of `layout`.
     fn union_slot_llvm(&self, layout: &UnionLayout) -> inkwell::types::StructType<'ctx> {
         self.shape_types.union_slot_llvm(self.ctx, layout)
+    }
+
+    fn alloca_union_slot(
+        &self,
+        variants: &[Type],
+        name: &str,
+    ) -> Result<(PointerValue<'ctx>, UnionLayout), String> {
+        let layout = self.union_layout(variants)?;
+        let slot = self.alloca_in_entry_llvm(self.union_slot_llvm(&layout), name)?;
+        Ok((slot, layout))
     }
 
     /// Address of a slot's payload area (`layout.payload_offset` bytes in).
@@ -5923,138 +6013,130 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             "ynz_union_deepen_{}",
             crate::shape_types::union_key(variants)
         );
-        if let Some(existing) = self.module.get_function(&name) {
-            return Ok(existing);
-        }
         let layout = self.union_layout(variants)?;
-        let deepen_fn = self.module.add_function(
-            &name,
-            self.ctx.void_type().fn_type(&[self.ptr().into()], false),
-            Some(inkwell::module::Linkage::Internal),
-        );
-        let saved_block = self.builder.get_insert_block();
-        let entry = self.ctx.append_basic_block(deepen_fn, "entry");
-        let done = self.ctx.append_basic_block(deepen_fn, "done");
-        self.builder.position_at_end(entry);
-        let slot = deepen_fn
-            .get_nth_param(0)
-            .ok_or("union deepen: missing slot")?
-            .into_pointer_value();
-        let tag = self
-            .builder
-            .build_load(self.i64(), slot, "tag")
-            .map_err(|err| format!("union deepen tag load: {err}"))?
-            .into_int_value();
-        let case_blocks: Vec<BasicBlock<'ctx>> = layout
-            .shape_variants
-            .iter()
-            .map(|(index, _)| {
-                self.ctx
-                    .append_basic_block(deepen_fn, &format!("shape_variant{index}"))
-            })
-            .collect();
-        let switch_cases: Vec<(inkwell::values::IntValue<'ctx>, BasicBlock<'ctx>)> = layout
-            .shape_variants
-            .iter()
-            .zip(case_blocks.iter())
-            .map(|((index, _), block)| (self.i64().const_int(*index, false), *block))
-            .collect();
-        // A string, array or map variant owns the value its payload word points at: the byte copy
-        // left it pointing at the source's, so it gets a copy of its own (`emit_owned_copy`).
-        let mut switch_cases = switch_cases;
-        let mut copy_cases: Vec<(BasicBlock<'ctx>, Type)> = Vec::new();
-        for (index, variant) in variants.iter().enumerate() {
-            let variant = self.resolve_type(variant);
-            if matches!(variant, Type::Shape { .. }) {
-                continue;
-            }
-            if is_string_like(&variant)
-                || matches!(
-                    variant,
-                    Type::BuiltinArray { .. }
-                        | Type::BuiltinMap { .. }
-                        | Type::BuiltinChannel { .. }
-                )
-            {
-                let block = self
-                    .ctx
-                    .append_basic_block(deepen_fn, &format!("copy_variant{index}"));
-                switch_cases.push((self.i64().const_int(index as u64, false), block));
-                copy_cases.push((block, variant));
-            }
-        }
-        self.builder
-            .build_switch(tag, done, &switch_cases)
-            .map_err(|err| format!("union deepen switch: {err}"))?;
-        for ((index, shape_name), case_bb) in layout.shape_variants.iter().zip(case_blocks.iter()) {
-            self.builder.position_at_end(*case_bb);
-            let payload_addr = self.union_payload_addr(slot, &layout, "deepen")?;
-            if layout.boxed {
-                let source_cell = self
-                    .builder
-                    .build_load(self.ptr(), payload_addr, "source_cell")
-                    .map_err(|err| format!("union deepen cell load: {err}"))?
-                    .into_pointer_value();
-                self.clone_shape_variant_into_slot(
-                    source_cell,
-                    payload_addr,
-                    &layout,
-                    shape_name,
-                    true,
-                    &format!("deepen{index}"),
-                )?;
-            } else {
-                self.deepen_shape_fields(payload_addr, shape_name)?;
-            }
-            self.builder
-                .build_unconditional_branch(done)
-                .map_err(|err| format!("union deepen case branch: {err}"))?;
-        }
-        for (block, variant) in copy_cases {
-            self.builder.position_at_end(block);
-            let payload_addr = self.union_payload_addr(slot, &layout, "deepen_variant")?;
-            let original = self
+        let fn_type = self.ctx.void_type().fn_type(&[self.ptr().into()], false);
+        self.get_or_define_internal_fn(&name, fn_type, |deepen_fn| {
+            let done = self.ctx.append_basic_block(deepen_fn, "done");
+            let slot = deepen_fn
+                .get_nth_param(0)
+                .ok_or("union deepen: missing slot")?
+                .into_pointer_value();
+            let tag = self
                 .builder
-                .build_load(self.ptr(), payload_addr, "variant_original")
-                .map_err(|err| format!("union deepen variant load: {err}"))?;
-            // A channel is shared, not copied: the copy holds a counted reference of its own.
-            let copied: BasicValueEnum<'ctx> = if matches!(variant, Type::BuiltinChannel { .. }) {
-                self.builder
-                    .build_call(
-                        self.rt.ynz_channel_share,
-                        &[original.into()],
-                        "deepen_variant_share",
+                .build_load(self.i64(), slot, "tag")
+                .map_err(|err| format!("union deepen tag load: {err}"))?
+                .into_int_value();
+            let case_blocks: Vec<BasicBlock<'ctx>> = layout
+                .shape_variants
+                .iter()
+                .map(|(index, _)| {
+                    self.ctx
+                        .append_basic_block(deepen_fn, &format!("shape_variant{index}"))
+                })
+                .collect();
+            let switch_cases: Vec<(inkwell::values::IntValue<'ctx>, BasicBlock<'ctx>)> = layout
+                .shape_variants
+                .iter()
+                .zip(case_blocks.iter())
+                .map(|((index, _), block)| (self.i64().const_int(*index, false), *block))
+                .collect();
+            // A string, array or map variant owns the value its payload word points at: the byte copy
+            // left it pointing at the source's, so it gets a copy of its own (`emit_owned_copy`).
+            let mut switch_cases = switch_cases;
+            let mut copy_cases: Vec<(BasicBlock<'ctx>, Type)> = Vec::new();
+            for (index, variant) in variants.iter().enumerate() {
+                let variant = self.resolve_type(variant);
+                if matches!(variant, Type::Shape { .. }) {
+                    continue;
+                }
+                if is_string_like(&variant)
+                    || matches!(
+                        variant,
+                        Type::BuiltinArray { .. }
+                            | Type::BuiltinMap { .. }
+                            | Type::BuiltinChannel { .. }
                     )
-                    .map_err(|err| format!("union deepen variant share: {err}"))?
-                    .try_as_basic_value()
-                    .basic()
-                    .ok_or("ynz_channel_share returned void")?
-            } else {
-                emit_owned_copy(
-                    self,
-                    None,
-                    original,
-                    &variant,
-                    CopyMode::Body,
-                    "deepen_variant",
-                )?
-                .0
-            };
+                {
+                    let block = self
+                        .ctx
+                        .append_basic_block(deepen_fn, &format!("copy_variant{index}"));
+                    switch_cases.push((self.i64().const_int(index as u64, false), block));
+                    copy_cases.push((block, variant));
+                }
+            }
             self.builder
-                .build_store(payload_addr, copied)
-                .map_err(|err| format!("union deepen variant store: {err}"))?;
+                .build_switch(tag, done, &switch_cases)
+                .map_err(|err| format!("union deepen switch: {err}"))?;
+            for ((index, shape_name), case_bb) in
+                layout.shape_variants.iter().zip(case_blocks.iter())
+            {
+                self.builder.position_at_end(*case_bb);
+                let payload_addr = self.union_payload_addr(slot, &layout, "deepen")?;
+                if layout.boxed {
+                    let source_cell = self
+                        .builder
+                        .build_load(self.ptr(), payload_addr, "source_cell")
+                        .map_err(|err| format!("union deepen cell load: {err}"))?
+                        .into_pointer_value();
+                    self.clone_shape_variant_into_slot(
+                        source_cell,
+                        payload_addr,
+                        &layout,
+                        shape_name,
+                        true,
+                        &format!("deepen{index}"),
+                    )?;
+                } else {
+                    self.deepen_shape_fields(payload_addr, shape_name)?;
+                }
+                self.builder
+                    .build_unconditional_branch(done)
+                    .map_err(|err| format!("union deepen case branch: {err}"))?;
+            }
+            for (block, variant) in copy_cases {
+                self.builder.position_at_end(block);
+                let payload_addr = self.union_payload_addr(slot, &layout, "deepen_variant")?;
+                let original = self
+                    .builder
+                    .build_load(self.ptr(), payload_addr, "variant_original")
+                    .map_err(|err| format!("union deepen variant load: {err}"))?;
+                // A channel is shared, not copied: the copy holds a counted reference of its own.
+                let copied: BasicValueEnum<'ctx> = if matches!(variant, Type::BuiltinChannel { .. })
+                {
+                    self.builder
+                        .build_call(
+                            self.rt.ynz_channel_share,
+                            &[original.into()],
+                            "deepen_variant_share",
+                        )
+                        .map_err(|err| format!("union deepen variant share: {err}"))?
+                        .try_as_basic_value()
+                        .basic()
+                        .ok_or("ynz_channel_share returned void")?
+                } else {
+                    emit_owned_copy(
+                        self,
+                        None,
+                        original,
+                        &variant,
+                        CopyMode::Body,
+                        "deepen_variant",
+                    )?
+                    .0
+                };
+                self.builder
+                    .build_store(payload_addr, copied)
+                    .map_err(|err| format!("union deepen variant store: {err}"))?;
+                self.builder
+                    .build_unconditional_branch(done)
+                    .map_err(|err| format!("union deepen variant branch: {err}"))?;
+            }
+            self.builder.position_at_end(done);
             self.builder
-                .build_unconditional_branch(done)
-                .map_err(|err| format!("union deepen variant branch: {err}"))?;
-        }
-        self.builder.position_at_end(done);
-        self.builder
-            .build_return(None)
-            .map_err(|err| format!("union deepen return: {err}"))?;
-        if let Some(block) = saved_block {
-            self.builder.position_at_end(block);
-        }
-        Ok(deepen_fn)
+                .build_return(None)
+                .map_err(|err| format!("union deepen return: {err}"))?;
+            Ok(())
+        })
     }
 
     /// READ a persisted union slot as a union value: a pointer to a per-site frame envelope
@@ -6162,23 +6244,16 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     ///
     /// Time: O(f) for f items in the module  Space: O(1)
     fn callee_ec_success(&self, callee: &str) -> Option<Type> {
-        self.typed
-            .module
-            .items
-            .iter()
-            .find_map(|item| match item {
-                Item::Function(function) if function.name == callee && function.errors_capable => {
-                    Some(declared_return_type(self.typed, self.shape_table, function))
-                }
-                _ => None,
-            })
+        let signature = self.callee_signature(callee)?;
+        signature
+            .declaration
+            .filter(|function| function.errors_capable)
+            .map(|function| declared_return_type(self.typed, self.shape_table, function))
             .or_else(|| {
-                self.imported_fns
-                    .get(callee)
-                    .and_then(|sig| match &sig.ret {
-                        Type::ErrorsCapable { inner } => Some((**inner).clone()),
-                        _ => None,
-                    })
+                signature.imported.and_then(|sig| match &sig.ret {
+                    Type::ErrorsCapable { inner } => Some((**inner).clone()),
+                    _ => None,
+                })
             })
     }
 
@@ -6314,9 +6389,8 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         maybe: bool,
         site: &str,
     ) -> Result<inkwell::values::StructValue<'ctx>, String> {
-        let layout = self.union_layout(variants)?;
+        let (scratch, layout) = self.alloca_union_slot(variants, &format!("{site}_slot"))?;
         let slot_ty = self.union_slot_llvm(&layout);
-        let scratch = self.alloca_in_entry_llvm(slot_ty, &format!("{site}_slot"))?;
         self.builder
             .build_store(scratch, slot_ty.const_zero())
             .map_err(|err| format!("{site}: zero the result slot: {err}"))?;
@@ -6367,8 +6441,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         maybe: bool,
         site: &str,
     ) -> Result<inkwell::values::StructValue<'ctx>, String> {
-        let layout = self.union_layout(variants)?;
-        let slot_ty = self.union_slot_llvm(&layout);
+        let (slot, _layout) = self.alloca_union_slot(variants, &format!("{site}_slot"))?;
         let err = self
             .builder
             .build_extract_value(result, 0, &format!("{site}_err"))
@@ -6378,7 +6451,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .builder
             .build_extract_value(result, 1, &format!("{site}_slot_value"))
             .map_err(|err| format!("{site}: extract slot: {err}"))?;
-        let slot = self.alloca_in_entry_llvm(slot_ty, &format!("{site}_slot"))?;
         self.builder
             .build_store(slot, slot_value)
             .map_err(|err| format!("{site}: store the result slot: {err}"))?;
@@ -6440,9 +6512,8 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         maybe: bool,
         site: &str,
     ) -> Result<inkwell::values::StructValue<'ctx>, String> {
-        let layout = self.union_layout(variants)?;
+        let (slot, layout) = self.alloca_union_slot(variants, &format!("{site}_slot"))?;
         let slot_ty = self.union_slot_llvm(&layout);
-        let slot = self.alloca_in_entry_llvm(slot_ty, &format!("{site}_slot"))?;
         self.builder
             .build_store(slot, slot_ty.const_zero())
             .map_err(|err| format!("{site}: zero the copied slot: {err}"))?;
@@ -6745,9 +6816,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         variants: &[Type],
         site: &str,
     ) -> Result<PointerValue<'ctx>, String> {
-        let layout = self.union_layout(variants)?;
-        let slot_ty = self.union_slot_llvm(&layout);
-        let slot = self.alloca_in_entry_llvm(slot_ty, &format!("{site}_owned"))?;
+        let (slot, _layout) = self.alloca_union_slot(variants, &format!("{site}_owned"))?;
         self.union_persist_into(value, slot, variants, &format!("{site}_owned"))?;
         self.union_slot_to_value(slot, variants, &format!("{site}_owned"))
     }
@@ -6807,17 +6876,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .builder
             .build_ptr_to_int(view, self.i64(), &format!("{site}_maybe_bits"))
             .map_err(|err| format!("{site}: view bits: {err}"))?;
-        let env = self.alloca_in_entry_llvm(self.maybe_type(), &format!("{site}_maybe_pair"))?;
-        for (index, word) in [(0u32, flag), (1u32, bits)] {
-            let gep = self
-                .builder
-                .build_struct_gep(self.maybe_type(), env, index, &format!("{site}_maybe_word"))
-                .map_err(|err| format!("{site}: maybe gep: {err}"))?;
-            self.builder
-                .build_store(gep, word)
-                .map_err(|err| format!("{site}: maybe word store: {err}"))?;
-        }
-        Ok(env)
+        self.build_maybe_envelope(flag, bits, site)
     }
 
     /// `region` itself, or null when the moved flag `flag_bits` (the local's first frame slot) is
@@ -7367,12 +7426,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     ) -> Result<(), String> {
         let size = self.shape_abi_size_const(shape_name, "shape_bytes_into_embed_slot")?;
         let dest = self.embed_dest(site, slot)?;
-        self.builder
-            .build_memcpy(dest, 1, src, 1, size)
-            .map_err(|err| format!("embed slot memcpy {site}: {err}"))?;
-        self.deepen_unless_moved(src, dest, shape_name)?;
-        self.free_taken_shape_cell(src, size)?;
-        Ok(())
+        self.copy_shape_bytes_into(
+            dest,
+            src,
+            size,
+            shape_name,
+            true,
+            &format!("embed slot {site}"),
+        )
     }
 
     /// Persist-side ownership (v0.3-M5 P2 fix round 2): allocate a COUNTED heap
@@ -7421,9 +7482,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         shape_name: &str,
     ) -> Result<(), String> {
         let size = self.shape_abi_size_const(shape_name, "free_taken_ec_shape_cell")?;
-        self.builder
-            .build_call(self.rt.ynz_free, &[old_cell.into(), size.into()], "")
-            .map_err(|err| format!("free the taken errors cell: {err}"))?;
+        self.free_shape_cell(old_cell, size)?;
         let result = self
             .builder
             .build_load(self.ptr(), result_slot, "ec_taken_result")
@@ -7451,10 +7510,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     ) -> Result<PointerValue<'ctx>, String> {
         let size = self.shape_abi_size_const(shape_name, "shape_bytes_to_heap_cell")?;
         let cell = self.heap_cell(size, site)?;
-        self.builder
-            .build_memcpy(cell, 1, src, 1, size)
-            .map_err(|e| format!("shape_bytes_to_heap_cell memcpy: {e}"))?;
-        self.deepen_unless_moved(src, cell, shape_name)?;
+        self.copy_shape_bytes_into(
+            cell,
+            src,
+            size,
+            shape_name,
+            false,
+            "shape_bytes_to_heap_cell",
+        )?;
         Ok(cell)
     }
 
@@ -7763,10 +7826,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// Per-site ENTRY-BLOCK buffer an iteration reads a map key into: 16 bytes for a decimal key,
     /// one i64 cell otherwise (a string key arrives as its stored pointer).
     fn map_key_out_buffer(&self, key_ty: &Type, site: &str) -> Result<PointerValue<'ctx>, String> {
-        match self.map_key_kind(key_ty)? {
-            MapKeyKind::Number => self.alloca_in_entry_llvm(self.i128(), site),
-            MapKeyKind::String | MapKeyKind::Int => self.alloca_in_entry_llvm(self.i64(), site),
-        }
+        let wide = match self.map_key_kind(key_ty)? {
+            MapKeyKind::Number => true,
+            MapKeyKind::String | MapKeyKind::Int => false,
+        };
+        self.out_buffer(wide, site)
     }
 
     /// The i64 bits a filled key buffer stands for in a `MapEntry`: the buffer's ADDRESS for a
@@ -7778,17 +7842,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         key_ty: &Type,
         site: &str,
     ) -> Result<inkwell::values::IntValue<'ctx>, String> {
-        match self.map_key_kind(key_ty)? {
-            MapKeyKind::Number => self
-                .builder
-                .build_ptr_to_int(key_out, self.i64(), site)
-                .map_err(|err| format!("map key address: {err}")),
-            MapKeyKind::String | MapKeyKind::Int => self
-                .builder
-                .build_load(self.i64(), key_out, site)
-                .map(|value| value.into_int_value())
-                .map_err(|err| format!("map key load: {err}")),
-        }
+        let is_number = match self.map_key_kind(key_ty)? {
+            MapKeyKind::Number => true,
+            MapKeyKind::String | MapKeyKind::Int => false,
+        };
+        self.bits_from_out(key_out, is_number, site, site)
     }
 
     /// Allocate a new heap map for `key_ty` keys and `val_ty` values (the ONLY ynz_map_new
@@ -7904,21 +7962,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             MapKeyKind::Number => self.rt.ynz_map_get_decimal,
             MapKeyKind::Int => self.rt.ynz_map_get,
         };
-        let flag = self
-            .builder
-            .build_call(callee, &[map.into(), key, out.into()], site)
-            .map_err(|e| format!("map_val_get_into: {e}"))?
-            .try_as_basic_value()
-            .basic()
-            .ok_or("ynz_map_get returned void")?
-            .into_int_value();
+        let flag = self.call_int(callee, &[map.into(), key, out.into()], site)?;
         Ok(flag)
     }
 
     /// get + `{i64 flag, i64 bits}` maybe-envelope packing — the shared read path
-    /// for `m[key]` and `.get()`. Mirrors `array_elem_get_maybe` byte-for-byte:
-    /// out buffer + get_into + bits-from-out + envelope re-pack into a per-site
-    /// ENTRY-BLOCK maybe slot (same reuse/ownership contract).
+    /// for `m[key]` and `.get()`: out buffer + get_into + bits-from-out, packed by
+    /// `build_maybe_envelope` into a per-site ENTRY-BLOCK maybe slot (the same
+    /// reuse/ownership contract as `array_elem_get_maybe`).
     fn map_val_get_maybe(
         &self,
         map: PointerValue<'ctx>,
@@ -7930,22 +7981,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         let out = self.array_elem_out_buffer(val_ty, site)?;
         let flag = self.map_val_get_into(map, key, kind, out, site)?;
         let bits = self.array_elem_bits_from_out(out, val_ty, site)?;
-        let maybe_slot = self.alloca_in_entry_llvm(self.maybe_type(), &format!("{site}_maybe"))?;
-        let h = self
-            .builder
-            .build_struct_gep(self.maybe_type(), maybe_slot, 0, &format!("{site}_has"))
-            .map_err(|e| format!("{e}"))?;
-        self.builder
-            .build_store(h, flag)
-            .map_err(|e| format!("{e}"))?;
-        let v = self
-            .builder
-            .build_struct_gep(self.maybe_type(), maybe_slot, 1, &format!("{site}_val"))
-            .map_err(|e| format!("{e}"))?;
-        self.builder
-            .build_store(v, bits)
-            .map_err(|e| format!("{e}"))?;
-        Ok(maybe_slot)
+        self.build_maybe_envelope(flag, bits, site)
     }
 
     /// Read the entry at insertion-order `pos` (the ONLY ynz_map_iter_get /
@@ -7968,18 +8004,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             MapKeyKind::Number => self.rt.ynz_map_iter_get_decimal,
             MapKeyKind::Int => self.rt.ynz_map_iter_get,
         };
-        let flag = self
-            .builder
-            .build_call(
-                callee,
-                &[map.into(), pos.into(), key_out.into(), val_out.into()],
-                site,
-            )
-            .map_err(|e| format!("map_iter_get_into: {e}"))?
-            .try_as_basic_value()
-            .basic()
-            .ok_or("ynz_map_iter_get returned void")?
-            .into_int_value();
+        let flag = self.call_int(
+            callee,
+            &[map.into(), pos.into(), key_out.into(), val_out.into()],
+            site,
+        )?;
         Ok(flag)
     }
 
@@ -7989,14 +8018,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         map: PointerValue<'ctx>,
         site: &str,
     ) -> Result<inkwell::values::IntValue<'ctx>, String> {
-        let v = self
-            .builder
-            .build_call(self.rt.ynz_map_count, &[map.into()], site)
-            .map_err(|e| format!("map_count_val: {e}"))?
-            .try_as_basic_value()
-            .basic()
-            .ok_or("ynz_map_count returned void")?
-            .into_int_value();
+        let v = self.call_int(self.rt.ynz_map_count, &[map.into()], site)?;
         Ok(v)
     }
 
@@ -8009,14 +8031,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         key_bits: inkwell::values::IntValue<'ctx>,
         site: &str,
     ) -> Result<inkwell::values::IntValue<'ctx>, String> {
-        let v = self
-            .builder
-            .build_call(self.rt.ynz_map_has, &[map.into(), key_bits.into()], site)
-            .map_err(|e| format!("map_has_int: {e}"))?
-            .try_as_basic_value()
-            .basic()
-            .ok_or("ynz_map_has returned void")?
-            .into_int_value();
+        let v = self.call_int(self.rt.ynz_map_has, &[map.into(), key_bits.into()], site)?;
         Ok(v)
     }
 
@@ -8033,121 +8048,111 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// Time: O(v) to emit once per union  Space: O(v)
     fn boxed_union_eq_fn(&self, variants: &[Type]) -> Result<FunctionValue<'ctx>, String> {
         let name = format!("ynz_union_eq_{}", crate::shape_types::union_key(variants));
-        if let Some(existing) = self.module.get_function(&name) {
-            return Ok(existing);
-        }
         let layout = self.union_layout(variants)?;
         let fn_ty = self
             .bool()
             .fn_type(&[self.ptr().into(), self.ptr().into()], false);
-        let eq_fn =
-            self.module
-                .add_function(&name, fn_ty, Some(inkwell::module::Linkage::Internal));
-        let saved_block = self.builder.get_insert_block();
-        let entry = self.ctx.append_basic_block(eq_fn, "entry");
-        let tags_match = self.ctx.append_basic_block(eq_fn, "tags_match");
-        let differ = self.ctx.append_basic_block(eq_fn, "differ");
-        let by_word = self.ctx.append_basic_block(eq_fn, "by_word");
-        self.builder.position_at_end(entry);
-        let slot_a = eq_fn
-            .get_nth_param(0)
-            .ok_or("boxed union equality: missing first slot")?
-            .into_pointer_value();
-        let slot_b = eq_fn
-            .get_nth_param(1)
-            .ok_or("boxed union equality: missing second slot")?
-            .into_pointer_value();
-        let tag_a = self
-            .builder
-            .build_load(self.i64(), slot_a, "tag_a")
-            .map_err(|err| format!("{err}"))?
-            .into_int_value();
-        let tag_b = self
-            .builder
-            .build_load(self.i64(), slot_b, "tag_b")
-            .map_err(|err| format!("{err}"))?
-            .into_int_value();
-        let same_tag = self
-            .builder
-            .build_int_compare(IntPredicate::EQ, tag_a, tag_b, "same_tag")
-            .map_err(|err| format!("{err}"))?;
-        self.builder
-            .build_conditional_branch(same_tag, tags_match, differ)
-            .map_err(|err| format!("{err}"))?;
-        self.builder.position_at_end(differ);
-        self.builder
-            .build_return(Some(&self.bool().const_zero()))
-            .map_err(|err| format!("{err}"))?;
-        self.builder.position_at_end(tags_match);
-        let case_blocks: Vec<BasicBlock<'ctx>> = layout
-            .shape_variants
-            .iter()
-            .map(|(index, _)| {
-                self.ctx
-                    .append_basic_block(eq_fn, &format!("shape_variant{index}"))
-            })
-            .collect();
-        let switch_cases: Vec<(inkwell::values::IntValue<'ctx>, BasicBlock<'ctx>)> = layout
-            .shape_variants
-            .iter()
-            .zip(case_blocks.iter())
-            .map(|((index, _), block)| (self.i64().const_int(*index, false), *block))
-            .collect();
-        self.builder
-            .build_switch(tag_a, by_word, &switch_cases)
-            .map_err(|err| format!("{err}"))?;
-        for ((_, shape_name), case_bb) in layout.shape_variants.iter().zip(case_blocks.iter()) {
-            self.builder.position_at_end(*case_bb);
-            let mut cells = Vec::new();
+        self.get_or_define_internal_fn(&name, fn_ty, |eq_fn| {
+            let tags_match = self.ctx.append_basic_block(eq_fn, "tags_match");
+            let differ = self.ctx.append_basic_block(eq_fn, "differ");
+            let by_word = self.ctx.append_basic_block(eq_fn, "by_word");
+            let slot_a = eq_fn
+                .get_nth_param(0)
+                .ok_or("boxed union equality: missing first slot")?
+                .into_pointer_value();
+            let slot_b = eq_fn
+                .get_nth_param(1)
+                .ok_or("boxed union equality: missing second slot")?
+                .into_pointer_value();
+            let tag_a = self
+                .builder
+                .build_load(self.i64(), slot_a, "tag_a")
+                .map_err(|err| format!("{err}"))?
+                .into_int_value();
+            let tag_b = self
+                .builder
+                .build_load(self.i64(), slot_b, "tag_b")
+                .map_err(|err| format!("{err}"))?
+                .into_int_value();
+            let same_tag = self
+                .builder
+                .build_int_compare(IntPredicate::EQ, tag_a, tag_b, "same_tag")
+                .map_err(|err| format!("{err}"))?;
+            self.builder
+                .build_conditional_branch(same_tag, tags_match, differ)
+                .map_err(|err| format!("{err}"))?;
+            self.builder.position_at_end(differ);
+            self.builder
+                .build_return(Some(&self.bool().const_zero()))
+                .map_err(|err| format!("{err}"))?;
+            self.builder.position_at_end(tags_match);
+            let case_blocks: Vec<BasicBlock<'ctx>> = layout
+                .shape_variants
+                .iter()
+                .map(|(index, _)| {
+                    self.ctx
+                        .append_basic_block(eq_fn, &format!("shape_variant{index}"))
+                })
+                .collect();
+            let switch_cases: Vec<(inkwell::values::IntValue<'ctx>, BasicBlock<'ctx>)> = layout
+                .shape_variants
+                .iter()
+                .zip(case_blocks.iter())
+                .map(|((index, _), block)| (self.i64().const_int(*index, false), *block))
+                .collect();
+            self.builder
+                .build_switch(tag_a, by_word, &switch_cases)
+                .map_err(|err| format!("{err}"))?;
+            for ((_, shape_name), case_bb) in layout.shape_variants.iter().zip(case_blocks.iter()) {
+                self.builder.position_at_end(*case_bb);
+                let mut cells = Vec::new();
+                for slot in [slot_a, slot_b] {
+                    let word_addr = self.union_payload_addr(slot, &layout, "boxed_eq")?;
+                    cells.push(
+                        self.builder
+                            .build_load(self.ptr(), word_addr, "cell")
+                            .map_err(|err| format!("{err}"))?
+                            .into_pointer_value(),
+                    );
+                }
+                let equal = self.shape_value_eq(cells[0], cells[1], shape_name, "boxed_eq")?;
+                self.builder
+                    .build_return(Some(&equal))
+                    .map_err(|err| format!("{err}"))?;
+            }
+            self.builder.position_at_end(by_word);
+            let mut words = Vec::new();
             for slot in [slot_a, slot_b] {
                 let word_addr = self.union_payload_addr(slot, &layout, "boxed_eq")?;
-                cells.push(
+                words.push(
                     self.builder
-                        .build_load(self.ptr(), word_addr, "cell")
+                        .build_load(self.i64(), word_addr, "word")
                         .map_err(|err| format!("{err}"))?
-                        .into_pointer_value(),
+                        .into_int_value(),
                 );
             }
-            let equal = self.shape_value_eq(cells[0], cells[1], shape_name, "boxed_eq")?;
+            let same_word = self
+                .builder
+                .build_int_compare(IntPredicate::EQ, words[0], words[1], "same_word")
+                .map_err(|err| format!("{err}"))?;
+            let is_none = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::EQ,
+                    tag_a,
+                    self.i64().const_int(UNION_NONE_TAG, false),
+                    "is_none",
+                )
+                .map_err(|err| format!("{err}"))?;
+            let equal = self
+                .builder
+                .build_or(same_word, is_none, "plain_equal")
+                .map_err(|err| format!("{err}"))?;
             self.builder
                 .build_return(Some(&equal))
                 .map_err(|err| format!("{err}"))?;
-        }
-        self.builder.position_at_end(by_word);
-        let mut words = Vec::new();
-        for slot in [slot_a, slot_b] {
-            let word_addr = self.union_payload_addr(slot, &layout, "boxed_eq")?;
-            words.push(
-                self.builder
-                    .build_load(self.i64(), word_addr, "word")
-                    .map_err(|err| format!("{err}"))?
-                    .into_int_value(),
-            );
-        }
-        let same_word = self
-            .builder
-            .build_int_compare(IntPredicate::EQ, words[0], words[1], "same_word")
-            .map_err(|err| format!("{err}"))?;
-        let is_none = self
-            .builder
-            .build_int_compare(
-                IntPredicate::EQ,
-                tag_a,
-                self.i64().const_int(UNION_NONE_TAG, false),
-                "is_none",
-            )
-            .map_err(|err| format!("{err}"))?;
-        let equal = self
-            .builder
-            .build_or(same_word, is_none, "plain_equal")
-            .map_err(|err| format!("{err}"))?;
-        self.builder
-            .build_return(Some(&equal))
-            .map_err(|err| format!("{err}"))?;
-        if let Some(block) = saved_block {
-            self.builder.position_at_end(block);
-        }
-        Ok(eq_fn)
+            Ok(())
+        })
     }
 
     /// Field-wise VALUE equality between two shape element pointers.
@@ -8302,18 +8307,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                     // union, which reads a cell only when the tag says the slot owns one.
                     if layout.boxed {
                         let eq_fn = self.boxed_union_eq_fn(&variants)?;
-                        let equal = self
-                            .builder
-                            .build_call(
-                                eq_fn,
-                                &[a_gep.into(), b_gep.into()],
-                                &format!("{site}_ueq_{fname}"),
-                            )
-                            .map_err(|err| format!("{err}"))?
-                            .try_as_basic_value()
-                            .basic()
-                            .ok_or("boxed union equality returned void")?
-                            .into_int_value();
+                        let equal = self.call_int(
+                            eq_fn,
+                            &[a_gep.into(), b_gep.into()],
+                            &format!("{site}_ueq_{fname}"),
+                        )?;
                         acc = self
                             .builder
                             .build_and(acc, equal, &format!("{site}_acc_{fname}"))
@@ -11316,7 +11314,7 @@ fn register_drop_state<'ctx, 'g>(
     let entries = cg
         .typed
         .release_plan
-        .statement_edge(ynz_typeck::release_plan::stmt_source_span(parked_in))
+        .statement_edge(parked_in.span())
         .ok_or_else(|| {
             format!(
                 "internal: the release plan has no statement edge for the statement of `{}` at \
@@ -13523,14 +13521,8 @@ fn lower_sm_for<'ctx, 'g>(
         let held_iter = hold_loop_iterable(cg, iter)?;
         let loop_slots = suspending_loop_slots(cg, loop_idx, iter, body)?;
         let walked_array = loop_iterable_pointer(cg, iter, held_iter)?;
-        let walked_count = cg
-            .builder
-            .build_call(cg.rt.ynz_array_count, &[walked_array.into()], "sm_a_cnt")
-            .map_err(|e| format!("{e}"))?
-            .try_as_basic_value()
-            .basic()
-            .ok_or("array_count void")?
-            .into_int_value();
+        let walked_count =
+            cg.call_int(cg.rt.ynz_array_count, &[walked_array.into()], "sm_a_cnt")?;
         let held_before = begin_suspending_collection_loop(
             cg,
             &loop_slots,
@@ -14338,15 +14330,13 @@ fn load_sm_return_value_typed<'ctx>(
             let variants = cg
                 .envelope_union_variants(&union)
                 .ok_or("sm union return load: lost the variants")?;
-            let layout = cg.union_layout(&variants)?;
             let region_bits =
                 state_machine::load_return_value_i64(ctx, &cg.builder, frame_ptr, tag)?;
             let region = cg
                 .builder
                 .build_int_to_ptr(region_bits, cg.ptr(), &format!("{tag}_union_region"))
                 .map_err(|err| format!("sm union region cast: {err}"))?;
-            let slot =
-                cg.alloca_in_entry_llvm(cg.union_slot_llvm(&layout), &format!("{tag}_union"))?;
+            let (slot, layout) = cg.alloca_union_slot(&variants, &format!("{tag}_union"))?;
             cg.builder
                 .build_memcpy(
                     slot,
@@ -14365,15 +14355,13 @@ fn load_sm_return_value_typed<'ctx>(
             let variants = cg
                 .envelope_union_variants(inner)
                 .ok_or("sm maybe union return load: lost the variants")?;
-            let layout = cg.union_layout(&variants)?;
             let region_bits =
                 state_machine::load_return_value_i64(ctx, &cg.builder, frame_ptr, tag)?;
             let region = cg
                 .builder
                 .build_int_to_ptr(region_bits, cg.ptr(), &format!("{tag}_maybe_union_region"))
                 .map_err(|err| format!("sm maybe union region cast: {err}"))?;
-            let slot = cg
-                .alloca_in_entry_llvm(cg.union_slot_llvm(&layout), &format!("{tag}_maybe_union"))?;
+            let (slot, layout) = cg.alloca_union_slot(&variants, &format!("{tag}_maybe_union"))?;
             cg.builder
                 .build_memcpy(
                     slot,
@@ -14473,22 +14461,14 @@ fn load_sm_return_value_typed<'ctx>(
 ///
 /// O(items) time.
 fn sm_callee_return_type(cg: &Cg<'_, '_>, callee_name: &str) -> Option<Type> {
-    if let Some(signature) = cg.globals.instance_signatures.get(callee_name) {
-        return Some(signature.ret_type.clone());
+    let signature = cg.callee_signature(callee_name)?;
+    if let Some(instance) = signature.instance {
+        return Some(instance.ret_type.clone());
     }
-    cg.typed
-        .module
-        .items
-        .iter()
-        .find_map(|item| {
-            if let ynz_ast::nodes::Item::Function(f) = item {
-                if f.name == callee_name {
-                    return Some(declared_return_type(cg.typed, cg.shape_table, f));
-                }
-            }
-            None
-        })
-        .or_else(|| cg.imported_fns.get(callee_name).map(|sig| sig.ret.clone()))
+    signature
+        .declaration
+        .map(|function| declared_return_type(cg.typed, cg.shape_table, function))
+        .or_else(|| signature.imported.map(|sig| sig.ret.clone()))
 }
 
 /// Extract the callee function name from a `Expr::Call(c)` expression, returning `None`
@@ -19386,18 +19366,11 @@ fn emit_conduit_suspend_point<'ctx, 'g>(
                     .builder
                     .build_ptr_to_int(frame_ptr, i64t, "conduit_token")
                     .map_err(|e| format!("conduit token: {e}"))?;
-                let code = cg
-                    .builder
-                    .build_call(
-                        cg.rt.ynz_channel_send_poll,
-                        &[conduit.into(), value.into(), waker_ctx.into(), token.into()],
-                        &format!("chan_send_{label}"),
-                    )
-                    .map_err(|e| format!("chan send poll {label}: {e}"))?
-                    .try_as_basic_value()
-                    .basic()
-                    .ok_or("ynz_channel_send_poll returned void")?
-                    .into_int_value();
+                let code = cg.call_int(
+                    cg.rt.ynz_channel_send_poll,
+                    &[conduit.into(), value.into(), waker_ctx.into(), token.into()],
+                    &format!("chan_send_{label}"),
+                )?;
                 Ok((code, None))
             }
             ConduitOp::ChanRecv { .. } => {
@@ -19405,33 +19378,19 @@ fn emit_conduit_suspend_point<'ctx, 'g>(
                     .builder
                     .build_alloca(i64t, &format!("chan_recv_out_{label}"))
                     .map_err(|e| format!("chan recv out {label}: {e}"))?;
-                let code = cg
-                    .builder
-                    .build_call(
-                        cg.rt.ynz_channel_recv_poll,
-                        &[conduit.into(), out.into(), waker_ctx.into()],
-                        &format!("chan_recv_{label}"),
-                    )
-                    .map_err(|e| format!("chan recv poll {label}: {e}"))?
-                    .try_as_basic_value()
-                    .basic()
-                    .ok_or("ynz_channel_recv_poll returned void")?
-                    .into_int_value();
+                let code = cg.call_int(
+                    cg.rt.ynz_channel_recv_poll,
+                    &[conduit.into(), out.into(), waker_ctx.into()],
+                    &format!("chan_recv_{label}"),
+                )?;
                 Ok((code, Some((out, None))))
             }
             ConduitOp::HandleSend => {
-                let code = cg
-                    .builder
-                    .build_call(
-                        cg.rt.ynz_handle_send_poll,
-                        &[conduit.into(), value.into(), waker_ctx.into()],
-                        &format!("handle_send_{label}"),
-                    )
-                    .map_err(|e| format!("handle send poll {label}: {e}"))?
-                    .try_as_basic_value()
-                    .basic()
-                    .ok_or("ynz_handle_send_poll returned void")?
-                    .into_int_value();
+                let code = cg.call_int(
+                    cg.rt.ynz_handle_send_poll,
+                    &[conduit.into(), value.into(), waker_ctx.into()],
+                    &format!("handle_send_{label}"),
+                )?;
                 Ok((code, None))
             }
             ConduitOp::HandleRecv => {
@@ -19443,23 +19402,16 @@ fn emit_conduit_suspend_point<'ctx, 'g>(
                     .builder
                     .build_alloca(i64t, &format!("handle_recv_ok_{label}"))
                     .map_err(|e| format!("handle recv ok out {label}: {e}"))?;
-                let code = cg
-                    .builder
-                    .build_call(
-                        cg.rt.ynz_handle_recv_poll,
-                        &[
-                            conduit.into(),
-                            err_out.into(),
-                            ok_out.into(),
-                            waker_ctx.into(),
-                        ],
-                        &format!("handle_recv_{label}"),
-                    )
-                    .map_err(|e| format!("handle recv poll {label}: {e}"))?
-                    .try_as_basic_value()
-                    .basic()
-                    .ok_or("ynz_handle_recv_poll returned void")?
-                    .into_int_value();
+                let code = cg.call_int(
+                    cg.rt.ynz_handle_recv_poll,
+                    &[
+                        conduit.into(),
+                        err_out.into(),
+                        ok_out.into(),
+                        waker_ctx.into(),
+                    ],
+                    &format!("handle_recv_{label}"),
+                )?;
                 Ok((code, Some((err_out, Some(ok_out)))))
             }
         }
@@ -20003,18 +19955,11 @@ fn emit_wait_point<'ctx, 'g>(
     // returns Pending with no waker, and Tokio's reactor never knows to wake it.
     // P0 Contract #11 locked this protocol: the waker_ctx must be forwarded from the
     // enclosing SpawnStateFnFuture::poll's cx argument.
-    let first_poll_result = cg
-        .builder
-        .build_call(
-            cg.rt.ynz_rt_async_sleep_poll,
-            &[handle.into(), waker_ctx.into()],
-            "first_poll",
-        )
-        .map_err(|e| format!("first_poll call: {e}"))?
-        .try_as_basic_value()
-        .basic()
-        .ok_or("ynz_rt_async_sleep_poll returned void")?
-        .into_int_value();
+    let first_poll_result = cg.call_int(
+        cg.rt.ynz_rt_async_sleep_poll,
+        &[handle.into(), waker_ctx.into()],
+        "first_poll",
+    )?;
 
     // Continuation state index and the state/post_wait blocks.
     let continuation_state = *current_state + 1;
@@ -20109,15 +20054,37 @@ fn value_to_i64_bits<'ctx>(
     val: BasicValueEnum<'ctx>,
     resolved: &Type,
 ) -> Result<inkwell::values::IntValue<'ctx>, String> {
-    match resolved {
-        Type::Int | Type::Bool => Ok(val.into_int_value()),
-        Type::Options { .. } => builder
+    match bits_repr(resolved) {
+        Some(BitsRepr::Int | BitsRepr::Bool) => Ok(val.into_int_value()),
+        Some(BitsRepr::Options) => builder
             .build_int_z_extend(val.into_int_value(), i64_ty, "options_to_i")
             .map_err(|e| format!("{e}")),
-        Type::Float => builder
+        Some(BitsRepr::Float) => builder
             .build_bit_cast(val.into_float_value(), i64_ty, "f_to_i")
             .map(|v| v.into_int_value())
             .map_err(|e| format!("{e}")),
+        Some(BitsRepr::Pointer) => builder
+            .build_ptr_to_int(val.into_pointer_value(), i64_ty, "ptr_to_i")
+            .map_err(|e| format!("{e}")),
+        None => Err(format!("cannot convert {:?} to i64 bits", resolved)),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BitsRepr {
+    Pointer,
+    Int,
+    Bool,
+    Float,
+    Options,
+}
+
+fn bits_repr(resolved: &Type) -> Option<BitsRepr> {
+    match resolved {
+        Type::Int => Some(BitsRepr::Int),
+        Type::Bool => Some(BitsRepr::Bool),
+        Type::Options { .. } => Some(BitsRepr::Options),
+        Type::Float => Some(BitsRepr::Float),
         Type::String
         | Type::Number { .. }
         | Type::Shape { .. }
@@ -20127,16 +20094,11 @@ fn value_to_i64_bits<'ctx>(
         | Type::Maybe { .. }
         | Type::BuiltinMap { .. }
         | Type::MapEntry { .. }
-        // v0.3-M4: a channel value is a single owning heap pointer — staged as its i64 pointer
-        // bits (e.g. when a channel local crosses a `wait sleep` suspension point). A
-        // background task handle is likewise a single opaque heap pointer.
         | Type::BuiltinChannel { .. }
         | Type::BackgroundHandle { .. }
         | Type::Union { .. }
-        | Type::Sensitive { .. } => builder
-            .build_ptr_to_int(val.into_pointer_value(), i64_ty, "ptr_to_i")
-            .map_err(|e| format!("{e}")),
-        _ => Err(format!("cannot convert {:?} to i64 bits", resolved)),
+        | Type::Sensitive { .. } => Some(BitsRepr::Pointer),
+        _ => None,
     }
 }
 
@@ -20345,14 +20307,7 @@ fn emit_sm_loop_back_edge<'ctx, 'g>(
         })?;
     let yield_bb = cg.append_block("sm_backedge_yield");
 
-    let preempt_i8 = cg
-        .builder
-        .build_call(cg.rt.ynz_rt_check_preempt, &[waker_ctx.into()], "preempt")
-        .map_err(|e| format!("{err_label} preempt call: {e}"))?
-        .try_as_basic_value()
-        .basic()
-        .ok_or("ynz_rt_check_preempt returned void")?
-        .into_int_value();
+    let preempt_i8 = cg.call_int(cg.rt.ynz_rt_check_preempt, &[waker_ctx.into()], "preempt")?;
     let should_yield = cg
         .builder
         .build_int_compare(
@@ -20549,22 +20504,12 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                     _ => unreachable!(),
                 };
                 if cg.shape_types.get(&shape_name).is_some() {
-                    let src_ptr = val.into_pointer_value();
-                    // Copy size from the ONE authoritative shape-size source
-                    // (`shape_abi_sizes` via `shape_abi_size_const`) — the
-                    // FRAGO 010 twin (`struct_ty.size_of()` + zext) unified
-                    // away (P3 step 5(c), authoritative-derivation §1).
-                    let size_i64 = cg.shape_abi_size_const(&shape_name, "sm shape let")?;
-                    // Load the frame region ptr from the ptr alloca (pre-wired to frame
-                    // in Step 1b). Memcpy from the temp stack alloca into the frame region.
-                    let dest_ptr = cg.embed_dest(name, slot)?;
-                    cg.builder
-                        .build_memcpy(dest_ptr, 1, src_ptr, 1, size_i64)
-                        .map_err(|e| format!("sm shape let memcpy {name}: {e}"))?;
-                    // The copy owns what it owns, as every shape binding does (`shape_bytes_to_owned`):
-                    // a value read from another binding clones its boxes, a fresh one hands them over.
-                    cg.deepen_unless_moved(src_ptr, dest_ptr, &shape_name)?;
-                    cg.free_taken_shape_cell(src_ptr, size_i64)?;
+                    cg.shape_bytes_into_embed_slot(
+                        val.into_pointer_value(),
+                        &shape_name,
+                        slot,
+                        name,
+                    )?;
                     true
                 } else {
                     false
@@ -21181,14 +21126,7 @@ fn lower_stmt_for<'ctx>(
     // Index-based: count code points, then loop 0..count calling ynz_string_codepoint_at.
     if matches!(iter_ty, Type::String) {
         let s_ptr = lower_expr(cg, iter)?.into_pointer_value();
-        let cnt = cg
-            .builder
-            .build_call(cg.rt.ynz_string_count, &[s_ptr.into()], "si_cnt")
-            .map_err(|e| format!("{e}"))?
-            .try_as_basic_value()
-            .basic()
-            .ok_or("string_count void")?
-            .into_int_value();
+        let cnt = cg.call_int(cg.rt.ynz_string_count, &[s_ptr.into()], "si_cnt")?;
 
         let i_slot = cg
             .builder
@@ -21367,14 +21305,7 @@ fn lower_stmt_for<'ctx>(
         // recorded as a hand-over of such a loop fails loudly in `take_handover_row`.
         let hands_rows_over = hands_rows_over && soa_info.is_none();
         let arr_ptr = lower_expr(cg, iter)?.into_pointer_value();
-        let cnt = cg
-            .builder
-            .build_call(cg.rt.ynz_array_count, &[arr_ptr.into()], "for_cnt")
-            .map_err(|e| format!("{e}"))?
-            .try_as_basic_value()
-            .basic()
-            .ok_or("array_count void")?
-            .into_int_value();
+        let cnt = cg.call_int(cg.rt.ynz_array_count, &[arr_ptr.into()], "for_cnt")?;
 
         let i_slot = cg
             .builder
@@ -22580,9 +22511,9 @@ fn lower_stmt_return<'ctx>(
                     let variants = cg
                         .envelope_union_variants(inner)
                         .ok_or("maybe union return: lost the variants")?;
-                    let layout = cg.union_layout(&variants)?;
+                    let (scratch, layout) =
+                        cg.alloca_union_slot(&variants, "maybe_union_ret_slot")?;
                     let slot_ty = cg.union_slot_llvm(&layout);
-                    let scratch = cg.alloca_in_entry_llvm(slot_ty, "maybe_union_ret_slot")?;
                     let (flag, bits) =
                         cg.load_maybe_env_pair(val.into_pointer_value(), "ret_maybe")?;
                     let present = cg
@@ -22666,9 +22597,8 @@ fn lower_stmt_return<'ctx>(
                     let variants = cg
                         .envelope_union_variants(&union)
                         .ok_or("union return: lost the variants")?;
-                    let layout = cg.union_layout(&variants)?;
+                    let (scratch, layout) = cg.alloca_union_slot(&variants, "union_ret_slot")?;
                     let slot_ty = cg.union_slot_llvm(&layout);
-                    let scratch = cg.alloca_in_entry_llvm(slot_ty, "union_ret_slot")?;
                     cg.union_persist_into(
                         val.into_pointer_value(),
                         scratch,
@@ -23303,9 +23233,7 @@ fn own_read_for_store<'ctx>(
             let variants = cg
                 .envelope_union_variants(union)
                 .ok_or("store seam: union lost its variants")?;
-            let layout = cg.union_layout(&variants)?;
-            let slot =
-                cg.alloca_in_entry_llvm(cg.union_slot_llvm(&layout), &format!("{site}_owned"))?;
+            let (slot, _layout) = cg.alloca_union_slot(&variants, &format!("{site}_owned"))?;
             cg.union_persist_into(pointer, slot, &variants, &format!("{site}_owned"))?;
             let view = cg.union_slot_to_value(slot, &variants, &format!("{site}_owned"))?;
             Ok(OwnedRead {
@@ -28078,14 +28006,7 @@ fn to_text<'ctx>(
 
             append_static(cg, builder_val, "[")?;
 
-            let count = cg
-                .builder
-                .build_call(cg.rt.ynz_array_count, &[arr_ptr.into()], "arr_cnt")
-                .map_err(|e| format!("{e}"))?
-                .try_as_basic_value()
-                .basic()
-                .ok_or("ynz_array_count void")?
-                .into_int_value();
+            let count = cg.call_int(cg.rt.ynz_array_count, &[arr_ptr.into()], "arr_cnt")?;
 
             let cap_const = cg.i64().const_int(PRINT_CAP, false);
             let use_full = cg
@@ -29023,12 +28944,11 @@ fn lower_stmt_field_assign<'ctx>(
 
         // An inline union slot: keep a copy of its bytes.
         Some(variants) => {
-            let layout = cg.union_layout(&variants)?;
+            let (saved, layout) = cg.alloca_union_slot(&variants, "field_old_union")?;
             let slot_ty = cg.union_slot_llvm(&layout);
             let size = slot_ty
                 .size_of()
                 .ok_or("field assign: union slot size unavailable")?;
-            let saved = cg.alloca_in_entry_llvm(slot_ty, "field_old_union")?;
             cg.builder
                 .build_memcpy(saved, 1, field_ptr, 1, size)
                 .map_err(|err| format!("field assign save union: {err}"))?;
@@ -29495,94 +29415,54 @@ fn emit_fixed_item_cells_copy<'ctx>(
     site: &str,
 ) -> Result<(), String> {
     let i64_ty = cg.i64();
-    let idx_slot = cg
-        .builder
-        .build_alloca(i64_ty, &format!("{site}_fixed_i"))
-        .map_err(|err| format!("{site} fixed copy idx alloca: {err}"))?;
-    cg.builder
-        .build_store(idx_slot, i64_ty.const_zero())
-        .map_err(|err| format!("{site} fixed copy idx init: {err}"))?;
-    let head = cg.append_block(&format!("{site}_fixed_head"));
-    let body = cg.append_block(&format!("{site}_fixed_body"));
-    let done = cg.append_block(&format!("{site}_fixed_done"));
-    cg.builder
-        .build_unconditional_branch(head)
-        .map_err(|err| format!("{site} fixed copy br: {err}"))?;
-
-    cg.builder.position_at_end(head);
-    let i = cg
-        .builder
-        .build_load(i64_ty, idx_slot, &format!("{site}_fixed_iv"))
-        .map_err(|err| format!("{site} fixed copy idx load: {err}"))?
-        .into_int_value();
-    let more = cg
-        .builder
-        .build_int_compare(
-            IntPredicate::SLT,
-            i,
-            i64_ty.const_int(cell_count, false),
-            &format!("{site}_fixed_more"),
-        )
-        .map_err(|err| format!("{site} fixed copy cmp: {err}"))?;
-    cg.builder
-        .build_conditional_branch(more, body, done)
-        .map_err(|err| format!("{site} fixed copy cond: {err}"))?;
-
-    cg.builder.position_at_end(body);
-    let cell = unsafe {
-        cg.builder
-            .build_gep(i64_ty, cells, &[i], &format!("{site}_fixed_cell"))
-            .map_err(|err| format!("{site} fixed copy gep: {err}"))?
-    };
-    let bits = cg
-        .builder
-        .build_load(i64_ty, cell, &format!("{site}_fixed_bits"))
-        .map_err(|err| format!("{site} fixed copy load: {err}"))?
-        .into_int_value();
-    let item = cg
-        .builder
-        .build_int_to_ptr(bits, cg.ptr(), &format!("{site}_fixed_item"))
-        .map_err(|err| format!("{site} fixed copy inttoptr: {err}"))?;
-    let copied: BasicValueEnum<'ctx> = match elem_ty {
-        Type::Shape { name } => cg
-            .shape_bytes_to_heap_cell(item, name, &format!("{site}_item"))?
-            .into(),
-        _ => {
-            emit_owned_copy(
-                cg,
-                None,
-                item.into(),
-                elem_ty,
-                CopyMode::Body,
-                &format!("{site}_item"),
-            )?
-            .0
-        }
-    };
-    let copied_bits = cg
-        .builder
-        .build_ptr_to_int(
-            copied.into_pointer_value(),
-            i64_ty,
-            &format!("{site}_fixed_new_bits"),
-        )
-        .map_err(|err| format!("{site} fixed copy ptrtoint: {err}"))?;
-    cg.builder
-        .build_store(cell, copied_bits)
-        .map_err(|err| format!("{site} fixed copy store: {err}"))?;
-    let next = cg
-        .builder
-        .build_int_add(i, i64_ty.const_int(1, false), &format!("{site}_fixed_next"))
-        .map_err(|err| format!("{site} fixed copy add: {err}"))?;
-    cg.builder
-        .build_store(idx_slot, next)
-        .map_err(|err| format!("{site} fixed copy idx store: {err}"))?;
-    cg.builder
-        .build_unconditional_branch(head)
-        .map_err(|err| format!("{site} fixed copy loop br: {err}"))?;
-
-    cg.builder.position_at_end(done);
-    Ok(())
+    cg.emit_counted_loop(
+        i64_ty.const_int(cell_count, false),
+        &format!("{site}_fixed"),
+        |i| {
+            let cell = unsafe {
+                cg.builder
+                    .build_gep(i64_ty, cells, &[i], &format!("{site}_fixed_cell"))
+                    .map_err(|err| format!("{site} fixed copy gep: {err}"))?
+            };
+            let bits = cg
+                .builder
+                .build_load(i64_ty, cell, &format!("{site}_fixed_bits"))
+                .map_err(|err| format!("{site} fixed copy load: {err}"))?
+                .into_int_value();
+            let item = cg
+                .builder
+                .build_int_to_ptr(bits, cg.ptr(), &format!("{site}_fixed_item"))
+                .map_err(|err| format!("{site} fixed copy inttoptr: {err}"))?;
+            let copied: BasicValueEnum<'ctx> = match elem_ty {
+                Type::Shape { name } => cg
+                    .shape_bytes_to_heap_cell(item, name, &format!("{site}_item"))?
+                    .into(),
+                _ => {
+                    emit_owned_copy(
+                        cg,
+                        None,
+                        item.into(),
+                        elem_ty,
+                        CopyMode::Body,
+                        &format!("{site}_item"),
+                    )?
+                    .0
+                }
+            };
+            let copied_bits = cg
+                .builder
+                .build_ptr_to_int(
+                    copied.into_pointer_value(),
+                    i64_ty,
+                    &format!("{site}_fixed_new_bits"),
+                )
+                .map_err(|err| format!("{site} fixed copy ptrtoint: {err}"))?;
+            cg.builder
+                .build_store(cell, copied_bits)
+                .map_err(|err| format!("{site} fixed copy store: {err}"))?;
+            Ok(())
+        },
+    )
 }
 
 /// Give every entry of an already-cloned map a copy of the heap its value owns, when the value is
@@ -29605,164 +29485,158 @@ fn emit_map_values_deep_copy<'ctx>(
     let key_kind = cg.map_key_kind(key_ty)?;
     let i64_ty = cg.i64();
     let count = cg.map_count_val(map, &format!("{site}_values_count"))?;
-    let position_slot = cg.alloca_in_entry_llvm(i64_ty, &format!("{site}_values_i"))?;
     let key_slot = cg.map_key_out_buffer(key_ty, &format!("{site}_values_key"))?;
     let value_buffer = cg.array_elem_out_buffer(&value_ty, &format!("{site}_values"))?;
-    cg.builder
-        .build_store(position_slot, i64_ty.const_zero())
-        .map_err(|err| format!("{site} map values init: {err}"))?;
-    let head = cg.append_block(&format!("{site}_values_head"));
-    let body = cg.append_block(&format!("{site}_values_body"));
-    let done = cg.append_block(&format!("{site}_values_done"));
-    cg.builder
-        .build_unconditional_branch(head)
-        .map_err(|err| format!("{site} map values br: {err}"))?;
-    cg.builder.position_at_end(head);
-    let position = cg
-        .builder
-        .build_load(i64_ty, position_slot, &format!("{site}_values_pos"))
-        .map_err(|err| format!("{site} map values pos: {err}"))?
-        .into_int_value();
-    let more = cg
-        .builder
-        .build_int_compare(
-            IntPredicate::SLT,
+    cg.emit_counted_loop(count, &format!("{site}_values"), |position| {
+        cg.map_iter_get_into(
+            map,
             position,
-            count,
-            &format!("{site}_values_more"),
-        )
-        .map_err(|err| format!("{site} map values cmp: {err}"))?;
-    cg.builder
-        .build_conditional_branch(more, body, done)
-        .map_err(|err| format!("{site} map values cond: {err}"))?;
-    cg.builder.position_at_end(body);
-    cg.map_iter_get_into(
-        map,
-        position,
-        key_kind,
-        key_slot,
-        value_buffer,
-        &format!("{site}_values_get"),
-    )?;
-    if let Some(variants) = cg.envelope_union_variants(&value_ty) {
-        let deepen = cg.union_deepen_fn(&variants)?;
-        cg.builder
-            .build_call(deepen, &[value_buffer.into()], "")
-            .map_err(|err| format!("{site} map values union: {err}"))?;
-    } else if let Type::Shape { name } = &value_ty {
-        cg.deepen_shape_fields(value_buffer, name)?;
-    } else {
-        let bits = cg
-            .builder
-            .build_load(i64_ty, value_buffer, &format!("{site}_values_bits"))
-            .map_err(|err| format!("{site} map values bits: {err}"))?
-            .into_int_value();
-        let original = cg
-            .builder
-            .build_int_to_ptr(bits, cg.ptr(), &format!("{site}_values_item"))
-            .map_err(|err| format!("{site} map values inttoptr: {err}"))?;
-        let (copied, _) = emit_owned_copy(
-            cg,
-            None,
-            original.into(),
-            &value_ty,
-            CopyMode::Body,
-            &format!("{site}_values_item"),
+            key_kind,
+            key_slot,
+            value_buffer,
+            &format!("{site}_values_get"),
         )?;
-        let copied_bits = cg
-            .builder
-            .build_ptr_to_int(
-                copied.into_pointer_value(),
-                i64_ty,
-                &format!("{site}_values_new"),
-            )
-            .map_err(|err| format!("{site} map values ptrtoint: {err}"))?;
+        if let Some(variants) = cg.envelope_union_variants(&value_ty) {
+            let deepen = cg.union_deepen_fn(&variants)?;
+            cg.builder
+                .build_call(deepen, &[value_buffer.into()], "")
+                .map_err(|err| format!("{site} map values union: {err}"))?;
+        } else if let Type::Shape { name } = &value_ty {
+            cg.deepen_shape_fields(value_buffer, name)?;
+        } else {
+            let bits = cg
+                .builder
+                .build_load(i64_ty, value_buffer, &format!("{site}_values_bits"))
+                .map_err(|err| format!("{site} map values bits: {err}"))?
+                .into_int_value();
+            let original = cg
+                .builder
+                .build_int_to_ptr(bits, cg.ptr(), &format!("{site}_values_item"))
+                .map_err(|err| format!("{site} map values inttoptr: {err}"))?;
+            let (copied, _) = emit_owned_copy(
+                cg,
+                None,
+                original.into(),
+                &value_ty,
+                CopyMode::Body,
+                &format!("{site}_values_item"),
+            )?;
+            let copied_bits = cg
+                .builder
+                .build_ptr_to_int(
+                    copied.into_pointer_value(),
+                    i64_ty,
+                    &format!("{site}_values_new"),
+                )
+                .map_err(|err| format!("{site} map values ptrtoint: {err}"))?;
+            cg.builder
+                .build_store(value_buffer, copied_bits)
+                .map_err(|err| format!("{site} map values store: {err}"))?;
+        }
+        let null = cg.ptr().const_null();
+        let zero = cg.i32().const_zero();
+        match key_kind {
+            MapKeyKind::Number => {
+                // The key sits in its 16-byte buffer; the runtime copies it and finds the cloned entry
+                // (an equal key), so only the value is replaced.
+                cg.builder
+                    .build_call(
+                        cg.rt.ynz_map_set_decimal,
+                        &[
+                            map.into(),
+                            key_slot.into(),
+                            value_buffer.into(),
+                            null.into(),
+                            zero.into(),
+                        ],
+                        "",
+                    )
+                    .map_err(|err| format!("{site} map values set: {err}"))?;
+            }
+            MapKeyKind::String => {
+                let key_bits = cg
+                    .builder
+                    .build_load(i64_ty, key_slot, &format!("{site}_values_key_bits"))
+                    .map_err(|err| format!("{site} map values key: {err}"))?
+                    .into_int_value();
+                let key = cg
+                    .builder
+                    .build_int_to_ptr(key_bits, cg.ptr(), &format!("{site}_values_key_ptr"))
+                    .map_err(|err| format!("{site} map values key ptr: {err}"))?;
+                cg.builder
+                    .build_call(
+                        cg.rt.ynz_map_set_str,
+                        &[
+                            map.into(),
+                            key.into(),
+                            value_buffer.into(),
+                            null.into(),
+                            null.into(),
+                            zero.into(),
+                        ],
+                        "",
+                    )
+                    .map_err(|err| format!("{site} map values set: {err}"))?;
+            }
+            MapKeyKind::Int => {
+                let key_bits = cg
+                    .builder
+                    .build_load(i64_ty, key_slot, &format!("{site}_values_key_bits"))
+                    .map_err(|err| format!("{site} map values key: {err}"))?
+                    .into_int_value();
+                cg.builder
+                    .build_call(
+                        cg.rt.ynz_map_set,
+                        &[
+                            map.into(),
+                            key_bits.into(),
+                            value_buffer.into(),
+                            null.into(),
+                            zero.into(),
+                        ],
+                        "",
+                    )
+                    .map_err(|err| format!("{site} map values set: {err}"))?;
+            }
+        }
+        Ok(())
+    })
+}
+
+fn emit_array_elements_rewrite<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    arr: PointerValue<'ctx>,
+    slot_ty: BasicTypeEnum<'ctx>,
+    site: &str,
+    loop_name: &str,
+    copy_step: impl FnOnce(PointerValue<'ctx>) -> Result<(), String>,
+) -> Result<(), String> {
+    let len = cg.call_int(cg.rt.ynz_array_count, &[arr.into()], &format!("{site}_len"))?;
+    let element_slot = cg.alloca_in_entry_llvm(slot_ty, &format!("{site}_{loop_name}_slot"))?;
+    cg.emit_counted_loop(len, &format!("{site}_{loop_name}"), |i| {
         cg.builder
-            .build_store(value_buffer, copied_bits)
-            .map_err(|err| format!("{site} map values store: {err}"))?;
-    }
-    let null = cg.ptr().const_null();
-    let zero = cg.i32().const_zero();
-    match key_kind {
-        MapKeyKind::Number => {
-            // The key sits in its 16-byte buffer; the runtime copies it and finds the cloned entry
-            // (an equal key), so only the value is replaced.
-            cg.builder
-                .build_call(
-                    cg.rt.ynz_map_set_decimal,
-                    &[
-                        map.into(),
-                        key_slot.into(),
-                        value_buffer.into(),
-                        null.into(),
-                        zero.into(),
-                    ],
-                    "",
-                )
-                .map_err(|err| format!("{site} map values set: {err}"))?;
-        }
-        MapKeyKind::String => {
-            let key_bits = cg
-                .builder
-                .build_load(i64_ty, key_slot, &format!("{site}_values_key_bits"))
-                .map_err(|err| format!("{site} map values key: {err}"))?
-                .into_int_value();
-            let key = cg
-                .builder
-                .build_int_to_ptr(key_bits, cg.ptr(), &format!("{site}_values_key_ptr"))
-                .map_err(|err| format!("{site} map values key ptr: {err}"))?;
-            cg.builder
-                .build_call(
-                    cg.rt.ynz_map_set_str,
-                    &[
-                        map.into(),
-                        key.into(),
-                        value_buffer.into(),
-                        null.into(),
-                        null.into(),
-                        zero.into(),
-                    ],
-                    "",
-                )
-                .map_err(|err| format!("{site} map values set: {err}"))?;
-        }
-        MapKeyKind::Int => {
-            let key_bits = cg
-                .builder
-                .build_load(i64_ty, key_slot, &format!("{site}_values_key_bits"))
-                .map_err(|err| format!("{site} map values key: {err}"))?
-                .into_int_value();
-            cg.builder
-                .build_call(
-                    cg.rt.ynz_map_set,
-                    &[
-                        map.into(),
-                        key_bits.into(),
-                        value_buffer.into(),
-                        null.into(),
-                        zero.into(),
-                    ],
-                    "",
-                )
-                .map_err(|err| format!("{site} map values set: {err}"))?;
-        }
-    }
-    let next = cg
-        .builder
-        .build_int_add(
-            position,
-            i64_ty.const_int(1, false),
-            &format!("{site}_values_next"),
-        )
-        .map_err(|err| format!("{site} map values add: {err}"))?;
-    cg.builder
-        .build_store(position_slot, next)
-        .map_err(|err| format!("{site} map values step: {err}"))?;
-    cg.builder
-        .build_unconditional_branch(head)
-        .map_err(|err| format!("{site} map values loop br: {err}"))?;
-    cg.builder.position_at_end(done);
-    Ok(())
+            .build_call(
+                cg.rt.ynz_array_get,
+                &[arr.into(), i.into(), element_slot.into()],
+                &format!("{site}_{loop_name}_get"),
+            )
+            .map_err(|err| format!("{site} {loop_name} get: {err}"))?;
+        copy_step(element_slot)?;
+        cg.builder
+            .build_call(
+                cg.rt.ynz_array_set,
+                &[
+                    arr.into(),
+                    i.into(),
+                    element_slot.into(),
+                    cg.ptr().const_null().into(),
+                    cg.i32().const_zero().into(),
+                ],
+                &format!("{site}_{loop_name}_set"),
+            )
+            .map_err(|err| format!("{site} {loop_name} set: {err}"))?;
+        Ok(())
+    })
 }
 
 /// Copy every element of an already-cloned array whose cells hold pointers to separately
@@ -29783,111 +29657,39 @@ fn emit_array_elem_deep_copy<'ctx>(
     site: &str,
 ) -> Result<(), String> {
     let i64_ty = cg.i64();
-    let len = cg
-        .builder
-        .build_call(cg.rt.ynz_array_count, &[arr.into()], &format!("{site}_len"))
-        .map_err(|e| format!("{site} deep count: {e}"))?
-        .try_as_basic_value()
-        .basic()
-        .ok_or_else(|| format!("{site} deep count: returned void"))?
-        .into_int_value();
-    let idx_slot = cg
-        .builder
-        .build_alloca(i64_ty, &format!("{site}_deep_i"))
-        .map_err(|e| format!("{site} deep idx alloca: {e}"))?;
-    cg.builder
-        .build_store(idx_slot, i64_ty.const_zero())
-        .map_err(|e| format!("{site} deep idx init: {e}"))?;
-    let cell_slot = cg
-        .builder
-        .build_alloca(i64_ty, &format!("{site}_deep_cell"))
-        .map_err(|e| format!("{site} deep cell alloca: {e}"))?;
-
-    let head = cg.append_block(&format!("{site}_deep_head"));
-    let body = cg.append_block(&format!("{site}_deep_body"));
-    let done = cg.append_block(&format!("{site}_deep_done"));
-    cg.builder
-        .build_unconditional_branch(head)
-        .map_err(|e| format!("{site} deep br: {e}"))?;
-
-    cg.builder.position_at_end(head);
-    let i = cg
-        .builder
-        .build_load(i64_ty, idx_slot, &format!("{site}_deep_i_v"))
-        .map_err(|e| format!("{site} deep idx load: {e}"))?
-        .into_int_value();
-    let more = cg
-        .builder
-        .build_int_compare(IntPredicate::SLT, i, len, &format!("{site}_deep_more"))
-        .map_err(|e| format!("{site} deep cmp: {e}"))?;
-    cg.builder
-        .build_conditional_branch(more, body, done)
-        .map_err(|e| format!("{site} deep cond: {e}"))?;
-
-    cg.builder.position_at_end(body);
-    cg.builder
-        .build_call(
-            cg.rt.ynz_array_get,
-            &[arr.into(), i.into(), cell_slot.into()],
-            &format!("{site}_deep_get"),
-        )
-        .map_err(|e| format!("{site} deep get: {e}"))?;
-    let bits = cg
-        .builder
-        .build_load(i64_ty, cell_slot, &format!("{site}_deep_bits"))
-        .map_err(|e| format!("{site} deep bits load: {e}"))?
-        .into_int_value();
-    let item_ptr = cg
-        .builder
-        .build_int_to_ptr(bits, cg.ptr(), &format!("{site}_deep_item"))
-        .map_err(|e| format!("{site} deep inttoptr: {e}"))?;
-    // The recursion: the item is copied by the SAME emitter, so a three-deep nesting is
-    // handled by the same rule as a one-deep one and neither can drift from the other.
-    let (copied, _free) = emit_owned_copy(
-        cg,
-        None,
-        item_ptr.into(),
-        elem_ty,
-        mode,
-        &format!("{site}_item"),
-    )?;
-    let copied_bits = cg
-        .builder
-        .build_ptr_to_int(
-            copied.into_pointer_value(),
-            i64_ty,
-            &format!("{site}_deep_new_bits"),
-        )
-        .map_err(|e| format!("{site} deep ptrtoint: {e}"))?;
-    cg.builder
-        .build_store(cell_slot, copied_bits)
-        .map_err(|e| format!("{site} deep cell store: {e}"))?;
-    cg.builder
-        .build_call(
-            cg.rt.ynz_array_set,
-            &[
-                arr.into(),
-                i.into(),
-                cell_slot.into(),
-                cg.ptr().const_null().into(),
-                cg.i32().const_zero().into(),
-            ],
-            &format!("{site}_deep_set"),
-        )
-        .map_err(|e| format!("{site} deep set: {e}"))?;
-    let next = cg
-        .builder
-        .build_int_add(i, i64_ty.const_int(1, false), &format!("{site}_deep_next"))
-        .map_err(|e| format!("{site} deep add: {e}"))?;
-    cg.builder
-        .build_store(idx_slot, next)
-        .map_err(|e| format!("{site} deep idx store: {e}"))?;
-    cg.builder
-        .build_unconditional_branch(head)
-        .map_err(|e| format!("{site} deep loop br: {e}"))?;
-
-    cg.builder.position_at_end(done);
-    Ok(())
+    emit_array_elements_rewrite(cg, arr, i64_ty.into(), site, "deep", |cell_slot| {
+        let bits = cg
+            .builder
+            .build_load(i64_ty, cell_slot, &format!("{site}_deep_bits"))
+            .map_err(|e| format!("{site} deep bits load: {e}"))?
+            .into_int_value();
+        let item_ptr = cg
+            .builder
+            .build_int_to_ptr(bits, cg.ptr(), &format!("{site}_deep_item"))
+            .map_err(|e| format!("{site} deep inttoptr: {e}"))?;
+        // The recursion: the item is copied by the SAME emitter, so a three-deep nesting is
+        // handled by the same rule as a one-deep one and neither can drift from the other.
+        let (copied, _free) = emit_owned_copy(
+            cg,
+            None,
+            item_ptr.into(),
+            elem_ty,
+            mode,
+            &format!("{site}_item"),
+        )?;
+        let copied_bits = cg
+            .builder
+            .build_ptr_to_int(
+                copied.into_pointer_value(),
+                i64_ty,
+                &format!("{site}_deep_new_bits"),
+            )
+            .map_err(|e| format!("{site} deep ptrtoint: {e}"))?;
+        cg.builder
+            .build_store(cell_slot, copied_bits)
+            .map_err(|e| format!("{site} deep cell store: {e}"))?;
+        Ok(())
+    })
 }
 
 /// Give every element of an already-cloned `array<Shape>` a copy of what it owns, when the shape
@@ -29901,81 +29703,13 @@ fn emit_array_shape_deepen<'ctx>(
     shape_name: &str,
     site: &str,
 ) -> Result<(), String> {
-    let i64_ty = cg.i64();
     let struct_ty = cg
         .shape_types
         .get(shape_name)
         .ok_or_else(|| format!("{site}: LLVM type for `{shape_name}` not found"))?;
-    let len = cg
-        .builder
-        .build_call(cg.rt.ynz_array_count, &[arr.into()], &format!("{site}_len"))
-        .map_err(|err| format!("{site} shape copy count: {err}"))?
-        .try_as_basic_value()
-        .basic()
-        .ok_or_else(|| format!("{site} shape copy count: returned void"))?
-        .into_int_value();
-    let idx_slot = cg.alloca_in_entry_llvm(i64_ty, &format!("{site}_shape_i"))?;
-    let element_slot = cg.alloca_in_entry_llvm(struct_ty, &format!("{site}_shape_elem"))?;
-    cg.builder
-        .build_store(idx_slot, i64_ty.const_zero())
-        .map_err(|err| format!("{site} shape copy idx init: {err}"))?;
-
-    let head = cg.append_block(&format!("{site}_shape_head"));
-    let body = cg.append_block(&format!("{site}_shape_body"));
-    let done = cg.append_block(&format!("{site}_shape_done"));
-    cg.builder
-        .build_unconditional_branch(head)
-        .map_err(|err| format!("{site} shape copy br: {err}"))?;
-
-    cg.builder.position_at_end(head);
-    let i = cg
-        .builder
-        .build_load(i64_ty, idx_slot, &format!("{site}_shape_iv"))
-        .map_err(|err| format!("{site} shape copy idx load: {err}"))?
-        .into_int_value();
-    let more = cg
-        .builder
-        .build_int_compare(IntPredicate::SLT, i, len, &format!("{site}_shape_more"))
-        .map_err(|err| format!("{site} shape copy cmp: {err}"))?;
-    cg.builder
-        .build_conditional_branch(more, body, done)
-        .map_err(|err| format!("{site} shape copy cond: {err}"))?;
-
-    cg.builder.position_at_end(body);
-    cg.builder
-        .build_call(
-            cg.rt.ynz_array_get,
-            &[arr.into(), i.into(), element_slot.into()],
-            &format!("{site}_shape_get"),
-        )
-        .map_err(|err| format!("{site} shape copy get: {err}"))?;
-    cg.deepen_shape_fields(element_slot, shape_name)?;
-    cg.builder
-        .build_call(
-            cg.rt.ynz_array_set,
-            &[
-                arr.into(),
-                i.into(),
-                element_slot.into(),
-                cg.ptr().const_null().into(),
-                cg.i32().const_zero().into(),
-            ],
-            &format!("{site}_shape_set"),
-        )
-        .map_err(|err| format!("{site} shape copy set: {err}"))?;
-    let next = cg
-        .builder
-        .build_int_add(i, i64_ty.const_int(1, false), &format!("{site}_shape_next"))
-        .map_err(|err| format!("{site} shape copy add: {err}"))?;
-    cg.builder
-        .build_store(idx_slot, next)
-        .map_err(|err| format!("{site} shape copy idx store: {err}"))?;
-    cg.builder
-        .build_unconditional_branch(head)
-        .map_err(|err| format!("{site} shape copy loop br: {err}"))?;
-
-    cg.builder.position_at_end(done);
-    Ok(())
+    emit_array_elements_rewrite(cg, arr, struct_ty.into(), site, "shape", |element_slot| {
+        cg.deepen_shape_fields(element_slot, shape_name)
+    })
 }
 
 // ── The one release helper (v0.3-M9 C3c / C6) ───────────────────────────────────────────────
@@ -30467,57 +30201,47 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             }
             _ => {}
         }
-        if let Some(existing) = self.module.get_function(&name) {
-            return Ok(Some(existing));
-        }
-        let release = self.module.add_function(
-            &name,
-            self.ctx.void_type().fn_type(&[self.ptr().into()], false),
-            Some(inkwell::module::Linkage::Internal),
-        );
-        let saved_block = self.builder.get_insert_block();
-        let entry = self.ctx.append_basic_block(release, "entry");
-        self.builder.position_at_end(entry);
-        let value = release
-            .get_nth_param(0)
-            .ok_or("release: missing value parameter")?
-            .into_pointer_value();
-        // A nested shape's cell is null once a `let` took it out of a temporary
-        // (`lower_taken_field`), and the temporary's release skips it. Only a shape some `Take` of
-        // this module moves out can have a null cell here, so only its release checks (Rust's
-        // `Box` drop has no check; `Option<Box>`, where one can be absent, carries this one).
-        if owns_cell
-            && matches!(&step, ReleaseStep::Shape { name } if self.typed.non_owned_reads.takes_nested_shape(name))
-        {
-            let release_cell = self.ctx.append_basic_block(release, "release_cell");
-            let taken = self.ctx.append_basic_block(release, "release_cell_taken");
-            let is_null = self
-                .builder
-                .build_is_null(value, "cell_taken")
-                .map_err(|err| format!("release cell null check {name}: {err}"))?;
-            self.builder
-                .build_conditional_branch(is_null, taken, release_cell)
-                .map_err(|err| format!("release cell branch {name}: {err}"))?;
-            self.builder.position_at_end(taken);
+        let fn_type = self.ctx.void_type().fn_type(&[self.ptr().into()], false);
+        self.get_or_define_internal_fn(&name, fn_type, |release| {
+            let value = release
+                .get_nth_param(0)
+                .ok_or("release: missing value parameter")?
+                .into_pointer_value();
+            // A nested shape's cell is null once a `let` took it out of a temporary
+            // (`lower_taken_field`), and the temporary's release skips it. Only a shape some `Take` of
+            // this module moves out can have a null cell here, so only its release checks (Rust's
+            // `Box` drop has no check; `Option<Box>`, where one can be absent, carries this one).
+            if owns_cell
+                && matches!(&step, ReleaseStep::Shape { name } if self.typed.non_owned_reads.takes_nested_shape(name))
+            {
+                let release_cell = self.ctx.append_basic_block(release, "release_cell");
+                let taken = self.ctx.append_basic_block(release, "release_cell_taken");
+                let is_null = self
+                    .builder
+                    .build_is_null(value, "cell_taken")
+                    .map_err(|err| format!("release cell null check {name}: {err}"))?;
+                self.builder
+                    .build_conditional_branch(is_null, taken, release_cell)
+                    .map_err(|err| format!("release cell branch {name}: {err}"))?;
+                self.builder.position_at_end(taken);
+                self.builder
+                    .build_return(None)
+                    .map_err(|err| format!("release cell taken return {name}: {err}"))?;
+                self.builder.position_at_end(release_cell);
+            }
+            self.emit_release_body(release, &step, local, block_contents, value, &name)?;
+            if owns_cell {
+                let size = self.release_cell_size(&step)?;
+                self.builder
+                    .build_call(self.rt.ynz_free, &[value.into(), size.into()], "")
+                    .map_err(|err| format!("release cell free {name}: {err}"))?;
+            }
             self.builder
                 .build_return(None)
-                .map_err(|err| format!("release cell taken return {name}: {err}"))?;
-            self.builder.position_at_end(release_cell);
-        }
-        self.emit_release_body(release, &step, local, block_contents, value, &name)?;
-        if owns_cell {
-            let size = self.release_cell_size(&step)?;
-            self.builder
-                .build_call(self.rt.ynz_free, &[value.into(), size.into()], "")
-                .map_err(|err| format!("release cell free {name}: {err}"))?;
-        }
-        self.builder
-            .build_return(None)
-            .map_err(|err| format!("release return {name}: {err}"))?;
-        if let Some(block) = saved_block {
-            self.builder.position_at_end(block);
-        }
-        Ok(Some(release))
+                .map_err(|err| format!("release return {name}: {err}"))?;
+            Ok(())
+        })
+        .map(Some)
     }
 
     /// Call the stored-value release `glue` on the value at `address`: the address itself for an
@@ -32416,22 +32140,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         if let Some(worked_out) = self.typed.inferred_return_types.get(callee) {
             return Ok(worked_out.clone());
         }
-        self.sig_table
-            .fns
-            .get(callee)
-            .map(|signature| signature.ret.clone())
-            .or_else(|| {
-                self.imported_fns
-                    .get(callee)
-                    .map(|signature| signature.ret.clone())
-            })
-            .or_else(|| {
-                self.globals
-                    .instance_signatures
-                    .get(callee)
-                    .map(|signature| signature.ret_type.clone())
-            })
-            .ok_or_else(|| format!("handle spawn: signature for `{callee}` not found"))
+        let not_found = || format!("handle spawn: signature for `{callee}` not found");
+        let signature = self.callee_signature(callee).ok_or_else(not_found)?;
+        signature
+            .table
+            .map(|table| table.ret.clone())
+            .or_else(|| signature.imported.map(|imported| imported.ret.clone()))
+            .or_else(|| signature.instance.map(|instance| instance.ret_type.clone()))
+            .ok_or_else(not_found)
     }
 
     /// The element type and length of `ret` when it is a `fixed` list of known length (an `errors`
@@ -32481,100 +32197,90 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         let resolved = self.resolve_type(ret);
         let bytes = self.handle_cell_bytes(&resolved)?;
         let name = format!("ynz_handle_result_release_{}", mangle_type(&resolved));
-        if let Some(existing) = self.module.get_function(&name) {
-            return Ok(existing);
-        }
         let peeled = match &resolved {
             Type::ErrorsCapable { inner } => self.resolve_type(inner),
             other => other.clone(),
         };
-        let release = self.module.add_function(
-            &name,
-            self.ctx
-                .void_type()
-                .fn_type(&[self.i64().into(), self.i64().into()], false),
-            Some(inkwell::module::Linkage::Internal),
-        );
-        let items = self.release_fn(&peeled, false)?;
-        let saved_block = self.builder.get_insert_block();
-        let entry = self.ctx.append_basic_block(release, "entry");
-        let failed_bb = self.ctx.append_basic_block(release, "failed");
-        let ok_bb = self.ctx.append_basic_block(release, "ok");
-        let release_bb = self.ctx.append_basic_block(release, "release");
-        let done_bb = self.ctx.append_basic_block(release, "done");
-        self.builder.position_at_end(entry);
-        let error_bits = release
-            .get_nth_param(0)
-            .ok_or("handle fixed release: missing err")?
-            .into_int_value();
-        let ok_bits = release
-            .get_nth_param(1)
-            .ok_or("handle fixed release: missing ok")?
-            .into_int_value();
-        let failed = self
-            .builder
-            .build_int_compare(
-                IntPredicate::NE,
-                error_bits,
-                self.i64().const_zero(),
-                "completion_failed",
-            )
-            .map_err(|err| format!("handle fixed release failed cmp: {err}"))?;
-        self.builder
-            .build_conditional_branch(failed, failed_bb, ok_bb)
-            .map_err(|err| format!("handle fixed release failed branch: {err}"))?;
-        self.builder.position_at_end(failed_bb);
-        let error_object = self
-            .builder
-            .build_int_to_ptr(error_bits, self.ptr(), "completion_error")
-            .map_err(|err| format!("handle fixed release error: {err}"))?;
-        self.builder
-            .build_call(self.rt.ynz_error_drop, &[error_object.into()], "")
-            .map_err(|err| format!("handle fixed release error drop: {err}"))?;
-        self.builder
-            .build_unconditional_branch(done_bb)
-            .map_err(|err| format!("handle fixed release failed join: {err}"))?;
-        self.builder.position_at_end(ok_bb);
-        let present = self
-            .builder
-            .build_int_compare(
-                IntPredicate::NE,
-                ok_bits,
-                self.i64().const_zero(),
-                "completion_present",
-            )
-            .map_err(|err| format!("handle fixed release cmp: {err}"))?;
-        self.builder
-            .build_conditional_branch(present, release_bb, done_bb)
-            .map_err(|err| format!("handle fixed release branch: {err}"))?;
-        self.builder.position_at_end(release_bb);
-        let cell = self
-            .builder
-            .build_int_to_ptr(ok_bits, self.ptr(), "completion_cell")
-            .map_err(|err| format!("handle fixed release cell: {err}"))?;
-        if let Some(glue) = items {
+        let fn_type = self
+            .ctx
+            .void_type()
+            .fn_type(&[self.i64().into(), self.i64().into()], false);
+        self.get_or_define_internal_fn(&name, fn_type, |release| {
+            let items = self.release_fn(&peeled, false)?;
+            let failed_bb = self.ctx.append_basic_block(release, "failed");
+            let ok_bb = self.ctx.append_basic_block(release, "ok");
+            let release_bb = self.ctx.append_basic_block(release, "release");
+            let done_bb = self.ctx.append_basic_block(release, "done");
+            let error_bits = release
+                .get_nth_param(0)
+                .ok_or("handle fixed release: missing err")?
+                .into_int_value();
+            let ok_bits = release
+                .get_nth_param(1)
+                .ok_or("handle fixed release: missing ok")?
+                .into_int_value();
+            let failed = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::NE,
+                    error_bits,
+                    self.i64().const_zero(),
+                    "completion_failed",
+                )
+                .map_err(|err| format!("handle fixed release failed cmp: {err}"))?;
             self.builder
-                .build_call(glue, &[cell.into()], "")
-                .map_err(|err| format!("handle fixed release items: {err}"))?;
-        }
-        self.builder
-            .build_call(
-                self.rt.ynz_free,
-                &[cell.into(), self.i64().const_int(bytes, false).into()],
-                "",
-            )
-            .map_err(|err| format!("handle fixed release free: {err}"))?;
-        self.builder
-            .build_unconditional_branch(done_bb)
-            .map_err(|err| format!("handle fixed release join: {err}"))?;
-        self.builder.position_at_end(done_bb);
-        self.builder
-            .build_return(None)
-            .map_err(|err| format!("handle fixed release return: {err}"))?;
-        if let Some(block) = saved_block {
-            self.builder.position_at_end(block);
-        }
-        Ok(release)
+                .build_conditional_branch(failed, failed_bb, ok_bb)
+                .map_err(|err| format!("handle fixed release failed branch: {err}"))?;
+            self.builder.position_at_end(failed_bb);
+            let error_object = self
+                .builder
+                .build_int_to_ptr(error_bits, self.ptr(), "completion_error")
+                .map_err(|err| format!("handle fixed release error: {err}"))?;
+            self.builder
+                .build_call(self.rt.ynz_error_drop, &[error_object.into()], "")
+                .map_err(|err| format!("handle fixed release error drop: {err}"))?;
+            self.builder
+                .build_unconditional_branch(done_bb)
+                .map_err(|err| format!("handle fixed release failed join: {err}"))?;
+            self.builder.position_at_end(ok_bb);
+            let present = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::NE,
+                    ok_bits,
+                    self.i64().const_zero(),
+                    "completion_present",
+                )
+                .map_err(|err| format!("handle fixed release cmp: {err}"))?;
+            self.builder
+                .build_conditional_branch(present, release_bb, done_bb)
+                .map_err(|err| format!("handle fixed release branch: {err}"))?;
+            self.builder.position_at_end(release_bb);
+            let cell = self
+                .builder
+                .build_int_to_ptr(ok_bits, self.ptr(), "completion_cell")
+                .map_err(|err| format!("handle fixed release cell: {err}"))?;
+            if let Some(glue) = items {
+                self.builder
+                    .build_call(glue, &[cell.into()], "")
+                    .map_err(|err| format!("handle fixed release items: {err}"))?;
+            }
+            self.builder
+                .build_call(
+                    self.rt.ynz_free,
+                    &[cell.into(), self.i64().const_int(bytes, false).into()],
+                    "",
+                )
+                .map_err(|err| format!("handle fixed release free: {err}"))?;
+            self.builder
+                .build_unconditional_branch(done_bb)
+                .map_err(|err| format!("handle fixed release join: {err}"))?;
+            self.builder.position_at_end(done_bb);
+            self.builder
+                .build_return(None)
+                .map_err(|err| format!("handle fixed release return: {err}"))?;
+            Ok(())
+        })
     }
 
     /// The function `void(ptr slot, ptr err_out, ptr ok_out)` that moves a union result out of the
@@ -32590,98 +32296,88 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         let resolved = self.resolve_type(ret);
         let slot_size = self.handle_cell_bytes(&resolved)?;
         let name = format!("ynz_handle_move_{}", mangle_type(&resolved));
-        if let Some(existing) = self.module.get_function(&name) {
-            return Ok(existing);
-        }
-        let move_fn = self.module.add_function(
-            &name,
-            self.ctx.void_type().fn_type(
-                &[self.ptr().into(), self.ptr().into(), self.ptr().into()],
-                false,
-            ),
-            Some(inkwell::module::Linkage::Internal),
+        let fn_type = self.ctx.void_type().fn_type(
+            &[self.ptr().into(), self.ptr().into(), self.ptr().into()],
+            false,
         );
-        let saved_block = self.builder.get_insert_block();
-        let entry = self.ctx.append_basic_block(move_fn, "entry");
-        let move_bb = self.ctx.append_basic_block(move_fn, "move");
-        let done_bb = self.ctx.append_basic_block(move_fn, "done");
-        self.builder.position_at_end(entry);
-        let param = |index: u32| -> Result<PointerValue<'ctx>, String> {
-            Ok(move_fn
-                .get_nth_param(index)
-                .ok_or("handle union move: missing parameter")?
-                .into_pointer_value())
-        };
-        let (slot, err_out, ok_out) = (param(0)?, param(1)?, param(2)?);
-        let is_errors = matches!(resolved, Type::ErrorsCapable { .. });
-        let word = |offset: u64, label: &str| -> Result<inkwell::values::IntValue<'ctx>, String> {
-            // SAFETY: the return slot is 16 bytes (`FRAME_OFFSET_RETURN_SLOT`).
-            let address = unsafe {
-                self.builder
-                    .build_gep(
-                        self.ctx.i8_type(),
-                        slot,
-                        &[self.i64().const_int(offset, false)],
-                        label,
-                    )
-                    .map_err(|e| format!("handle union move gep {label}: {e}"))?
+        self.get_or_define_internal_fn(&name, fn_type, |move_fn| {
+            let move_bb = self.ctx.append_basic_block(move_fn, "move");
+            let done_bb = self.ctx.append_basic_block(move_fn, "done");
+            let param = |index: u32| -> Result<PointerValue<'ctx>, String> {
+                Ok(move_fn
+                    .get_nth_param(index)
+                    .ok_or("handle union move: missing parameter")?
+                    .into_pointer_value())
             };
-            Ok(self
+            let (slot, err_out, ok_out) = (param(0)?, param(1)?, param(2)?);
+            let is_errors = matches!(resolved, Type::ErrorsCapable { .. });
+            let word =
+                |offset: u64, label: &str| -> Result<inkwell::values::IntValue<'ctx>, String> {
+                    // SAFETY: the return slot is 16 bytes (`FRAME_OFFSET_RETURN_SLOT`).
+                    let address = unsafe {
+                        self.builder
+                            .build_gep(
+                                self.ctx.i8_type(),
+                                slot,
+                                &[self.i64().const_int(offset, false)],
+                                label,
+                            )
+                            .map_err(|e| format!("handle union move gep {label}: {e}"))?
+                    };
+                    Ok(self
+                        .builder
+                        .build_load(self.i64(), address, label)
+                        .map_err(|e| format!("handle union move load {label}: {e}"))?
+                        .into_int_value())
+                };
+            let (err, region_bits) = if is_errors {
+                (word(0, "move_err")?, word(8, "move_region")?)
+            } else {
+                (self.i64().const_zero(), word(0, "move_region")?)
+            };
+            self.builder
+                .build_store(err_out, err)
+                .map_err(|e| format!("handle union move err store: {e}"))?;
+            self.builder
+                .build_store(ok_out, self.i64().const_zero())
+                .map_err(|e| format!("handle union move ok init: {e}"))?;
+            let succeeded = self
                 .builder
-                .build_load(self.i64(), address, label)
-                .map_err(|e| format!("handle union move load {label}: {e}"))?
-                .into_int_value())
-        };
-        let (err, region_bits) = if is_errors {
-            (word(0, "move_err")?, word(8, "move_region")?)
-        } else {
-            (self.i64().const_zero(), word(0, "move_region")?)
-        };
-        self.builder
-            .build_store(err_out, err)
-            .map_err(|e| format!("handle union move err store: {e}"))?;
-        self.builder
-            .build_store(ok_out, self.i64().const_zero())
-            .map_err(|e| format!("handle union move ok init: {e}"))?;
-        let succeeded = self
-            .builder
-            .build_int_compare(
-                IntPredicate::EQ,
-                err,
-                self.i64().const_zero(),
-                "move_succeeded",
-            )
-            .map_err(|e| format!("handle union move cmp: {e}"))?;
-        self.builder
-            .build_conditional_branch(succeeded, move_bb, done_bb)
-            .map_err(|e| format!("handle union move branch: {e}"))?;
-        self.builder.position_at_end(move_bb);
-        let cell = self.heap_cell(self.i64().const_int(slot_size, false), "handle_union")?;
-        let region = self
-            .builder
-            .build_int_to_ptr(region_bits, self.ptr(), "move_region_ptr")
-            .map_err(|e| format!("handle union move region: {e}"))?;
-        self.builder
-            .build_memcpy(cell, 1, region, 1, self.i64().const_int(slot_size, false))
-            .map_err(|e| format!("handle union move copy: {e}"))?;
-        let cell_bits = self
-            .builder
-            .build_ptr_to_int(cell, self.i64(), "move_cell_bits")
-            .map_err(|e| format!("handle union move cell bits: {e}"))?;
-        self.builder
-            .build_store(ok_out, cell_bits)
-            .map_err(|e| format!("handle union move ok store: {e}"))?;
-        self.builder
-            .build_unconditional_branch(done_bb)
-            .map_err(|e| format!("handle union move join: {e}"))?;
-        self.builder.position_at_end(done_bb);
-        self.builder
-            .build_return(None)
-            .map_err(|e| format!("handle union move return: {e}"))?;
-        if let Some(block) = saved_block {
-            self.builder.position_at_end(block);
-        }
-        Ok(move_fn)
+                .build_int_compare(
+                    IntPredicate::EQ,
+                    err,
+                    self.i64().const_zero(),
+                    "move_succeeded",
+                )
+                .map_err(|e| format!("handle union move cmp: {e}"))?;
+            self.builder
+                .build_conditional_branch(succeeded, move_bb, done_bb)
+                .map_err(|e| format!("handle union move branch: {e}"))?;
+            self.builder.position_at_end(move_bb);
+            let cell = self.heap_cell(self.i64().const_int(slot_size, false), "handle_union")?;
+            let region = self
+                .builder
+                .build_int_to_ptr(region_bits, self.ptr(), "move_region_ptr")
+                .map_err(|e| format!("handle union move region: {e}"))?;
+            self.builder
+                .build_memcpy(cell, 1, region, 1, self.i64().const_int(slot_size, false))
+                .map_err(|e| format!("handle union move copy: {e}"))?;
+            let cell_bits = self
+                .builder
+                .build_ptr_to_int(cell, self.i64(), "move_cell_bits")
+                .map_err(|e| format!("handle union move cell bits: {e}"))?;
+            self.builder
+                .build_store(ok_out, cell_bits)
+                .map_err(|e| format!("handle union move ok store: {e}"))?;
+            self.builder
+                .build_unconditional_branch(done_bb)
+                .map_err(|e| format!("handle union move join: {e}"))?;
+            self.builder.position_at_end(done_bb);
+            self.builder
+                .build_return(None)
+                .map_err(|e| format!("handle union move return: {e}"))?;
+            Ok(())
+        })
     }
 
     /// `handle_result_release_fn` for a union result: the completion's `ok` is the cell
@@ -32700,86 +32396,77 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             return Ok(None);
         };
         let name = format!("ynz_handle_result_release_{}", mangle_type(&resolved));
-        if let Some(existing) = self.module.get_function(&name) {
-            return Ok(Some(existing));
-        }
-        let release = self.module.add_function(
-            &name,
-            self.ctx
-                .void_type()
-                .fn_type(&[self.i64().into(), self.i64().into()], false),
-            Some(inkwell::module::Linkage::Internal),
-        );
-        let saved_block = self.builder.get_insert_block();
-        let entry = self.ctx.append_basic_block(release, "entry");
-        let failed_bb = self.ctx.append_basic_block(release, "failed");
-        let ok_bb = self.ctx.append_basic_block(release, "ok");
-        let release_bb = self.ctx.append_basic_block(release, "release");
-        let done_bb = self.ctx.append_basic_block(release, "done");
-        self.builder.position_at_end(entry);
-        let error_bits = release
-            .get_nth_param(0)
-            .ok_or("handle union release: missing err")?
-            .into_int_value();
-        let ok_bits = release
-            .get_nth_param(1)
-            .ok_or("handle union release: missing ok")?
-            .into_int_value();
-        let failed = self
-            .builder
-            .build_int_compare(
-                IntPredicate::NE,
-                error_bits,
-                self.i64().const_zero(),
-                "completion_failed",
-            )
-            .map_err(|e| format!("handle union release cmp: {e}"))?;
-        self.builder
-            .build_conditional_branch(failed, failed_bb, ok_bb)
-            .map_err(|e| format!("handle union release branch: {e}"))?;
-        self.builder.position_at_end(failed_bb);
-        let error_object = self
-            .builder
-            .build_int_to_ptr(error_bits, self.ptr(), "completion_error")
-            .map_err(|e| format!("handle union release error: {e}"))?;
-        self.builder
-            .build_call(self.rt.ynz_error_drop, &[error_object.into()], "")
-            .map_err(|e| format!("handle union release error drop: {e}"))?;
-        self.builder
-            .build_unconditional_branch(done_bb)
-            .map_err(|e| format!("handle union release failed join: {e}"))?;
-        self.builder.position_at_end(ok_bb);
-        let present = self
-            .builder
-            .build_int_compare(
-                IntPredicate::NE,
-                ok_bits,
-                self.i64().const_zero(),
-                "completion_present",
-            )
-            .map_err(|e| format!("handle union release present: {e}"))?;
-        self.builder
-            .build_conditional_branch(present, release_bb, done_bb)
-            .map_err(|e| format!("handle union release ok branch: {e}"))?;
-        self.builder.position_at_end(release_bb);
-        let cell = self
-            .builder
-            .build_int_to_ptr(ok_bits, self.ptr(), "completion_cell")
-            .map_err(|e| format!("handle union release cell: {e}"))?;
-        self.builder
-            .build_call(glue, &[cell.into()], "")
-            .map_err(|e| format!("handle union release call: {e}"))?;
-        self.builder
-            .build_unconditional_branch(done_bb)
-            .map_err(|e| format!("handle union release join: {e}"))?;
-        self.builder.position_at_end(done_bb);
-        self.builder
-            .build_return(None)
-            .map_err(|e| format!("handle union release return: {e}"))?;
-        if let Some(block) = saved_block {
-            self.builder.position_at_end(block);
-        }
-        Ok(Some(release))
+        let fn_type = self
+            .ctx
+            .void_type()
+            .fn_type(&[self.i64().into(), self.i64().into()], false);
+        self.get_or_define_internal_fn(&name, fn_type, |release| {
+            let failed_bb = self.ctx.append_basic_block(release, "failed");
+            let ok_bb = self.ctx.append_basic_block(release, "ok");
+            let release_bb = self.ctx.append_basic_block(release, "release");
+            let done_bb = self.ctx.append_basic_block(release, "done");
+            let error_bits = release
+                .get_nth_param(0)
+                .ok_or("handle union release: missing err")?
+                .into_int_value();
+            let ok_bits = release
+                .get_nth_param(1)
+                .ok_or("handle union release: missing ok")?
+                .into_int_value();
+            let failed = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::NE,
+                    error_bits,
+                    self.i64().const_zero(),
+                    "completion_failed",
+                )
+                .map_err(|e| format!("handle union release cmp: {e}"))?;
+            self.builder
+                .build_conditional_branch(failed, failed_bb, ok_bb)
+                .map_err(|e| format!("handle union release branch: {e}"))?;
+            self.builder.position_at_end(failed_bb);
+            let error_object = self
+                .builder
+                .build_int_to_ptr(error_bits, self.ptr(), "completion_error")
+                .map_err(|e| format!("handle union release error: {e}"))?;
+            self.builder
+                .build_call(self.rt.ynz_error_drop, &[error_object.into()], "")
+                .map_err(|e| format!("handle union release error drop: {e}"))?;
+            self.builder
+                .build_unconditional_branch(done_bb)
+                .map_err(|e| format!("handle union release failed join: {e}"))?;
+            self.builder.position_at_end(ok_bb);
+            let present = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::NE,
+                    ok_bits,
+                    self.i64().const_zero(),
+                    "completion_present",
+                )
+                .map_err(|e| format!("handle union release present: {e}"))?;
+            self.builder
+                .build_conditional_branch(present, release_bb, done_bb)
+                .map_err(|e| format!("handle union release ok branch: {e}"))?;
+            self.builder.position_at_end(release_bb);
+            let cell = self
+                .builder
+                .build_int_to_ptr(ok_bits, self.ptr(), "completion_cell")
+                .map_err(|e| format!("handle union release cell: {e}"))?;
+            self.builder
+                .build_call(glue, &[cell.into()], "")
+                .map_err(|e| format!("handle union release call: {e}"))?;
+            self.builder
+                .build_unconditional_branch(done_bb)
+                .map_err(|e| format!("handle union release join: {e}"))?;
+            self.builder.position_at_end(done_bb);
+            self.builder
+                .build_return(None)
+                .map_err(|e| format!("handle union release return: {e}"))?;
+            Ok(())
+        })
+        .map(Some)
     }
 
     /// The function `void(i64 err, i64 ok)` that releases the heap a completion of a background task
@@ -32828,87 +32515,78 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             _ => return Ok(None),
         };
         let name = format!("ynz_handle_result_release_{}", mangle_type(&resolved));
-        if let Some(existing) = self.module.get_function(&name) {
-            return Ok(Some(existing));
-        }
         let Some(glue) = self.release_fn(&value_type, owns_cell)? else {
             return Ok(None);
         };
-        let release = self.module.add_function(
-            &name,
-            self.ctx
-                .void_type()
-                .fn_type(&[self.i64().into(), self.i64().into()], false),
-            Some(inkwell::module::Linkage::Internal),
-        );
-        let saved_block = self.builder.get_insert_block();
-        let entry = self.ctx.append_basic_block(release, "entry");
-        self.builder.position_at_end(entry);
-        let error_bits = release
-            .get_nth_param(0)
-            .ok_or("handle result release: missing err")?
-            .into_int_value();
-        let ok_bits = release
-            .get_nth_param(1)
-            .ok_or("handle result release: missing ok")?
-            .into_int_value();
-        if matches!(resolved, Type::ErrorsCapable { .. }) {
-            let companion = self
-                .builder
-                .build_alloca(errors_result_type(self.ctx), "completion")
-                .map_err(|e| format!("handle result companion: {e}"))?;
-            let mut result = errors_result_type(self.ctx).const_zero();
-            result = self
-                .builder
-                .build_insert_value(result, error_bits, 0, "completion_err")
-                .map_err(|e| format!("handle result err: {e}"))?
-                .into_struct_value();
-            result = self
-                .builder
-                .build_insert_value(result, ok_bits, 1, "completion_ok")
-                .map_err(|e| format!("handle result ok: {e}"))?
-                .into_struct_value();
+        let fn_type = self
+            .ctx
+            .void_type()
+            .fn_type(&[self.i64().into(), self.i64().into()], false);
+        self.get_or_define_internal_fn(&name, fn_type, |release| {
+            let error_bits = release
+                .get_nth_param(0)
+                .ok_or("handle result release: missing err")?
+                .into_int_value();
+            let ok_bits = release
+                .get_nth_param(1)
+                .ok_or("handle result release: missing ok")?
+                .into_int_value();
+            if matches!(resolved, Type::ErrorsCapable { .. }) {
+                let companion = self
+                    .builder
+                    .build_alloca(errors_result_type(self.ctx), "completion")
+                    .map_err(|e| format!("handle result companion: {e}"))?;
+                let mut result = errors_result_type(self.ctx).const_zero();
+                result = self
+                    .builder
+                    .build_insert_value(result, error_bits, 0, "completion_err")
+                    .map_err(|e| format!("handle result err: {e}"))?
+                    .into_struct_value();
+                result = self
+                    .builder
+                    .build_insert_value(result, ok_bits, 1, "completion_ok")
+                    .map_err(|e| format!("handle result ok: {e}"))?
+                    .into_struct_value();
+                self.builder
+                    .build_store(companion, result)
+                    .map_err(|e| format!("handle result store: {e}"))?;
+                self.builder
+                    .build_call(glue, &[companion.into()], "")
+                    .map_err(|e| format!("handle result release call: {e}"))?;
+            } else {
+                let release_bb = self.ctx.append_basic_block(release, "release");
+                let done_bb = self.ctx.append_basic_block(release, "done");
+                let present = self
+                    .builder
+                    .build_int_compare(
+                        IntPredicate::NE,
+                        ok_bits,
+                        self.i64().const_zero(),
+                        "completion_present",
+                    )
+                    .map_err(|e| format!("handle result cmp: {e}"))?;
+                self.builder
+                    .build_conditional_branch(present, release_bb, done_bb)
+                    .map_err(|e| format!("handle result branch: {e}"))?;
+                self.builder.position_at_end(release_bb);
+                let pointer = self
+                    .builder
+                    .build_int_to_ptr(ok_bits, self.ptr(), "completion_ptr")
+                    .map_err(|e| format!("handle result inttoptr: {e}"))?;
+                self.builder
+                    .build_call(glue, &[pointer.into()], "")
+                    .map_err(|e| format!("handle result release call: {e}"))?;
+                self.builder
+                    .build_unconditional_branch(done_bb)
+                    .map_err(|e| format!("handle result join: {e}"))?;
+                self.builder.position_at_end(done_bb);
+            }
             self.builder
-                .build_store(companion, result)
-                .map_err(|e| format!("handle result store: {e}"))?;
-            self.builder
-                .build_call(glue, &[companion.into()], "")
-                .map_err(|e| format!("handle result release call: {e}"))?;
-        } else {
-            let release_bb = self.ctx.append_basic_block(release, "release");
-            let done_bb = self.ctx.append_basic_block(release, "done");
-            let present = self
-                .builder
-                .build_int_compare(
-                    IntPredicate::NE,
-                    ok_bits,
-                    self.i64().const_zero(),
-                    "completion_present",
-                )
-                .map_err(|e| format!("handle result cmp: {e}"))?;
-            self.builder
-                .build_conditional_branch(present, release_bb, done_bb)
-                .map_err(|e| format!("handle result branch: {e}"))?;
-            self.builder.position_at_end(release_bb);
-            let pointer = self
-                .builder
-                .build_int_to_ptr(ok_bits, self.ptr(), "completion_ptr")
-                .map_err(|e| format!("handle result inttoptr: {e}"))?;
-            self.builder
-                .build_call(glue, &[pointer.into()], "")
-                .map_err(|e| format!("handle result release call: {e}"))?;
-            self.builder
-                .build_unconditional_branch(done_bb)
-                .map_err(|e| format!("handle result join: {e}"))?;
-            self.builder.position_at_end(done_bb);
-        }
-        self.builder
-            .build_return(None)
-            .map_err(|e| format!("handle result return: {e}"))?;
-        if let Some(block) = saved_block {
-            self.builder.position_at_end(block);
-        }
-        Ok(Some(release))
+                .build_return(None)
+                .map_err(|e| format!("handle result return: {e}"))?;
+            Ok(())
+        })
+        .map(Some)
     }
 
     /// Release the value of type `ty` (`callee_result_type`) a finished callee left in the return slot
@@ -34453,11 +34131,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         if !self.unwinds_enabled {
             return;
         }
-        let Some(entries) = self
-            .typed
-            .release_plan
-            .statement_edge(ynz_typeck::release_plan::stmt_source_span(stmt))
-        else {
+        let Some(entries) = self.typed.release_plan.statement_edge(stmt.span()) else {
             return;
         };
         self.unwind_statements
@@ -34862,101 +34536,90 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             mangle_type(&key_ty),
             mangle_type(&value_ty)
         );
-        if let Some(existing) = self.module.get_function(&name) {
-            return Ok(existing);
-        }
-        let release = self.module.add_function(
-            &name,
-            self.ctx.void_type().fn_type(&[self.ptr().into()], false),
-            Some(inkwell::module::Linkage::Internal),
-        );
-        let saved_block = self.builder.get_insert_block();
-        let entry = self.ctx.append_basic_block(release, "entry");
-        self.builder.position_at_end(entry);
-        let cell = release
-            .get_nth_param(0)
-            .ok_or("bg mapentry release: missing cell parameter")?
-            .into_pointer_value();
-        let entry_ty = self
-            .ctx
-            .struct_type(&[self.i64().into(), self.i64().into()], false);
-        let decimal_cell_size = self.i64().const_int(16, false);
-        let half_pointer = |index: u32, label: &str| -> Result<PointerValue<'ctx>, String> {
-            let slot = self
-                .builder
-                .build_struct_gep(entry_ty, cell, index, &format!("{label}_slot"))
-                .map_err(|err| format!("bg mapentry release gep {label}: {err}"))?;
-            let bits = self
-                .builder
-                .build_load(self.i64(), slot, &format!("{label}_bits"))
-                .map_err(|err| format!("bg mapentry release load {label}: {err}"))?
-                .into_int_value();
-            self.builder
-                .build_int_to_ptr(bits, self.ptr(), &format!("{label}_ptr"))
-                .map_err(|err| format!("bg mapentry release inttoptr {label}: {err}"))
-        };
-        if self.is_inline_decimal(&key_ty) {
-            let key_cell = half_pointer(0, "key")?;
-            self.builder
-                .build_call(
-                    self.rt.ynz_free,
-                    &[key_cell.into(), decimal_cell_size.into()],
-                    "",
-                )
-                .map_err(|err| format!("bg mapentry release key cell: {err}"))?;
-        } else if is_string_like(&key_ty) {
-            // The key is the spawn's own copy (`copy_map_entry_halves`).
-            let key_string = half_pointer(0, "key")?;
-            self.builder
-                .build_call(self.rt.ynz_string_release, &[key_string.into()], "")
-                .map_err(|err| format!("bg mapentry release key string: {err}"))?;
-        }
-        match &value_ty {
-            Type::Shape { .. } | Type::Maybe { .. } => {
-                if let Some(glue) = self.release_fn(&value_ty, true)? {
-                    let value_cell = half_pointer(1, "value")?;
-                    self.builder
-                        .build_call(glue, &[value_cell.into()], "")
-                        .map_err(|err| format!("bg mapentry release value: {err}"))?;
-                }
-            }
-            // A string, array or map value is the spawn's own copy (`copy_map_entry_halves`).
-            held if is_string_like(held)
-                || matches!(held, Type::BuiltinArray { .. } | Type::BuiltinMap { .. }) =>
-            {
-                if let Some(glue) = self.release_fn(held, false)? {
-                    let value_heap = half_pointer(1, "value")?;
-                    self.builder
-                        .build_call(glue, &[value_heap.into()], "")
-                        .map_err(|err| format!("bg mapentry release value heap: {err}"))?;
-                }
-            }
-            decimal if self.is_inline_decimal(decimal) => {
-                let value_cell = half_pointer(1, "value")?;
+        let fn_type = self.ctx.void_type().fn_type(&[self.ptr().into()], false);
+        self.get_or_define_internal_fn(&name, fn_type, |release| {
+            let cell = release
+                .get_nth_param(0)
+                .ok_or("bg mapentry release: missing cell parameter")?
+                .into_pointer_value();
+            let entry_ty = self
+                .ctx
+                .struct_type(&[self.i64().into(), self.i64().into()], false);
+            let decimal_cell_size = self.i64().const_int(16, false);
+            let half_pointer = |index: u32, label: &str| -> Result<PointerValue<'ctx>, String> {
+                let slot = self
+                    .builder
+                    .build_struct_gep(entry_ty, cell, index, &format!("{label}_slot"))
+                    .map_err(|err| format!("bg mapentry release gep {label}: {err}"))?;
+                let bits = self
+                    .builder
+                    .build_load(self.i64(), slot, &format!("{label}_bits"))
+                    .map_err(|err| format!("bg mapentry release load {label}: {err}"))?
+                    .into_int_value();
+                self.builder
+                    .build_int_to_ptr(bits, self.ptr(), &format!("{label}_ptr"))
+                    .map_err(|err| format!("bg mapentry release inttoptr {label}: {err}"))
+            };
+            if self.is_inline_decimal(&key_ty) {
+                let key_cell = half_pointer(0, "key")?;
                 self.builder
                     .build_call(
                         self.rt.ynz_free,
-                        &[value_cell.into(), decimal_cell_size.into()],
+                        &[key_cell.into(), decimal_cell_size.into()],
                         "",
                     )
-                    .map_err(|err| format!("bg mapentry release value cell: {err}"))?;
+                    .map_err(|err| format!("bg mapentry release key cell: {err}"))?;
+            } else if is_string_like(&key_ty) {
+                // The key is the spawn's own copy (`copy_map_entry_halves`).
+                let key_string = half_pointer(0, "key")?;
+                self.builder
+                    .build_call(self.rt.ynz_string_release, &[key_string.into()], "")
+                    .map_err(|err| format!("bg mapentry release key string: {err}"))?;
             }
-            _ => {}
-        }
-        self.builder
-            .build_call(
-                self.rt.ynz_free,
-                &[cell.into(), decimal_cell_size.into()],
-                "",
-            )
-            .map_err(|err| format!("bg mapentry release cell: {err}"))?;
-        self.builder
-            .build_return(None)
-            .map_err(|err| format!("bg mapentry release return: {err}"))?;
-        if let Some(block) = saved_block {
-            self.builder.position_at_end(block);
-        }
-        Ok(release)
+            match &value_ty {
+                Type::Shape { .. } | Type::Maybe { .. } => {
+                    if let Some(glue) = self.release_fn(&value_ty, true)? {
+                        let value_cell = half_pointer(1, "value")?;
+                        self.builder
+                            .build_call(glue, &[value_cell.into()], "")
+                            .map_err(|err| format!("bg mapentry release value: {err}"))?;
+                    }
+                }
+                // A string, array or map value is the spawn's own copy (`copy_map_entry_halves`).
+                held if is_string_like(held)
+                    || matches!(held, Type::BuiltinArray { .. } | Type::BuiltinMap { .. }) =>
+                {
+                    if let Some(glue) = self.release_fn(held, false)? {
+                        let value_heap = half_pointer(1, "value")?;
+                        self.builder
+                            .build_call(glue, &[value_heap.into()], "")
+                            .map_err(|err| format!("bg mapentry release value heap: {err}"))?;
+                    }
+                }
+                decimal if self.is_inline_decimal(decimal) => {
+                    let value_cell = half_pointer(1, "value")?;
+                    self.builder
+                        .build_call(
+                            self.rt.ynz_free,
+                            &[value_cell.into(), decimal_cell_size.into()],
+                            "",
+                        )
+                        .map_err(|err| format!("bg mapentry release value cell: {err}"))?;
+                }
+                _ => {}
+            }
+            self.builder
+                .build_call(
+                    self.rt.ynz_free,
+                    &[cell.into(), decimal_cell_size.into()],
+                    "",
+                )
+                .map_err(|err| format!("bg mapentry release cell: {err}"))?;
+            self.builder
+                .build_return(None)
+                .map_err(|err| format!("bg mapentry release return: {err}"))?;
+            Ok(())
+        })
     }
 
     /// The size of the cell a `maybe`'s payload sits in when the spawn copy minted one besides the
@@ -35000,65 +34663,55 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         };
         let payload_size = self.i64().const_int(payload_cell_size, false);
         let name = format!("ynz_release_given_maybe_shell_{}", mangle_type(&inner));
-        if let Some(existing) = self.module.get_function(&name) {
-            return Ok(Some(existing));
-        }
-        let release = self.module.add_function(
-            &name,
-            self.ctx.void_type().fn_type(&[self.ptr().into()], false),
-            Some(inkwell::module::Linkage::Internal),
-        );
-        let saved_block = self.builder.get_insert_block();
-        let entry = self.ctx.append_basic_block(release, "entry");
-        let present_bb = self.ctx.append_basic_block(release, "payload_cell");
-        let envelope_bb = self.ctx.append_basic_block(release, "envelope_cell");
-        self.builder.position_at_end(entry);
-        let envelope = release
-            .get_nth_param(0)
-            .ok_or("given maybe shell release: missing envelope parameter")?
-            .into_pointer_value();
-        let (flag, bits) = self.load_maybe_env_pair(envelope, "given_maybe_shell")?;
-        let present = self
-            .builder
-            .build_int_compare(
-                IntPredicate::NE,
-                flag,
-                self.i64().const_zero(),
-                "given_maybe_shell_present",
-            )
-            .map_err(|err| format!("given maybe shell present: {err}"))?;
-        self.builder
-            .build_conditional_branch(present, present_bb, envelope_bb)
-            .map_err(|err| format!("given maybe shell branch: {err}"))?;
-        self.builder.position_at_end(present_bb);
-        let payload = self
-            .builder
-            .build_int_to_ptr(bits, self.ptr(), "given_maybe_shell_payload")
-            .map_err(|err| format!("given maybe shell payload: {err}"))?;
-        self.builder
-            .build_call(self.rt.ynz_free, &[payload.into(), payload_size.into()], "")
-            .map_err(|err| format!("given maybe shell payload free: {err}"))?;
-        self.builder
-            .build_unconditional_branch(envelope_bb)
-            .map_err(|err| format!("given maybe shell join: {err}"))?;
-        self.builder.position_at_end(envelope_bb);
-        let envelope_size = self.release_cell_size(&ReleaseStep::Maybe {
-            inner: inner.clone(),
-        })?;
-        self.builder
-            .build_call(
-                self.rt.ynz_free,
-                &[envelope.into(), envelope_size.into()],
-                "",
-            )
-            .map_err(|err| format!("given maybe shell envelope free: {err}"))?;
-        self.builder
-            .build_return(None)
-            .map_err(|err| format!("given maybe shell return: {err}"))?;
-        if let Some(block) = saved_block {
-            self.builder.position_at_end(block);
-        }
-        Ok(Some(release))
+        let fn_type = self.ctx.void_type().fn_type(&[self.ptr().into()], false);
+        self.get_or_define_internal_fn(&name, fn_type, |release| {
+            let present_bb = self.ctx.append_basic_block(release, "payload_cell");
+            let envelope_bb = self.ctx.append_basic_block(release, "envelope_cell");
+            let envelope = release
+                .get_nth_param(0)
+                .ok_or("given maybe shell release: missing envelope parameter")?
+                .into_pointer_value();
+            let (flag, bits) = self.load_maybe_env_pair(envelope, "given_maybe_shell")?;
+            let present = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::NE,
+                    flag,
+                    self.i64().const_zero(),
+                    "given_maybe_shell_present",
+                )
+                .map_err(|err| format!("given maybe shell present: {err}"))?;
+            self.builder
+                .build_conditional_branch(present, present_bb, envelope_bb)
+                .map_err(|err| format!("given maybe shell branch: {err}"))?;
+            self.builder.position_at_end(present_bb);
+            let payload = self
+                .builder
+                .build_int_to_ptr(bits, self.ptr(), "given_maybe_shell_payload")
+                .map_err(|err| format!("given maybe shell payload: {err}"))?;
+            self.builder
+                .build_call(self.rt.ynz_free, &[payload.into(), payload_size.into()], "")
+                .map_err(|err| format!("given maybe shell payload free: {err}"))?;
+            self.builder
+                .build_unconditional_branch(envelope_bb)
+                .map_err(|err| format!("given maybe shell join: {err}"))?;
+            self.builder.position_at_end(envelope_bb);
+            let envelope_size = self.release_cell_size(&ReleaseStep::Maybe {
+                inner: inner.clone(),
+            })?;
+            self.builder
+                .build_call(
+                    self.rt.ynz_free,
+                    &[envelope.into(), envelope_size.into()],
+                    "",
+                )
+                .map_err(|err| format!("given maybe shell envelope free: {err}"))?;
+            self.builder
+                .build_return(None)
+                .map_err(|err| format!("given maybe shell return: {err}"))?;
+            Ok(())
+        })
+        .map(Some)
     }
 }
 
@@ -36200,14 +35853,7 @@ fn lower_array_method<'ctx>(
             Ok(out.into())
         }
         "last" => {
-            let cnt = cg
-                .builder
-                .build_call(cg.rt.ynz_array_count, &[arr.into()], "cnt")
-                .map_err(|e| format!("{e}"))?
-                .try_as_basic_value()
-                .basic()
-                .ok_or("count void")?
-                .into_int_value();
+            let cnt = cg.call_int(cg.rt.ynz_array_count, &[arr.into()], "cnt")?;
             let idx = cg
                 .builder
                 .build_int_sub(cnt, cg.i64().const_int(1, false), "last_idx")
@@ -36250,14 +35896,7 @@ fn lower_array_method<'ctx>(
             //     cells. Pre-existing semantics (pre-M5 compared the same raw
             //     envelope bits); same identity-bits register as D12's
             //     pointer-typed-field verdict, final for M5.
-            let cnt = cg
-                .builder
-                .build_call(cg.rt.ynz_array_count, &[arr.into()], "cnt")
-                .map_err(|e| format!("{e}"))?
-                .try_as_basic_value()
-                .basic()
-                .ok_or("count void")?
-                .into_int_value();
+            let cnt = cg.call_int(cg.rt.ynz_array_count, &[arr.into()], "cnt")?;
             let target_val = lower_expr(cg, &args[0])?;
             let target_ty = cg.expr_type(&args[0]);
             let elem_shape_name = match cg.resolve_type(elem) {
@@ -37566,18 +37205,11 @@ fn lower_string_method<'ctx>(
         // One-arg predicate methods returning bool.
         "contains" => {
             let arg_ptr = lower_expr(cg, &args[0])?.into_pointer_value();
-            let r = cg
-                .builder
-                .build_call(
-                    cg.rt.ynz_string_contains,
-                    &[s_ptr.into(), arg_ptr.into()],
-                    "s_contains",
-                )
-                .map_err(|e| format!("{e}"))?
-                .try_as_basic_value()
-                .basic()
-                .ok_or("ynz_string_contains void")?
-                .into_int_value();
+            let r = cg.call_int(
+                cg.rt.ynz_string_contains,
+                &[s_ptr.into(), arg_ptr.into()],
+                "s_contains",
+            )?;
             // Convert i32 → i1 (bool).
             let b = cg
                 .builder
@@ -37587,18 +37219,11 @@ fn lower_string_method<'ctx>(
         }
         "startsWith" => {
             let arg_ptr = lower_expr(cg, &args[0])?.into_pointer_value();
-            let r = cg
-                .builder
-                .build_call(
-                    cg.rt.ynz_string_starts_with,
-                    &[s_ptr.into(), arg_ptr.into()],
-                    "s_sw",
-                )
-                .map_err(|e| format!("{e}"))?
-                .try_as_basic_value()
-                .basic()
-                .ok_or("ynz_string_starts_with void")?
-                .into_int_value();
+            let r = cg.call_int(
+                cg.rt.ynz_string_starts_with,
+                &[s_ptr.into(), arg_ptr.into()],
+                "s_sw",
+            )?;
             let b = cg
                 .builder
                 .build_int_truncate(r, cg.bool(), "s_sw_b")
@@ -37607,18 +37232,11 @@ fn lower_string_method<'ctx>(
         }
         "endsWith" => {
             let arg_ptr = lower_expr(cg, &args[0])?.into_pointer_value();
-            let r = cg
-                .builder
-                .build_call(
-                    cg.rt.ynz_string_ends_with,
-                    &[s_ptr.into(), arg_ptr.into()],
-                    "s_ew",
-                )
-                .map_err(|e| format!("{e}"))?
-                .try_as_basic_value()
-                .basic()
-                .ok_or("ynz_string_ends_with void")?
-                .into_int_value();
+            let r = cg.call_int(
+                cg.rt.ynz_string_ends_with,
+                &[s_ptr.into(), arg_ptr.into()],
+                "s_ew",
+            )?;
             let b = cg
                 .builder
                 .build_int_truncate(r, cg.bool(), "s_ew_b")
@@ -37707,18 +37325,11 @@ fn lower_string_method<'ctx>(
         // One-arg: byteAt returns maybe<int>.
         "byteAt" => {
             let idx = lower_expr(cg, &args[0])?.into_int_value();
-            let raw = cg
-                .builder
-                .build_call(
-                    cg.rt.ynz_string_byte_at,
-                    &[s_ptr.into(), idx.into()],
-                    "s_bat",
-                )
-                .map_err(|e| format!("{e}"))?
-                .try_as_basic_value()
-                .basic()
-                .ok_or("ynz_string_byte_at void")?
-                .into_int_value();
+            let raw = cg.call_int(
+                cg.rt.ynz_string_byte_at,
+                &[s_ptr.into(), idx.into()],
+                "s_bat",
+            )?;
             // -1 means OOB → none; else → some(value).
             let result_slot = cg
                 .builder
@@ -37770,18 +37381,11 @@ fn lower_string_method<'ctx>(
         // One-arg: indexOf returns maybe<int>.
         "indexOf" => {
             let arg_ptr = lower_expr(cg, &args[0])?.into_pointer_value();
-            let raw = cg
-                .builder
-                .build_call(
-                    cg.rt.ynz_string_index_of,
-                    &[s_ptr.into(), arg_ptr.into()],
-                    "s_iof",
-                )
-                .map_err(|e| format!("{e}"))?
-                .try_as_basic_value()
-                .basic()
-                .ok_or("ynz_string_index_of void")?
-                .into_int_value();
+            let raw = cg.call_int(
+                cg.rt.ynz_string_index_of,
+                &[s_ptr.into(), arg_ptr.into()],
+                "s_iof",
+            )?;
             let result_slot = cg
                 .builder
                 .build_alloca(cg.maybe_type(), "s_iof_res")

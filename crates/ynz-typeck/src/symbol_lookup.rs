@@ -456,10 +456,8 @@ fn find_binding_in_block(
 
     for stmt in &block.stmts {
         // Stop if the statement starts AFTER the offset (the binding isn't visible yet).
-        if let Some(stmt_start) = stmt_start(stmt) {
-            if stmt_start > offset {
-                break;
-            }
+        if stmt.span().start > offset {
+            break;
         }
 
         match stmt {
@@ -521,21 +519,6 @@ fn find_binding_in_block(
     }
 
     best
-}
-
-fn stmt_start(stmt: &Stmt) -> Option<usize> {
-    match stmt {
-        Stmt::Let { span, .. }
-        | Stmt::Assign { span, .. }
-        | Stmt::If { span, .. }
-        | Stmt::Match { span, .. }
-        | Stmt::While { span, .. }
-        | Stmt::For { span, .. }
-        | Stmt::Return { span, .. }
-        | Stmt::FieldAssign { span, .. }
-        | Stmt::IndexAssign { span, .. } => Some(span.start),
-        Stmt::Expr(e) => Some(e.span().start),
-    }
 }
 
 /// Resolve `name` by following the import declarations in `source`.
