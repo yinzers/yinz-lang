@@ -822,7 +822,7 @@ pub fn emit_module_with_comments(module: &Module, ctx: &CommentContext<'_>) -> S
     let mut prev_end: usize = 0;
 
     for item in &module.items {
-        let item_start = item_span_start(item);
+        let item_start = item.span().start;
 
         // Collect ALL comments in [prev_end, item_start), including doc-comments.
         // Doc comments are emitted via trivia (in source-byte order) rather than
@@ -892,33 +892,17 @@ fn normalize_comment_text(text: &str) -> String {
     text.trim_end_matches('\r').to_string()
 }
 
-fn item_span_start(item: &Item) -> usize {
-    match item {
-        Item::Function(f) => f.span.start,
-        Item::ShapeDecl(s) => s.span.start,
-        Item::ImportDecl(i) => i.span.start,
-        Item::ConstDecl(c) => c.span.start,
-        Item::ReExport(r) => r.span.start,
-        Item::OptionsDecl(o) => o.span.start,
-    }
-}
-
 fn item_span_end_for_comments(item: &Item, ctx: &CommentContext<'_>) -> usize {
-    // Use body.span.end for functions to avoid the FunctionDecl.span.end pointing
-    // to the next token after `}`.
     match item {
         Item::Function(f) => f.body.span.end,
-        Item::ShapeDecl(s) => s.span.end,
-        Item::ImportDecl(i) => ctx.source[i.span.start..]
-            .find('\n')
-            .map(|x| i.span.start + x)
-            .unwrap_or(ctx.source.len()),
-        Item::ConstDecl(c) => ctx.source[c.span.start..]
-            .find('\n')
-            .map(|x| c.span.start + x)
-            .unwrap_or(ctx.source.len()),
-        Item::ReExport(r) => r.span.end,
-        Item::OptionsDecl(o) => o.span.end,
+        Item::ImportDecl(_) | Item::ConstDecl(_) => {
+            let item_start = item.span().start;
+            ctx.source[item_start..]
+                .find('\n')
+                .map(|x| item_start + x)
+                .unwrap_or(ctx.source.len())
+        }
+        Item::ShapeDecl(_) | Item::ReExport(_) | Item::OptionsDecl(_) => item.span().end,
     }
 }
 
@@ -1061,7 +1045,7 @@ fn emit_block_with_comments(
     let mut prev_end = block_open_pos;
 
     for stmt in &block.stmts {
-        let stmt_start = stmt_span_start(stmt);
+        let stmt_start = stmt.span().start;
         let prefix = indent(ind);
 
         // Leading/floating comments for this statement (include all kinds, no doc-comment filter)
@@ -1180,7 +1164,7 @@ fn emit_block_with_comments_skipping(
     let first_real_pos = block
         .stmts
         .get(skip)
-        .map(stmt_span_start)
+        .map(|stmt| stmt.span().start)
         .unwrap_or(block_open_pos);
 
     // Build a synthetic block with the first `skip` stmts removed.
@@ -1188,21 +1172,6 @@ fn emit_block_with_comments_skipping(
     trimmed.stmts = block.stmts.get(skip..).unwrap_or(&[]).to_vec();
 
     emit_block_with_comments(&trimmed, ind, ctx, first_real_pos.saturating_sub(1))
-}
-
-fn stmt_span_start(s: &Stmt) -> usize {
-    match s {
-        Stmt::Let { span, .. }
-        | Stmt::Assign { span, .. }
-        | Stmt::Return { span, .. }
-        | Stmt::If { span, .. }
-        | Stmt::Match { span, .. }
-        | Stmt::While { span, .. }
-        | Stmt::For { span, .. }
-        | Stmt::FieldAssign { span, .. }
-        | Stmt::IndexAssign { span, .. } => span.start,
-        Stmt::Expr(e) => e.span().start,
-    }
 }
 
 /// Emit a statement, appending an optional inline comment (already formatted as `  // text`).
@@ -1336,7 +1305,7 @@ fn emit_stmt_with_inline(s: &Stmt, ind: usize, ctx: &CommentContext<'_>, inline:
                         .body
                         .stmts
                         .last()
-                        .map(stmt_span_start)
+                        .map(|stmt| stmt.span().start)
                         .unwrap_or(last_arm.arrow_span.end);
                     ctx.source[stmt_start..]
                         .find('\n')

@@ -601,7 +601,7 @@ fn statement_edge_list(
     let list = output
         .typed_module
         .release_plan
-        .statement_edge(ynz_typeck::release_plan::stmt_source_span(statement))
+        .statement_edge(statement.span())
         .unwrap_or_else(|| panic!("no statement edge for statement {position} of `{function}`"));
     list.iter()
         .map(|entry| (entry.decl.2.clone(), entry.fate))

@@ -271,8 +271,7 @@ fn parts_may_raise(parts: &[ynz_ast::nodes::StringPart]) -> bool {
 }
 
 fn span_of(expr: &Expr) -> Span {
-    let span = expr.span();
-    (span.start, span.end)
+    crate::release_plan::span_tuple(expr.span())
 }
 
 /// True when the store seam copies a `fixed` list read by `expr` (`own_read_for_store` in

@@ -11303,7 +11303,7 @@ fn register_drop_state<'ctx, 'g>(
     let entries = cg
         .typed
         .release_plan
-        .statement_edge(ynz_typeck::release_plan::stmt_source_span(parked_in))
+        .statement_edge(parked_in.span())
         .ok_or_else(|| {
             format!(
                 "internal: the release plan has no statement edge for the statement of `{}` at \
@@ -34457,11 +34457,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         if !self.unwinds_enabled {
             return;
         }
-        let Some(entries) = self
-            .typed
-            .release_plan
-            .statement_edge(ynz_typeck::release_plan::stmt_source_span(stmt))
-        else {
+        let Some(entries) = self.typed.release_plan.statement_edge(stmt.span()) else {
             return;
         };
         self.unwind_statements
