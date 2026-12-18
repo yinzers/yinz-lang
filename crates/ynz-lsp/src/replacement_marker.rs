@@ -17,7 +17,10 @@ use lsp_types::{Position, Range, TextEdit};
 use ynz_parser::{SourceFile, SourceFileRegistry};
 use ynz_typeck::{array_to_fixed_promotion_hints, let_to_const_promotion_hints, PromotionKind};
 
-use crate::{capabilities::PositionEncoding, position::LineTable};
+use crate::{
+    capabilities::PositionEncoding,
+    position::{contains_inclusive, LineTable},
+};
 
 /// One token the compiler promoted: the written `array` or `let` plus the
 /// stricter keyword that replaces it.
@@ -86,7 +89,7 @@ pub fn mark_at_offset<'marks>(
     byte_offset: usize,
 ) -> Option<&'marks PromotionMark> {
     marks.iter().find(|mark| {
-        if mark.start > byte_offset || byte_offset > mark.end {
+        if !contains_inclusive(&(mark.start..mark.end), byte_offset) {
             return false;
         }
         byte_offset < mark.end

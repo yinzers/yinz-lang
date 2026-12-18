@@ -8,6 +8,18 @@ pub fn encoded_len(slice: &str, encoding: PositionEncoding) -> u32 {
     }
 }
 
+pub fn ranges_overlap(a: &std::ops::Range<usize>, b: &std::ops::Range<usize>) -> bool {
+    a.start < b.end && b.start < a.end
+}
+
+pub fn ranges_overlap_inclusive(a: &std::ops::Range<usize>, b: &std::ops::Range<usize>) -> bool {
+    a.start <= b.end && b.start <= a.end
+}
+
+pub fn contains_inclusive(range: &std::ops::Range<usize>, pos: usize) -> bool {
+    range.start <= pos && pos <= range.end
+}
+
 /// Pre-computed line-start byte offsets for a source text.
 /// Built once per `didOpen` / `didChange` so N span conversions are O(log lines) each.
 ///
