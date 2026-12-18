@@ -1,6 +1,6 @@
 use lsp_types::{
     CompletionItem, CompletionItemKind, CompletionItemTag, CompletionList, Documentation,
-    InsertTextFormat, MarkupContent, MarkupKind, Position, Range, TextEdit,
+    InsertTextFormat, MarkupContent, MarkupKind, Position,
 };
 use ynz_parser::SourceFileRegistry as _;
 use ynz_registry::{CompletionContext, CompletionKind, RegistryCompletionItem};
@@ -385,20 +385,16 @@ fn import_completion_item(
     table: &LineTable,
 ) -> CompletionItem {
     let _ = (encoding, text, table); // consumed via insert_pos which is pre-computed
-    let import_text = format!("import {{ {name} }} from `{import_path}`\n");
-    let edit = TextEdit {
-        range: Range {
-            start: insert_pos,
-            end: insert_pos,
-        },
-        new_text: import_text,
-    };
     CompletionItem {
         label: name.to_string(),
         kind: Some(kind),
         detail: Some(format!("{kind_label} — from `{import_path}`")),
         sort_text: Some(format!("{:04}_{name}", CROSS_FILE_SORT_PRIORITY)),
-        additional_text_edits: Some(vec![edit]),
+        additional_text_edits: Some(vec![crate::code_action::import_insert_edit(
+            insert_pos,
+            name,
+            import_path,
+        )]),
         ..Default::default()
     }
 }
