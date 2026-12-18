@@ -1950,6 +1950,13 @@ fn declared_return_type(
     }
 }
 
+struct CalleeSig<'a> {
+    declaration: Option<&'a FunctionDecl>,
+    table: Option<&'a ynz_typeck::signatures::FunctionSig>,
+    imported: Option<&'a ynz_typeck::signatures::FunctionSig>,
+    instance: Option<&'a ynz_typeck::generics::MonoSignature>,
+}
+
 /// The type parameter `index` of `function` is declared with: the signature table's for a `fixed` (it
 /// carries the parameter's length placeholder), else the type as written. O(size of the type).
 fn declared_param_type(
@@ -4889,22 +4896,40 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     ///
     /// Time: O(f) for f items in the module  Space: O(1)
     fn callee_param_type(&self, callee: &str, index: usize) -> Option<Type> {
-        let declared = match self.sig_table.fns.get(callee) {
-            Some(sig) => sig.params.get(index).map(|(_, param_ty)| param_ty.clone()),
-            None if self.globals.instance_signatures.contains_key(callee) => self
-                .globals
-                .instance_signatures
-                .get(callee)
-                .and_then(|signature| signature.param_types.get(index).cloned()),
-            None => self.typed.module.items.iter().find_map(|item| match item {
-                Item::Function(function) if function.name == callee => function
+        let signature = self.callee_signature(callee)?;
+        let declared = if let Some(table) = signature.table {
+            table
+                .params
+                .get(index)
+                .map(|(_, param_ty)| param_ty.clone())
+        } else if let Some(instance) = signature.instance {
+            instance.param_types.get(index).cloned()
+        } else {
+            signature.declaration.and_then(|function| {
+                function
                     .params
                     .get(index)
-                    .map(|param| ast_type_to_typeck_type(&param.ty, self.shape_table)),
-                _ => None,
-            }),
+                    .map(|param| ast_type_to_typeck_type(&param.ty, self.shape_table))
+            })
         };
         declared.map(|param_ty| self.resolve_type(&param_ty))
+    }
+
+    fn callee_signature(&self, callee: &str) -> Option<CalleeSig<'_>> {
+        let signature = CalleeSig {
+            declaration: self.typed.module.items.iter().find_map(|item| match item {
+                Item::Function(function) if function.name == callee => Some(function),
+                _ => None,
+            }),
+            table: self.sig_table.fns.get(callee),
+            imported: self.imported_fns.get(callee),
+            instance: self.globals.instance_signatures.get(callee),
+        };
+        let known = signature.declaration.is_some()
+            || signature.table.is_some()
+            || signature.imported.is_some()
+            || signature.instance.is_some();
+        known.then_some(signature)
     }
 
     /// Whether `expr` is an identifier use that `narrowed_envelope_use` answers with the
@@ -6140,23 +6165,16 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     ///
     /// Time: O(f) for f items in the module  Space: O(1)
     fn callee_ec_success(&self, callee: &str) -> Option<Type> {
-        self.typed
-            .module
-            .items
-            .iter()
-            .find_map(|item| match item {
-                Item::Function(function) if function.name == callee && function.errors_capable => {
-                    Some(declared_return_type(self.typed, self.shape_table, function))
-                }
-                _ => None,
-            })
+        let signature = self.callee_signature(callee)?;
+        signature
+            .declaration
+            .filter(|function| function.errors_capable)
+            .map(|function| declared_return_type(self.typed, self.shape_table, function))
             .or_else(|| {
-                self.imported_fns
-                    .get(callee)
-                    .and_then(|sig| match &sig.ret {
-                        Type::ErrorsCapable { inner } => Some((**inner).clone()),
-                        _ => None,
-                    })
+                signature.imported.and_then(|sig| match &sig.ret {
+                    Type::ErrorsCapable { inner } => Some((**inner).clone()),
+                    _ => None,
+                })
             })
     }
 
@@ -14380,22 +14398,14 @@ fn load_sm_return_value_typed<'ctx>(
 ///
 /// O(items) time.
 fn sm_callee_return_type(cg: &Cg<'_, '_>, callee_name: &str) -> Option<Type> {
-    if let Some(signature) = cg.globals.instance_signatures.get(callee_name) {
-        return Some(signature.ret_type.clone());
+    let signature = cg.callee_signature(callee_name)?;
+    if let Some(instance) = signature.instance {
+        return Some(instance.ret_type.clone());
     }
-    cg.typed
-        .module
-        .items
-        .iter()
-        .find_map(|item| {
-            if let ynz_ast::nodes::Item::Function(f) = item {
-                if f.name == callee_name {
-                    return Some(declared_return_type(cg.typed, cg.shape_table, f));
-                }
-            }
-            None
-        })
-        .or_else(|| cg.imported_fns.get(callee_name).map(|sig| sig.ret.clone()))
+    signature
+        .declaration
+        .map(|function| declared_return_type(cg.typed, cg.shape_table, function))
+        .or_else(|| signature.imported.map(|sig| sig.ret.clone()))
 }
 
 /// Extract the callee function name from a `Expr::Call(c)` expression, returning `None`
@@ -32263,22 +32273,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         if let Some(worked_out) = self.typed.inferred_return_types.get(callee) {
             return Ok(worked_out.clone());
         }
-        self.sig_table
-            .fns
-            .get(callee)
-            .map(|signature| signature.ret.clone())
-            .or_else(|| {
-                self.imported_fns
-                    .get(callee)
-                    .map(|signature| signature.ret.clone())
-            })
-            .or_else(|| {
-                self.globals
-                    .instance_signatures
-                    .get(callee)
-                    .map(|signature| signature.ret_type.clone())
-            })
-            .ok_or_else(|| format!("handle spawn: signature for `{callee}` not found"))
+        let not_found = || format!("handle spawn: signature for `{callee}` not found");
+        let signature = self.callee_signature(callee).ok_or_else(not_found)?;
+        signature
+            .table
+            .map(|table| table.ret.clone())
+            .or_else(|| signature.imported.map(|imported| imported.ret.clone()))
+            .or_else(|| signature.instance.map(|instance| instance.ret_type.clone()))
+            .ok_or_else(not_found)
     }
 
     /// The element type and length of `ret` when it is a `fixed` list of known length (an `errors`
