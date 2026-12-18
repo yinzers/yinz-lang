@@ -2791,17 +2791,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             // a background task handle likewise.
             | Type::BuiltinChannel { .. }
             | Type::BackgroundHandle { .. }
-            | Type::Union { .. } => self
-                .builder
-                .build_alloca(self.ptr(), name)
-                .map_err(|e| format!("{e}")),
+            | Type::Union { .. }
             // M7 P4a: ErrorsCapable stores a pointer to the {i64, i64} result struct alloca.
-            Type::ErrorsCapable { .. } => self
-                .builder
-                .build_alloca(self.ptr(), name)
-                .map_err(|e| format!("{e}")),
+            | Type::ErrorsCapable { .. }
             // M7 P4c: Range stores a pointer to the {i64 start, i64 end} alloca.
-            Type::Range { .. } => self
+            | Type::Range { .. } => self
                 .builder
                 .build_alloca(self.ptr(), name)
                 .map_err(|e| format!("{e}")),
@@ -3706,9 +3700,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         // C1f: an envelope union persists as its own slot (payload inline); the runtime memcpys
         // the staged slot bytes into the element cell.
         if let Some(variants) = self.envelope_union_variants(elem_ty) {
-            let layout = self.union_layout(&variants)?;
-            let staging =
-                self.alloca_in_entry_llvm(self.union_slot_llvm(&layout), &format!("{site}_stage"))?;
+            let (staging, _layout) = self.alloca_union_slot(&variants, &format!("{site}_stage"))?;
             self.union_persist_into(val.into_pointer_value(), staging, &variants, site)?;
             return Ok(staging);
         }
@@ -3859,8 +3851,8 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 let variants = self
                     .envelope_union_variants(elem_ty)
                     .ok_or("array out buffer: union lost its variants")?;
-                let layout = self.union_layout(&variants)?;
-                self.alloca_in_entry_llvm(self.union_slot_llvm(&layout), &format!("{site}_out"))
+                let (slot, _layout) = self.alloca_union_slot(&variants, &format!("{site}_out"))?;
+                Ok(slot)
             }
             resolved => {
                 let wide = matches!(resolved, Type::Number { precision } if precision <= 34);
@@ -4648,11 +4640,8 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 let variants = self
                     .envelope_union_variants(inner)
                     .ok_or("wrap_abi_call_result: maybe lost its union variants")?;
-                let layout = self.union_layout(&variants)?;
-                let slot = self.alloca_in_entry_llvm(
-                    self.union_slot_llvm(&layout),
-                    &format!("{site}_maybe_union_ret"),
-                )?;
+                let (slot, _layout) =
+                    self.alloca_union_slot(&variants, &format!("{site}_maybe_union_ret"))?;
                 self.builder
                     .build_store(slot, val.into_struct_value())
                     .map_err(|err| format!("{err}"))?;
@@ -4711,11 +4700,8 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 let variants = self
                     .envelope_union_variants(&union)
                     .ok_or("wrap_abi_call_result: union lost its variants")?;
-                let layout = self.union_layout(&variants)?;
-                let slot = self.alloca_in_entry_llvm(
-                    self.union_slot_llvm(&layout),
-                    &format!("{site}_union_ret"),
-                )?;
+                let (slot, _layout) =
+                    self.alloca_union_slot(&variants, &format!("{site}_union_ret"))?;
                 self.builder
                     .build_store(slot, val.into_struct_value())
                     .map_err(|err| format!("{err}"))?;
@@ -5394,6 +5380,16 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// The LLVM type of one slot of `layout`.
     fn union_slot_llvm(&self, layout: &UnionLayout) -> inkwell::types::StructType<'ctx> {
         self.shape_types.union_slot_llvm(self.ctx, layout)
+    }
+
+    fn alloca_union_slot(
+        &self,
+        variants: &[Type],
+        name: &str,
+    ) -> Result<(PointerValue<'ctx>, UnionLayout), String> {
+        let layout = self.union_layout(variants)?;
+        let slot = self.alloca_in_entry_llvm(self.union_slot_llvm(&layout), name)?;
+        Ok((slot, layout))
     }
 
     /// Address of a slot's payload area (`layout.payload_offset` bytes in).
@@ -6310,9 +6306,8 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         maybe: bool,
         site: &str,
     ) -> Result<inkwell::values::StructValue<'ctx>, String> {
-        let layout = self.union_layout(variants)?;
+        let (scratch, layout) = self.alloca_union_slot(variants, &format!("{site}_slot"))?;
         let slot_ty = self.union_slot_llvm(&layout);
-        let scratch = self.alloca_in_entry_llvm(slot_ty, &format!("{site}_slot"))?;
         self.builder
             .build_store(scratch, slot_ty.const_zero())
             .map_err(|err| format!("{site}: zero the result slot: {err}"))?;
@@ -6363,8 +6358,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         maybe: bool,
         site: &str,
     ) -> Result<inkwell::values::StructValue<'ctx>, String> {
-        let layout = self.union_layout(variants)?;
-        let slot_ty = self.union_slot_llvm(&layout);
+        let (slot, _layout) = self.alloca_union_slot(variants, &format!("{site}_slot"))?;
         let err = self
             .builder
             .build_extract_value(result, 0, &format!("{site}_err"))
@@ -6374,7 +6368,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .builder
             .build_extract_value(result, 1, &format!("{site}_slot_value"))
             .map_err(|err| format!("{site}: extract slot: {err}"))?;
-        let slot = self.alloca_in_entry_llvm(slot_ty, &format!("{site}_slot"))?;
         self.builder
             .build_store(slot, slot_value)
             .map_err(|err| format!("{site}: store the result slot: {err}"))?;
@@ -6436,9 +6429,8 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         maybe: bool,
         site: &str,
     ) -> Result<inkwell::values::StructValue<'ctx>, String> {
-        let layout = self.union_layout(variants)?;
+        let (slot, layout) = self.alloca_union_slot(variants, &format!("{site}_slot"))?;
         let slot_ty = self.union_slot_llvm(&layout);
-        let slot = self.alloca_in_entry_llvm(slot_ty, &format!("{site}_slot"))?;
         self.builder
             .build_store(slot, slot_ty.const_zero())
             .map_err(|err| format!("{site}: zero the copied slot: {err}"))?;
@@ -6741,9 +6733,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         variants: &[Type],
         site: &str,
     ) -> Result<PointerValue<'ctx>, String> {
-        let layout = self.union_layout(variants)?;
-        let slot_ty = self.union_slot_llvm(&layout);
-        let slot = self.alloca_in_entry_llvm(slot_ty, &format!("{site}_owned"))?;
+        let (slot, _layout) = self.alloca_union_slot(variants, &format!("{site}_owned"))?;
         self.union_persist_into(value, slot, variants, &format!("{site}_owned"))?;
         self.union_slot_to_value(slot, variants, &format!("{site}_owned"))
     }
@@ -14263,15 +14253,13 @@ fn load_sm_return_value_typed<'ctx>(
             let variants = cg
                 .envelope_union_variants(&union)
                 .ok_or("sm union return load: lost the variants")?;
-            let layout = cg.union_layout(&variants)?;
             let region_bits =
                 state_machine::load_return_value_i64(ctx, &cg.builder, frame_ptr, tag)?;
             let region = cg
                 .builder
                 .build_int_to_ptr(region_bits, cg.ptr(), &format!("{tag}_union_region"))
                 .map_err(|err| format!("sm union region cast: {err}"))?;
-            let slot =
-                cg.alloca_in_entry_llvm(cg.union_slot_llvm(&layout), &format!("{tag}_union"))?;
+            let (slot, layout) = cg.alloca_union_slot(&variants, &format!("{tag}_union"))?;
             cg.builder
                 .build_memcpy(
                     slot,
@@ -14290,15 +14278,13 @@ fn load_sm_return_value_typed<'ctx>(
             let variants = cg
                 .envelope_union_variants(inner)
                 .ok_or("sm maybe union return load: lost the variants")?;
-            let layout = cg.union_layout(&variants)?;
             let region_bits =
                 state_machine::load_return_value_i64(ctx, &cg.builder, frame_ptr, tag)?;
             let region = cg
                 .builder
                 .build_int_to_ptr(region_bits, cg.ptr(), &format!("{tag}_maybe_union_region"))
                 .map_err(|err| format!("sm maybe union region cast: {err}"))?;
-            let slot = cg
-                .alloca_in_entry_llvm(cg.union_slot_llvm(&layout), &format!("{tag}_maybe_union"))?;
+            let (slot, layout) = cg.alloca_union_slot(&variants, &format!("{tag}_maybe_union"))?;
             cg.builder
                 .build_memcpy(
                     slot,
@@ -22458,9 +22444,9 @@ fn lower_stmt_return<'ctx>(
                     let variants = cg
                         .envelope_union_variants(inner)
                         .ok_or("maybe union return: lost the variants")?;
-                    let layout = cg.union_layout(&variants)?;
+                    let (scratch, layout) =
+                        cg.alloca_union_slot(&variants, "maybe_union_ret_slot")?;
                     let slot_ty = cg.union_slot_llvm(&layout);
-                    let scratch = cg.alloca_in_entry_llvm(slot_ty, "maybe_union_ret_slot")?;
                     let (flag, bits) =
                         cg.load_maybe_env_pair(val.into_pointer_value(), "ret_maybe")?;
                     let present = cg
@@ -22544,9 +22530,8 @@ fn lower_stmt_return<'ctx>(
                     let variants = cg
                         .envelope_union_variants(&union)
                         .ok_or("union return: lost the variants")?;
-                    let layout = cg.union_layout(&variants)?;
+                    let (scratch, layout) = cg.alloca_union_slot(&variants, "union_ret_slot")?;
                     let slot_ty = cg.union_slot_llvm(&layout);
-                    let scratch = cg.alloca_in_entry_llvm(slot_ty, "union_ret_slot")?;
                     cg.union_persist_into(
                         val.into_pointer_value(),
                         scratch,
@@ -23181,9 +23166,7 @@ fn own_read_for_store<'ctx>(
             let variants = cg
                 .envelope_union_variants(union)
                 .ok_or("store seam: union lost its variants")?;
-            let layout = cg.union_layout(&variants)?;
-            let slot =
-                cg.alloca_in_entry_llvm(cg.union_slot_llvm(&layout), &format!("{site}_owned"))?;
+            let (slot, _layout) = cg.alloca_union_slot(&variants, &format!("{site}_owned"))?;
             cg.union_persist_into(pointer, slot, &variants, &format!("{site}_owned"))?;
             let view = cg.union_slot_to_value(slot, &variants, &format!("{site}_owned"))?;
             Ok(OwnedRead {
@@ -28894,12 +28877,11 @@ fn lower_stmt_field_assign<'ctx>(
 
         // An inline union slot: keep a copy of its bytes.
         Some(variants) => {
-            let layout = cg.union_layout(&variants)?;
+            let (saved, layout) = cg.alloca_union_slot(&variants, "field_old_union")?;
             let slot_ty = cg.union_slot_llvm(&layout);
             let size = slot_ty
                 .size_of()
                 .ok_or("field assign: union slot size unavailable")?;
-            let saved = cg.alloca_in_entry_llvm(slot_ty, "field_old_union")?;
             cg.builder
                 .build_memcpy(saved, 1, field_ptr, 1, size)
                 .map_err(|err| format!("field assign save union: {err}"))?;
