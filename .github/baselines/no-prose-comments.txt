@@ -130,7 +130,7 @@
 4 crates/ynz-fmt/src/error.rs
 65 crates/ynz-fmt/src/lib.rs
 3 crates/ynz-fmt/src/render.rs
-165 crates/ynz-fmt/src/walker.rs
+163 crates/ynz-fmt/src/walker.rs
 19 crates/ynz-fmt/tests/comment_golden.rs
 40 crates/ynz-fmt/tests/common/mod.rs
 5 crates/ynz-fmt/tests/idempotency.rs
@@ -263,7 +263,7 @@
 73 crates/ynz-typeck/src/generics.rs
 36 crates/ynz-typeck/src/heap_moves.rs
 369 crates/ynz-typeck/src/independence.rs
-636 crates/ynz-typeck/src/inlay_hint_passes.rs
+632 crates/ynz-typeck/src/inlay_hint_passes.rs
 74 crates/ynz-typeck/src/intrinsics.rs
 39 crates/ynz-typeck/src/lib.rs
 25 crates/ynz-typeck/src/lints.rs

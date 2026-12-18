@@ -2133,25 +2133,6 @@ fn byte_offset_to_line(source_text: &str, pos: usize) -> usize {
         + 1
 }
 
-/// Return the byte offset at the end of `stmt` for hint positioning.
-///
-/// The muted parallel-group comment renders AFTER the statement, so we need the end byte.
-/// `Stmt::Expr` wraps an `Expr` with no outer span; the inner expression's span end is used.
-fn stmt_end_byte(stmt: &Stmt) -> Option<usize> {
-    match stmt {
-        Stmt::Let { span, .. }
-        | Stmt::Assign { span, .. }
-        | Stmt::FieldAssign { span, .. }
-        | Stmt::IndexAssign { span, .. }
-        | Stmt::Return { span, .. }
-        | Stmt::If { span, .. }
-        | Stmt::For { span, .. }
-        | Stmt::Match { span, .. } => Some(span.end),
-        Stmt::While { span, .. } => Some(span.end),
-        Stmt::Expr(e) => Some(e.span().end),
-    }
-}
-
 /// Shared core: emit one hint per member, given each member's end-byte position, display line,
 /// and class already resolved. Used by both [`emit_group_member_hints`] (all members share one
 /// uniform class — a pure-CPU or pure-I/O group) and [`emit_fused_group_member_hints`] (each
@@ -2208,7 +2189,7 @@ fn emit_group_member_hints(
     let member_info: Vec<(usize, usize, GroupClass)> = members
         .iter()
         .map(|s| {
-            let end = stmt_end_byte(s).unwrap_or(0);
+            let end = s.span().end;
             // end - 1 lands on the statement's last character, not the terminating newline.
             let line = byte_offset_to_line(source_text, end.saturating_sub(1));
             (end, line, class)
@@ -2242,7 +2223,7 @@ fn emit_fused_group_member_hints(
         .members
         .iter()
         .map(|&(i, class)| {
-            let end = stmt_end_byte(&stmts[i]).unwrap_or(0);
+            let end = stmts[i].span().end;
             let line = byte_offset_to_line(source_text, end.saturating_sub(1));
             let group_class = match class {
                 crate::cpu_admission::FusedMemberClass::Cpu => GroupClass::Cpu,

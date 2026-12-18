@@ -3599,7 +3599,7 @@ impl<'b> Checker<'b> {
             self.finish_arc_move_ins(&mut move_ins, i);
             self.record_exit(
                 EdgeKind::Statement,
-                crate::release_plan::stmt_source_span(stmt),
+                stmt.span(),
                 group_reach_end(stmts, i),
                 Vec::new(),
             );
