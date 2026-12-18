@@ -4058,12 +4058,27 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .ok_or_else(|| format!("shape_bytes_to_owned: LLVM type for `{shape_name}` missing"))?;
         let owned = self.alloca_in_entry_llvm(struct_ty, &format!("{site}_own"))?;
         let size = self.shape_abi_size_const(shape_name, "shape_bytes_to_owned")?;
-        self.builder
-            .build_memcpy(owned, 1, src, 1, size)
-            .map_err(|e| format!("shape_bytes_to_owned memcpy: {e}"))?;
-        self.deepen_unless_moved(src, owned, shape_name)?;
-        self.free_taken_shape_cell(src, size)?;
+        self.copy_shape_bytes_into(owned, src, size, shape_name, true, "shape_bytes_to_owned")?;
         Ok(owned)
+    }
+
+    fn copy_shape_bytes_into(
+        &self,
+        dest: PointerValue<'ctx>,
+        src: PointerValue<'ctx>,
+        size: inkwell::values::IntValue<'ctx>,
+        shape_name: &str,
+        free_taken: bool,
+        context: &str,
+    ) -> Result<(), String> {
+        self.builder
+            .build_memcpy(dest, 1, src, 1, size)
+            .map_err(|err| format!("{context} memcpy: {err}"))?;
+        self.deepen_unless_moved(src, dest, shape_name)?;
+        if free_taken {
+            self.free_taken_shape_cell(src, size)?;
+        }
+        Ok(())
     }
 
     /// A nested shape a `let` took out of a temporary (`lower_taken_field`): its bytes and
@@ -4080,10 +4095,19 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .taken_shape_cells
             .contains(&(src.as_value_ref() as usize))
         {
-            self.builder
-                .build_call(self.rt.ynz_free, &[src.into(), size.into()], "")
-                .map_err(|err| format!("free the taken shape cell: {err}"))?;
+            self.free_shape_cell(src, size)?;
         }
+        Ok(())
+    }
+
+    fn free_shape_cell(
+        &self,
+        cell: PointerValue<'ctx>,
+        size: inkwell::values::IntValue<'ctx>,
+    ) -> Result<(), String> {
+        self.builder
+            .build_call(self.rt.ynz_free, &[cell.into(), size.into()], "")
+            .map_err(|err| format!("free the taken shape cell: {err}"))?;
         Ok(())
     }
 
@@ -7367,12 +7391,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     ) -> Result<(), String> {
         let size = self.shape_abi_size_const(shape_name, "shape_bytes_into_embed_slot")?;
         let dest = self.embed_dest(site, slot)?;
-        self.builder
-            .build_memcpy(dest, 1, src, 1, size)
-            .map_err(|err| format!("embed slot memcpy {site}: {err}"))?;
-        self.deepen_unless_moved(src, dest, shape_name)?;
-        self.free_taken_shape_cell(src, size)?;
-        Ok(())
+        self.copy_shape_bytes_into(
+            dest,
+            src,
+            size,
+            shape_name,
+            true,
+            &format!("embed slot {site}"),
+        )
     }
 
     /// Persist-side ownership (v0.3-M5 P2 fix round 2): allocate a COUNTED heap
@@ -7421,9 +7447,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         shape_name: &str,
     ) -> Result<(), String> {
         let size = self.shape_abi_size_const(shape_name, "free_taken_ec_shape_cell")?;
-        self.builder
-            .build_call(self.rt.ynz_free, &[old_cell.into(), size.into()], "")
-            .map_err(|err| format!("free the taken errors cell: {err}"))?;
+        self.free_shape_cell(old_cell, size)?;
         let result = self
             .builder
             .build_load(self.ptr(), result_slot, "ec_taken_result")
@@ -7451,10 +7475,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     ) -> Result<PointerValue<'ctx>, String> {
         let size = self.shape_abi_size_const(shape_name, "shape_bytes_to_heap_cell")?;
         let cell = self.heap_cell(size, site)?;
-        self.builder
-            .build_memcpy(cell, 1, src, 1, size)
-            .map_err(|e| format!("shape_bytes_to_heap_cell memcpy: {e}"))?;
-        self.deepen_unless_moved(src, cell, shape_name)?;
+        self.copy_shape_bytes_into(
+            cell,
+            src,
+            size,
+            shape_name,
+            false,
+            "shape_bytes_to_heap_cell",
+        )?;
         Ok(cell)
     }
 
@@ -20549,22 +20577,12 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                     _ => unreachable!(),
                 };
                 if cg.shape_types.get(&shape_name).is_some() {
-                    let src_ptr = val.into_pointer_value();
-                    // Copy size from the ONE authoritative shape-size source
-                    // (`shape_abi_sizes` via `shape_abi_size_const`) — the
-                    // FRAGO 010 twin (`struct_ty.size_of()` + zext) unified
-                    // away (P3 step 5(c), authoritative-derivation §1).
-                    let size_i64 = cg.shape_abi_size_const(&shape_name, "sm shape let")?;
-                    // Load the frame region ptr from the ptr alloca (pre-wired to frame
-                    // in Step 1b). Memcpy from the temp stack alloca into the frame region.
-                    let dest_ptr = cg.embed_dest(name, slot)?;
-                    cg.builder
-                        .build_memcpy(dest_ptr, 1, src_ptr, 1, size_i64)
-                        .map_err(|e| format!("sm shape let memcpy {name}: {e}"))?;
-                    // The copy owns what it owns, as every shape binding does (`shape_bytes_to_owned`):
-                    // a value read from another binding clones its boxes, a fresh one hands them over.
-                    cg.deepen_unless_moved(src_ptr, dest_ptr, &shape_name)?;
-                    cg.free_taken_shape_cell(src_ptr, size_i64)?;
+                    cg.shape_bytes_into_embed_slot(
+                        val.into_pointer_value(),
+                        &shape_name,
+                        slot,
+                        name,
+                    )?;
                     true
                 } else {
                     false
