@@ -2974,32 +2974,16 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(slot)
     }
 
-    /// Build an alloca holding a `maybe<T>` with `has_value = 1` and `bits = value_i64`.
-    #[allow(dead_code)]
-    fn build_maybe_some(
+    /// The `{ flag, bits }` maybe envelope in an entry-block slot of this frame.
+    fn build_maybe_envelope(
         &self,
-        value_i64: inkwell::values::IntValue<'ctx>,
+        flag: inkwell::values::IntValue<'ctx>,
+        bits: inkwell::values::IntValue<'ctx>,
+        site: &str,
     ) -> Result<PointerValue<'ctx>, String> {
-        let slot = self
-            .builder
-            .build_alloca(self.maybe_type(), "maybe_some")
-            .map_err(|e| format!("{e}"))?;
-        let one = self.i64().const_int(1, false);
-        let has_gep = self
-            .builder
-            .build_struct_gep(self.maybe_type(), slot, 0, "has_gep")
-            .map_err(|e| format!("{e}"))?;
-        self.builder
-            .build_store(has_gep, one)
-            .map_err(|e| format!("{e}"))?;
-        let val_gep = self
-            .builder
-            .build_struct_gep(self.maybe_type(), slot, 1, "val_gep")
-            .map_err(|e| format!("{e}"))?;
-        self.builder
-            .build_store(val_gep, value_i64)
-            .map_err(|e| format!("{e}"))?;
-        Ok(slot)
+        let envelope = self.alloca_in_entry_llvm(self.maybe_type(), &format!("{site}_maybe"))?;
+        self.store_errors_pair(envelope, flag, bits, site)?;
+        Ok(envelope)
     }
 
     /// Convert any BasicValueEnum to its i64-bit representation for uniform array/map/frame
@@ -4010,22 +3994,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         let out = self.array_elem_out_buffer(elem_ty, site)?;
         let flag = self.array_elem_get_into(arr, idx, out, site, soa)?;
         let bits = self.array_elem_bits_from_out(out, elem_ty, site)?;
-        let maybe_slot = self.alloca_in_entry_llvm(self.maybe_type(), &format!("{site}_maybe"))?;
-        let h = self
-            .builder
-            .build_struct_gep(self.maybe_type(), maybe_slot, 0, &format!("{site}_has"))
-            .map_err(|e| format!("{e}"))?;
-        self.builder
-            .build_store(h, flag)
-            .map_err(|e| format!("{e}"))?;
-        let v = self
-            .builder
-            .build_struct_gep(self.maybe_type(), maybe_slot, 1, &format!("{site}_val"))
-            .map_err(|e| format!("{e}"))?;
-        self.builder
-            .build_store(v, bits)
-            .map_err(|e| format!("{e}"))?;
-        Ok(maybe_slot)
+        self.build_maybe_envelope(flag, bits, site)
     }
 
     /// The ONE shape byte-size lookup for the get-side ownership copies below —
@@ -6816,17 +6785,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .builder
             .build_ptr_to_int(view, self.i64(), &format!("{site}_maybe_bits"))
             .map_err(|err| format!("{site}: view bits: {err}"))?;
-        let env = self.alloca_in_entry_llvm(self.maybe_type(), &format!("{site}_maybe_pair"))?;
-        for (index, word) in [(0u32, flag), (1u32, bits)] {
-            let gep = self
-                .builder
-                .build_struct_gep(self.maybe_type(), env, index, &format!("{site}_maybe_word"))
-                .map_err(|err| format!("{site}: maybe gep: {err}"))?;
-            self.builder
-                .build_store(gep, word)
-                .map_err(|err| format!("{site}: maybe word store: {err}"))?;
-        }
-        Ok(env)
+        self.build_maybe_envelope(flag, bits, site)
     }
 
     /// `region` itself, or null when the moved flag `flag_bits` (the local's first frame slot) is
@@ -7913,9 +7872,9 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     }
 
     /// get + `{i64 flag, i64 bits}` maybe-envelope packing — the shared read path
-    /// for `m[key]` and `.get()`. Mirrors `array_elem_get_maybe` byte-for-byte:
-    /// out buffer + get_into + bits-from-out + envelope re-pack into a per-site
-    /// ENTRY-BLOCK maybe slot (same reuse/ownership contract).
+    /// for `m[key]` and `.get()`: out buffer + get_into + bits-from-out, packed by
+    /// `build_maybe_envelope` into a per-site ENTRY-BLOCK maybe slot (the same
+    /// reuse/ownership contract as `array_elem_get_maybe`).
     fn map_val_get_maybe(
         &self,
         map: PointerValue<'ctx>,
@@ -7927,22 +7886,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         let out = self.array_elem_out_buffer(val_ty, site)?;
         let flag = self.map_val_get_into(map, key, kind, out, site)?;
         let bits = self.array_elem_bits_from_out(out, val_ty, site)?;
-        let maybe_slot = self.alloca_in_entry_llvm(self.maybe_type(), &format!("{site}_maybe"))?;
-        let h = self
-            .builder
-            .build_struct_gep(self.maybe_type(), maybe_slot, 0, &format!("{site}_has"))
-            .map_err(|e| format!("{e}"))?;
-        self.builder
-            .build_store(h, flag)
-            .map_err(|e| format!("{e}"))?;
-        let v = self
-            .builder
-            .build_struct_gep(self.maybe_type(), maybe_slot, 1, &format!("{site}_val"))
-            .map_err(|e| format!("{e}"))?;
-        self.builder
-            .build_store(v, bits)
-            .map_err(|e| format!("{e}"))?;
-        Ok(maybe_slot)
+        self.build_maybe_envelope(flag, bits, site)
     }
 
     /// Read the entry at insertion-order `pos` (the ONLY ynz_map_iter_get /
