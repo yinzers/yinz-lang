@@ -519,7 +519,7 @@ impl<'src> Lexer<'src> {
     fn lex_identifier_or_keyword(&mut self, start: usize) {
         while self.pos < self.src.len() {
             let b = self.src[self.pos];
-            if b.is_ascii_alphanumeric() || b == b'_' {
+            if is_ident_byte(b) {
                 self.pos += 1;
             } else {
                 break;
@@ -1359,6 +1359,10 @@ impl<'src> Lexer<'src> {
     fn push_token(&mut self, tok: Token, start: usize, end: usize) {
         self.tokens.push(Spanned::new(tok, self.file, start, end));
     }
+}
+
+pub fn is_ident_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
 /// Return the byte length of the UTF-8 codepoint starting with `first_byte`.
