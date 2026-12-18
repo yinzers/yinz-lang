@@ -2891,6 +2891,55 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(slot)
     }
 
+    fn emit_counted_loop(
+        &self,
+        count: inkwell::values::IntValue<'ctx>,
+        name: &str,
+        body: impl FnOnce(inkwell::values::IntValue<'ctx>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let i64_ty = self.i64();
+        let idx_slot = self.alloca_in_entry_llvm(i64_ty, &format!("{name}_i"))?;
+        self.builder
+            .build_store(idx_slot, i64_ty.const_zero())
+            .map_err(|err| format!("{name} loop idx init: {err}"))?;
+        let head = self.append_block(&format!("{name}_head"));
+        let body_block = self.append_block(&format!("{name}_body"));
+        let done = self.append_block(&format!("{name}_done"));
+        self.builder
+            .build_unconditional_branch(head)
+            .map_err(|err| format!("{name} loop br: {err}"))?;
+
+        self.builder.position_at_end(head);
+        let index = self
+            .builder
+            .build_load(i64_ty, idx_slot, &format!("{name}_iv"))
+            .map_err(|err| format!("{name} loop idx load: {err}"))?
+            .into_int_value();
+        let more = self
+            .builder
+            .build_int_compare(IntPredicate::SLT, index, count, &format!("{name}_more"))
+            .map_err(|err| format!("{name} loop cmp: {err}"))?;
+        self.builder
+            .build_conditional_branch(more, body_block, done)
+            .map_err(|err| format!("{name} loop cond: {err}"))?;
+
+        self.builder.position_at_end(body_block);
+        body(index)?;
+        let next = self
+            .builder
+            .build_int_add(index, i64_ty.const_int(1, false), &format!("{name}_next"))
+            .map_err(|err| format!("{name} loop add: {err}"))?;
+        self.builder
+            .build_store(idx_slot, next)
+            .map_err(|err| format!("{name} loop idx store: {err}"))?;
+        self.builder
+            .build_unconditional_branch(head)
+            .map_err(|err| format!("{name} loop back br: {err}"))?;
+
+        self.builder.position_at_end(done);
+        Ok(())
+    }
+
     /// Capture the stack pointer at a loop's preheader via `llvm.stacksave.p0`.
     ///
     /// Fix for the general hot-loop O0 stack-exhaustion SIGSEGV (roadmap ledger row 439,
@@ -29495,94 +29544,54 @@ fn emit_fixed_item_cells_copy<'ctx>(
     site: &str,
 ) -> Result<(), String> {
     let i64_ty = cg.i64();
-    let idx_slot = cg
-        .builder
-        .build_alloca(i64_ty, &format!("{site}_fixed_i"))
-        .map_err(|err| format!("{site} fixed copy idx alloca: {err}"))?;
-    cg.builder
-        .build_store(idx_slot, i64_ty.const_zero())
-        .map_err(|err| format!("{site} fixed copy idx init: {err}"))?;
-    let head = cg.append_block(&format!("{site}_fixed_head"));
-    let body = cg.append_block(&format!("{site}_fixed_body"));
-    let done = cg.append_block(&format!("{site}_fixed_done"));
-    cg.builder
-        .build_unconditional_branch(head)
-        .map_err(|err| format!("{site} fixed copy br: {err}"))?;
-
-    cg.builder.position_at_end(head);
-    let i = cg
-        .builder
-        .build_load(i64_ty, idx_slot, &format!("{site}_fixed_iv"))
-        .map_err(|err| format!("{site} fixed copy idx load: {err}"))?
-        .into_int_value();
-    let more = cg
-        .builder
-        .build_int_compare(
-            IntPredicate::SLT,
-            i,
-            i64_ty.const_int(cell_count, false),
-            &format!("{site}_fixed_more"),
-        )
-        .map_err(|err| format!("{site} fixed copy cmp: {err}"))?;
-    cg.builder
-        .build_conditional_branch(more, body, done)
-        .map_err(|err| format!("{site} fixed copy cond: {err}"))?;
-
-    cg.builder.position_at_end(body);
-    let cell = unsafe {
-        cg.builder
-            .build_gep(i64_ty, cells, &[i], &format!("{site}_fixed_cell"))
-            .map_err(|err| format!("{site} fixed copy gep: {err}"))?
-    };
-    let bits = cg
-        .builder
-        .build_load(i64_ty, cell, &format!("{site}_fixed_bits"))
-        .map_err(|err| format!("{site} fixed copy load: {err}"))?
-        .into_int_value();
-    let item = cg
-        .builder
-        .build_int_to_ptr(bits, cg.ptr(), &format!("{site}_fixed_item"))
-        .map_err(|err| format!("{site} fixed copy inttoptr: {err}"))?;
-    let copied: BasicValueEnum<'ctx> = match elem_ty {
-        Type::Shape { name } => cg
-            .shape_bytes_to_heap_cell(item, name, &format!("{site}_item"))?
-            .into(),
-        _ => {
-            emit_owned_copy(
-                cg,
-                None,
-                item.into(),
-                elem_ty,
-                CopyMode::Body,
-                &format!("{site}_item"),
-            )?
-            .0
-        }
-    };
-    let copied_bits = cg
-        .builder
-        .build_ptr_to_int(
-            copied.into_pointer_value(),
-            i64_ty,
-            &format!("{site}_fixed_new_bits"),
-        )
-        .map_err(|err| format!("{site} fixed copy ptrtoint: {err}"))?;
-    cg.builder
-        .build_store(cell, copied_bits)
-        .map_err(|err| format!("{site} fixed copy store: {err}"))?;
-    let next = cg
-        .builder
-        .build_int_add(i, i64_ty.const_int(1, false), &format!("{site}_fixed_next"))
-        .map_err(|err| format!("{site} fixed copy add: {err}"))?;
-    cg.builder
-        .build_store(idx_slot, next)
-        .map_err(|err| format!("{site} fixed copy idx store: {err}"))?;
-    cg.builder
-        .build_unconditional_branch(head)
-        .map_err(|err| format!("{site} fixed copy loop br: {err}"))?;
-
-    cg.builder.position_at_end(done);
-    Ok(())
+    cg.emit_counted_loop(
+        i64_ty.const_int(cell_count, false),
+        &format!("{site}_fixed"),
+        |i| {
+            let cell = unsafe {
+                cg.builder
+                    .build_gep(i64_ty, cells, &[i], &format!("{site}_fixed_cell"))
+                    .map_err(|err| format!("{site} fixed copy gep: {err}"))?
+            };
+            let bits = cg
+                .builder
+                .build_load(i64_ty, cell, &format!("{site}_fixed_bits"))
+                .map_err(|err| format!("{site} fixed copy load: {err}"))?
+                .into_int_value();
+            let item = cg
+                .builder
+                .build_int_to_ptr(bits, cg.ptr(), &format!("{site}_fixed_item"))
+                .map_err(|err| format!("{site} fixed copy inttoptr: {err}"))?;
+            let copied: BasicValueEnum<'ctx> = match elem_ty {
+                Type::Shape { name } => cg
+                    .shape_bytes_to_heap_cell(item, name, &format!("{site}_item"))?
+                    .into(),
+                _ => {
+                    emit_owned_copy(
+                        cg,
+                        None,
+                        item.into(),
+                        elem_ty,
+                        CopyMode::Body,
+                        &format!("{site}_item"),
+                    )?
+                    .0
+                }
+            };
+            let copied_bits = cg
+                .builder
+                .build_ptr_to_int(
+                    copied.into_pointer_value(),
+                    i64_ty,
+                    &format!("{site}_fixed_new_bits"),
+                )
+                .map_err(|err| format!("{site} fixed copy ptrtoint: {err}"))?;
+            cg.builder
+                .build_store(cell, copied_bits)
+                .map_err(|err| format!("{site} fixed copy store: {err}"))?;
+            Ok(())
+        },
+    )
 }
 
 /// Give every entry of an already-cloned map a copy of the heap its value owns, when the value is
@@ -29605,164 +29614,165 @@ fn emit_map_values_deep_copy<'ctx>(
     let key_kind = cg.map_key_kind(key_ty)?;
     let i64_ty = cg.i64();
     let count = cg.map_count_val(map, &format!("{site}_values_count"))?;
-    let position_slot = cg.alloca_in_entry_llvm(i64_ty, &format!("{site}_values_i"))?;
     let key_slot = cg.map_key_out_buffer(key_ty, &format!("{site}_values_key"))?;
     let value_buffer = cg.array_elem_out_buffer(&value_ty, &format!("{site}_values"))?;
-    cg.builder
-        .build_store(position_slot, i64_ty.const_zero())
-        .map_err(|err| format!("{site} map values init: {err}"))?;
-    let head = cg.append_block(&format!("{site}_values_head"));
-    let body = cg.append_block(&format!("{site}_values_body"));
-    let done = cg.append_block(&format!("{site}_values_done"));
-    cg.builder
-        .build_unconditional_branch(head)
-        .map_err(|err| format!("{site} map values br: {err}"))?;
-    cg.builder.position_at_end(head);
-    let position = cg
-        .builder
-        .build_load(i64_ty, position_slot, &format!("{site}_values_pos"))
-        .map_err(|err| format!("{site} map values pos: {err}"))?
-        .into_int_value();
-    let more = cg
-        .builder
-        .build_int_compare(
-            IntPredicate::SLT,
+    cg.emit_counted_loop(count, &format!("{site}_values"), |position| {
+        cg.map_iter_get_into(
+            map,
             position,
-            count,
-            &format!("{site}_values_more"),
-        )
-        .map_err(|err| format!("{site} map values cmp: {err}"))?;
-    cg.builder
-        .build_conditional_branch(more, body, done)
-        .map_err(|err| format!("{site} map values cond: {err}"))?;
-    cg.builder.position_at_end(body);
-    cg.map_iter_get_into(
-        map,
-        position,
-        key_kind,
-        key_slot,
-        value_buffer,
-        &format!("{site}_values_get"),
-    )?;
-    if let Some(variants) = cg.envelope_union_variants(&value_ty) {
-        let deepen = cg.union_deepen_fn(&variants)?;
-        cg.builder
-            .build_call(deepen, &[value_buffer.into()], "")
-            .map_err(|err| format!("{site} map values union: {err}"))?;
-    } else if let Type::Shape { name } = &value_ty {
-        cg.deepen_shape_fields(value_buffer, name)?;
-    } else {
-        let bits = cg
-            .builder
-            .build_load(i64_ty, value_buffer, &format!("{site}_values_bits"))
-            .map_err(|err| format!("{site} map values bits: {err}"))?
-            .into_int_value();
-        let original = cg
-            .builder
-            .build_int_to_ptr(bits, cg.ptr(), &format!("{site}_values_item"))
-            .map_err(|err| format!("{site} map values inttoptr: {err}"))?;
-        let (copied, _) = emit_owned_copy(
-            cg,
-            None,
-            original.into(),
-            &value_ty,
-            CopyMode::Body,
-            &format!("{site}_values_item"),
+            key_kind,
+            key_slot,
+            value_buffer,
+            &format!("{site}_values_get"),
         )?;
-        let copied_bits = cg
-            .builder
-            .build_ptr_to_int(
-                copied.into_pointer_value(),
-                i64_ty,
-                &format!("{site}_values_new"),
-            )
-            .map_err(|err| format!("{site} map values ptrtoint: {err}"))?;
-        cg.builder
-            .build_store(value_buffer, copied_bits)
-            .map_err(|err| format!("{site} map values store: {err}"))?;
-    }
-    let null = cg.ptr().const_null();
-    let zero = cg.i32().const_zero();
-    match key_kind {
-        MapKeyKind::Number => {
-            // The key sits in its 16-byte buffer; the runtime copies it and finds the cloned entry
-            // (an equal key), so only the value is replaced.
+        if let Some(variants) = cg.envelope_union_variants(&value_ty) {
+            let deepen = cg.union_deepen_fn(&variants)?;
             cg.builder
-                .build_call(
-                    cg.rt.ynz_map_set_decimal,
-                    &[
-                        map.into(),
-                        key_slot.into(),
-                        value_buffer.into(),
-                        null.into(),
-                        zero.into(),
-                    ],
-                    "",
-                )
-                .map_err(|err| format!("{site} map values set: {err}"))?;
-        }
-        MapKeyKind::String => {
-            let key_bits = cg
+                .build_call(deepen, &[value_buffer.into()], "")
+                .map_err(|err| format!("{site} map values union: {err}"))?;
+        } else if let Type::Shape { name } = &value_ty {
+            cg.deepen_shape_fields(value_buffer, name)?;
+        } else {
+            let bits = cg
                 .builder
-                .build_load(i64_ty, key_slot, &format!("{site}_values_key_bits"))
-                .map_err(|err| format!("{site} map values key: {err}"))?
+                .build_load(i64_ty, value_buffer, &format!("{site}_values_bits"))
+                .map_err(|err| format!("{site} map values bits: {err}"))?
                 .into_int_value();
-            let key = cg
+            let original = cg
                 .builder
-                .build_int_to_ptr(key_bits, cg.ptr(), &format!("{site}_values_key_ptr"))
-                .map_err(|err| format!("{site} map values key ptr: {err}"))?;
-            cg.builder
-                .build_call(
-                    cg.rt.ynz_map_set_str,
-                    &[
-                        map.into(),
-                        key.into(),
-                        value_buffer.into(),
-                        null.into(),
-                        null.into(),
-                        zero.into(),
-                    ],
-                    "",
-                )
-                .map_err(|err| format!("{site} map values set: {err}"))?;
-        }
-        MapKeyKind::Int => {
-            let key_bits = cg
+                .build_int_to_ptr(bits, cg.ptr(), &format!("{site}_values_item"))
+                .map_err(|err| format!("{site} map values inttoptr: {err}"))?;
+            let (copied, _) = emit_owned_copy(
+                cg,
+                None,
+                original.into(),
+                &value_ty,
+                CopyMode::Body,
+                &format!("{site}_values_item"),
+            )?;
+            let copied_bits = cg
                 .builder
-                .build_load(i64_ty, key_slot, &format!("{site}_values_key_bits"))
-                .map_err(|err| format!("{site} map values key: {err}"))?
-                .into_int_value();
-            cg.builder
-                .build_call(
-                    cg.rt.ynz_map_set,
-                    &[
-                        map.into(),
-                        key_bits.into(),
-                        value_buffer.into(),
-                        null.into(),
-                        zero.into(),
-                    ],
-                    "",
+                .build_ptr_to_int(
+                    copied.into_pointer_value(),
+                    i64_ty,
+                    &format!("{site}_values_new"),
                 )
-                .map_err(|err| format!("{site} map values set: {err}"))?;
+                .map_err(|err| format!("{site} map values ptrtoint: {err}"))?;
+            cg.builder
+                .build_store(value_buffer, copied_bits)
+                .map_err(|err| format!("{site} map values store: {err}"))?;
         }
-    }
-    let next = cg
+        let null = cg.ptr().const_null();
+        let zero = cg.i32().const_zero();
+        match key_kind {
+            MapKeyKind::Number => {
+                // The key sits in its 16-byte buffer; the runtime copies it and finds the cloned entry
+                // (an equal key), so only the value is replaced.
+                cg.builder
+                    .build_call(
+                        cg.rt.ynz_map_set_decimal,
+                        &[
+                            map.into(),
+                            key_slot.into(),
+                            value_buffer.into(),
+                            null.into(),
+                            zero.into(),
+                        ],
+                        "",
+                    )
+                    .map_err(|err| format!("{site} map values set: {err}"))?;
+            }
+            MapKeyKind::String => {
+                let key_bits = cg
+                    .builder
+                    .build_load(i64_ty, key_slot, &format!("{site}_values_key_bits"))
+                    .map_err(|err| format!("{site} map values key: {err}"))?
+                    .into_int_value();
+                let key = cg
+                    .builder
+                    .build_int_to_ptr(key_bits, cg.ptr(), &format!("{site}_values_key_ptr"))
+                    .map_err(|err| format!("{site} map values key ptr: {err}"))?;
+                cg.builder
+                    .build_call(
+                        cg.rt.ynz_map_set_str,
+                        &[
+                            map.into(),
+                            key.into(),
+                            value_buffer.into(),
+                            null.into(),
+                            null.into(),
+                            zero.into(),
+                        ],
+                        "",
+                    )
+                    .map_err(|err| format!("{site} map values set: {err}"))?;
+            }
+            MapKeyKind::Int => {
+                let key_bits = cg
+                    .builder
+                    .build_load(i64_ty, key_slot, &format!("{site}_values_key_bits"))
+                    .map_err(|err| format!("{site} map values key: {err}"))?
+                    .into_int_value();
+                cg.builder
+                    .build_call(
+                        cg.rt.ynz_map_set,
+                        &[
+                            map.into(),
+                            key_bits.into(),
+                            value_buffer.into(),
+                            null.into(),
+                            zero.into(),
+                        ],
+                        "",
+                    )
+                    .map_err(|err| format!("{site} map values set: {err}"))?;
+            }
+        }
+        Ok(())
+    })
+}
+
+fn emit_array_elements_rewrite<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    arr: PointerValue<'ctx>,
+    slot_ty: BasicTypeEnum<'ctx>,
+    site: &str,
+    loop_name: &str,
+    copy_step: impl FnOnce(PointerValue<'ctx>) -> Result<(), String>,
+) -> Result<(), String> {
+    let len = cg
         .builder
-        .build_int_add(
-            position,
-            i64_ty.const_int(1, false),
-            &format!("{site}_values_next"),
-        )
-        .map_err(|err| format!("{site} map values add: {err}"))?;
-    cg.builder
-        .build_store(position_slot, next)
-        .map_err(|err| format!("{site} map values step: {err}"))?;
-    cg.builder
-        .build_unconditional_branch(head)
-        .map_err(|err| format!("{site} map values loop br: {err}"))?;
-    cg.builder.position_at_end(done);
-    Ok(())
+        .build_call(cg.rt.ynz_array_count, &[arr.into()], &format!("{site}_len"))
+        .map_err(|err| format!("{site} {loop_name} count: {err}"))?
+        .try_as_basic_value()
+        .basic()
+        .ok_or_else(|| format!("{site} {loop_name} count: returned void"))?
+        .into_int_value();
+    let element_slot = cg.alloca_in_entry_llvm(slot_ty, &format!("{site}_{loop_name}_slot"))?;
+    cg.emit_counted_loop(len, &format!("{site}_{loop_name}"), |i| {
+        cg.builder
+            .build_call(
+                cg.rt.ynz_array_get,
+                &[arr.into(), i.into(), element_slot.into()],
+                &format!("{site}_{loop_name}_get"),
+            )
+            .map_err(|err| format!("{site} {loop_name} get: {err}"))?;
+        copy_step(element_slot)?;
+        cg.builder
+            .build_call(
+                cg.rt.ynz_array_set,
+                &[
+                    arr.into(),
+                    i.into(),
+                    element_slot.into(),
+                    cg.ptr().const_null().into(),
+                    cg.i32().const_zero().into(),
+                ],
+                &format!("{site}_{loop_name}_set"),
+            )
+            .map_err(|err| format!("{site} {loop_name} set: {err}"))?;
+        Ok(())
+    })
 }
 
 /// Copy every element of an already-cloned array whose cells hold pointers to separately
@@ -29783,111 +29793,39 @@ fn emit_array_elem_deep_copy<'ctx>(
     site: &str,
 ) -> Result<(), String> {
     let i64_ty = cg.i64();
-    let len = cg
-        .builder
-        .build_call(cg.rt.ynz_array_count, &[arr.into()], &format!("{site}_len"))
-        .map_err(|e| format!("{site} deep count: {e}"))?
-        .try_as_basic_value()
-        .basic()
-        .ok_or_else(|| format!("{site} deep count: returned void"))?
-        .into_int_value();
-    let idx_slot = cg
-        .builder
-        .build_alloca(i64_ty, &format!("{site}_deep_i"))
-        .map_err(|e| format!("{site} deep idx alloca: {e}"))?;
-    cg.builder
-        .build_store(idx_slot, i64_ty.const_zero())
-        .map_err(|e| format!("{site} deep idx init: {e}"))?;
-    let cell_slot = cg
-        .builder
-        .build_alloca(i64_ty, &format!("{site}_deep_cell"))
-        .map_err(|e| format!("{site} deep cell alloca: {e}"))?;
-
-    let head = cg.append_block(&format!("{site}_deep_head"));
-    let body = cg.append_block(&format!("{site}_deep_body"));
-    let done = cg.append_block(&format!("{site}_deep_done"));
-    cg.builder
-        .build_unconditional_branch(head)
-        .map_err(|e| format!("{site} deep br: {e}"))?;
-
-    cg.builder.position_at_end(head);
-    let i = cg
-        .builder
-        .build_load(i64_ty, idx_slot, &format!("{site}_deep_i_v"))
-        .map_err(|e| format!("{site} deep idx load: {e}"))?
-        .into_int_value();
-    let more = cg
-        .builder
-        .build_int_compare(IntPredicate::SLT, i, len, &format!("{site}_deep_more"))
-        .map_err(|e| format!("{site} deep cmp: {e}"))?;
-    cg.builder
-        .build_conditional_branch(more, body, done)
-        .map_err(|e| format!("{site} deep cond: {e}"))?;
-
-    cg.builder.position_at_end(body);
-    cg.builder
-        .build_call(
-            cg.rt.ynz_array_get,
-            &[arr.into(), i.into(), cell_slot.into()],
-            &format!("{site}_deep_get"),
-        )
-        .map_err(|e| format!("{site} deep get: {e}"))?;
-    let bits = cg
-        .builder
-        .build_load(i64_ty, cell_slot, &format!("{site}_deep_bits"))
-        .map_err(|e| format!("{site} deep bits load: {e}"))?
-        .into_int_value();
-    let item_ptr = cg
-        .builder
-        .build_int_to_ptr(bits, cg.ptr(), &format!("{site}_deep_item"))
-        .map_err(|e| format!("{site} deep inttoptr: {e}"))?;
-    // The recursion: the item is copied by the SAME emitter, so a three-deep nesting is
-    // handled by the same rule as a one-deep one and neither can drift from the other.
-    let (copied, _free) = emit_owned_copy(
-        cg,
-        None,
-        item_ptr.into(),
-        elem_ty,
-        mode,
-        &format!("{site}_item"),
-    )?;
-    let copied_bits = cg
-        .builder
-        .build_ptr_to_int(
-            copied.into_pointer_value(),
-            i64_ty,
-            &format!("{site}_deep_new_bits"),
-        )
-        .map_err(|e| format!("{site} deep ptrtoint: {e}"))?;
-    cg.builder
-        .build_store(cell_slot, copied_bits)
-        .map_err(|e| format!("{site} deep cell store: {e}"))?;
-    cg.builder
-        .build_call(
-            cg.rt.ynz_array_set,
-            &[
-                arr.into(),
-                i.into(),
-                cell_slot.into(),
-                cg.ptr().const_null().into(),
-                cg.i32().const_zero().into(),
-            ],
-            &format!("{site}_deep_set"),
-        )
-        .map_err(|e| format!("{site} deep set: {e}"))?;
-    let next = cg
-        .builder
-        .build_int_add(i, i64_ty.const_int(1, false), &format!("{site}_deep_next"))
-        .map_err(|e| format!("{site} deep add: {e}"))?;
-    cg.builder
-        .build_store(idx_slot, next)
-        .map_err(|e| format!("{site} deep idx store: {e}"))?;
-    cg.builder
-        .build_unconditional_branch(head)
-        .map_err(|e| format!("{site} deep loop br: {e}"))?;
-
-    cg.builder.position_at_end(done);
-    Ok(())
+    emit_array_elements_rewrite(cg, arr, i64_ty.into(), site, "deep", |cell_slot| {
+        let bits = cg
+            .builder
+            .build_load(i64_ty, cell_slot, &format!("{site}_deep_bits"))
+            .map_err(|e| format!("{site} deep bits load: {e}"))?
+            .into_int_value();
+        let item_ptr = cg
+            .builder
+            .build_int_to_ptr(bits, cg.ptr(), &format!("{site}_deep_item"))
+            .map_err(|e| format!("{site} deep inttoptr: {e}"))?;
+        // The recursion: the item is copied by the SAME emitter, so a three-deep nesting is
+        // handled by the same rule as a one-deep one and neither can drift from the other.
+        let (copied, _free) = emit_owned_copy(
+            cg,
+            None,
+            item_ptr.into(),
+            elem_ty,
+            mode,
+            &format!("{site}_item"),
+        )?;
+        let copied_bits = cg
+            .builder
+            .build_ptr_to_int(
+                copied.into_pointer_value(),
+                i64_ty,
+                &format!("{site}_deep_new_bits"),
+            )
+            .map_err(|e| format!("{site} deep ptrtoint: {e}"))?;
+        cg.builder
+            .build_store(cell_slot, copied_bits)
+            .map_err(|e| format!("{site} deep cell store: {e}"))?;
+        Ok(())
+    })
 }
 
 /// Give every element of an already-cloned `array<Shape>` a copy of what it owns, when the shape
@@ -29901,81 +29839,13 @@ fn emit_array_shape_deepen<'ctx>(
     shape_name: &str,
     site: &str,
 ) -> Result<(), String> {
-    let i64_ty = cg.i64();
     let struct_ty = cg
         .shape_types
         .get(shape_name)
         .ok_or_else(|| format!("{site}: LLVM type for `{shape_name}` not found"))?;
-    let len = cg
-        .builder
-        .build_call(cg.rt.ynz_array_count, &[arr.into()], &format!("{site}_len"))
-        .map_err(|err| format!("{site} shape copy count: {err}"))?
-        .try_as_basic_value()
-        .basic()
-        .ok_or_else(|| format!("{site} shape copy count: returned void"))?
-        .into_int_value();
-    let idx_slot = cg.alloca_in_entry_llvm(i64_ty, &format!("{site}_shape_i"))?;
-    let element_slot = cg.alloca_in_entry_llvm(struct_ty, &format!("{site}_shape_elem"))?;
-    cg.builder
-        .build_store(idx_slot, i64_ty.const_zero())
-        .map_err(|err| format!("{site} shape copy idx init: {err}"))?;
-
-    let head = cg.append_block(&format!("{site}_shape_head"));
-    let body = cg.append_block(&format!("{site}_shape_body"));
-    let done = cg.append_block(&format!("{site}_shape_done"));
-    cg.builder
-        .build_unconditional_branch(head)
-        .map_err(|err| format!("{site} shape copy br: {err}"))?;
-
-    cg.builder.position_at_end(head);
-    let i = cg
-        .builder
-        .build_load(i64_ty, idx_slot, &format!("{site}_shape_iv"))
-        .map_err(|err| format!("{site} shape copy idx load: {err}"))?
-        .into_int_value();
-    let more = cg
-        .builder
-        .build_int_compare(IntPredicate::SLT, i, len, &format!("{site}_shape_more"))
-        .map_err(|err| format!("{site} shape copy cmp: {err}"))?;
-    cg.builder
-        .build_conditional_branch(more, body, done)
-        .map_err(|err| format!("{site} shape copy cond: {err}"))?;
-
-    cg.builder.position_at_end(body);
-    cg.builder
-        .build_call(
-            cg.rt.ynz_array_get,
-            &[arr.into(), i.into(), element_slot.into()],
-            &format!("{site}_shape_get"),
-        )
-        .map_err(|err| format!("{site} shape copy get: {err}"))?;
-    cg.deepen_shape_fields(element_slot, shape_name)?;
-    cg.builder
-        .build_call(
-            cg.rt.ynz_array_set,
-            &[
-                arr.into(),
-                i.into(),
-                element_slot.into(),
-                cg.ptr().const_null().into(),
-                cg.i32().const_zero().into(),
-            ],
-            &format!("{site}_shape_set"),
-        )
-        .map_err(|err| format!("{site} shape copy set: {err}"))?;
-    let next = cg
-        .builder
-        .build_int_add(i, i64_ty.const_int(1, false), &format!("{site}_shape_next"))
-        .map_err(|err| format!("{site} shape copy add: {err}"))?;
-    cg.builder
-        .build_store(idx_slot, next)
-        .map_err(|err| format!("{site} shape copy idx store: {err}"))?;
-    cg.builder
-        .build_unconditional_branch(head)
-        .map_err(|err| format!("{site} shape copy loop br: {err}"))?;
-
-    cg.builder.position_at_end(done);
-    Ok(())
+    emit_array_elements_rewrite(cg, arr, struct_ty.into(), site, "shape", |element_slot| {
+        cg.deepen_shape_fields(element_slot, shape_name)
+    })
 }
 
 // ── The one release helper (v0.3-M9 C3c / C6) ───────────────────────────────────────────────
