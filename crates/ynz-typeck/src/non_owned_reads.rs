@@ -69,7 +69,7 @@ use crate::effective_ownership::{
     call_position_reads, provenance, value_like, EffectiveOwnership, EffectiveOwnershipReport,
     Provenance, ProvenanceCtx,
 };
-use crate::string_ownership::children;
+use crate::string_ownership::{self, children};
 use crate::types::{is_bignum, Type};
 
 /// What a non-owned read does with the place it reads.
@@ -345,6 +345,8 @@ pub(crate) struct ReadTracker<'a> {
     parameters: HashSet<DeclKey>,
     /// The local functions, for `provenance`.
     local_fn_names: HashSet<String>,
+    /// The local and imported functions: what `string_ownership::is_user_call` tests a call against.
+    callable_fns: HashSet<String>,
     read_only_parameters: HashSet<DeclKey>,
     candidates: Vec<Candidate>,
     /// The candidates of the loops whose body is being walked, innermost last.
@@ -359,12 +361,15 @@ impl<'a> ReadTracker<'a> {
         imported_fn_names: &'a HashSet<String>,
         expr_types: &'a HashMap<(usize, usize), Type>,
     ) -> Self {
+        let local_fn_names = ownership.local_fn_names();
+        let callable_fns = local_fn_names.union(imported_fn_names).cloned().collect();
         Self {
             names,
             ownership,
             imported_fn_names,
             expr_types,
-            local_fn_names: ownership.local_fn_names(),
+            local_fn_names,
+            callable_fns,
             parameters: HashSet::new(),
             read_only_parameters: HashSet::new(),
             candidates: Vec::new(),
@@ -447,7 +452,7 @@ impl<'a> ReadTracker<'a> {
                 method,
                 args,
                 ..
-            } if self.is_builtin_method(receiver, method) => {
+            } if !self.is_user_call(value) => {
                 if ELEMENT_READ_METHODS.contains(&method.as_str()) {
                     let receiver_type = self.type_of(receiver);
                     if !matches!(
@@ -509,7 +514,7 @@ impl<'a> ReadTracker<'a> {
                 method,
                 args,
                 ..
-            } if self.is_builtin_method(receiver, method) => {
+            } if !self.is_user_call(value) => {
                 if ELEMENT_READ_METHODS.contains(&method.as_str()) {
                     self.through_temporary(receiver)
                 } else if method == "or" && args.len() == 1 {
@@ -562,17 +567,6 @@ impl<'a> ReadTracker<'a> {
             )
     }
 
-    /// True when `method` names a built-in on `receiver`: a user function of that name does not
-    /// shadow it unless the receiver is a shape or a `dynamic` value (`is_fresh_string`).
-    fn is_builtin_method(&self, receiver: &Expr, method: &str) -> bool {
-        let reaches_function = matches!(
-            self.type_of(receiver),
-            Some(Type::Shape { .. } | Type::Dynamic { .. })
-        );
-        !(reaches_function
-            && (self.ownership.is_local_fn(method) || self.imported_fn_names.contains(method)))
-    }
-
     /// True when `value` is a call whose heap result typeck cannot trace to a holder (`Provenance::Unknown`:
     /// an imported function that returns a `maybe` or a union, a function value, a `dynamic`
     /// dispatch): it may be a piece of an argument.
@@ -604,24 +598,15 @@ impl<'a> ReadTracker<'a> {
             // A user function whose result may be one of its arguments (`pick(rows, other)`):
             // the same hazard, traced to its roots. A built-in element read (`rows.get(0)`) is a
             // place read, judged as a view or a copy by the place rules.
-            Provenance::Reaches(roots) => !roots.is_empty() && self.is_user_function_call(value),
+            Provenance::Reaches(roots) => !roots.is_empty() && self.is_user_call(value),
             Provenance::Fresh | Provenance::Whole(_) => false,
         }
     }
 
-    /// True when `value` calls a Yinz function (local or imported), not a built-in method.
-    fn is_user_function_call(&self, value: &Expr) -> bool {
-        match value {
-            Expr::Call(call) => matches!(&call.callee, Expr::Ident(name, _)
-                if self.ownership.is_local_fn(name) || self.imported_fn_names.contains(name)),
-            Expr::MethodCall {
-                receiver, method, ..
-            } => {
-                (self.ownership.is_local_fn(method) || self.imported_fn_names.contains(method))
-                    && !self.is_builtin_method(receiver, method)
-            }
-            _ => false,
-        }
+    /// True when `value` calls a Yinz function (local or imported), not a built-in method: the one
+    /// answer, `string_ownership::is_user_call`.
+    fn is_user_call(&self, value: &Expr) -> bool {
+        string_ownership::is_user_call(value, self.expr_types, &self.callable_fns)
     }
 
     /// True when `value` reads a place that stays where it is: a field or element read, an
@@ -631,7 +616,7 @@ impl<'a> ReadTracker<'a> {
             Expr::FieldAccess { .. } | Expr::IndexAccess { .. } => true,
             Expr::MethodCall {
                 receiver, method, ..
-            } if self.is_builtin_method(receiver, method) => {
+            } if !self.is_user_call(value) => {
                 (ELEMENT_READ_METHODS.contains(&method.as_str())
                     && matches!(
                         self.type_of(receiver),
@@ -647,7 +632,7 @@ impl<'a> ReadTracker<'a> {
                             // `find(rows).or(fallback)`: the read passes through the call's
                             // result, a temporary that dies at the statement end, so a binding of
                             // it owns a copy (`through_temporary`).
-                            || self.is_user_function_call(receiver)))
+                            || self.is_user_call(receiver)))
             }
             Expr::Wait(inner, _) => self.is_place_read(inner),
             _ => false,
@@ -950,10 +935,7 @@ impl<'a> ReadTracker<'a> {
     fn judge_call_node(&mut self, expr: &Expr, lets: &HashSet<DeclKey>) {
         let (name, arguments, is_method): (&str, Vec<&Expr>, bool) = match expr {
             Expr::Call(call) => match &call.callee {
-                Expr::Ident(name, _)
-                    if self.ownership.is_local_fn(name)
-                        || self.imported_fn_names.contains(name.as_str()) =>
-                {
+                Expr::Ident(name, _) if self.is_user_call(expr) => {
                     (name.as_str(), call.args.iter().collect(), false)
                 }
                 _ => return,
@@ -963,10 +945,7 @@ impl<'a> ReadTracker<'a> {
                 method,
                 args,
                 ..
-            } if (self.ownership.is_local_fn(method)
-                || self.imported_fn_names.contains(method.as_str()))
-                && !self.is_builtin_method(receiver, method) =>
-            {
+            } if self.is_user_call(expr) => {
                 let mut all: Vec<&Expr> = vec![receiver.as_ref()];
                 all.extend(args.iter());
                 (method.as_str(), all, true)
