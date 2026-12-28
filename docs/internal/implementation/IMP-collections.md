@@ -535,7 +535,7 @@ a named line in the admission criteria. Same posture as the serialization note b
 
 ### Benchmark force-mode is harness-only (D8)
 
-`YNZ_SOA_FORCE` is an internal, test-only env var (mirrors the `YNZ_NO_AUTO_PARALLEL` idiom) used
+`YNZ_SOA_FORCE` is an internal, test-only env var, `soa_force_env` (`crates/ynz-typeck/src/queries.rs:715-721`), read once at `crates/ynz-typeck/src/queries.rs:843`, used
 by the calibration harness for A/B layout forcing. It is **never user-facing syntax** — the locked
 design has no source-level opt-in/opt-out for layout in v0.3.
 

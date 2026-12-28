@@ -386,7 +386,7 @@ A suspending function (one whose body contains a `wait`) returns a `Shape`, a sh
 
 **`background`.** A bare-shape task result uses `HANDLE_RET_KIND_UNION`: the spawn wrapper's move function copies the region into one heap cell, the completion's ok word, which `h.receive()` reads as it reads a `Shape errors` ok word. An unreceived result, a failed `errors` task, a discarded call, and a group member that returned before the group joined are each released once (`handle_result_release_fn`, `callee_result_type`, `release_returned_value`).
 
-**Still declined, silently and never as an error:** auto-parallel admission. A shape result does not fit the 16-byte `YnzCpuResult` slot, so `cpu_result_abi_supports` declines a CPU callee that returns one, and the promotion probe declines a host that returns one. The host then lowers sequentially.
+**Still declined, silently and never as an error:** a CPU group host that returns a shape. The host guard ("The guards a host must pass", `suspension_guards_fire_for_fn`, `crates/ynz-typeck/src/check.rs:16840-16847`, applied to a host or a function that pauses only because of one, `crates/ynz-typeck/src/cpu_hosts.rs:316-320`) declines a host whose return is a `Shape` or `Shape errors`, and the host then lowers sequentially.
 
 ### Generic functions that wait
 
@@ -646,17 +646,17 @@ hold:
 4. **Minimum two qualifying members per parallel group** — a singleton group cannot be
    parallelized with itself.
 
-5. **Every member's arguments are ones the spawn context carries** — one or more arguments, each a
-   literal or a local (`cpu_member_carry`, `crates/ynz-typeck/src/cpu_admission.rs`, read by
-   `block_cpu_group_members`). An `Int`, `Float` or `Boolean` is carried as its bits; a `Number` of up to 34
+5. **Every member's arguments are ones the spawn context carries** — one or more arguments, each an
+   `Int`, `Boolean` or `Number` literal, or a local (`cpu_member_carry`, `crates/ynz-typeck/src/cpu_admission.rs:322-340`,
+   read by `block_cpu_group_members`, `cpu_admission.rs:519`). An `Int`, `Float` or `Boolean` is carried as its bits; a `Number` of up to 34
    digits as a 16-byte heap cell the spawn stages; a `String` or an `Array` of `Int`, `Float`, `Boolean` or
    `String` is *borrowed*: the worker reads the host's own value and nothing is copied. A borrowed position must be
    effectively read-only (`Reads` in `effective_ownership`, checked per callee by
-   `cpu_member_params_are_carried`, `crates/ynz-typeck/src/independence.rs`) with no ownership modifier (or
-   `share`), and the argument must be a `let` of the host whose initialiser is owned by the host (a literal, an
-   array literal or a call) and which the host never reassigns before the group (`local_is_owned_by_the_host`).
+   `cpu_member_params_are_carried`, `crates/ynz-typeck/src/independence.rs:285-306`) with no ownership modifier (or
+   `share`), and the argument must be a `let` earlier in the same block of the host whose initialiser is owned by the host (a literal, an
+   array literal or a call) and which the host never reassigns before the group (`local_is_owned_by_the_host`, `cpu_admission.rs:296-313`).
    The group is decided once, by `admitted_cpu_group`; codegen reads that answer (`spike_cpu_candidates`,
-   `stmt_contains_cpu_group`, `stmt_block_has_direct_cpu_group` in `crates/ynz-codegen/src/emit.rs`) and never
+   `stmt_contains_cpu_group`, `stmt_block_has_direct_cpu_group`, `crates/ynz-codegen/src/emit.rs:16189-16305`) and never
    re-decides it. "CPU Member Carrier" below owns the carrier.
 
 ### Decline Rules (what does NOT get parallelized)
@@ -674,36 +674,38 @@ The compiler declines to promote when ANY of the following hold:
   nested array, `Map`, shape, `Maybe`, union or channel argument, a bignum `Number` argument (over 34 digits), or a
   return outside `cpu_result_abi_supports`. The function then runs sequentially, with the output
   `--no-auto-parallel` gives.
-- **Auto-parallelization is disabled** — the `--no-auto-parallel` build flag (and `kernel` mode,
-  which has no scheduler to spawn onto) turns promotion off entirely.  The flag is currently
-  carried internally via the `YNZ_NO_AUTO_PARALLEL` env var read by both the promotion query and
-  codegen; threading it as an explicit salsa input (so `ynz watch`/LSP codegen honor it without an
-  env var) is a deferred mechanism.  It is the program-wide override
+- **Auto-parallelization is disabled** — the `--no-auto-parallel` build flag, or `--kernel` (no scheduler to
+  spawn onto), turns promotion off entirely. Both are fields of the `BuildMode` salsa input
+  (`crates/ynz-parser/src/db.rs:36-46`); the driver sets it from the command line
+  (`crates/ynz-driver/src/main.rs:232-235`; `ynz run` takes only `--no-auto-parallel`, `main.rs:290-293`), and the promotion query
+  and codegen read it through `no_auto_parallel_input` and `kernel_mode_input`
+  (`crates/ynz-typeck/src/queries.rs:698-705`), so a database that outlives one build (watch, IDE) re-decides
+  when a switch changes and no environment variable is read. `--no-auto-parallel` is the program-wide override
   for the "force sequential" direction; per-site, an explicit `wait` between two statements forces
   them to run in order.
 
 ### Panic Re-Raise
 
-A CPU member that fails is re-raised into the function that joins the group, at the join poll that sees it: `ynz_rt_join_poll` frees the handle box, then `resume_unwind`s the member's failure (`crates/ynz-runtime/src/runtime.rs:2073-2138`). The joiner then fails like any other task ("Runtime Errors Inside Tasks" below). The `RUNTIME ERROR` text is the member's own, printed where it failed; the join adds none and there is no special concurrency error type. In a group with no borrowed argument the join does not wait for the other members: it releases them on the unwind (detach, "Cancellation Detach Constraint"), so a second failure is never observed. In a scoped group (a member borrows a heap argument) the unwind first waits for every other member to finish ("CPU Member Carrier"), so a sibling's own `RUNTIME ERROR` text can print before the host fails. A member's failure outside a `background` host aborts the process in both modes.
+A CPU member that fails is re-raised into the function that joins the group, at the join poll that sees it: `ynz_rt_join_poll` frees the handle box, then `resume_unwind`s the member's failure (`crates/ynz-runtime/src/runtime.rs:2095-2160`). The joiner then fails like any other task ("Runtime Errors Inside Tasks" below). The `RUNTIME ERROR` text is the member's own, printed where it failed; the join adds none and there is no special concurrency error type. In a group with no borrowed argument the join does not wait for the other members: it releases them on the unwind (detach, "Cancellation Detach Constraint"), so a second failure is never observed. In a scoped group (a member borrows a heap argument) the unwind first waits for every other member to finish ("CPU Member Carrier"), so a sibling's own `RUNTIME ERROR` text can print before the host fails. A member's failure outside a `background` host aborts the process in both modes.
 
 ### Runtime Errors Inside Tasks
 
 A runtime error (division by zero, overflow) unwinds to the task boundary of the task it happens
-in (`C-unwind`; the runtime marks task threads with a `TaskScope`; `raise`, `crates/ynz-runtime/src/task_failure.rs:48-53`; the catch, `SpawnStateFnFuture::poll`, `crates/ynz-runtime/src/runtime.rs:1307-1350`). Only that
+in (`C-unwind`; the runtime marks task threads with a `TaskScope`; `raise`, `crates/ynz-runtime/src/task_failure.rs:48-53`; the catch, `SpawnStateFnFuture::poll`, `crates/ynz-runtime/src/runtime.rs:1308-1351`). Only that
 task ends, and it releases what it holds (see "A failed task releases its values" in
 [`IMP-ownership.md`](IMP-ownership.md)). A task with a handle delivers the failure through `h.receive()` as the error arm
 (`T errors`), carrying the cause (`deliver_failure`, `crates/ynz-runtime/src/handle.rs:264-280`); a fire-and-forget task leaves the `RUNTIME ERROR` text on stderr.
 A CPU group member's failure is re-raised into whoever joins the group, as above. Outside any
-task the failing site prints the `RUNTIME ERROR` text, flushes stdout and aborts (`stop_program`, `task_failure.rs:43-46`; `ynz_rt_run_entrypoint`, `runtime.rs:1622-1675`). A group
+task the failing site prints the `RUNTIME ERROR` text, flushes stdout and aborts (`stop_program`, `task_failure.rs:43-46`; `ynz_rt_run_entrypoint`, `runtime.rs:1623-1676`). A group
 whose member fails (CPU, I/O or fused) releases its other members on the unwind: a live CPU join handle,
 a finished CPU member's unclaimed result, a parked I/O member's `Sleep` box and frame
-(`release_group_io_member`, `crates/ynz-codegen/src/emit.rs:11354-11443`; `release_unclaimed_cpu_result`, `emit.rs:11601-11614`).
+(`release_group_io_member`, `crates/ynz-codegen/src/emit.rs:11503-11592`; `release_unclaimed_cpu_result`, `emit.rs:11771-11784`).
 
 ### Cancellation Detach Constraint
 
-A CPU member cannot be cancelled once dispatched. If the driving function leaves early (a `return` before the join, or a failing sibling), the join handle is freed. For a group with no borrowed argument that detaches the child (`ynz_rt_join_handle_free`, `crates/ynz-runtime/src/runtime.rs`): the child runs to completion and its result is released exactly once, by whichever of the child and the freed handle finishes second (`DetachableCpuResult`). This matches Tokio `spawn_blocking` semantics.
+A CPU member cannot be cancelled once dispatched. If the driving function leaves early (a `return` before the join, or a failing sibling), the join handle is freed. For a group with no borrowed argument that detaches the child (`ynz_rt_join_handle_free`, `crates/ynz-runtime/src/runtime.rs:2200`; the `Drop`, `runtime.rs:1844`): the child runs to completion and its result is released exactly once, by whichever of the child and the freed handle finishes second (`DetachableCpuResult`). This matches Tokio `spawn_blocking` semantics.
 
-A group in which a member borrows a heap argument is *scoped* and does not detach: no path may end the host's frame while a member still reads the host's value, because the borrowed value may belong to any ancestor frame, which frees it as it unwinds. Every scoped handle ends in `Drop for CpuJoinHandle`, which first waits until the child has finished (`wait_for_scoped_child`, `ChildFinishGate` in `crates/ynz-runtime/src/scoped_wait.rs`). A guard the worker closure owns (`FinishSignal`) marks the child finished when it returns, unwinds, or is dropped unrun by the pool, so the wait cannot hang. On a multi-thread Tokio runtime the wait runs under `block_in_place`; on any other flavour or off the runtime it blocks the dropping thread, which never panics, since a `current_thread` runtime keeps running the blocking pool. The host also waits explicitly (`ynz_rt_join_handle_await_finish`, emitted by `emit_scoped_handle_waits`) in its drop entry and in the unwind pad, before any local is released: the frame's drop entry frees the host's locals before the handle's `Drop` runs, so the handle's own wait alone is too late. This is `std::thread::scope`'s guarantee. The cost is wasted CPU on the early-exit path and a dropped parent waiting out the longest running member.
+A group in which a member borrows a heap argument is *scoped* and does not detach: no path may end the host's frame while a member still reads the host's value, because the borrowed value may belong to any ancestor frame, which frees it as it unwinds. Every scoped handle ends in `Drop for CpuJoinHandle`, which first waits until the child has finished (`wait_for_scoped_child`, `crates/ynz-runtime/src/runtime.rs:1834-1841`; `ChildFinishGate`, `crates/ynz-runtime/src/scoped_wait.rs:3-60`). A guard the worker closure owns (`FinishSignal`) marks the child finished when it returns, unwinds, or is dropped unrun by the pool, so the wait cannot hang. On a multi-thread Tokio runtime the wait runs under `block_in_place`; on any other flavour or off the runtime it blocks the dropping thread, which never panics, since a `current_thread` runtime keeps running the blocking pool. The host also waits explicitly (`ynz_rt_join_handle_await_finish`, `runtime.rs:2163-2167`, emitted by `emit_scoped_handle_waits`, `crates/ynz-codegen/src/emit.rs:11471`) in its drop entry and in the unwind pad, before any local is released: the frame's drop entry frees the host's locals before the handle's `Drop` runs, so the handle's own wait alone is too late. This is `std::thread::scope`'s guarantee. The cost is wasted CPU on the early-exit path and a dropped parent waiting out the longest running member.
 
 ### Worth-It Proxy
 
@@ -734,27 +736,18 @@ Two calls to the same suspending (I/O) function overlap too, in a pure-I/O group
 
 ### CPU Member Carrier — typed arguments and wide results
 
-**Status**: built for card #2744 (plan #35, gap 2); "As built — where the code differs from the design" below lists every difference. The code is `cpu_member_carry` and `local_is_owned_by_the_host` (`crates/ynz-typeck/src/cpu_admission.rs`), `cpu_arg_class`, `cpu_member_params_are_carried`, `cpu_supported_callees` and `cpu_result_abi_supports` (`crates/ynz-typeck/src/independence.rs`), `emit_cpu_member_spawn`, `build_cpu_trampoline`, `emit_task_call`, `emit_task_arg_frees`, `emit_scoped_handle_waits` and `CpuDropResult` (`crates/ynz-codegen/src/emit.rs`), and the scoped wait (`crates/ynz-runtime/src/scoped_wait.rs`, `CpuJoinHandle` in `runtime.rs`). The worker stack fix for #2712 is `crates/ynz-runtime/src/worker_stack.rs`. The proof programs are `crates/ynz-driver/tests/v03_c2_typed_cpu_members.rs`, `v03_c2_typed_cpu_member_timing.rs` (its wall-time test runs in the nightly lane) and `v03_c2_worker_stack.rs`, `crates/ynz-typeck/tests/cpu_member_carry.rs`, and `crates/ynz-runtime/tests/c2_scoped_member_wait.rs` with the loom models in `loom_tests.rs`.
+**Status**: built for card #2744 (plan #35, gap 2); "As built — where the code differs from the design" below lists every difference. The code is `cpu_member_carry` (`crates/ynz-typeck/src/cpu_admission.rs:322-340`) and `local_is_owned_by_the_host` (`cpu_admission.rs:296-313`); `cpu_arg_class` (`crates/ynz-typeck/src/independence.rs:270-283`), `cpu_member_params_are_carried` (`independence.rs:285-306`), `cpu_supported_callees` (`independence.rs:308-328`) and `cpu_result_abi_supports` (`independence.rs:340-349`); `emit_cpu_member_spawn` (`crates/ynz-codegen/src/emit.rs:16679-16810`), `build_cpu_trampoline` (`emit.rs:16395-16417`), `emit_task_call` (`emit.rs:26416-26480`), `emit_task_arg_frees` (`emit.rs:26482-26499`), `emit_scoped_handle_waits` (`emit.rs:11471-11501`), `CpuDropResult` (`emit.rs:11259-11270`) and `cpu_member_result` (`emit.rs:11744-11754`); and the scoped wait (`crates/ynz-runtime/src/scoped_wait.rs:3-60`, `CpuJoinHandle` at `crates/ynz-runtime/src/runtime.rs:1730`). The worker stack fix for #2712 is `crates/ynz-runtime/src/worker_stack.rs:36-47`. The proof programs are `crates/ynz-driver/tests/v03_c2_typed_cpu_members.rs`, `v03_c2_typed_cpu_member_timing.rs` (its wall-time test runs in the nightly lane) and `v03_c2_worker_stack.rs`, `crates/ynz-typeck/tests/cpu_member_carry.rs`, and `crates/ynz-runtime/tests/c2_scoped_member_wait.rs` with the loom models in `loom_tests.rs`.
 
-#### What limits a member today
+#### The result slot
 
-Four independent limits, each with one producer:
-
-| Limit | Producer | Effect |
-|---|---|---|
-| The spawn context is one 8-byte word | `emit_cpu_member_spawn` stores one `i64`; `build_cpu_trampoline` loads `ctx[0]` (`crates/ynz-codegen/src/emit.rs`) | a member takes one argument |
-| Admission names the carried shapes | `arg_carried_by_spawn_ctx`, `single_carried_scalar_arg` (`crates/ynz-typeck/src/cpu_admission.rs:276-289`) | only an `Int` literal, or an `Int` or `Number` local |
-| The write floor is by type | `write_positions_for_sig`, `stmts_are_independent` (`crates/ynz-typeck/src/independence.rs`) | an `Array` argument sequences its pair, because the floor cannot prove the callee only reads it |
-| The result slot is 16 bytes and the join reads it | `YnzCpuResult` (`crates/ynz-runtime/src/runtime.rs`), `cpu_result_abi_supports` (`independence.rs:309-329`) | a by-value `Shape` or `Shape errors` return declines; admitting `Shape errors` would make the join read a pointer into the worker's dead stack (#553) |
-
-Returns of `Int`, `Float`, `Boolean`, `String`, `Array`, `Map`, `Number` and `T errors` of those already travel in the 16-byte slot (`build_cpu_trampoline` packs, `cpu_member_result` picks the release). They stay as they are.
+A member's result travels in a 16-byte slot (`YnzCpuResult`, `crates/ynz-runtime/src/runtime.rs:1713`). Returns of `Int`, `Float`, `Boolean`, `String`, `Array`, `Map`, `Number`, `T errors` of those and `Shape errors` fit it (`build_cpu_trampoline` packs, `cpu_member_result` picks the release). A return too wide for it, a bare `Shape` or a `Fixed<T, N> errors`, uses a counted cell, so the join never reads a pointer into the worker's dead stack (#553).
 
 #### The decision
 
 A member **borrows** a read-only heap argument, as a careful Rust fork-join does with `std::thread::scope`: the worker reads the caller's own value, and nothing is copied per member. What makes a borrow sound across a worker that cannot be stopped is that the host never lets its frame end while a borrowing member runs: the join waits. Everything else is the `background` protocol and the `Number errors` cell protocol already in the code.
 
 1. **Context**: `N × 8` bytes, word `i` the stable bits of parameter `i`, as in the `background` context (`lower_expr_background`: `to_i64_bits`). `ynz_rt_spawn_blocking_joinable` already takes `ctx_size` and copies it to a worker-owned block (`copy_ctx_to_heap`, freed by `FrameDropGuard` on return and on unwind). Today's `ctx_size = 8` becomes `8 × N`.
-2. **What a word holds, by argument class** (one table, `member_arg_carry`, read by the spawn and by the trampoline):
+2. **What a word holds, by argument class** (one table, `cpu_arg_class`, read by the spawn and by the trampoline):
 
 | Argument | Position | Word | Who frees | Cost |
 |---|---|---|---|---|
@@ -768,9 +761,9 @@ A member **borrows** a read-only heap argument, as a careful Rust fork-join does
 3. **The join waits for borrowing members.** A group in which at least one member borrows a heap argument is a *scoped group*. Its handles are created with a scoped flag (one added argument of `ynz_rt_spawn_blocking_joinable`; the fused path passes 0). The one choke point where every handle ends, `Drop for CpuJoinHandle` (`runtime.rs`), already runs on every path: the join's failure unwind, the parent's drop state and `cleanup_spike_cpu_handles`. For a scoped handle whose result was not consumed it first waits until the child has finished, then frees as today (the finished child's unclaimed result is released by `DetachableCpuResult`). The wait ends in one of two ways, signalled by a guard the worker closure owns, so it cannot hang: the child returned or unwound, or the pool dropped the closure without running it (runtime shutdown). The wait runs under `tokio::task::block_in_place` when the dropper is a runtime worker, so the worker's other tasks move to another thread, and runs directly otherwise.
    The result: no path ends the host's frame, and so no ancestor can free a borrowed value, while a member still reads it. That is `std::thread::scope`'s guarantee, and it is the hazard of "Cancellation Detach Constraint" answered. Groups with no borrowed heap argument keep detach unchanged.
 4. **Trampoline**: the body of `lower_expr_background`'s closure (load word, `i64_bits_to`, `invoke` with an unwind pad that frees what the worker owns and resumes, free after the result is packed) is extracted into one helper that both the `background` closure and `build_cpu_trampoline` call (Reuse: same job, same unwind protocol). A borrowed word frees nothing, a given word and a `Number` cell free as the `background` ladder does. `callee_takes_bare_number` is deleted: a `Number` argument is one more word the helper already stages.
-5. **Result**: the 16-byte `YnzCpuResult` stays. A return whose by-value form does not fit two words (`Shape`, `Shape errors`, `Fixed<T, N> errors`) is a **wide result**: the trampoline allocates a counted cell of the value's size, moves the value into it before the worker frame ends, and packs the cell pointer (`T errors`: error word in word 0, cell pointer in word 1, null on the error arm; a bare `Shape`: cell pointer in word 0). This is the `Number errors` cell protocol generalised, so `CpuDropResult::NumberCell` becomes `CpuDropResult::WideCell(Type)` and `cpu_member_result` stays the only chooser. Three readers consume that one answer: the join bind copies the value out and frees only the cell; the drop path of a cancelled parent and the detached-child release (`DetachableCpuResult`) run the type's release glue on the contents and then free the cell. Nothing the join reads lives on a worker stack, which removes the producer of #553. A result is a fresh value even when the callee returns a borrowed argument (`copied_at_return`), so a result never aliases a borrow.
-6. **Admission**: one function in `cpu_admission.rs`, `cpu_member_carry`, replaces `arg_carried_by_spawn_ctx`, `single_carried_scalar_arg` and `single_scalar_arg` as the only answer to "can this call be a pure-CPU member". It requires: a direct call of a callee that does real work, is not the enclosing function and is not suspending; one or more arguments, each a literal or a local (an expression argument stays declined: evaluating it on the parent before the spawn can fail or reorder against an earlier member's output); each argument's type equal to the callee's parameter type and one of `Int`, `Float`, `Boolean`, `Number`, `String`, `Array<T>` with `T` one of those scalars or `String` (nested arrays, shapes and maps as arguments stay declined, each needs its own test); every heap position `Reads` or declared `give`; a return in `cpu_result_abi_supports`, which gains the wide set above. The effective-ownership report reaches admission through `cpu_supported_callees`, not through `decide_cpu_hosts`, which is unchanged. Codegen reads the typeck answer as it does today and re-decides nothing. The fused group keeps its one-scalar-argument rule, written as `cpu_member_carry` restricted to one `Int` or `Number` argument, so the wider carrier does not reach a path no test covers.
-7. **Write floor**: for a pair of CPU members the type floor is replaced by the proof in rule 2. The floor existed because a mutable-heap argument could alias another binding and the callee might write through it, which an AST pass cannot disprove. A member admitted here has no write path: every heap position is `Reads` through the whole call graph, or it is a given value nobody else holds. Two members may read one array, or two aliases of it, because only reads happen; the host runs no other statement between the spawns and the join, so nothing writes while the members read. `stmts_are_independent` keeps the type floor for every pair that has a suspending member (I/O members have no such proof). The data-dependency checks (a member's bind read by a later member, shadowing) are unchanged.
+5. **Result**: the 16-byte `YnzCpuResult` stays. A return whose by-value form does not fit two words (`Shape`, `Shape errors`, `Fixed<T, N> errors`) is a **wide result**: the trampoline allocates a counted cell of the value's size, moves the value into it before the worker frame ends, and packs the cell pointer (`T errors`: error word in word 0, cell pointer in word 1, null on the error arm; a bare `Shape`: cell pointer in word 0). This is the `Number errors` cell protocol generalised, so `CpuDropResult` gains `ShapeCell` and `FixedErrorsCell` beside `NumberCell` ("As built"), and `cpu_member_result` stays the only chooser. Three readers consume that one answer: the join bind copies the value out and frees only the cell; the drop path of a cancelled parent and the detached-child release (`DetachableCpuResult`) run the type's release glue on the contents and then free the cell. Nothing the join reads lives on a worker stack, which removes the producer of #553. A result is a fresh value even when the callee returns a borrowed argument (`copied_at_return`), so a result never aliases a borrow.
+6. **Admission**: one function in `cpu_admission.rs`, `cpu_member_carry`, replaces `arg_carried_by_spawn_ctx`, `single_carried_scalar_arg` and `single_scalar_arg` as the only answer to "can this call be a pure-CPU member". It requires: a direct call of a callee that does real work, is not the enclosing function and is not suspending; one or more arguments, each a literal or a local (an expression argument stays declined: evaluating it on the parent before the spawn can fail or reorder against an earlier member's output); each argument's type equal to the callee's parameter type and one of `Int`, `Float`, `Boolean`, `Number`, `String`, `Array<T>` with `T` one of those scalars or `String` (nested arrays, shapes and maps as arguments stay declined, each needs its own test); every heap position `Reads` (a `give` position declines, "As built"); a return in `cpu_result_abi_supports`, which gains the wide set above. The effective-ownership report reaches admission through `cpu_supported_callees`, not through `decide_cpu_hosts`, which is unchanged. Codegen reads the typeck answer as it does today and re-decides nothing. The fused group keeps its one-scalar-argument rule, written as `cpu_member_carry` restricted to one `Int` or `Number` argument, so the wider carrier does not reach a path no test covers.
+7. **Write floor**: for a pair of CPU members the type floor is replaced by the proof in rule 2. The floor existed because a mutable-heap argument could alias another binding and the callee might write through it, which an AST pass cannot disprove. A member admitted here has no write path: every heap position is `Reads` through the whole call graph. Two members may read one array, or two aliases of it, because only reads happen; the host runs no other statement between the spawns and the join, so nothing writes while the members read. `stmts_are_independent` keeps the type floor for every pair that has a suspending member (I/O members have no such proof). The data-dependency checks (a member's bind read by a later member, shadowing) are unchanged.
 
 Alternatives weighed (evidence in the commit): copying every non-`give` heap argument at the spawn (the first design) is simple and survives a detach, but it costs O(size) per member that careful Rust does not pay (Golden Rule 6) and can lose to sequential, so it is rejected. Auto-Arc (`ArcBlock`) removes the per-member copy but mints one shared copy per group (O(size) plus a header and two atomics) and applies only when two members read the same value, so a group of distinct arrays still copies each; it is the fallback if the wait in rule 3 is refused, and that cost would then need Chief's confirmation under Golden Rule 6. A borrow that detaches on failure with the release deferred to the child cannot work: the borrowed value may belong to any ancestor frame, which frees it when it unwinds, so only a wait (or a count on the value itself) holds the lifetime. A second 16-byte slot per member for results of three words or more costs frame bytes for every member and still needs the cell for a `Shape`.
 
@@ -778,7 +771,7 @@ Alternatives weighed (evidence in the commit): copying every non-`give` heap arg
 
 - **`give` positions decline.** A `give` argument needs the spawn site to consume the host's binding and the callee's unwind to release the given value; neither was proven, so `cpu_member_carry` admits no `give` position. The rule that a value borrowed by one member and given to another declines, in either order, holds trivially (the checker already rejects a use after a `give`), and a test pins it. Support for `give` is a separate card.
 - **Bignum `Number` arguments decline.** Only a `Number` of up to 34 digits is carried (the 16-byte cell); a larger one has no borrowed form.
-- **A borrowed argument must be a `let` of the host with an owned initialiser** (a string literal, an interpolated string, an array literal or a call), never reassigned before the group. A value borrowed from a caller's frame is released by the caller's drop entry before the host's, so a parameter of the host, or a local aliasing one, declines.
+- **A borrowed argument must be a `let` earlier in the same block of the host, with an owned initialiser** (a string literal, an interpolated string, an array literal or a call), never reassigned before the group. A value borrowed from a caller's frame is released by the caller's drop entry before the host's, so a parameter of the host, or a local aliasing one, declines.
 - **The wait is in three places, not one.** The design waited only in `Drop for CpuJoinHandle`. The host's drop entry frees its locals before that `Drop` runs, so the borrowed value could be freed under a running member. The host therefore also waits (`ynz_rt_join_handle_await_finish`) in its drop entry and in its unwind pad before any release, and `Drop` stays as the last choke point.
 - **`block_in_place` only on a multi-thread runtime.** On a `current_thread` runtime, or off any runtime, the wait blocks the dropping thread directly (`wait_without_starving_the_runtime`); `block_in_place` would panic on `current_thread`.
 - **Wide results as built.** `Shape errors` needs no new cell (see "A task hands its result back by value (Foundation B)"). A bare `Shape` and `Fixed<Int | Float | Bool, N> errors` with known `N > 0` use a cell; `CpuDropResult::NumberCell`, `ShapeCell` and `FixedErrorsCell` are the three variants, and `cpu_member_result` still chooses. The err arm of a plain `errors` member is unreachable from source, so tests drive the ok arm only.
@@ -811,7 +804,7 @@ Exit test (High tier: data integrity, a wrong free, a wrong cell or a read after
 - #553: a `Shape errors` member returns under ASan on the ok arm and the error arm.
 - Each declined shape in "What stays sequential" is pinned by a test that its output equals `--no-auto-parallel` and no trampoline is emitted; a `lend` array and an unknown-ownership array decline.
 - With `cpu_member_carry` narrowed back to one `Int` or `Number` argument, the new tests fail.
-- A Rust twin of the typed-member benchmark in the benchmark lane (`typed_members` and `typed_members_hoisted` in `opt_pipeline_calibration.rs`, twins in `benches/rust-equivalents/src/bin/`). The twin is the form careful Rust uses for this job: `std::thread::scope` borrowing `&[i64]` and `&str` into each worker, no clone, one member on the calling thread. Measured: Yinz does not come within 10% of that twin on either workload, for a reason that is not the carrier; the numbers are in the commit that added the benchmark.
+- A Rust twin of the typed-member benchmark in the benchmark lane (`typed_members` and `typed_members_hoisted` in `crates/ynz-driver/benches/opt_pipeline_calibration.rs`, twins in `crates/ynz-driver/benches/rust-equivalents/src/bin/`). The twin is the form careful Rust uses for this job: `std::thread::scope` borrowing `&[i64]` and `&str` into each worker, no clone, one member on the calling thread. Measured: Yinz does not come within 10% of that twin on either workload, for a reason that is not the carrier. The "within 10% of careful Rust" bar is not met and moves to the performance work (Chief, 2026-12-28); the numbers are in commit `2657c172d145`.
 
 #### When it runs, and what it costs
 
@@ -829,7 +822,7 @@ Exit test (High tier: data integrity, a wrong free, a wrong cell or a read after
 
 ### One Host Decision — which functions pause or host a CPU group
 
-**Status**: built for card #2738. `decide_cpu_hosts` is `crates/ynz-typeck/src/cpu_hosts.rs:165`, called by `cpu_promotion_query` (`crates/ynz-typeck/src/queries.rs:746`). Codegen reads it at `crates/ynz-codegen/src/queries.rs:104` and `:394`; emit-time probing (`spike_cpu_candidates`, `stmt_contains_cpu_group`, `stmt_block_has_direct_cpu_group`, `crates/ynz-codegen/src/emit.rs:16024-16121`) gates on `hosts`; the hint reads it at `crates/ynz-typeck/src/inlay_hint_passes.rs:2173`. The proof programs are the `v0_3_c1_host_decision_*` fixtures; tests are `cpu_hosts.rs` (unit), `crates/ynz-codegen/tests/cpu_host_agreement.rs` and `crates/ynz-driver/tests/v03_c1_one_host_decision.rs`.
+**Status**: built for card #2738. `decide_cpu_hosts` is `crates/ynz-typeck/src/cpu_hosts.rs:169-214`, called by `cpu_promotion_query` (`crates/ynz-typeck/src/queries.rs:746-785`). Codegen reads it at `crates/ynz-codegen/src/queries.rs:108` and `:403`; emit-time probing (`spike_cpu_candidates`, `stmt_contains_cpu_group`, `stmt_block_has_direct_cpu_group`, `crates/ynz-codegen/src/emit.rs:16189-16305`) gates on `hosts`; the hint reads it at `crates/ynz-typeck/src/inlay_hint_passes.rs:2178`, `:2184`. The proof programs are the `v0_3_c1_host_decision_*` fixtures; tests are `cpu_hosts.rs` (unit), `crates/ynz-codegen/tests/cpu_host_agreement.rs` and `crates/ynz-driver/tests/v03_c1_one_host_decision.rs`.
 
 #### The decision
 
@@ -843,7 +836,7 @@ One pure function, `decide_cpu_hosts`, is the only place that decides which func
 | `compute_cpu_promotions` and its `collect_cpu_callees` | — | replaced by the function |
 | `check_function`'s guards | the suspends-only set, unchanged | — |
 
-`possibly_cpu_promoted` is not deleted: it decides no host. It is the first stage of the same pipeline (every candidate and every caller of one, before any probe) and `check` reads it for ownership facts that must hold for any function that may pause (`loop_hands_rows_over`, `element_owner_dies_with_the_call`, `fixed_instances_of`, `unsized_lengths_of_once_only_functions`). It is renamed `may_pause_after_promotion` and defined in the same module as the function, from the same `cpu_promotion_candidates`; a test asserts `pausing ⊆ may_pause_after_promotion` for every proof program, because the probe only ever removes hosts.
+`possibly_cpu_promoted` is not deleted: it decides no host. It is the first stage of the same pipeline (every candidate and every caller of one, before any probe) and `check` reads it for ownership facts that must hold for any function that may pause (`loop_hands_rows_over`, `element_owner_dies_with_the_call`, `fixed_instances_of`, `unsized_lengths_of_once_only_functions`). It is renamed `may_pause_after_promotion` (`crates/ynz-typeck/src/cpu_hosts.rs:80-115`) and defined in the same module as the function, from the same `cpu_promotion_candidates`; a test asserts `pausing ⊆ may_pause_after_promotion` for every proof program, because the probe only ever removes hosts.
 
 #### Algorithm
 
@@ -879,7 +872,7 @@ Four differences from `compute_cpu_promotions` and codegen's own sets, each the 
 
 | Guard | Trips when | Reachable from |
 |---|---|---|
-| Returns a `Shape` (or `Shape errors`) | the function returns one while pausing | the host; a caller of a host |
+| Returns a `Shape` (or `Shape errors`) | the function returns one and is a host or pauses only because of a host (`returns_checked`, `crates/ynz-typeck/src/cpu_hosts.rs:316-320`); a function that already suspends is not checked, so it may return a shape ("A suspending function returning a shape by value") | the host; a caller that pauses only because of a host |
 | Union slot (below) | a `let` or `return` binds a pausing call's result into a union | a caller of a host, new or already pausing; a host's own member bind |
 | Pausing call in a sub-expression position | `print(host())`, `host() + 1` | a caller of a host, new or already pausing |
 | Unsupported crossing type, shadowed crossing name | a `dynamic`, a stored `range`, or an unsized `Fixed … errors` local, or a re-declared name, live across the host's join or across a call to a host | the host; an already-pausing caller of a host |
@@ -906,7 +899,7 @@ The refusals of the first three rows were a default-build-only compile error; wi
 
 - **Time**: after type checking, inside the promotion probe, in `cpu_promotion_query`. It is a salsa query, so an unchanged module is not re-analysed. A module with no parallelizable CPU group has no candidate, the loop ends at once, and it pays nothing.
 - **Cost**: each round is O(hosts · N · S²) for admission plus O(probed · stmts · crossings) for the guards, and at most one round per candidate plus one. The added work against `compute_cpu_promotions` is the guard probe of `base` callers of a host and the admission step. The removed work is three re-derivations (`spike_host_subset` in `frame_layouts_query` and in `codegen_query`, and the hint's own admission pass). Measured on the fixture with the most hosts (`v0_3_m3d_nested_group_with_suspending_callee.ynz`, release build, a fresh database per run, median of 40, so it includes `check_query` and the signatures): 305 µs on the spike base against 332 µs here. It is cheap enough to stay in debug builds.
-- **Flags**: the function takes `no_auto_parallel` and `kernel_mode` as arguments and returns no hosts under either. `cpu_promotion_query` reads them from `no_auto_parallel_input` and `kernel_mode_input` (card #2739's build-mode input), so a build-mode switch in one database re-decides the hosts. This change adds no environment read.
+- **Flags**: the function takes `no_auto_parallel` and `kernel_mode` as arguments and returns no hosts under either. `cpu_promotion_query` reads them from `no_auto_parallel_input` and `kernel_mode_input` (`crates/ynz-typeck/src/queries.rs:698-705`, the `BuildMode` salsa input, `crates/ynz-parser/src/db.rs:36-40`), so a build-mode switch in one database re-decides the hosts. This change adds no environment read.
 
 #### Auto-promotion checklist
 
@@ -921,7 +914,7 @@ The refusals of the first three rows were a default-build-only compile error; wi
 
 ### Same-Callee I/O Calls — one sub-frame slot per overlapping call
 
-**Status**: built for card #2742 (plan #35, gap 3). Before it, `fetch(1); fetch(2)` lowered sequentially because the I/O partition, the frame layout and six child lookups keyed the sub-frame by callee name. The code is `io_group_slots.rs` (the numbering, the layout walk), `FrameLayout::child_offset` and `LayoutOverlap` in `crates/ynz-codegen/src/emit.rs`, and the `enclosing_fn` parameter of `partition_independent_groups`. The proof programs are `crates/ynz-driver/tests/v03_c3_same_callee_io_overlap.rs` and the `same_callee_slot_case!` cases in `crates/ynz-codegen/tests/frame_layouts_query.rs`. Measured by running the compiled program (`wait sleep(200)` per call, debug-built `ynz`, `-O2` program, three runs each): at `7d78796c3b1e`, before this change, one call 203 ms and the pair 404 ms; at `bfc1a3d7cf51`, one call 204 ms and the pair 204 to 207 ms. The driver test `high_tier_two_same_callee_io_calls_take_about_one_calls_wall_time` asserts the pair under 1.3× one call (400 ms sleeps).
+**Status**: built for card #2742 (plan #35, gap 3). Before it, `fetch(1); fetch(2)` lowered sequentially because the I/O partition, the frame layout and six child lookups keyed the sub-frame by callee name. The code is `crates/ynz-codegen/src/io_group_slots.rs` (the numbering, the layout walk), `FrameLayout::child_offset` (`crates/ynz-codegen/src/emit.rs:245-251`) and `LayoutOverlap` (`emit.rs:353-357`), and the `enclosing_fn` parameter of `partition_independent_groups` (`crates/ynz-typeck/src/independence.rs:128-134`). The proof programs are `crates/ynz-driver/tests/v03_c3_same_callee_io_overlap.rs` and the `same_callee_slot_case!` cases in `crates/ynz-codegen/tests/frame_layouts_query.rs`. Measured by running the compiled program (`wait sleep(200)` per call, debug-built `ynz`, `-O2` program, three runs each): at `7d78796c3b1e`, before this change, one call 203 ms and the pair 404 ms; at `bfc1a3d7cf51`, one call 204 ms and the pair 204 to 207 ms. The driver test `high_tier_two_same_callee_io_calls_take_about_one_calls_wall_time` asserts the pair under 1.3× one call (400 ms sleeps).
 
 #### The decision
 
@@ -929,15 +922,14 @@ An I/O sub-frame slot is keyed by `(callee symbol, ordinal)`, where the ordinal 
 
 | Producer | Today | After |
 |---|---|---|
-| `partition_independent_groups` (`crates/ynz-typeck/src/independence.rs`), read by codegen's `lower_sm_block` and the `parallel_groups` hint | flushes the pending group when a member's callee is already in it | no callee-name rule. The enclosing function's own name is passed in; two members that both call it still flush, see below |
-| `build_frame_layouts` and `compute_frame_size` (`crates/ynz-codegen/src/emit.rs`) | one `(callee, offset)` per unique callee in `direct_children` | one `(callee, ordinal, offset)` per slot; `direct_children` carries the slot count; `compute_frame_size` adds `slots × child size` |
-| The six lookups that `find` a child by callee name: `emit_io_member_init`, the I/O member poll, the group post-read in `emit_independent_group_poll`, `embedded_drop_child`, the fused group's I/O bind, the sequential `emit_suspending_call_inline_poll` | name only | `(callee, ordinal)`; the pure-I/O group emitters take each member's ordinal from the one helper below; the fused group and the sequential call always use ordinal 0 |
+| `partition_independent_groups` (`crates/ynz-typeck/src/independence.rs:128`), read by codegen's `lower_sm_block_stmts` (`emit.rs:12326`) and the `parallel_groups` hint (`crates/ynz-typeck/src/inlay_hint_passes.rs:2118`) | flushes the pending group when a member's callee is already in it | no callee-name rule. The enclosing function's own name is passed in; two members that both call it still flush, see below |
+| `build_frame_layouts_with_unions` (`crates/ynz-codegen/src/emit.rs:395`) | one `(callee, offset)` per unique callee in `direct_children` | `direct_children` repeats a callee once per slot (`repeat_callees_per_slot`, `emit.rs:443-459`), so `children` holds one `(callee, offset)` per slot and the frame size adds one child size per slot; `FrameLayout::child_offset(callee, ordinal)` returns the `ordinal`th entry of that callee |
+| The six lookups that `find` a child by callee name: `emit_io_member_init`, the I/O member poll, the group post-read in `emit_independent_group_poll`, `embedded_drop_child`, the fused group's I/O bind, the sequential `emit_suspending_call_inline_poll` | name only | `(callee, ordinal)`; the pure-I/O group emitters take each member's ordinal from the one helper below; the fused group and the sequential call always use ordinal 0 (`LONE_CALL_SLOT_ORDINAL`, `emit.rs:254`) |
 | `admitted_fused_group` rule 4 and the `partition_groups_classified` same-callee rule | distinct suspending callees | unchanged, see "What stays sequential" |
 
 `state_machine.rs` holds no key: only its `child_frame_ptr(offset)` is read, and its layout comment (one sub-frame per callee) is corrected. The change there is the comment's table, nothing else.
 
-**One producer of the slot list.** A function `io_group_member_slots(group) -> Vec<(callee symbol, ordinal)>` is the only place that numbers members. `build_frame_layouts` calls it for every `Parallel` group of every block emit lowers through `lower_sm_block` (the function body, `if` and `match` arms, loop bodies) to find each callee's slot count; the group emitters call it for the group they lower. A lookup that finds no slot is an `Err`, as the missing-slot lookups are today, so a layout that drifts from emit fails the build and not the run. A parity test builds the layouts for the proof programs and asserts every group member resolves.
-
+**One producer of the numbering.** `same_callee_ordinals` (`crates/ynz-codegen/src/io_group_slots.rs:12-23`) is the only place that numbers members: the nth member of a callee inside one group gets ordinal n. `overlap_slot_demand` (`io_group_slots.rs:46-54`) calls `partition_independent_groups` and numbers every `Parallel` group of a function body and its nested blocks to find each callee's slot count, and `repeat_callees_per_slot` (`io_group_slots.rs:87-98`) turns the counts into the repeated callee list the layout reads. The pure-I/O group emitter numbers the group it lowers with the same helper (`emit_independent_group_poll`, `emit.rs:17607-17610`). A lookup that finds no slot is an `Err` (`emit.rs:11715`, `:16964`, `:17072`, `:17905`, `:18419`), so a layout that drifts from emit fails the build and not the run. The `same_callee_slot_case!` cases (`crates/ynz-codegen/tests/frame_layouts_query.rs:259-293`) assert each slot's offset and that no slot exists past the count. Under `--no-auto-parallel` and `--kernel` the layout is built with `LayoutOverlap::io_groups` false (`crates/ynz-codegen/src/queries.rs:281-285`) and reserves one slot per callee, as before.
 
 #### What stays sequential
 
@@ -977,98 +969,6 @@ The foundation is the frame layout: offsets the six lookups read. It is proven b
   - *Force overlap the compiler declined*: not possible for a data dependency or a mutable-heap argument (it would race), and for two calls of the enclosing function it has no use case that justifies a second heap slot.
   - *`--kernel`*: no scheduler and no I/O overlap, so it is unaffected; this adds no environment read.
 
-### One Host Decision — which functions pause or host a CPU group
-
-**Status**: built for card #2738. `decide_cpu_hosts` is `crates/ynz-typeck/src/cpu_hosts.rs:165`, called by `cpu_promotion_query` (`crates/ynz-typeck/src/queries.rs:746`). Codegen reads it at `crates/ynz-codegen/src/queries.rs:104` and `:394`; emit-time probing (`spike_cpu_candidates`, `stmt_contains_cpu_group`, `stmt_block_has_direct_cpu_group`, `crates/ynz-codegen/src/emit.rs:16024-16121`) gates on `hosts`; the hint reads it at `crates/ynz-typeck/src/inlay_hint_passes.rs:2173`. The proof programs are the `v0_3_c1_host_decision_*` fixtures; tests are `cpu_hosts.rs` (unit), `crates/ynz-codegen/tests/cpu_host_agreement.rs` and `crates/ynz-driver/tests/v03_c1_one_host_decision.rs`.
-
-#### The decision
-
-One pure function, `decide_cpu_hosts`, is the only place that decides which functions host a CPU group and so pause. `cpu_promotion_query` calls it after `check_query` and publishes two sets: `hosts` (the functions that spawn their admitted group) and `pausing` (`base` plus the closure of `hosts` under "calls a host", where `base` is the local suspending set plus the imported suspending names, `build_effective_suspend_set`). A caller of a host is in `pausing` because codegen must lower it as a state machine: a plain function that calls a host's state machine runs the runtime's `block_on` from inside a worker, which aborts ("Cannot start a runtime from within a runtime"). Before this change `pausing` held the hosts only, so a function that called a host, or a host that called a host, printed the right value under `--no-auto-parallel` and aborted in the default build. Typeck's guards cannot read it: `check_query` is upstream of `cpu_promotion_query`, so making `check` read the answer is a salsa cycle. They stay on the suspends-only set, and the function runs the same guard predicate on the set a promoted host would produce, so a host that would fail one declines.
-
-| Reader | Reads | Deleted |
-|---|---|---|
-| Codegen `frame_layouts_query` and `codegen_query` (`crates/ynz-codegen/src/queries.rs`) | `hosts` and `pausing` | `spike_host_subset` (`emit.rs`), the two unions of hosts into the base set, `promoted_refusals` (the post-hoc compile error, unreachable once the function covers every union slot) |
-| Emit-time probes (`spike_cpu_candidates`, `emit.rs`) | `hosts` (a function not in it lowers sequentially) | the emit-time re-decision by `admitted_cpu_group` over `base ∪ hosts` |
-| `parallel_group_hints` (`inlay_hint_passes.rs`) | `hosts` and `pausing` | the hint's own `spike_hosts` derivation |
-| `compute_cpu_promotions` and its `collect_cpu_callees` | — | replaced by the function |
-| `check_function`'s guards | the suspends-only set, unchanged | — |
-
-`possibly_cpu_promoted` is not deleted: it decides no host. It is the first stage of the same pipeline (every candidate and every caller of one, before any probe) and `check` reads it for ownership facts that must hold for any function that may pause (`loop_hands_rows_over`, `element_owner_dies_with_the_call`, `fixed_instances_of`, `unsized_lengths_of_once_only_functions`). It is renamed `may_pause_after_promotion` and defined in the same module as the function, from the same `cpu_promotion_candidates`; a test asserts `pausing ⊆ may_pause_after_promotion` for every proof program, because the probe only ever removes hosts.
-
-#### Algorithm
-
-```
-hosts := { c in cpu_promotion_candidates(module) : admitted_cpu_group(c, base) is Some }   // each alone, as `spike_host_subset` did
-loop:
-    hosts := { h in hosts : admitted_cpu_group(h, base ∪ closure(hosts)) is Some }     // the view emit has
-    closure := suspends_with_extra_seeds(hosts)                               // callers of a host pause too
-    probed := (closure ∖ base) ∪ (hosts ∩ base) ∪ { f in base : f calls a function of closure ∖ base }
-    for f in probed:
-        pausing_for_f := closure ∪ (the callees of f's admitted group, if f is a host)
-        if suspension_guards_fire_for_fn(f, pausing_for_f): remove every host reachable from f
-until hosts did not change
-pausing := base ∪ closure(hosts)                                     // callers of a host lower as state machines
-```
-
-Admission starts from each candidate alone against `base`. Seeding the first round with every candidate instead would let a candidate that is never admitted (a function whose spawn argument is an expression, say) make its callers' members pausing and decline their groups: `v0_3_m3d_spike_r_nested_groups.ynz`, where `entrypoint` spawns `work(5)` and `work(6)` and `work` is not admissible, must keep `entrypoint` as its host. When two admitted hosts conflict (an outer group whose members are themselves hosts), the round keeps the inner host and declines the outer one, which is the lowering emit gave before this change, without the dead reserve.
-
-Each round removes at least one host or ends, so it runs at most one round per candidate plus one; every round reads only the previous round's `hosts`, so the result does not depend on iteration order. A decline is always the sequential lowering `--no-auto-parallel` gives.
-
-Four differences from `compute_cpu_promotions` and codegen's own sets, each the producer of a bug reproduced on the spike or on main:
-
-- **The probe covers an already-suspending caller of a host in full.** Today only `newly-SM` functions and hosts that are themselves `base` get the guards. A `base` function that calls a host gets a new pause at that call and was probed for the union slot only. Today an already-suspending `entrypoint` holding `let r = range(0, 3)` across `let h = host()` prints `6, 7, 8, …` without end in the default build and `0, 1, 2` with `--no-auto-parallel`; `print(host())` in one panics in the state-machine lowering ("compiler bug"). Both are guards (`UnsupportedCrossingLocalType`, `SubExprSuspendViolation`) that fire for a real `wait` there.
-- **The probe's host set is the admitted set.** Today the closure is seeded by every candidate, so a candidate that codegen never hosts can decline a real host through its callers' guards. The seed is `hosts`, after admission.
-- **Admission is checked against `base ∪ closure(hosts)`, the set emit sees.** Today `spike_host_subset` admits against `base` and the emit-time probe against `base ∪ hosts`, so a host whose later statement calls another host is counted as a host (48 bytes of handle and result reserve) and then run sequentially (parked entry #554). The function drops it, so the reserve is not allocated.
-- **Callers of a host are published as pausing.** Codegen read `base ∪ hosts`, so a plain function that called a host (or a host that called a host) was lowered as an ordinary function and aborted in the default build with "Cannot start a runtime from within a runtime", on main as well as on the spike base. `pausing` is now `base ∪ closure(hosts)`, the set the guard probe already assumed.
-
-**Fused groups are not hosts.** A mixed CPU+I/O group (`admitted_fused_group`) sits in a function that already pauses at the group's own I/O member, so the group adds no pause and no guard a `wait` there did not already pass; `admitted_fused_group` stays its only decider, classifying members against the published `pausing`. A candidate that owns only a fused group is dropped from `hosts` by the admission step above. `v03_c1_one_host_decision.rs` pins this with a fused group next to crossing locals: it stays fused and prints what `--no-auto-parallel` prints, and the unit test asserts it is not in `hosts`.
-
-#### The guards a host must pass
-
-`suspension_guards_fire_for_fn` is the one predicate; `check_function` reports the same checks as diagnostics. Each row lists what a promoted host or a call to one can trip:
-
-| Guard | Trips when | Reachable from |
-|---|---|---|
-| Returns a `Shape` (or `Shape errors`) | the function returns one while pausing | the host; a caller of a host |
-| Union slot (below) | a `let` or `return` binds a pausing call's result into a union | a caller of a host, new or already pausing; a host's own member bind |
-| Pausing call in a sub-expression position | `print(host())`, `host() + 1` | a caller of a host, new or already pausing |
-| Unsupported crossing type, shadowed crossing name | a `dynamic`, a stored `range`, or an unsized `Fixed … errors` local, or a re-declared name, live across the host's join or across a call to a host | the host; an already-pausing caller of a host |
-| Parameter shadow | a host's nested `let` shares a parameter's name-keyed frame slot | the host |
-| Stored range, expression iterator, map entry field with a `wait` in the loop body | `block_contains_wait` on the loop body | none: a join or a host call is not a `wait`, so these are unchanged by promotion |
-
-`v03_c1_one_host_decision.rs` has one test per reachable row. Each asserts the host declines (no spike trampoline in the default build's IR) and the output equals `--no-auto-parallel`. Against the spike base, the range held across a host call, `print(host())`, `host() + 1` in an already-pausing caller and the host-calls-host program fail; the unit test `a_declining_program_publishes_no_host` fails with the guard probe removed.
-
-#### Union slots and union returns
-
-A pausing function binds its callee's result as the raw return word. Every union representation (a value-only union, a heap-variant union, an envelope union with a shape variant; `IMP-unions.md`) is wrapped at the one coercion point, `lower_expr`, which the state-machine `let` and `return` bypass, so a raw result bound into a union slot reads a wrong tag. Typeck records every wrapped value in `union_coercions`; `suspending_union_let_diagnostic` and `suspending_union_return_diagnostic` read it.
-
-| Case | Program shape | Before this change (default build) | After |
-|---|---|---|---|
-| Union slot, caller becomes a pausing function only because of the host | `let u: Int \| String = host()` | refusal "pauses and resumes before it gives its value" | the host declines; compiles; output equals `--no-auto-parallel` |
-| Union slot, caller already pauses | `wait sleep(1)` then `let m: Mixed = host()` | same refusal | same |
-| Union return, either caller state | `function pick() -> Mixed { return host() }` | refusal "can't be returned straight from this function" | same |
-| A host's own group member bound into a union (`let a: Mixed = leaf(10)`) | inside the host | compiles, no spawn today | pinned by a test: stays declined, output unchanged |
-| A real suspending callee (`wait`, `sleep`, I/O) into a union slot | `let m: Mixed = count()` with a pausing `count` | refusal in both modes | unchanged: wrong in both modes, so it stays a teaching error |
-
-The refusals of the first three rows were a default-build-only compile error; with the function they are declines. `--no-auto-parallel` already compiled all three, so the same source now compiles and prints the same in both modes. The two `v03_m9_union_coerce` tests that pinned the refusal assert the decline and identical output instead.
-
-#### When it runs, and what it costs
-
-- **Time**: after type checking, inside the promotion probe, in `cpu_promotion_query`. It is a salsa query, so an unchanged module is not re-analysed. A module with no parallelizable CPU group has no candidate, the loop ends at once, and it pays nothing.
-- **Cost**: each round is O(hosts · N · S²) for admission plus O(probed · stmts · crossings) for the guards, and at most one round per candidate plus one. The added work against `compute_cpu_promotions` is the guard probe of `base` callers of a host and the admission step. The removed work is three re-derivations (`spike_host_subset` in `frame_layouts_query` and in `codegen_query`, and the hint's own admission pass). Measured on the fixture with the most hosts (`v0_3_m3d_nested_group_with_suspending_callee.ynz`, release build, a fresh database per run, median of 40, so it includes `check_query` and the signatures): 305 µs on the spike base against 332 µs here. It is cheap enough to stay in debug builds.
-- **Flags**: the function takes `no_auto_parallel` and `kernel_mode` as arguments and returns no hosts under either. `cpu_promotion_query` reads them from `no_auto_parallel_input` and `kernel_mode_input` (card #2739's build-mode input), so a build-mode switch in one database re-decides the hosts. This change adds no environment read.
-
-#### Auto-promotion checklist
-
-- **A stricter or faster form the compiler can prove fits**: yes, the existing one. A group of independent CPU calls runs on separate cores. This change adds no new form; it makes the proof complete, so a group whose host would fail a guard stays sequential instead of compiling wrongly or failing only in the default build.
-- **Surfaces**: codegen promotion and the `parallel_groups` IDE hint, both existing and both now reading the same `hosts`. The hint has no typeable explicit form, so it is informational. No Tier 3 lint exists for this feature and none is added here.
-- **Hover**: unchanged (`parallel_groups`, `registry/features.toml`).
-- **Teaching error when the proof fails**: there is none and none is added: a host that fails a guard declines silently, as every earlier decline did. The union refusals are removed because the function turns them into declines. A decline reason in the hint or a lint (`prefer-…-when-…`, with the failing guard in its WHAT/WHAT INSTEAD/WHY) would be a new surface; it is not in this card's ask.
-- **Overrides**:
-  - *Force a decline*: `--no-auto-parallel` (global) and an explicit `wait` between two statements (per site) already say it. A per-function knob has no use case they do not cover and would be a second way to say it.
-  - *Force a host the function declined*: not possible. A declined host would compile wrongly (the already-pausing-caller cases above) and the compiler cannot manufacture the missing frame home.
-  - *`--kernel`*: no scheduler, so no host; the same flag input, not a new one.
-
 ---
 
 ## Mixed CPU+I/O Overlap — Poll-Path Fusion
@@ -1105,13 +1005,13 @@ time is `max(cost)`, not `sum(cost)`. The user writes nothing special for the ov
 
 ### Admission Rules (what gets fused — ALL must hold)
 
-A top-level group is admitted for fusion (`admitted_fused_group`, `crates/ynz-typeck/src/cpu_admission.rs:333-466`) when:
+A top-level group is admitted for fusion (`admitted_fused_group`, `crates/ynz-typeck/src/cpu_admission.rs:369-502`) when:
 
 1. **A maximal adjacent run, at the TOP LEVEL of the function body only** — a nested (inside an
    `if`/`while`/`for`/`match`) mixed group declines; see Decline Rules below.
 2. **Every member is a direct call taking exactly one `IntLit`/`Ident` argument**, and a CPU
    member's argument is one the spawn context carries: an `Int` literal or an `Int`/`Number`
-   local (`arg_carried_by_spawn_ctx`, `crates/ynz-typeck/src/cpu_admission.rs:295-308`). Applying the single-argument restriction
+   local (`single_carried_scalar_arg` and `arg_carried_by_spawn_ctx`, `crates/ynz-typeck/src/cpu_admission.rs:278-287`, `:342-344`). Applying the single-argument restriction
    to the I/O members too sidesteps re-deriving the full
    write-effect/alias soundness floor `crate::independence` provides for the general case: a
    scalar-only argument set has no possible aliased-write hazard between members, so independence
@@ -1146,10 +1046,11 @@ did without fusion (unchanged pure-CPU or pure-I/O path, or fully sequential).
 - **Two members of the same suspending callee** — rule 4 above, only inside a fused group (a pure-I/O group overlaps them).
 - **A loop-body group, or a function with a second (multi-group ≥2) parallelizable run** — the
   same decline shapes as the pure-CPU path, unchanged; a mixed group is not a new escape hatch for either.
-- **A wide-EC-return member** (`Shape errors` / any return class the `YnzCpuResult` ABI cannot
-  carry) — never admitted as a CPU member of a fused group, same as the pure-CPU path's own
-  `cpu_result_abi_supports` gate. `number errors` IS admitted: its ok word is the counted 16-byte
-  decimal cell the callee's `return` made, and the join frees it.
+- **A return the `YnzCpuResult` ABI cannot carry** — never admitted as a CPU member of a fused group,
+  the same `cpu_result_abi_supports` gate as the pure-CPU path (`independence.rs:340-349`). `number errors`
+  is admitted: its ok word is the counted 16-byte decimal cell the callee's `return` made, and the join
+  frees it. `Shape errors`, a bare `Shape` and `Fixed<T, N> errors` pass the same gate and so are admitted
+  here too, untested in a fused group (see "CPU Member Carrier").
 - **A non-scalar argument** (anything other than a bare `IntLit`/`Ident`), or a CPU member's argument that is a `Float`, `String` or `Boolean` or an expression — rule 2 above. The whole group declines and the function runs sequentially.
 
 Multi-group ≥2 and loop-body groups are the pure-CPU declines this section already cross-references above; nested fused groups, the parameter-bearing bar and the same-callee rule are fused-specific. Fusion only ADDS a fused path; a declined shape lowers as it did without fusion, and a same-callee I/O pair there still overlaps in its own pure-I/O group.
