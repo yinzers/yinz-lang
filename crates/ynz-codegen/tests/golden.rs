@@ -533,10 +533,10 @@ spawn_count_follows_admission_case!(
 );
 
 spawn_count_follows_admission_case!(
-    a_float_argument_group_spawns_nothing,
+    a_float_argument_group_spawns_one_per_admitted_member,
     file: "x4_float_arg.ynz",
     source: include_str!("../../ynz-driver/tests/fixtures/v0_3_x4_cpu_member_float_arg.ynz"),
-    admitted_members: None
+    admitted_members: Some(2)
 );
 spawn_count_follows_admission_case!(
     a_number_argument_group_spawns_one_per_admitted_member,

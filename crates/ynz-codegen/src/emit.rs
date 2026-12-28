@@ -38383,8 +38383,8 @@ mod tests {
                 resolved: Resolved::Shape {
                     name: "Player".to_string(),
                 },
-                bare_expected: false,
-                ec_expected: false,
+                bare_expected: true,
+                ec_expected: true,
             },
             Resolved::Dynamic { .. } => ParityCase::Reachable {
                 label: "dynamic Damageable",
