@@ -6,6 +6,7 @@ use ynz_parser::{parse_query, SourceFile, SourceFileRegistry};
 
 use crate::{
     check::{check, TypedModule},
+    cpu_hosts::CpuHostDecision,
     effective_ownership,
     exports::{collect_exports, ExportTable},
     generics::{GenericFnTable, GenericShapeTable, MonomorphizationTable},
@@ -669,45 +670,21 @@ pub fn check_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Check
     })
 }
 
-/// The result of the CPU-statement promotion analysis.
-///
-/// `promoted` is the set of NON-suspending functions that become state machines
-/// because they contain at least one CPU-parallelizable statement group AND survive
-/// the guard-probe transitive rollback. This is the extension to the effective
-/// suspend set that v0.3-M3d adds.
-///
-/// **Phase 2 ships this computed but UNCONSUMED**: codegen still reads only
-/// `CheckOutput::suspends_set` (the M3b I/O set), so the binary is byte-identical to
-/// pre-M3d. Phase 3 wires codegen to union `promoted` into the SM-lowering set and
-/// emit the CPU group spawn/join — the feature goes live there.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PromotionOutput {
-    /// Functions promoted to state machines for CPU parallelization (post-rollback).
-    pub promoted: std::collections::HashSet<String>,
-}
-
-/// Cycle-initial placeholder for `cpu_promotion_query` in a circular-import chain.
 fn cpu_promotion_cycle_initial(
     _db: &dyn SourceFileRegistry,
     _id: salsa::Id,
     _source: SourceFile,
-) -> Arc<PromotionOutput> {
-    Arc::new(PromotionOutput {
-        promoted: std::collections::HashSet::new(),
-    })
+) -> Arc<CpuHostDecision> {
+    Arc::new(CpuHostDecision::default())
 }
 
-/// Cycle-recovery for `cpu_promotion_query` — return the provisional value so salsa
-/// converges immediately (the circular-import diagnostic is raised by the signature
-/// query; promotion is a non-error optimization that simply yields no promotions in
-/// a broken cycle).
 fn cpu_promotion_cycle_fn(
     _db: &dyn SourceFileRegistry,
     _cycle: &salsa::Cycle,
-    _last_provisional: &Arc<PromotionOutput>,
-    value: Arc<PromotionOutput>,
+    _last_provisional: &Arc<CpuHostDecision>,
+    value: Arc<CpuHostDecision>,
     _source: SourceFile,
-) -> Arc<PromotionOutput> {
+) -> Arc<CpuHostDecision> {
     value
 }
 
@@ -739,41 +716,10 @@ pub fn soa_force_env() -> Option<crate::soa::SoaForce> {
     }
 }
 
-/// Compute which functions get CPU-statement promotion for this module.
-///
-/// Salsa-tracked (incremental-safe; no global mutable state). Depends on
-/// `module_signatures_query` (sig table + shape table + imported fns) and
-/// `check_query` (the `does_real_work` flags, the suspends set, and the `expr_types`
-/// the guard-probe reads).
-///
-/// Gating (Phase 2 Step 6) is at the query entry: `--no-auto-parallel`
-/// (read via [`no_auto_parallel_env`], the SAME predicate codegen reads) and kernel mode
-/// both disable promotion entirely (kernel mode has no scheduler to spawn onto; the
-/// production check path is never kernel today, so this query passes `false`). The
-/// pure core [`crate::cpu_hosts::compute_cpu_promotions`] takes both flags explicitly so unit tests can
-/// drive the decline paths deterministically.
-///
-/// Time: O(C·F²·E)  Space: O(F) where C = promotion candidates, F = function count,
-/// E = call edges. The merge loops (sig-table flag application, imported-name
-/// collection) are each O(F) and dominated by the delegated `compute_cpu_promotions`.
-// lru = 64: same cost class as check_query; both ride the call-graph walk.
-#[salsa::tracked(lru = 64, cycle_fn = cpu_promotion_cycle_fn, cycle_initial = cpu_promotion_cycle_initial)]
-pub fn cpu_promotion_query(
-    db: &dyn SourceFileRegistry,
-    source: SourceFile,
-) -> Arc<PromotionOutput> {
-    let no_auto_parallel = no_auto_parallel_env();
-    // The production check path is never kernel mode today (`--kernel` is wired only
-    // through the test-only `check_with_kernel_mode`); when it lands, this reads the
-    // same kernel signal check_query uses. Promotion declines under kernel mode.
-    let kernel_mode = false;
-
-    let parse = parse_query(db, source);
-    let sig_output = module_signatures_query(db, source);
-    let check_out = check_query(db, source);
-
-    // Build the merged sig table (local + imported) with the analysis-populated
-    // `suspends` / `does_real_work` flags, exactly as the check pass sees it.
+fn merged_sig_table_with_analysis(
+    sig_output: &SignatureOutput,
+    check_out: &CheckOutput,
+) -> SignatureTable {
     let mut merged_sig_table = sig_output.sig_table.clone();
     for (name, sig) in &sig_output.imported_fns {
         merged_sig_table
@@ -789,6 +735,22 @@ pub fn cpu_promotion_query(
             sig.does_real_work = true;
         }
     }
+    merged_sig_table
+}
+
+#[salsa::tracked(lru = 64, cycle_fn = cpu_promotion_cycle_fn, cycle_initial = cpu_promotion_cycle_initial)]
+pub fn cpu_promotion_query(
+    db: &dyn SourceFileRegistry,
+    source: SourceFile,
+) -> Arc<CpuHostDecision> {
+    let no_auto_parallel = no_auto_parallel_env();
+    let kernel_mode = false;
+
+    let parse = parse_query(db, source);
+    let sig_output = module_signatures_query(db, source);
+    let check_out = check_query(db, source);
+
+    let merged_sig_table = merged_sig_table_with_analysis(&sig_output, &check_out);
 
     let imported_fn_names: std::collections::HashSet<String> =
         sig_output.imported_fns.keys().cloned().collect();
@@ -799,21 +761,22 @@ pub fn cpu_promotion_query(
         .map(|(name, _)| name.clone())
         .collect();
 
-    let promoted = crate::cpu_hosts::compute_cpu_promotions(
-        &parse.module,
-        &merged_sig_table,
-        &sig_output.imported_fns,
-        &check_out.suspends_set,
-        &imported_fn_names,
-        &imported_suspending_names,
-        &check_out.typed_module.expr_types,
-        kernel_mode,
-        no_auto_parallel,
-        &check_out.typed_module.union_coercions,
-        &check_out.typed_module.release_plan,
-    );
-
-    Arc::new(PromotionOutput { promoted })
+    Arc::new(crate::cpu_hosts::decide_cpu_hosts(
+        &crate::cpu_hosts::HostDecisionInputs {
+            module: &parse.module,
+            sig_table: &merged_sig_table,
+            imported_fns: &sig_output.imported_fns,
+            local_suspends: &check_out.suspends_set,
+            imported_fn_names: &imported_fn_names,
+            imported_suspending_names: &imported_suspending_names,
+            expr_types: &check_out.typed_module.expr_types,
+            union_coercions: &check_out.typed_module.union_coercions,
+            release_plan: &check_out.typed_module.release_plan,
+            cpu_supported_callees: &check_out.typed_module.cpu_supported_callees,
+            kernel_mode,
+            no_auto_parallel,
+        },
+    ))
 }
 
 /// Cycle-initial placeholder for `soa_candidate_query` on circular import chains:
@@ -999,7 +962,7 @@ function fib(n: Int) -> Int {
         std::env::remove_var("YNZ_NO_AUTO_PARALLEL");
         let mut db = CompilerDb::default();
         let source_file = source_file(&mut db, "test.ynz", source);
-        cpu_promotion_query(&db, source_file).promoted.clone()
+        cpu_promotion_query(&db, source_file).hosts.names().clone()
     }
 
     /// The `what` text of every error-severity diagnostic the check pass emits.
@@ -1193,9 +1156,9 @@ function tick() -> Int {
         let file_without_switch = source_file(&mut db_without_switch, "envtest.ynz", &source);
         let promoted_without_switch = cpu_promotion_query(&db_without_switch, file_without_switch);
         assert!(
-            promoted_without_switch.promoted.contains("entrypoint"),
+            promoted_without_switch.hosts.contains("entrypoint"),
             "without the switch the host should promote; got: {:?}",
-            promoted_without_switch.promoted
+            promoted_without_switch.hosts
         );
 
         // A fresh db, so the salsa cache re-evaluates with the env var visible.
@@ -1205,15 +1168,15 @@ function tick() -> Int {
         let promoted_with_switch = cpu_promotion_query(&db_with_switch, file_with_switch);
         std::env::remove_var("YNZ_NO_AUTO_PARALLEL");
         assert!(
-            promoted_with_switch.promoted.is_empty(),
+            promoted_with_switch.hosts.is_empty(),
             "with the switch the query must decline; got: {:?}",
-            promoted_with_switch.promoted
+            promoted_with_switch.hosts
         );
     }
 
     // bug: an importer's call to an imported loop/recursion callee is not worth-it, because the callee's `does_real_work` flag does not ride the export table (cross-module propagation) | tier: Medium
     #[test]
-    fn an_imported_real_work_callee_promotes_its_importer() {
+    fn an_imported_real_work_callee_makes_its_importer_a_promotion_candidate() {
         let _guard = ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1261,14 +1224,23 @@ function entrypoint() -> Nothing {
         );
         let main_file = source_file(&mut db, &main_path.display().to_string(), main_source);
 
-        std::env::remove_var("YNZ_NO_AUTO_PARALLEL");
-        let promoted = cpu_promotion_query(&db, main_file);
+        let parse = parse_query(&db, main_file);
+        let sig_output = module_signatures_query(&db, main_file);
+        let check_out = check_query(&db, main_file);
+        let merged_sig_table = merged_sig_table_with_analysis(&sig_output, &check_out);
+        let imported_fn_names: HashSet<String> = sig_output.imported_fns.keys().cloned().collect();
+        let candidates = crate::cpu_hosts::cpu_promotion_candidates(
+            &parse.module,
+            &merged_sig_table,
+            &sig_output.imported_fns,
+            &check_out.suspends_set,
+            &imported_fn_names,
+        );
         let _ = std::fs::remove_dir_all(&dir);
 
         assert!(
-            promoted.promoted.contains("entrypoint"),
-            "importer must promote calls to an imported real-work callee; got: {:?}",
-            promoted.promoted
+            candidates.contains("entrypoint"),
+            "importer must be a candidate for calls to an imported real-work callee; got: {candidates:?}"
         );
     }
 }

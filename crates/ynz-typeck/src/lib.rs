@@ -89,6 +89,7 @@ pub use check::{
     stmt_contains_conduit_suspend, stmt_is_conduit_suspend, type_attached_const_type,
     CrossingNames, LocalCrossesWait, TypedModule, DEFAULT_CHANNEL_CAPACITY,
 };
+pub use cpu_hosts::{CpuHostDecision, CpuHosts};
 pub use effective_ownership::{EffectiveOwnership, EffectiveOwnershipReport};
 pub use exports::ExportTable;
 pub use false_sharing::{
@@ -112,7 +113,7 @@ pub use may_block::suspends_set_for_test as may_block_suspends_set;
 pub use queries::{
     check_query, cpu_promotion_query, exports_query, layout_decisions_query,
     module_signatures_query, no_auto_parallel_env, soa_candidate_query, soa_force_env,
-    soa_layout_lints, CheckOutput, PromotionOutput, SignatureOutput,
+    soa_layout_lints, CheckOutput, SignatureOutput,
 };
 pub use shapes::{ShapeDef, ShapeTable};
 pub use signatures::{build_effective_suspend_set, SignatureTable};

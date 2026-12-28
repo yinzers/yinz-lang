@@ -2137,17 +2137,11 @@ fn collect_io_overlap_hints(
 /// Compute `parallel_groups` inlay hints for every group the compiler actually runs concurrently.
 ///
 /// The hint set equals the codegen spawn set (the registry promise on `parallel_groups`). Both read
-/// the same admission authority in `cpu_admission`:
-///   - `spike_hosts`: promoted functions whose own group [`crate::cpu_admission::admitted_cpu_group`]
-///     admits under `effective_suspends` (the set `ynz_codegen::emit::spike_host_subset` computes;
-///     typeck cannot call codegen, so it composes the same query). `suspends_with_promotions` is
-///     `effective_suspends` plus `spike_hosts` — the set every codegen call site classifies group
+/// the one host decision, `cpu_promotion_query`:
+///   - CPU groups: a function in `hosts` has its group, [`crate::cpu_admission::admitted_cpu_group`]
+///     under `pausing`, tagged "separate core". Any other function yields no CPU hint, because
+///     codegen emits no spawn for it. `pausing` is the set every codegen call site classifies group
 ///     members against, so every classification below reads it.
-///   - CPU groups: codegen lowers a CPU group only in a function of `suspends_with_promotions`, and
-///     only when the module has at least one spike host. For such a function the group is
-///     [`crate::cpu_admission::admitted_cpu_group`] under `suspends_with_promotions`; its members
-///     are tagged "separate core". Any other function — including a non-suspending, non-promoted
-///     one — yields no CPU hint, because codegen emits no spawn for it.
 ///   - A suspending function that owns no CPU group checks its top-level group against
 ///     [`crate::cpu_admission::admitted_fused_group`]: the mixed CPU+I/O group
 ///     `emit_fused_group_spawn_poll` spawns/inline-polls through one shared continuation. A
@@ -2157,8 +2151,7 @@ fn collect_io_overlap_hints(
 ///     every member is [`GroupClass::Io`] (no separate core). They are emitted alongside a CPU
 ///     group, never over its statements (a CPU member is not suspending).
 ///
-/// Time: O(F · N · S²) where F = functions, N = AST nodes, S = statements per block, plus O(P · N)
-/// for the `spike_hosts` derivation (P = promotion candidates).
+/// Time: O(F · N · S²) where F = functions, N = AST nodes, S = statements per block.
 /// Space: O(hints) + O(D) recursion depth.
 #[salsa::tracked]
 pub fn parallel_group_hints(
@@ -2177,46 +2170,16 @@ pub fn parallel_group_hints(
     let source_text = source.text(db);
     let mut hints: Vec<ParallelGroupHint> = Vec::new();
 
-    // `spike_hosts`: every CPU-promotion candidate whose OWN top-level/nested group is genuinely
-    // admitted under `effective_suspends` — the SAME set `ynz_codegen::emit::spike_host_subset`
-    // computes, exactly mirrored here. Re-derived rather than called directly: `ynz-typeck`
-    // cannot depend on `ynz-codegen` (crate direction is codegen → typeck — see
-    // `cpu_admission.rs`'s module doc), so the only way to read codegen's real suspend set from
-    // this crate is to recompute it from the SAME shared authority (`admitted_cpu_group`)
-    // codegen's helper itself composes — a re-derivation, not a second decision.
-    let promotion = crate::queries::cpu_promotion_query(db, source);
-    let spike_hosts: HashSet<String> = parse
-        .module
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            Item::Function(g) if promotion.promoted.contains(&g.name) => Some(g),
-            _ => None,
-        })
-        .filter(|g| {
-            crate::cpu_admission::admitted_cpu_group(
-                g,
-                &effective_suspends,
-                supported_callees,
-                &check_out.typed_module.expr_types,
-            )
-            .is_some()
-        })
-        .map(|g| g.name.clone())
-        .collect();
-    // The suspend set codegen's call sites read for group-member classification
-    // (`base_suspend_set ∪ spike_hosts`, `queries.rs`'s `codegen_query`/`frame_layouts_query`).
-    let mut suspends_with_promotions = effective_suspends.clone();
-    let module_has_spike_host = !spike_hosts.is_empty();
-    suspends_with_promotions.extend(spike_hosts);
+    let decision = crate::queries::cpu_promotion_query(db, source);
+    let suspends_with_promotions = &decision.pausing;
 
     for item in &parse.module.items {
         let Item::Function(f) = item else { continue };
 
-        let cpu_group = if module_has_spike_host && suspends_with_promotions.contains(&f.name) {
+        let cpu_group = if decision.hosts.contains(&f.name) {
             crate::cpu_admission::admitted_cpu_group(
                 f,
-                &suspends_with_promotions,
+                suspends_with_promotions,
                 supported_callees,
                 &check_out.typed_module.expr_types,
             )
