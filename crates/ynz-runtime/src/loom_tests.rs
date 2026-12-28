@@ -905,3 +905,44 @@ fn loom_high_detachable_cpu_result_leaked_or_double_freed_when_detach_races_chil
         );
     });
 }
+
+const TAG_SCOPED_MEMBER_WAIT: usize = 1;
+
+#[test]
+fn loom_high_scoped_member_borrow_read_after_wait_sees_every_child_write() {
+    model("scoped_member_wait", |_iteration| {
+        let gate = crate::scoped_wait::ChildFinishGate::new();
+        let member_output = loom::sync::Arc::new(loom::sync::atomic::AtomicUsize::new(0));
+
+        let finish_signal = crate::scoped_wait::FinishSignal(gate.clone());
+        let output_for_child = member_output.clone();
+        let child = thread::spawn(move || {
+            let _finish_signal = finish_signal;
+            output_for_child.store(TAG_SCOPED_MEMBER_WAIT, Ordering::Relaxed);
+        });
+
+        gate.wait_without_starving_the_runtime();
+        assert_eq!(
+            member_output.load(Ordering::Relaxed),
+            TAG_SCOPED_MEMBER_WAIT,
+            "the host's wait returned before the member finished its last borrowed read or write"
+        );
+        child.join().expect("child thread panicked");
+    });
+}
+
+#[test]
+fn loom_high_scoped_member_wait_returns_when_the_closure_is_dropped_unrun() {
+    model("scoped_member_dropped_unrun", |_iteration| {
+        let gate = crate::scoped_wait::ChildFinishGate::new();
+        let finish_signal = crate::scoped_wait::FinishSignal(gate.clone());
+        let pool_dropping_the_closure = thread::spawn(move || {
+            drop(finish_signal);
+        });
+
+        gate.wait_without_starving_the_runtime();
+        pool_dropping_the_closure
+            .join()
+            .expect("pool thread panicked");
+    });
+}
