@@ -193,7 +193,7 @@ allocations (below):
 | | optimized (default) | `YNZ_NO_OPTIMIZE=1` |
 |---|---|---|
 | **auto-parallel (default)** | baseline | compared |
-| **`YNZ_NO_AUTO_PARALLEL=1`** | compared | compared |
+| **`--no-auto-parallel`** | compared | compared |
 
 The three non-baseline corners are compared pairwise against the baseline, which is transitively
 all-pairs equality. Both axes must be observably invisible: auto-parallel changes *when* work

@@ -8,7 +8,7 @@ static RUNTIME_LIB_BYTES: &[u8] = include_bytes!(env!("YNZ_RT_LIB_PATH"));
 
 use ynz_codegen::codegen_query;
 use ynz_diagnostics::{render, DiagnosticBucket, SourceSpan};
-use ynz_parser::{parse_query, CompilerDb, SourceFile};
+use ynz_parser::{parse_query, BuildModeFlags, CompilerDb, SourceFile};
 
 use crate::{
     json_diagnostic::{collect_diagnostics, emit_json},
@@ -97,15 +97,15 @@ impl Drop for CleanupGuard {
 ///
 /// When `output_dir` is `Some(dir)`, the binary is written into that directory
 /// instead of next to the source. Used by `ynz run` to write into a tempdir.
-pub fn build(source_path: &Path) -> BuildResult {
-    build_with_output_dir(source_path, None)
+pub fn build(source_path: &Path, mode: BuildModeFlags) -> BuildResult {
+    build_with_output_dir(source_path, None, mode)
 }
 
 /// Same as `build`, but the produced binary is placed in `output_dir` rather
 /// than next to the source file. Used by `ynz run` to isolate the binary in a
 /// per-invocation temp directory.
-pub fn build_into(source_path: &Path, output_dir: &Path) -> BuildResult {
-    build_with_output_dir(source_path, Some(output_dir))
+pub fn build_into(source_path: &Path, output_dir: &Path, mode: BuildModeFlags) -> BuildResult {
+    build_with_output_dir(source_path, Some(output_dir), mode)
 }
 
 /// Run only the typeck phase on `source_path` (no codegen/link) and emit all
@@ -116,7 +116,7 @@ pub fn build_into(source_path: &Path, output_dir: &Path) -> BuildResult {
 ///
 /// The output schema is documented in `design/lsp.md` and is stable as of
 /// v0.2.0. Pre-release builds use a `-unstable` suffix in `schema_version`.
-pub fn build_json(source_path: &Path) -> i32 {
+pub fn build_json(source_path: &Path, mode: BuildModeFlags) -> i32 {
     let source_abs =
         std::fs::canonicalize(source_path).unwrap_or_else(|_| source_path.to_path_buf());
 
@@ -153,6 +153,7 @@ pub fn build_json(source_path: &Path) -> i32 {
 
     // Register all source files, then run typeck only (skip codegen — tooling only needs diagnostics).
     let mut db = CompilerDb::default();
+    db.set_build_mode(mode);
     let mut source_file_handles: Vec<SourceFile> = Vec::new();
     for entry in &sources {
         let path_str = entry.path.display().to_string();
@@ -165,7 +166,11 @@ pub fn build_json(source_path: &Path) -> i32 {
     emit_json(&bucket)
 }
 
-fn build_with_output_dir(source_path: &Path, output_dir: Option<&Path>) -> BuildResult {
+fn build_with_output_dir(
+    source_path: &Path,
+    output_dir: Option<&Path>,
+    mode: BuildModeFlags,
+) -> BuildResult {
     // Canonicalize to absolute path so find_project_root never returns ""
     // when the user runs `ynz run relative/path.ynz` from the project root.
     let source_abs =
@@ -178,14 +183,14 @@ fn build_with_output_dir(source_path: &Path, output_dir: Option<&Path>) -> Build
     };
 
     if let Some(root) = project_root {
-        return build_project(&root, output_dir);
+        return build_project(&root, output_dir, mode);
     }
 
-    build_single_file(&source_abs, output_dir)
+    build_single_file(&source_abs, output_dir, mode)
 }
 
 /// Build a multi-file project rooted at `root`.
-fn build_project(root: &Path, output_dir: Option<&Path>) -> BuildResult {
+fn build_project(root: &Path, output_dir: Option<&Path>, mode: BuildModeFlags) -> BuildResult {
     let mut diags = DiagnosticBucket::new();
     let _config = load_project_config(root, &mut diags);
     let sources = load_project(root, &mut diags);
@@ -216,6 +221,7 @@ fn build_project(root: &Path, output_dir: Option<&Path>) -> BuildResult {
     // This ensures cross-file import resolution can look up any project file by path
     // using CompilerDb::source_by_path — without creating duplicate salsa inputs.
     let mut db = CompilerDb::default();
+    db.set_build_mode(mode);
     let mut all_source_texts: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
     let mut source_files: Vec<(SourceFile, &crate::load::SourceEntry)> = Vec::new();
@@ -484,7 +490,11 @@ fn build_failed_diags(
 }
 
 /// Compile a single `.ynz` file to a native binary (M1-compatible path).
-fn build_single_file(source_path: &Path, output_dir: Option<&Path>) -> BuildResult {
+fn build_single_file(
+    source_path: &Path,
+    output_dir: Option<&Path>,
+    mode: BuildModeFlags,
+) -> BuildResult {
     let mut diags = DiagnosticBucket::new();
 
     // 1. Load source.
@@ -498,7 +508,8 @@ fn build_single_file(source_path: &Path, output_dir: Option<&Path>) -> BuildResu
     let file_name = source_path.display().to_string();
 
     // 2. Run the salsa pipeline.
-    let db = CompilerDb::default();
+    let mut db = CompilerDb::default();
+    db.set_build_mode(mode);
     let sf = SourceFile::new(&db, file_name.clone(), source_text);
     let codegen_out = codegen_query(&db, sf);
 

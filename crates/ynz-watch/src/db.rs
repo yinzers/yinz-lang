@@ -7,7 +7,7 @@ use std::{
 use salsa::Setter as _;
 use ynz_codegen::codegen_query;
 use ynz_diagnostics::{render, DiagnosticBucket};
-use ynz_parser::{CompilerDb, SourceFile};
+use ynz_parser::{BuildModeFlags, CompilerDb, SourceFile};
 
 use crate::project::{WatchSourceFile, WatchTarget};
 
@@ -61,6 +61,14 @@ impl WatchDb {
         self.source_files.insert(path.to_path_buf(), sf);
     }
 
+    pub fn set_build_mode(&mut self, mode: BuildModeFlags) {
+        self.compiler_db.set_build_mode(mode);
+    }
+
+    pub fn build_mode(&self) -> BuildModeFlags {
+        self.compiler_db.build_mode()
+    }
+
     /// Return true if `text` is identical to the last-known shadow content for `path`.
     ///
     /// Used to suppress rebuilds triggered by our own `fs::read_to_string` calls — notify
@@ -93,8 +101,10 @@ impl WatchDb {
     /// Called by the periodic-rebuild trigger (Layer 2 memory defense). The shadow map
     /// ensures zero source-state loss across the rebuild — salsa is a derived cache.
     pub fn rebuild_db(&mut self) {
-        // Drop and replace the salsa DB.
+        // Drop and replace the salsa DB, carrying the build mode over.
+        let build_mode = self.compiler_db.build_mode();
         self.compiler_db = CompilerDb::default();
+        self.compiler_db.set_build_mode(build_mode);
         self.source_files.clear();
 
         // Repopulate from shadow.

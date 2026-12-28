@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use salsa::Setter as _;
+
 /// Supertrait for databases that support project-file lookup by path.
 ///
 /// Applying `#[salsa::db]` here (and on its `impl` for `CompilerDb`) registers
@@ -31,6 +33,18 @@ pub struct SourceFile {
     pub text: String,
 }
 
+#[salsa::input(singleton)]
+pub struct BuildMode {
+    pub no_auto_parallel: bool,
+    pub kernel: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BuildModeFlags {
+    pub no_auto_parallel: bool,
+    pub kernel: bool,
+}
+
 /// The concrete salsa Database for the ynz compiler.
 ///
 /// Every compilation session creates one `CompilerDb` that lives for the
@@ -42,13 +56,42 @@ pub struct SourceFile {
 /// salsa inputs. The driver must call `register_source` for every file before
 /// running any queries.
 #[salsa::db]
-#[derive(Default)]
 pub struct CompilerDb {
     storage: salsa::Storage<Self>,
     source_registry: HashMap<String, SourceFile>,
 }
 
+impl Default for CompilerDb {
+    fn default() -> Self {
+        let db = Self {
+            storage: salsa::Storage::default(),
+            source_registry: HashMap::new(),
+        };
+        BuildMode::new(&db, false, false);
+        db
+    }
+}
+
 impl CompilerDb {
+    pub fn build_mode(&self) -> BuildModeFlags {
+        let mode = BuildMode::get(self);
+        BuildModeFlags {
+            no_auto_parallel: mode.no_auto_parallel(self),
+            kernel: mode.kernel(self),
+        }
+    }
+
+    pub fn set_build_mode(&mut self, flags: BuildModeFlags) {
+        let current = self.build_mode();
+        let mode = BuildMode::get(self);
+        if current.no_auto_parallel != flags.no_auto_parallel {
+            mode.set_no_auto_parallel(self).to(flags.no_auto_parallel);
+        }
+        if current.kernel != flags.kernel {
+            mode.set_kernel(self).to(flags.kernel);
+        }
+    }
+
     /// Register a SourceFile in the path → SourceFile registry.
     /// Must be called for all project files before any query runs.
     pub fn register_source(&mut self, sf: SourceFile) {

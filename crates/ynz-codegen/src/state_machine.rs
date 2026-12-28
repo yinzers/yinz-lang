@@ -986,9 +986,8 @@ impl PipelineConfig {
 }
 
 /// Resolve the pipeline tier from the process environment — the single authoritative
-/// reader every emission path consults (mirrors `ynz_typeck::no_auto_parallel_env` /
-/// `soa_force_env`: main.rs sets the vars BEFORE the first salsa call, this helper is
-/// the one predicate).
+/// reader every emission path consults (mirrors `soa_force_env`: main.rs sets the vars
+/// BEFORE the first salsa call, this helper is the one predicate).
 ///
 /// Precedence (highest first):
 /// 1. `YNZ_NO_OPTIMIZE=1` — set by the user-facing `ynz build --no-optimize` flag;
@@ -1000,8 +999,7 @@ impl PipelineConfig {
 ///    tier; anything else is ignored (dev-only surface — fail open to the default).
 /// 3. Default: [`PipelineConfig::optimized`] — `ynz build` optimizes by default.
 ///
-/// Latent hazard (same class as the documented `YNZ_NO_AUTO_PARALLEL` note in
-/// `emit.rs`): long-lived `ynz watch` / LSP processes would not invalidate memoized
+/// Latent hazard: long-lived `ynz watch` / LSP processes would not invalidate memoized
 /// codegen when these vars change between rebuilds — salsa has no env visibility.
 /// Same deferral, same trigger (`ynz watch --no-optimize` or LSP codegen).
 pub fn pipeline_config_from_env() -> PipelineConfig {

@@ -27,7 +27,7 @@
 //! no lint: the flag selects the sequential cross-impl oracle posture, so the padded
 //! and unpadded lowerings must stay byte-identical in observable output while the
 //! sequential layout stays genuinely unpadded. The gate reads
-//! [`crate::queries::no_auto_parallel_env`] — the SAME single kill-switch predicate
+//! [`crate::queries::no_auto_parallel_input`] — the SAME single kill-switch predicate
 //! the CPU-promotion query and codegen lowering read — never a second env-var parse.
 //!
 //! # Why "visible outside this file" declines padding
@@ -105,6 +105,7 @@ pub fn finalize_false_sharing(
     module: &Module,
     shape_table: &ShapeTable,
     kernel_mode: bool,
+    no_auto_parallel: bool,
 ) -> FalseSharingOutcome {
     let mut outcome = FalseSharingOutcome {
         padded: HashSet::new(),
@@ -114,7 +115,7 @@ pub fn finalize_false_sharing(
     // Kernel mode has no scheduler (background is a compile error — nothing records),
     // and --no-auto-parallel selects the sequential oracle posture: both yield the
     // empty set, so padding self-gates off and the lint stays silent.
-    if kernel_mode || crate::queries::no_auto_parallel_env() || cross_thread.is_empty() {
+    if kernel_mode || no_auto_parallel || cross_thread.is_empty() {
         return outcome;
     }
 

@@ -51,7 +51,7 @@ const KNOWN_ARRAY_INTRINSICS: &[&str] = &[
 /// NEVER user-facing: no CLI flag exposes it and no diagnostic mentions it. It exists
 /// solely so the Phase 6 calibration harness can pin each compiled workload to one
 /// layout and measure the two on equal footing. Precedence is absolute: kernel mode
-/// and `YNZ_NO_AUTO_PARALLEL` outrank both values (the "no-auto-parallel disables
+/// and `--no-auto-parallel` outrank both values (the "no-auto-parallel disables
 /// SoA" gate stays a hard invariant).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SoaForce {
@@ -321,8 +321,8 @@ struct BindingSignals {
 /// Takes the gate flags and the harness-only force override explicitly (the
 /// `compute_cpu_promotions` pattern) so unit tests can drive the decline paths
 /// deterministically; the salsa entry (`soa_candidate_query`) threads
-/// `no_auto_parallel_env()` — the ONE predicate — today's always-false production
-/// kernel flag (D1), and `soa_force_env()` (D8).
+/// `no_auto_parallel_input()` — the ONE predicate — and the production
+/// `kernel_mode_input()` (D1), and `soa_force_env()` (D8).
 ///
 /// FFI check (D7): vacuously true — v0.3 Yinz has no FFI/export ABI surface an
 /// array could be reachable from (FFI is v2+ per A5/D7); when one exists, an

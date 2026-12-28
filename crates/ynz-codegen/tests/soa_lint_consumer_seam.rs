@@ -30,9 +30,8 @@ fn fixture_src() -> String {
 fn soa_layout_lint_reaches_codegen_query_diagnostic_bucket() {
     // This binary holds exactly one test, so there is no intra-binary env race
     // (the ENV_LOCK discipline in soa_layout_lints.rs exists for multi-test
-    // binaries); still scrub the gate vars so an ambient shell setting cannot
+    // binaries); still scrub the gate var so an ambient shell setting cannot
     // flip the verdict.
-    std::env::remove_var("YNZ_NO_AUTO_PARALLEL");
     std::env::remove_var("YNZ_SOA_FORCE");
 
     let mut db = CompilerDb::default();
