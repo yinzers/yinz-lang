@@ -748,7 +748,7 @@ One pure function, `decide_cpu_hosts`, is the only place that decides which func
 #### Algorithm
 
 ```
-hosts := cpu_promotion_candidates(module)            // non-cyclic functions owning a parallelizable CPU group
+hosts := { c in cpu_promotion_candidates(module) : admitted_cpu_group(c, base) is Some }   // each alone, as `spike_host_subset` did
 loop:
     hosts := { h in hosts : admitted_cpu_group(h, base ∪ closure(hosts)) is Some }     // the view emit has
     closure := suspends_with_extra_seeds(hosts)                               // callers of a host pause too
@@ -759,6 +759,8 @@ loop:
 until hosts did not change
 pausing := base ∪ closure(hosts)                                     // callers of a host lower as state machines
 ```
+
+Admission starts from each candidate alone against `base`. Seeding the first round with every candidate instead would let a candidate that is never admitted (a function whose spawn argument is an expression, say) make its callers' members pausing and decline their groups: `v0_3_m3d_spike_r_nested_groups.ynz`, where `entrypoint` spawns `work(5)` and `work(6)` and `work` is not admissible, must keep `entrypoint` as its host. When two admitted hosts conflict (an outer group whose members are themselves hosts), the round keeps the inner host and declines the outer one, which is the lowering emit gave before this change, without the dead reserve.
 
 Each round removes at least one host or ends, so it runs at most one round per candidate plus one; every round reads only the previous round's `hosts`, so the result does not depend on iteration order. A decline is always the sequential lowering `--no-auto-parallel` gives.
 

@@ -176,17 +176,19 @@ pub(crate) fn decide_cpu_hosts(inputs: &HostDecisionInputs) -> CpuHostDecision {
     }
 
     let declarations = sorted_function_decls(inputs.module);
-    let mut hosts = cpu_promotion_candidates(
+    let candidates = cpu_promotion_candidates(
         inputs.module,
         inputs.sig_table,
         inputs.imported_fns,
         inputs.local_suspends,
         inputs.imported_fn_names,
     );
+    let mut hosts = hosts_admitted_against(inputs, &declarations, &base, candidates);
 
     loop {
         let hosts_before_admission = hosts.len();
-        hosts = hosts_admitted_by_emit_view(inputs, &declarations, &base, hosts);
+        let pausing = pausing_with_callers_of_hosts(inputs, &base, &hosts);
+        hosts = hosts_admitted_against(inputs, &declarations, &pausing, hosts);
         if hosts.is_empty() {
             break;
         }
@@ -221,20 +223,19 @@ fn pausing_with_callers_of_hosts(
     pausing
 }
 
-fn hosts_admitted_by_emit_view(
+fn hosts_admitted_against(
     inputs: &HostDecisionInputs,
     declarations: &[&FunctionDecl],
-    base: &HashSet<String>,
+    pausing: &HashSet<String>,
     hosts: HashSet<String>,
 ) -> HashSet<String> {
-    let pausing = pausing_with_callers_of_hosts(inputs, base, &hosts);
     declarations
         .iter()
         .filter(|function| hosts.contains(&function.name))
         .filter(|function| {
             admitted_cpu_group(
                 function,
-                &pausing,
+                pausing,
                 inputs.cpu_supported_callees,
                 inputs.expr_types,
             )
@@ -561,6 +562,19 @@ mod tests {
             hosts.sort_unstable();
             assert_eq!(hosts, expected_hosts, "{name}");
         }
+    }
+
+    #[test]
+    fn high_tier_an_outer_group_of_functions_that_cannot_host_keeps_its_own_host() {
+        let source =
+            include_str!("../../ynz-driver/tests/fixtures/v0_3_m3d_spike_r_nested_groups.ynz");
+        let (db, file) = database_with(source);
+        let decision = cpu_promotion_query(&db, file);
+        assert_eq!(
+            decision.hosts.names(),
+            &HashSet::from(["entrypoint".to_string()])
+        );
+        assert!(!decision.pausing.contains("work"));
     }
 
     #[test]
