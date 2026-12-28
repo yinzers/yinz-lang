@@ -819,7 +819,7 @@ The refusals of the first three rows were a default-build-only compile error; wi
 
 ### Same-Callee I/O Calls — one sub-frame slot per overlapping call
 
-**Status**: built for card #2742 (plan #35, gap 3). Before it, `fetch(1); fetch(2)` lowered sequentially because the I/O partition, the frame layout and six child lookups keyed the sub-frame by callee name. The code is `io_group_slots.rs` (the numbering, the layout walk), `FrameLayout::child_offset` and `LayoutOverlap` in `crates/ynz-codegen/src/emit.rs`, and the `enclosing_fn` parameter of `partition_independent_groups`. The proof programs are `crates/ynz-driver/tests/v03_c3_same_callee_io_overlap.rs` and the `same_callee_slot_case!` cases in `crates/ynz-codegen/tests/frame_layouts_query.rs`.
+**Status**: built for card #2742 (plan #35, gap 3). Before it, `fetch(1); fetch(2)` lowered sequentially because the I/O partition, the frame layout and six child lookups keyed the sub-frame by callee name. The code is `io_group_slots.rs` (the numbering, the layout walk), `FrameLayout::child_offset` and `LayoutOverlap` in `crates/ynz-codegen/src/emit.rs`, and the `enclosing_fn` parameter of `partition_independent_groups`. The proof programs are `crates/ynz-driver/tests/v03_c3_same_callee_io_overlap.rs` and the `same_callee_slot_case!` cases in `crates/ynz-codegen/tests/frame_layouts_query.rs`. Measured by running the compiled program (`wait sleep(200)` per call, debug-built `ynz`, `-O2` program, three runs each): at `7d78796c3b1e`, before this change, one call 203 ms and the pair 404 ms; at `bfc1a3d7cf51`, one call 204 ms and the pair 204 to 207 ms. The driver test `high_tier_two_same_callee_io_calls_take_about_one_calls_wall_time` asserts the pair under 1.3× one call (400 ms sleeps).
 
 #### The decision
 
