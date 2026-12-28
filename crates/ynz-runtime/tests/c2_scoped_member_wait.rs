@@ -1,5 +1,3 @@
-#![allow(clippy::undocumented_unsafe_blocks)]
-
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -89,6 +87,7 @@ extern "C-unwind" fn must_never_run(_ctx: *mut u8) -> YnzCpuResult {
 }
 
 fn spawn_member(member: extern "C-unwind" fn(*mut u8) -> YnzCpuResult, scoped: i32) -> *mut u8 {
+    // SAFETY: `member` ignores its null context, and the zero-length context needs no copy.
     let handle =
         unsafe { ynz_rt_spawn_blocking_joinable(member, std::ptr::null_mut(), 0, None, scoped) };
     assert!(!handle.is_null());
@@ -96,7 +95,13 @@ fn spawn_member(member: extern "C-unwind" fn(*mut u8) -> YnzCpuResult, scoped: i
 }
 
 fn as_handle<'handle>(raw: *mut u8) -> &'handle CpuJoinHandle {
+    // SAFETY: `raw` came from `spawn_member` and is not freed while the reference is used.
     unsafe { &*(raw as *const CpuJoinHandle) }
+}
+
+fn free_handle(handle: *mut u8) {
+    // SAFETY: `handle` came from `spawn_member` and is freed exactly once.
+    unsafe { ynz_rt_join_handle_free(handle) };
 }
 
 #[test]
@@ -105,7 +110,7 @@ fn high_scoped_handle_freed_while_its_member_runs_waits_for_the_member() {
         let handle = spawn_member(runs_for_a_while_then_marks_finished, SCOPED);
         wait_until(|| MEMBER_STARTED.load(Ordering::SeqCst));
 
-        unsafe { ynz_rt_join_handle_free(handle) };
+        free_handle(handle);
 
         assert!(
             MEMBER_FINISHED.load(Ordering::SeqCst),
@@ -120,7 +125,7 @@ fn high_detached_handle_freed_while_its_member_runs_does_not_wait() {
         let handle = spawn_member(runs_for_a_while_then_marks_finished, DETACHED);
         wait_until(|| MEMBER_STARTED.load(Ordering::SeqCst));
 
-        unsafe { ynz_rt_join_handle_free(handle) };
+        free_handle(handle);
 
         assert!(
             !MEMBER_FINISHED.load(Ordering::SeqCst),
@@ -136,7 +141,7 @@ fn high_scoped_handle_whose_member_panics_still_waits_before_it_is_freed() {
         let handle = spawn_member(panics_after_a_while, SCOPED);
         wait_until(|| MEMBER_STARTED.load(Ordering::SeqCst));
 
-        unsafe { ynz_rt_join_handle_free(handle) };
+        free_handle(handle);
 
         assert!(MEMBER_FINISHED.load(Ordering::SeqCst));
     });
@@ -151,7 +156,7 @@ fn high_await_finish_waits_for_a_scoped_member_and_leaves_the_handle_usable() {
         ynz_rt_join_handle_await_finish(Some(as_handle(handle)));
 
         assert!(MEMBER_FINISHED.load(Ordering::SeqCst));
-        unsafe { ynz_rt_join_handle_free(handle) };
+        free_handle(handle);
     });
 }
 
@@ -172,7 +177,7 @@ fn high_scoped_wait_on_the_only_runtime_worker_lets_other_tasks_run() {
                 SIBLING_TASK_RAN.store(true, Ordering::SeqCst);
             });
 
-            unsafe { ynz_rt_join_handle_free(handle) };
+            free_handle(handle);
         })
         .await
         .expect("the task freeing the handle panicked");
@@ -195,7 +200,7 @@ fn high_scoped_wait_on_a_current_thread_runtime_does_not_panic_and_still_waits()
         let handle = spawn_member(runs_for_a_while_then_marks_finished, SCOPED);
         wait_until(|| MEMBER_STARTED.load(Ordering::SeqCst));
 
-        unsafe { ynz_rt_join_handle_free(handle) };
+        free_handle(handle);
 
         assert!(MEMBER_FINISHED.load(Ordering::SeqCst));
     });
@@ -217,7 +222,7 @@ fn high_scoped_handle_freed_from_a_thread_outside_any_runtime_waits_directly() {
 
     std::thread::spawn(move || {
         assert!(tokio::runtime::Handle::try_current().is_err());
-        unsafe { ynz_rt_join_handle_free(raw_handle as *mut u8) };
+        free_handle(raw_handle as *mut u8);
     })
     .join()
     .expect("freeing thread panicked");
@@ -245,7 +250,7 @@ fn high_scoped_handle_whose_closure_the_pool_drops_unrun_stops_waiting() {
             wait_until(|| SHUTDOWN_BEGAN.load(Ordering::SeqCst));
             std::thread::sleep(Duration::from_millis(200));
             let handle = spawn_member(must_never_run, SCOPED);
-            unsafe { ynz_rt_join_handle_free(handle) };
+            free_handle(handle);
             SPAWNED_AFTER_SHUTDOWN_AND_FREED.store(true, Ordering::SeqCst);
         }));
     }
