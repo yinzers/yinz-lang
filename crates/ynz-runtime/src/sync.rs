@@ -54,3 +54,12 @@ pub(crate) use loom::sync::atomic::{fence, AtomicU64};
 // variants at its own site rather than through a macro here: its production form uses the
 // `const { .. }` initializer, which loom's `thread_local!` has no equivalent for, and a shim
 // macro would have to special-case exactly that one declaration.
+
+// The detached CPU result handshake (`runtime::DetachableCpuResult`) decides who frees the
+// child's result with one state byte. Swapped the same way so `loom_tests::detachable_cpu_result_*`
+// schedules every detach-vs-finish interleaving against the REAL handshake code.
+#[cfg(not(loom))]
+pub(crate) use std::sync::atomic::AtomicU8;
+
+#[cfg(loom)]
+pub(crate) use loom::sync::atomic::AtomicU8;

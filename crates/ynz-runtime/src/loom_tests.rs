@@ -55,7 +55,7 @@ use crate::channel::{
     DriveGuard, CHANNEL_CLOSED, CHANNEL_PENDING, CHANNEL_READY,
 };
 use crate::handle::{ynz_handle_free, ynz_handle_send_poll, ynz_rt_spawn_handle};
-use crate::runtime::{BgArgDropEntry, SpawnStateFnFuture};
+use crate::runtime::{BgArgDropEntry, DetachableCpuResult, SpawnStateFnFuture, YnzCpuResult};
 use ynz_abi::{BG_ARG_KIND_SHARED_CHANNEL, HANDLE_RET_KIND_VALUE_WORD};
 
 // ── model runner ────────────────────────────────────────────────────────────────────────
@@ -176,7 +176,6 @@ const TAG_LADDER_LAST: i64 = 5;
 /// send delivers, the dead value must never resurface, no entry may survive, and the dead
 /// payload must be glue-freed exactly once (by the purge OR by B's insert-time sweep —
 /// whichever wins the race — never twice, never zero).
-///
 /// Both token producers (frame conduit tokens and handle tokens) mint over this one keyed
 /// core, so this model covers the key scheme for both.
 // bug: a new caller at a reused channel token matches a dead caller's parked send, so the dead value is delivered or freed twice under some interleaving | tier: High
@@ -415,7 +414,6 @@ fn ladder_send_key(fut: &SpawnStateFnFuture) -> (u64, u64) {
 /// and it is reported by this assertion — not by whatever the dangling purge does to a
 /// freed channel afterwards. Both loom-tracked reads (the `Arc` count, the `pending_sends`
 /// lock) are what make the probe a preemption point loom explores.
-///
 /// Precondition: the calling thread holds one live reference itself (so `strong_count == 1`
 /// can only mean the ladder released), and no other owner may release before it does.
 unsafe fn assert_purged_before_released(chan: *mut u8, ladder_key: (u64, u64)) {
@@ -805,7 +803,6 @@ const ARC_SIZE: usize = 8;
 /// transient's release. Under all of them: no task ever observes the block freed while it holds
 /// a reference (the count is what keeps it alive across the spawn gap), the bytes it reads are
 /// intact, and the block is freed exactly ONCE — by whichever release is last.
-///
 /// Teeth (revert-proven at introduction): dropping the second task's `ynz_arc_clone` — the
 /// exact imbalance a missed spawn-site clone would be — makes the transient release + task 1's
 /// release hit zero while task 2 still holds the pointer, and task 2's "freed while I hold it"
@@ -852,6 +849,53 @@ fn loom_arc_group_clone_per_task_then_transient_release_frees_exactly_once() {
             ARC_BLOCK_FREES.load(Ordering::Relaxed) - frees_before,
             1,
             "the block must be freed exactly once, by the last of the three releases"
+        );
+    });
+}
+
+// ── #2633: detached CPU result handshake ──────────────────────────────────────────────────
+
+static RELEASE_LOG: std::sync::Mutex<Vec<(i64, i64)>> = std::sync::Mutex::new(Vec::new());
+
+extern "C" fn logging_release(first: i64, second: i64) {
+    RELEASE_LOG.lock().unwrap().push((first, second));
+}
+
+fn release_count(result: (i64, i64)) -> usize {
+    RELEASE_LOG
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|released| **released == result)
+        .count()
+}
+
+const TAG_DETACHABLE_RESULT: i64 = 6;
+const DETACHABLE_RESULT_SECOND_WORD: i64 = 777;
+
+#[test]
+fn loom_high_detachable_cpu_result_leaked_or_double_freed_when_detach_races_child_finish() {
+    model("detachable_cpu_result_handshake", |iteration| {
+        let first_word = payload(TAG_DETACHABLE_RESULT, iteration, 1);
+        let produced = (first_word, DETACHABLE_RESULT_SECOND_WORD);
+        let detachable = crate::sync::Arc::new(DetachableCpuResult::new(logging_release));
+
+        let for_child = detachable.clone();
+        let child = thread::spawn(move || {
+            for_child.publish_result_from_child(YnzCpuResult([produced.0, produced.1]));
+        });
+        let for_handle = detachable.clone();
+        let handle_drop = thread::spawn(move || {
+            for_handle.release_if_child_already_finished();
+        });
+        child.join().expect("child thread panicked");
+        handle_drop.join().expect("handle-drop thread panicked");
+
+        assert_eq!(
+            release_count(produced),
+            1,
+            "the result must be freed exactly once with the words the child produced, by \
+             whichever of child-finish and handle-detach is second"
         );
     });
 }
