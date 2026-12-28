@@ -44,13 +44,23 @@ pub(crate) use loom::sync::{Arc, Mutex, MutexGuard};
 // owns outside a `Mutex`. Swapped the same way so `loom_tests::arc_*` schedules every
 // clone/free interleaving of the codegen-emitted protocol against the REAL `ynz_arc_*` code.
 // Production resolves to `std::sync::atomic` — byte-identical to the pre-shim crate.
+#[cfg(all(not(loom), not(ynz_tsan)))]
+pub(crate) use std::sync::atomic::fence;
 #[cfg(not(loom))]
-pub(crate) use std::sync::atomic::{fence, AtomicU64};
+pub(crate) use std::sync::atomic::AtomicU64;
 
+#[cfg(all(loom, not(ynz_tsan)))]
+pub(crate) use loom::sync::atomic::fence;
 #[cfg(loom)]
-pub(crate) use loom::sync::atomic::{fence, AtomicU64};
+pub(crate) use loom::sync::atomic::AtomicU64;
 
 // The one thread-local this swap touches (`channel::CURRENT_DRIVE`) is declared as two cfg
 // variants at its own site rather than through a macro here: its production form uses the
 // `const { .. }` initializer, which loom's `thread_local!` has no equivalent for, and a shim
 // macro would have to special-case exactly that one declaration.
+
+#[cfg(not(loom))]
+pub(crate) use std::sync::atomic::AtomicU8;
+
+#[cfg(loom)]
+pub(crate) use loom::sync::atomic::AtomicU8;

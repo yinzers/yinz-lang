@@ -1747,7 +1747,7 @@ const HANDLE_DROPPED_FIRST: u8 = 1;
 const CHILD_FINISHED_FIRST: u8 = 2;
 
 pub(crate) struct DetachableCpuResult {
-    state: std::sync::atomic::AtomicU8,
+    state: crate::sync::AtomicU8,
     result: std::cell::UnsafeCell<YnzCpuResult>,
     release: CpuResultRelease,
 }
@@ -1756,15 +1756,15 @@ pub(crate) struct DetachableCpuResult {
 unsafe impl Sync for DetachableCpuResult {}
 
 impl DetachableCpuResult {
-    fn new(release: CpuResultRelease) -> Self {
+    pub(crate) fn new(release: CpuResultRelease) -> Self {
         DetachableCpuResult {
-            state: std::sync::atomic::AtomicU8::new(CHILD_RUNNING),
+            state: crate::sync::AtomicU8::new(CHILD_RUNNING),
             result: std::cell::UnsafeCell::new(YnzCpuResult::default()),
             release,
         }
     }
 
-    fn publish_result_from_child(&self, result: YnzCpuResult) {
+    pub(crate) fn publish_result_from_child(&self, result: YnzCpuResult) {
         // SAFETY: the child is the only writer and the handle reads only after the compare-exchange below publishes.
         unsafe { *self.result.get() = result };
         let published = self.state.compare_exchange(
@@ -1778,7 +1778,7 @@ impl DetachableCpuResult {
         }
     }
 
-    fn release_if_child_already_finished(&self) {
+    pub(crate) fn release_if_child_already_finished(&self) {
         let detached = self.state.compare_exchange(
             CHILD_RUNNING,
             HANDLE_DROPPED_FIRST,

@@ -222,7 +222,7 @@
 28 crates/ynz-registry/tests/design_future_sync.rs
 11 crates/ynz-registry/tests/lsp_adapter.rs
 27 crates/ynz-registry/tests/schema_smoke.rs
-134 crates/ynz-runtime/src/arc.rs
+133 crates/ynz-runtime/src/arc.rs
 870 crates/ynz-runtime/src/channel.rs
 327 crates/ynz-runtime/src/handle.rs
 1707 crates/ynz-runtime/src/lib.rs
