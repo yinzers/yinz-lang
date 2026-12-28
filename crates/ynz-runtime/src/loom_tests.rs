@@ -176,6 +176,7 @@ const TAG_LADDER_LAST: i64 = 5;
 /// send delivers, the dead value must never resurface, no entry may survive, and the dead
 /// payload must be glue-freed exactly once (by the purge OR by B's insert-time sweep —
 /// whichever wins the race — never twice, never zero).
+///
 /// Both token producers (frame conduit tokens and handle tokens) mint over this one keyed
 /// core, so this model covers the key scheme for both.
 // bug: a new caller at a reused channel token matches a dead caller's parked send, so the dead value is delivered or freed twice under some interleaving | tier: High
@@ -414,6 +415,7 @@ fn ladder_send_key(fut: &SpawnStateFnFuture) -> (u64, u64) {
 /// and it is reported by this assertion — not by whatever the dangling purge does to a
 /// freed channel afterwards. Both loom-tracked reads (the `Arc` count, the `pending_sends`
 /// lock) are what make the probe a preemption point loom explores.
+///
 /// Precondition: the calling thread holds one live reference itself (so `strong_count == 1`
 /// can only mean the ladder released), and no other owner may release before it does.
 unsafe fn assert_purged_before_released(chan: *mut u8, ladder_key: (u64, u64)) {
@@ -803,6 +805,7 @@ const ARC_SIZE: usize = 8;
 /// transient's release. Under all of them: no task ever observes the block freed while it holds
 /// a reference (the count is what keeps it alive across the spawn gap), the bytes it reads are
 /// intact, and the block is freed exactly ONCE — by whichever release is last.
+///
 /// Teeth (revert-proven at introduction): dropping the second task's `ynz_arc_clone` — the
 /// exact imbalance a missed spawn-site clone would be — makes the transient release + task 1's
 /// release hit zero while task 2 still holds the pointer, and task 2's "freed while I hold it"
