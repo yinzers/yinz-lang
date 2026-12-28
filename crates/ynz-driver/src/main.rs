@@ -82,6 +82,11 @@ enum Command {
         /// channel-synchronization semantics, not from thread suppression.
         #[arg(long, hide = true)]
         no_auto_parallel: bool,
+        #[arg(
+            long,
+            help = "Build for a target with no scheduler: auto-parallelization off, and wait, background, sleep and channels rejected"
+        )]
+        kernel: bool,
         /// Disables the LLVM optimization pipeline (mid-end passes + backend -O2)
         /// and compiles at -O0 — the exact pre-optimizer `ynz build` behavior.
         ///
@@ -118,6 +123,8 @@ enum Command {
         /// Will be stripped from release builds (`--release`) when it ships.
         #[arg(long)]
         reveal_sensitive: bool,
+        #[arg(long, hide = true)]
+        no_auto_parallel: bool,
     },
     /// Format a Yinz source file or project in canonical style.
     ///
@@ -219,33 +226,29 @@ fn main() {
             emit_ir,
             json,
             no_auto_parallel,
+            kernel,
             no_optimize,
         } => {
+            let build_mode = ynz_parser::BuildModeFlags {
+                no_auto_parallel,
+                kernel,
+            };
             if json {
                 // --json mode: run check_query only (no codegen/link); emit NDJSON to stdout.
                 // Default ariadne output is suppressed. Exit code mirrors the process exit.
-                let exit_code = build::build_json(&file);
+                let exit_code = build::build_json(&file, build_mode);
                 process::exit(exit_code);
             }
 
-            // Thread --no-auto-parallel through the salsa barrier via env var.
-            // codegen_query is salsa-tracked and cannot take extra parameters; emit_artifact
-            // (a normal Rust function called inside codegen_query) reads this env var to
-            // decide whether to skip the independence-analysis pass entirely.
-            // The env var is set BEFORE the build call so it is visible during salsa dispatch.
-            if no_auto_parallel {
-                std::env::set_var("YNZ_NO_AUTO_PARALLEL", "1");
-            }
-
-            // Thread --no-optimize through the salsa barrier via env var — the exact
-            // same plumbing shape as --no-auto-parallel above (emit_artifact reads it
-            // via `pipeline_config_from_env` inside codegen_query). Set BEFORE the
-            // build call so it is visible during salsa dispatch.
+            // Thread --no-optimize through the salsa barrier via env var
+            // (emit_artifact reads it via `pipeline_config_from_env` inside
+            // codegen_query). Set BEFORE the build call so it is visible during salsa
+            // dispatch.
             if no_optimize {
                 std::env::set_var("YNZ_NO_OPTIMIZE", "1");
             }
 
-            let result = build::build(&file);
+            let result = build::build(&file, build_mode);
 
             if result.success {
                 if let Some(binary) = &result.binary {
@@ -282,8 +285,13 @@ fn main() {
             keep,
             emit_ir,
             reveal_sensitive,
+            no_auto_parallel,
         } => {
-            let code = run::run(&file, keep, emit_ir, reveal_sensitive);
+            let build_mode = ynz_parser::BuildModeFlags {
+                no_auto_parallel,
+                kernel: false,
+            };
+            let code = run::run(&file, keep, emit_ir, reveal_sensitive, build_mode);
             process::exit(code);
         }
         Command::Fmt {

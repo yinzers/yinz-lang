@@ -2,8 +2,8 @@
 //
 // Tally is module-local and not exported, and a Tally value crosses the `background`
 // spawn boundary (give-inferred — `t` is not read after the spawn). Default mode pads
-// Tally to 64-byte cache-line field isolation; under --no-auto-parallel /
-// YNZ_NO_AUTO_PARALLEL=1 the authoritative cross-thread analysis yields no crossing
+// Tally to 64-byte cache-line field isolation; under
+// --no-auto-parallel the authoritative cross-thread analysis yields no crossing
 // shapes, so the sequential lowering keeps the genuinely unpadded natural layout.
 // Program OUTPUT must be byte-identical in both modes — padding is layout-only.
 //
