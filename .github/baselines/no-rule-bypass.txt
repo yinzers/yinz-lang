@@ -33,7 +33,6 @@
 8 crates/ynz-typeck/src/check.rs
 1 crates/ynz-typeck/src/effective_ownership.rs
 2 crates/ynz-typeck/src/may_block.rs
-1 crates/ynz-typeck/src/queries.rs
 2 crates/ynz-typeck/tests/support/mod.rs
 1 crates/ynz-watch/src/child.rs
 1 crates/ynz-watch/src/lib.rs
