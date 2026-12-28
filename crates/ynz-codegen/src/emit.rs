@@ -32,6 +32,7 @@ use ynz_ast::nodes::{
 };
 use ynz_numerics; // parse(s: &str) -> Option<u128>
 use ynz_typeck::generics::Substitution;
+use ynz_typeck::independence::{cpu_arg_class, CpuArgClass};
 use ynz_typeck::CpuHosts;
 use ynz_typeck::{
     build_effective_suspend_set, crossing_local_names_with_cpu_spike,
@@ -11371,6 +11372,13 @@ fn register_drop_state<'ctx, 'g>(
     if parked_in_sleep {
         free_parked_sleep_handle(cg, frame_ptr)?;
     }
+    if let Some(group) = cg
+        .unwind_group
+        .clone()
+        .filter(|group| group.scoped_cpu_handles)
+    {
+        emit_scoped_handle_waits(cg, frame_ptr, &group.cpu_handle_offsets, None)?;
+    }
     reload_params_from_frame(cg, frame_ptr, param_names, f, shape_table, state != 0)?;
     cg.release_open_temporaries("drop_temporary", true)?;
     let entries = frame_backed_drop_entries(cg, entries, &f.name)?;
@@ -11390,6 +11398,44 @@ fn register_drop_state<'ctx, 'g>(
         .map_err(|e| format!("drop ret: {e}"))?;
     cg.sm_drop_cases.push((!(state as u32), drop_bb));
     cg.builder.position_at_end(saved);
+    Ok(())
+}
+
+fn cpu_member_is_scoped(cg: &Cg<'_, '_>, callee: &str) -> Result<bool, String> {
+    Ok(cpu_member_param_types(cg, callee)?
+        .iter()
+        .any(|param_ty| cpu_arg_class(param_ty) == Some(CpuArgClass::Borrowed)))
+}
+
+fn emit_scoped_handle_waits<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    frame_ptr: PointerValue<'ctx>,
+    handle_offsets: &[u64],
+    failed_member: Option<usize>,
+) -> Result<(), String> {
+    for (member, offset) in handle_offsets.iter().enumerate() {
+        if failed_member == Some(member) {
+            continue;
+        }
+        // SAFETY: the offset is a handle slot of the group's layout, inside the frame.
+        let slot = unsafe {
+            cg.builder
+                .build_gep(
+                    cg.ctx.i8_type(),
+                    frame_ptr,
+                    &[cg.i64().const_int(*offset, false)],
+                    "scoped_wait_slot",
+                )
+                .map_err(|err| format!("scoped wait slot gep: {err}"))?
+        };
+        let handle = cg
+            .builder
+            .build_load(cg.ptr(), slot, "scoped_wait_handle")
+            .map_err(|err| format!("scoped wait handle load: {err}"))?;
+        cg.builder
+            .build_call(cg.rt.ynz_rt_join_handle_await_finish, &[handle.into()], "")
+            .map_err(|err| format!("scoped wait call: {err}"))?;
+    }
     Ok(())
 }
 
@@ -16266,88 +16312,118 @@ fn build_cpu_trampoline<'ctx, 'g>(
 ) -> Result<FunctionValue<'ctx>, String> {
     let ctx = cg.ctx;
     let i64_ty = ctx.i64_type();
-    let i128_ty = ctx.i128_type();
     let cpu_result_ty = ctx.struct_type(&[i64_ty.into(), i64_ty.into()], false);
     let trampoline_ty =
         cpu_result_ty.fn_type(&[ctx.ptr_type(AddressSpace::default()).into()], false);
-
     let trampoline_fn = cg.module.add_function(trampoline_name, trampoline_ty, None);
     let tramp_entry = ctx.append_basic_block(trampoline_fn, "entry");
-    let tramp_builder = ctx.create_builder();
-    tramp_builder.position_at_end(tramp_entry);
+    let spawning_block = cg.builder.get_insert_block();
+    let spawning_fn = std::mem::replace(&mut cg.current_fn, trampoline_fn);
+    cg.builder.position_at_end(tramp_entry);
+    let filled = fill_cpu_trampoline(cg, trampoline_fn, trampoline_name, callee);
+    cg.current_fn = spawning_fn;
+    if let Some(block) = spawning_block {
+        cg.builder.position_at_end(block);
+    }
+    filled?;
+    Ok(trampoline_fn)
+}
 
-    // Load the i64 arg from ctx (offset 0).
+fn cpu_member_param_types(cg: &Cg<'_, '_>, callee: &str) -> Result<Vec<Type>, String> {
+    let mut param_types = Vec::new();
+    while let Some(param_ty) = cg.callee_param_type(callee, param_types.len()) {
+        param_types.push(param_ty);
+    }
+    if param_types.is_empty() {
+        return Err(format!("cpu member `{callee}` takes no parameter"));
+    }
+    Ok(param_types)
+}
+
+fn load_ctx_word<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    ctx_ptr: PointerValue<'ctx>,
+    index: usize,
+    name: &str,
+) -> Result<inkwell::values::IntValue<'ctx>, String> {
+    // SAFETY: the context holds one 8-byte word per parameter, so `index` stays inside it.
+    let slot = unsafe {
+        cg.builder
+            .build_gep(
+                cg.i64(),
+                ctx_ptr,
+                &[cg.i64().const_int(index as u64, false)],
+                &format!("{name}_slot"),
+            )
+            .map_err(|e| format!("{name} ctx gep: {e}"))?
+    };
+    Ok(cg
+        .builder
+        .build_load(cg.i64(), slot, name)
+        .map_err(|e| format!("{name} ctx load: {e}"))?
+        .into_int_value())
+}
+
+fn fill_cpu_trampoline<'ctx, 'g>(
+    cg: &mut Cg<'ctx, 'g>,
+    trampoline_fn: FunctionValue<'ctx>,
+    trampoline_name: &str,
+    callee: &str,
+) -> Result<(), String> {
+    let ctx = cg.ctx;
+    let i64_ty = ctx.i64_type();
+    let i128_ty = ctx.i128_type();
+    let cpu_result_ty = ctx.struct_type(&[i64_ty.into(), i64_ty.into()], false);
     let ctx_param = trampoline_fn
         .get_nth_param(0)
         .ok_or("trampoline: missing ctx param")?
         .into_pointer_value();
-    let arg_val = tramp_builder
-        .build_load(i64_ty, ctx_param, "spike_arg")
-        .map_err(|e| format!("trampoline load arg {trampoline_name}: {e}"))?
-        .into_int_value();
 
-    // v0.3-M6 Phase 1d (FRAGO 009 defect C): for a bare-`number` callee the ctx
-    // word holds a POINTER (as i64) to a 16-byte heap cell that `emit_cpu_member_
-    // spawn` staged (the decimal128 ABI is by-pointer); reconstruct the pointer and
-    // pass IT to the callee. For every other callee the ctx word IS the i64 value.
-    // The SAME `callee_takes_bare_number` predicate keys both sides (authoritative-
-    // derivation). The cell is freed AFTER result packing below — never before —
-    // because an identity callee (`return n`) may return this very pointer, and
-    // packing must read the i128 out of the return pointer first.
-    let takes_number = callee_takes_bare_number(cg.typed, cg.imported_fns, callee);
-    let (call_arg, arg_cell): (
-        inkwell::values::BasicMetadataValueEnum<'ctx>,
-        Option<PointerValue<'ctx>>,
-    ) = if takes_number {
-        let cell = tramp_builder
-            .build_int_to_ptr(
-                arg_val,
-                ctx.ptr_type(AddressSpace::default()),
-                "spike_num_arg_ptr",
-            )
-            .map_err(|e| format!("trampoline num arg inttoptr {trampoline_name}: {e}"))?;
-        (cell.into(), Some(cell))
-    } else {
-        (arg_val.into(), None)
-    };
+    let param_types = cpu_member_param_types(cg, callee)?;
+    let mut call_args: Vec<BasicValueEnum<'ctx>> = Vec::with_capacity(param_types.len());
+    let mut free_kinds: Vec<BgArgFreeKind> = Vec::with_capacity(param_types.len());
+    for (position, param_ty) in param_types.iter().enumerate() {
+        let bits = load_ctx_word(cg, ctx_param, position, "spike_arg")?;
+        match cpu_arg_class(param_ty) {
+            Some(CpuArgClass::NumberCell) => {
+                let cell = cg
+                    .builder
+                    .build_int_to_ptr(bits, cg.ptr(), "spike_num_arg_ptr")
+                    .map_err(|e| format!("trampoline num arg inttoptr {trampoline_name}: {e}"))?;
+                call_args.push(cell.into());
+                free_kinds.push(BgArgFreeKind::HeapShape {
+                    byte_size: DECIMAL_CELL_SIZE,
+                });
+            }
+            Some(CpuArgClass::Bits | CpuArgClass::Borrowed) => {
+                let value = cg
+                    .i64_bits_to(bits, param_ty)
+                    .map_err(|e| format!("trampoline arg {position} of {trampoline_name}: {e}"))?;
+                call_args.push(value);
+                free_kinds.push(BgArgFreeKind::None);
+            }
+            None => {
+                return Err(format!(
+                    "cpu member `{callee}` parameter {position} of type {param_ty:?} has no \
+                     context word"
+                ))
+            }
+        }
+    }
 
-    // Call the compiled callee(call_arg).
     let callee_fn = cg
         .module
         .get_function(callee)
         .ok_or_else(|| format!("spike: callee `{callee}` not declared"))?;
-    let call_site = match arg_cell {
-        None => tramp_builder
-            .build_call(callee_fn, &[call_arg], "spike_call")
-            .map_err(|e| format!("trampoline call {trampoline_name}: {e}"))?,
-        Some(cell) => {
-            let personality = cg.eh_personality();
-            trampoline_fn.set_personality_function(personality);
-            let returned = ctx.append_basic_block(trampoline_fn, "spike_returned");
-            let unwind_pad = ctx.append_basic_block(trampoline_fn, "spike_unwind_pad");
-            let invoke_arg = inkwell::values::BasicValueEnum::try_from(call_arg)
-                .map_err(|_| format!("trampoline {trampoline_name}: non-basic call argument"))?;
-            let call_site = tramp_builder
-                .build_invoke(callee_fn, &[invoke_arg], returned, unwind_pad, "spike_call")
-                .map_err(|e| format!("trampoline invoke {trampoline_name}: {e}"))?;
-            tramp_builder.position_at_end(unwind_pad);
-            let exception =
-                build_cleanup_landing_pad(ctx, &tramp_builder, personality, "spike_exception")
-                    .map_err(|e| format!("trampoline landing pad {trampoline_name}: {e}"))?;
-            tramp_builder
-                .build_call(
-                    cg.rt.ynz_free,
-                    &[cell.into(), i64_ty.const_int(16, false).into()],
-                    "spike_unwind_num_free",
-                )
-                .map_err(|e| format!("trampoline unwind free {trampoline_name}: {e}"))?;
-            tramp_builder
-                .build_resume(exception)
-                .map_err(|e| format!("trampoline resume {trampoline_name}: {e}"))?;
-            tramp_builder.position_at_end(returned);
-            call_site
-        }
-    };
+    let call_site = emit_task_call(
+        cg,
+        trampoline_fn,
+        callee_fn,
+        &call_args,
+        ctx_param,
+        &free_kinds,
+        "spike",
+    )?;
     let call_result = call_site
         .try_as_basic_value()
         .basic()
@@ -16360,13 +16436,16 @@ fn build_cpu_trampoline<'ctx, 'g>(
     ) = match call_result {
         inkwell::values::BasicValueEnum::IntValue(iv) if iv.get_type() == i128_ty => {
             // number (decimal128): the 16-byte slot holds the full i128 as lo/hi.
-            let lo = tramp_builder
+            let lo = cg
+                .builder
                 .build_int_truncate(iv, i64_ty, "spike_num_lo")
                 .map_err(|e| format!("trampoline num lo {trampoline_name}: {e}"))?;
-            let hi_shift = tramp_builder
+            let hi_shift = cg
+                .builder
                 .build_right_shift(iv, i128_ty.const_int(64, false), false, "spike_num_sh")
                 .map_err(|e| format!("trampoline num shift {trampoline_name}: {e}"))?;
-            let hi = tramp_builder
+            let hi = cg
+                .builder
                 .build_int_truncate(hi_shift, i64_ty, "spike_num_hi")
                 .map_err(|e| format!("trampoline num hi {trampoline_name}: {e}"))?;
             (lo, hi)
@@ -16376,7 +16455,7 @@ fn build_cpu_trampoline<'ctx, 'g>(
             let v = if iv.get_type() == i64_ty {
                 iv
             } else {
-                tramp_builder
+                cg.builder
                     .build_int_z_extend(iv, i64_ty, "spike_int_widen")
                     .map_err(|e| format!("trampoline int widen {trampoline_name}: {e}"))?
             };
@@ -16385,7 +16464,8 @@ fn build_cpu_trampoline<'ctx, 'g>(
         inkwell::values::BasicValueEnum::FloatValue(fv) => {
             // float: store the raw IEEE-754 bits (bitcast f64 → i64), matching
             // `store_return_value_f64` so the bind's f64-bitcast load reverses it.
-            let bits = tramp_builder
+            let bits = cg
+                .builder
                 .build_bit_cast(fv, i64_ty, "spike_f_to_i")
                 .map_err(|e| format!("trampoline float bitcast {trampoline_name}: {e}"))?
                 .into_int_value();
@@ -16398,7 +16478,8 @@ fn build_cpu_trampoline<'ctx, 'g>(
             // longer return pointers — they return by-value i128, handled by the
             // i128 arm above; the old deref-the-copy-and-forget-pointer branch is
             // gone with the ABI that required it.)
-            let bits = tramp_builder
+            let bits = cg
+                .builder
                 .build_ptr_to_int(pv, i64_ty, "spike_ptr_to_i")
                 .map_err(|e| format!("trampoline ptr_to_int {trampoline_name}: {e}"))?;
             (bits, i64_ty.const_int(0, false))
@@ -16417,11 +16498,13 @@ fn build_cpu_trampoline<'ctx, 'g>(
                     sv.get_type()
                 ));
             }
-            let err = tramp_builder
+            let err = cg
+                .builder
                 .build_extract_value(sv, 0, "spike_ec_err")
                 .map_err(|e| format!("trampoline ec err {trampoline_name}: {e}"))?
                 .into_int_value();
-            let ok = tramp_builder
+            let ok = cg
+                .builder
                 .build_extract_value(sv, 1, "spike_ec_ok")
                 .map_err(|e| format!("trampoline ec ok {trampoline_name}: {e}"))?
                 .into_int_value();
@@ -16435,36 +16518,24 @@ fn build_cpu_trampoline<'ctx, 'g>(
     };
 
     let packed = cpu_result_ty.const_zero();
-    let packed = tramp_builder
+    let packed = cg
+        .builder
         .build_insert_value(packed, word0, 0, "spike_pack_w0")
         .map_err(|e| format!("trampoline insert w0 {trampoline_name}: {e}"))?
         .into_struct_value();
-    let packed = tramp_builder
+    let packed = cg
+        .builder
         .build_insert_value(packed, word1, 1, "spike_pack_w1")
         .map_err(|e| format!("trampoline insert w1 {trampoline_name}: {e}"))?
         .into_struct_value();
 
-    // FRAGO 009 defect C: free the staged decimal128 arg cell now — AFTER packing
-    // copied the i128 out of any return pointer that may alias it. One alloc (spawn
-    // site) / one free (here). A blocking-pool task dropped un-run at runtime
-    // shutdown leaks this cell. It is held to process exit, so the alloc/free parity gate
-    // reports it; deferred, tracked as v0.3-M6 Future-Req #17 (a task dropped before it
-    // ran).
-    if let Some(cell) = arg_cell {
-        tramp_builder
-            .build_call(
-                cg.rt.ynz_free,
-                &[cell.into(), i64_ty.const_int(16, false).into()],
-                "spike_num_free",
-            )
-            .map_err(|e| format!("trampoline num free {trampoline_name}: {e}"))?;
-    }
+    emit_task_arg_frees(cg, ctx_param, &free_kinds, "spike")?;
 
-    tramp_builder
+    cg.builder
         .build_return(Some(&packed))
         .map_err(|e| format!("trampoline ret {trampoline_name}: {e}"))?;
 
-    Ok(trampoline_fn)
+    Ok(())
 }
 
 /// Shared per-member CPU spawn step (v0.3-M3g Phase 3 should-fix extraction): evaluate the
@@ -16491,81 +16562,78 @@ fn emit_cpu_member_spawn<'ctx, 'g>(
     let ctx = cg.ctx;
     let i64_ty = ctx.i64_type();
 
-    // v0.3-M6 Phase 1d (FRAGO 009 defect C): when the callee takes a bare
-    // decimal128 (`number`, N ≤ 34) param, the ctx word must carry a POINTER to a
-    // 16-byte heap cell (the number ABI is by-pointer), staged here and freed by
-    // the trampoline after result packing. The SAME `callee_takes_bare_number`
-    // predicate steers `build_cpu_trampoline`'s reconstruction (authoritative-
-    // derivation — the two sides cannot disagree).
-    let takes_number = callee_takes_bare_number(cg.typed, cg.imported_fns, callee);
-
-    let arg_llvm = match args.first() {
-        // Ident number arg: read via the authoritative load path (`lower_expr` →
-        // `load()`'s Number arm returns a pointer to the i128 storage for both a
-        // hardware-decimal128 local AND an `sm_number_param_set` pointer-bits
-        // param), heap-copy the bits so the pointee survives the spawner's frame,
-        // and stage the cell pointer as the ctx word.
-        Some(arg @ Expr::Ident(..)) if takes_number => {
-            let num_ptr = lower_expr(cg, arg)?.into_pointer_value();
-            let cell = cg.number_to_heap_cell(num_ptr, &format!("{name_prefix}_num_{idx}"))?;
-            cg.builder
-                .build_ptr_to_int(cell, i64_ty, &format!("{name_prefix}_num_bits_{idx}"))
-                .map_err(|e| format!("{name_prefix} num ptr_to_int {idx}: {e}"))?
-        }
-        // Int-literal to a `number` param: a PRE-EXISTING general codegen gap that
-        // ICEs even in a plain synchronous call (`lower_expr(IntLit)` yields an i64;
-        // no call site coerces int→number) — orthogonal to FRAGO 009's decimal128-
-        // across-a-concurrency-boundary charter, and deliberately NOT fixed only at
-        // this boundary (that would make `background f(5)` work while `f(5)` stays
-        // broken; Future-Req #14). The user-facing rejection is typeck's shared
-        // int-literal-to-`number` slot gate `reject_int_literal_number_slot`
-        // (with the thin `reject_int_literal_number_arg` call-arg wrapper), which
-        // is COMPLETE for the `IntLit` / `-IntLit` → `number` argument /
-        // construction / statement class — every call form (plain `f(5)`, UFCS
-        // `p.f(5)`, generic `f<T>(5, ...)`), collection-element slot, struct /
-        // array / fixed / map literal, index / field assignment, `return`, and
-        // match-arm pattern — with only the store-site `let x: number = 5` (#9,
-        // signed-stub territory) excepted. This arm is an unreachable internal
-        // backstop so a typeck regression can never stage a raw int the
-        // number-typed trampoline would `int_to_ptr` into an invalid pointer.
-        Some(Expr::IntLit(_, span)) if takes_number => {
-            return Err(format!(
-                "internal: int-literal argument to a `Number`-param CPU member reached \
-                 codegen ({name_prefix} member {idx}, source offsets {}..{}) — typeck's \
-                 int-literal-to-number call-site gate should have rejected this program",
-                span.start, span.end
-            ));
-        }
-        Some(Expr::IntLit(n, _)) => i64_ty.const_int(*n as u64, true),
-        Some(Expr::Ident(name, span)) => {
-            let local_ptr =
-                cg.locals.get(name.as_str()).copied().ok_or_else(|| {
-                    format!("{name_prefix}: local `{name}` not found at {:?}", span)
-                })?;
-            cg.builder
-                .build_load(i64_ty, local_ptr, &format!("{name_prefix}_arg_{idx}"))
-                .map_err(|e| format!("{name_prefix} load arg {idx}: {e}"))?
-                .into_int_value()
-        }
-        Some(other) => {
-            return Err(format!(
-                "{name_prefix}: unsupported arg expr for {member_noun} {idx}: {other:?}"
-            ))
-        }
-        None => {
-            return Err(format!(
-                "{name_prefix}: {member_noun} {idx} has no arguments"
-            ))
-        }
-    };
+    let param_types = cpu_member_param_types(cg, callee)?;
+    if param_types.len() != args.len() {
+        return Err(format!(
+            "{name_prefix}: {member_noun} {idx} passes {} arguments to `{callee}`, which takes {}",
+            args.len(),
+            param_types.len()
+        ));
+    }
+    let mut words: Vec<inkwell::values::IntValue<'ctx>> = Vec::with_capacity(args.len());
+    for (position, (arg, param_ty)) in args.iter().zip(&param_types).enumerate() {
+        let word = match cpu_arg_class(param_ty) {
+            Some(CpuArgClass::NumberCell) => {
+                let Expr::Ident(..) = arg else {
+                    return Err(format!(
+                        "internal: a `Number` argument that is not a local reached codegen \
+                         ({name_prefix} member {idx}, argument {position}); typeck admits only \
+                         locals here"
+                    ));
+                };
+                let num_ptr = lower_expr(cg, arg)?.into_pointer_value();
+                let cell = cg
+                    .number_to_heap_cell(num_ptr, &format!("{name_prefix}_num_{idx}_{position}"))?;
+                cg.builder
+                    .build_ptr_to_int(
+                        cell,
+                        i64_ty,
+                        &format!("{name_prefix}_num_bits_{idx}_{position}"),
+                    )
+                    .map_err(|e| format!("{name_prefix} num ptr_to_int {idx}: {e}"))?
+            }
+            Some(CpuArgClass::Bits | CpuArgClass::Borrowed) => {
+                let value = lower_expr(cg, arg)?;
+                cg.to_i64_bits(value, param_ty).map_err(|e| {
+                    format!("{name_prefix} arg {position} of {member_noun} {idx}: {e}")
+                })?
+            }
+            None => {
+                return Err(format!(
+                    "{name_prefix}: argument {position} of {member_noun} {idx} has type \
+                     {param_ty:?}, which no context word carries"
+                ))
+            }
+        };
+        words.push(word);
+    }
 
     let ctx_alloca = cg
         .builder
-        .build_alloca(i64_ty, &format!("{name_prefix}_ctx_{idx}"))
+        .build_alloca(
+            i64_ty.array_type(words.len() as u32),
+            &format!("{name_prefix}_ctx_{idx}"),
+        )
         .map_err(|e| format!("{name_prefix} ctx alloca {idx}: {e}"))?;
-    cg.builder
-        .build_store(ctx_alloca, arg_llvm)
-        .map_err(|e| format!("{name_prefix} ctx store {idx}: {e}"))?;
+    for (position, word) in words.iter().enumerate() {
+        // SAFETY: the context array holds one word per argument, so `position` is in bounds.
+        let word_slot = unsafe {
+            cg.builder
+                .build_gep(
+                    i64_ty,
+                    ctx_alloca,
+                    &[i64_ty.const_int(position as u64, false)],
+                    &format!("{name_prefix}_ctx_{idx}_slot_{position}"),
+                )
+                .map_err(|e| format!("{name_prefix} ctx gep {idx}: {e}"))?
+        };
+        cg.builder
+            .build_store(word_slot, *word)
+            .map_err(|e| format!("{name_prefix} ctx store {idx}: {e}"))?;
+    }
+    let scoped = param_types
+        .iter()
+        .any(|param_ty| cpu_arg_class(param_ty) == Some(CpuArgClass::Borrowed));
 
     let release_fn = build_cpu_result_release(cg, trampoline_fn, callee)?;
     let release_arg = match release_fn {
@@ -16579,9 +16647,9 @@ fn emit_cpu_member_spawn<'ctx, 'g>(
             &[
                 trampoline_fn.as_global_value().as_pointer_value().into(),
                 ctx_alloca.into(),
-                i64_ty.const_int(8, false).into(),
+                i64_ty.const_int(8 * words.len() as u64, false).into(),
                 release_arg.into(),
-                ctx.i32_type().const_zero().into(),
+                ctx.i32_type().const_int(u64::from(scoped), false).into(),
             ],
             &format!("{name_prefix}_handle_{idx}"),
         )
@@ -17103,8 +17171,12 @@ fn emit_cpu_group_spawn_join<'ctx, 'g>(
             .zip(result_offsets.iter().copied())
             .collect();
         let cpu_members = cpu_drop_members(cg, &callees, &slots);
+        let scoped_cpu_handles = callees.iter().try_fold(false, |scoped, callee| {
+            cpu_member_is_scoped(cg, callee).map(|member_scoped| scoped || member_scoped)
+        })?;
         cg.unwind_group = Some(UnwindGroup {
             cpu_handle_offsets: handle_offsets.clone(),
+            scoped_cpu_handles,
             cpu_results: cpu_members.clone(),
             io_members: Vec::new(),
         });
@@ -17472,6 +17544,7 @@ fn emit_independent_group_poll<'ctx, 'g>(
     )?;
     cg.unwind_group = Some(UnwindGroup {
         cpu_handle_offsets: Vec::new(),
+        scoped_cpu_handles: false,
         cpu_results: Vec::new(),
         io_members: group_drop_children.clone(),
     });
@@ -18028,6 +18101,7 @@ fn emit_fused_group_spawn_poll<'ctx, 'g>(
         let cpu_drop = cpu_drop_members(cg, &callees, &slots);
         cg.unwind_group = Some(UnwindGroup {
             cpu_handle_offsets: handle_offsets.clone(),
+            scoped_cpu_handles: false,
             cpu_results: cpu_drop.clone(),
             io_members: io_drop_members.clone(),
         });
@@ -26184,12 +26258,102 @@ fn synthesize_ufcs_call_expr(cg: &Cg<'_, '_>, inner: &Expr) -> Option<ynz_ast::n
 }
 
 /// Call-site preempt insertion deferred to M2 per P1 GATE measurement.
+fn task_arc_decls<'ctx>(cg: &Cg<'ctx, '_>, free_kinds: &[BgArgFreeKind]) -> Option<ArcDecls<'ctx>> {
+    free_kinds
+        .iter()
+        .any(|kind| matches!(kind, BgArgFreeKind::ArcBlock { .. }))
+        .then(|| arc_decls(cg.ctx, cg.module))
+}
+
+fn emit_task_call<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    task_fn: FunctionValue<'ctx>,
+    target_fn: FunctionValue<'ctx>,
+    call_args: &[BasicValueEnum<'ctx>],
+    ctx_arg: PointerValue<'ctx>,
+    free_kinds: &[BgArgFreeKind],
+    label: &str,
+) -> Result<CallSiteValue<'ctx>, String> {
+    let task_owns_heap_args = free_kinds
+        .iter()
+        .any(|kind| !matches!(kind, BgArgFreeKind::None));
+    if !task_owns_heap_args {
+        let plain_args: Vec<BasicMetadataValueEnum<'ctx>> = call_args
+            .iter()
+            .map(|argument| (*argument).into())
+            .collect();
+        return cg
+            .builder
+            .build_call(target_fn, &plain_args, &format!("{label}_call"))
+            .map_err(|e| format!("{label} task call: {e}"));
+    }
+    let arc = task_arc_decls(cg, free_kinds);
+    let returned = cg
+        .ctx
+        .append_basic_block(task_fn, &format!("{label}_returned"));
+    let unwind_pad = cg
+        .ctx
+        .append_basic_block(task_fn, &format!("{label}_unwind_pad"));
+    let call_site = cg
+        .builder
+        .build_invoke(
+            target_fn,
+            call_args,
+            returned,
+            unwind_pad,
+            &format!("{label}_call"),
+        )
+        .map_err(|e| format!("{label} task invoke: {e}"))?;
+    cg.builder.position_at_end(unwind_pad);
+    let personality = cg.eh_personality();
+    task_fn.set_personality_function(personality);
+    let exception = build_cleanup_landing_pad(
+        cg.ctx,
+        &cg.builder,
+        personality,
+        &format!("{label}_unwind_exception"),
+    )
+    .map_err(|e| format!("{label} task landing pad: {e}"))?;
+    emit_bg_arg_frees(
+        &cg.builder,
+        cg.module,
+        cg.rt,
+        arc.as_ref(),
+        cg.i64(),
+        ctx_arg,
+        free_kinds,
+    )
+    .map_err(|e| format!("{label} arg free on unwind: {e}"))?;
+    cg.builder
+        .build_resume(exception)
+        .map_err(|e| format!("{label} task resume: {e}"))?;
+    cg.builder.position_at_end(returned);
+    Ok(call_site)
+}
+
+fn emit_task_arg_frees<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    ctx_arg: PointerValue<'ctx>,
+    free_kinds: &[BgArgFreeKind],
+    label: &str,
+) -> Result<(), String> {
+    let arc = task_arc_decls(cg, free_kinds);
+    emit_bg_arg_frees(
+        &cg.builder,
+        cg.module,
+        cg.rt,
+        arc.as_ref(),
+        cg.i64(),
+        ctx_arg,
+        free_kinds,
+    )
+    .map_err(|e| format!("{label} arg free: {e}"))
+}
+
 fn lower_expr_background<'ctx>(
     cg: &mut Cg<'ctx, '_>,
     inner: &ynz_ast::nodes::Expr,
 ) -> Result<inkwell::values::BasicValueEnum<'ctx>, String> {
-    use inkwell::values::BasicMetadataValueEnum;
-
     // background must wrap a Call — typeck already enforces this. A shape-receiver
     // MethodCall is normalized to its Call-form twin first (UFCS identity, site 8).
     let synthesized = synthesize_ufcs_call_expr(cg, inner);
@@ -26396,62 +26560,16 @@ fn lower_expr_background<'ctx>(
         .module
         .get_function(&effective_name)
         .ok_or_else(|| format!("background callee `{effective_name}` not in module"))?;
-    let heap_args_to_free = free_kinds
-        .iter()
-        .any(|kind| !matches!(kind, BgArgFreeKind::None));
-    let arc = free_kinds
-        .iter()
-        .any(|k| matches!(k, BgArgFreeKind::ArcBlock { .. }))
-        .then(|| arc_decls(cg.ctx, cg.module));
-    if heap_args_to_free {
-        let returned = cg.ctx.append_basic_block(closure_fn, "bg_returned");
-        let unwind_pad = cg.ctx.append_basic_block(closure_fn, "bg_unwind_pad");
-        cg.builder
-            .build_invoke(target_fn, &call_args, returned, unwind_pad, "bg_call")
-            .map_err(|e| format!("closure invoke: {e}"))?;
-        cg.builder.position_at_end(unwind_pad);
-        let personality = cg.eh_personality();
-        closure_fn.set_personality_function(personality);
-        let exception =
-            build_cleanup_landing_pad(cg.ctx, &cg.builder, personality, "bg_unwind_exception")
-                .map_err(|e| format!("closure landing pad: {e}"))?;
-        emit_bg_arg_frees(
-            &cg.builder,
-            cg.module,
-            cg.rt,
-            arc.as_ref(),
-            cg.i64(),
-            ctx_arg,
-            &free_kinds,
-        )
-        .map_err(|e| format!("bg arg free on unwind: {e}"))?;
-        cg.builder
-            .build_resume(exception)
-            .map_err(|e| format!("closure resume: {e}"))?;
-        cg.builder.position_at_end(returned);
-    } else {
-        let plain_args: Vec<BasicMetadataValueEnum<'ctx>> = call_args
-            .iter()
-            .map(|argument| (*argument).into())
-            .collect();
-        cg.builder
-            .build_call(target_fn, &plain_args, "bg_call")
-            .map_err(|e| format!("closure call: {e}"))?;
-    }
-
-    // Free any heap-copied args now that the original fn has returned.
-    // Each BgArgFreeKind::HeapShape/HeapArrayPrimitive slot holds a heap pointer that was
-    // ynz_alloc'd at spawn time and must be freed exactly once here.
-    emit_bg_arg_frees(
-        &cg.builder,
-        cg.module,
-        cg.rt,
-        arc.as_ref(),
-        cg.i64(),
+    emit_task_call(
+        cg,
+        closure_fn,
+        target_fn,
+        &call_args,
         ctx_arg,
         &free_kinds,
-    )
-    .map_err(|e| format!("bg arg free: {e}"))?;
+        "bg",
+    )?;
+    emit_task_arg_frees(cg, ctx_arg, &free_kinds, "bg")?;
 
     cg.builder
         .build_return(None)
@@ -30860,6 +30978,7 @@ enum GroupMemberFailure {
 #[derive(Clone)]
 struct UnwindGroup<'ctx> {
     cpu_handle_offsets: Vec<u64>,
+    scoped_cpu_handles: bool,
     cpu_results: Vec<CpuDropMember>,
     io_members: Vec<DropMember<'ctx>>,
 }
@@ -34230,6 +34349,13 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         ) else {
             return Ok(());
         };
+        if group.scoped_cpu_handles {
+            let failed_member = match failure {
+                GroupMemberFailure::CpuMember(member) => Some(member),
+                GroupMemberFailure::IoMember(_) => None,
+            };
+            emit_scoped_handle_waits(self, frame_ptr, &group.cpu_handle_offsets, failed_member)?;
+        }
         let collected_items = self.unwind_items.borrow_mut().take();
         let inline_released = self.release_unwind_group_members_inline(frame_ptr, group, failure);
         *self.unwind_items.borrow_mut() = collected_items;
@@ -36273,42 +36399,6 @@ fn lower_maybe_method<'ctx>(
 }
 
 // ── M7 P4a: errors-capable helpers ───────────────────────────────────────────
-
-/// True when the named function's FIRST parameter is a bare decimal128 (`number`,
-/// N ≤ 34) — the first-param twin of `callee_returns_bare_number` (v0.3-M6 Phase
-/// 1d, FRAGO 009 defect C). A cpu-member spawn stages an 8-byte ctx word and the
-/// shared trampoline passes it to the compiled callee; for a number-param callee
-/// the number ABI is a POINTER, so the ctx word must carry a heap-cell pointer
-/// (not the raw i128 low bits) and the trampoline must reconstruct that pointer.
-/// This ONE predicate is consumed by BOTH the spawn site (`emit_cpu_member_spawn`)
-/// and the trampoline (`build_cpu_trampoline`) so the two sides cannot drift on
-/// "does this callee take a bare number?" (authoritative-derivation).
-fn callee_takes_bare_number(
-    typed: &TypedModule,
-    imported_fns: &std::collections::HashMap<String, ynz_typeck::signatures::FunctionSig>,
-    fn_name: &str,
-) -> bool {
-    let local = typed.module.items.iter().any(|item| {
-        if let ynz_ast::nodes::Item::Function(f) = item {
-            f.name == fn_name
-                && matches!(
-                    f.params.first().map(|p| &p.ty),
-                    Some(ynz_ast::nodes::Type::Number { precision }) if *precision <= 34
-                )
-        } else {
-            false
-        }
-    });
-    if local {
-        return true;
-    }
-    imported_fns.get(fn_name).is_some_and(|sig| {
-        matches!(
-            sig.params.first().map(|(_, t)| t),
-            Some(ynz_typeck::types::Type::Number { precision }) if *precision <= 34
-        )
-    })
-}
 
 /// True when the named function has `errors_capable = true`, checking both local
 /// module items and the imported function table for cross-module callees.

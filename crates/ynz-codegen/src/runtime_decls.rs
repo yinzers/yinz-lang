@@ -345,6 +345,7 @@ pub struct RuntimeDecls<'ctx> {
     //   Drops the Box<CpuJoinHandle>, detaching the blocking task. Null-safe.
     //   Called by the frame drop shim when a parent SM is cancelled mid-join.
     pub ynz_rt_join_handle_free: FunctionValue<'ctx>,
+    pub ynz_rt_join_handle_await_finish: FunctionValue<'ctx>,
 }
 
 impl<'ctx> RuntimeDecls<'ctx> {
@@ -1016,6 +1017,11 @@ impl<'ctx> RuntimeDecls<'ctx> {
                 module,
                 "ynz_rt_join_handle_free",
                 // (handle_ptr: ptr) -> void
+                void.fn_type(&[ptr.into()], false),
+            ),
+            ynz_rt_join_handle_await_finish: declare_fn(
+                module,
+                "ynz_rt_join_handle_await_finish",
                 void.fn_type(&[ptr.into()], false),
             ),
         }
