@@ -2202,7 +2202,7 @@ pub fn parallel_group_hints(
             let fused_group = if cpu_group.is_none() {
                 crate::cpu_admission::admitted_fused_group(
                     f,
-                    &suspends_with_promotions,
+                    suspends_with_promotions,
                     supported_callees,
                     &check_out.typed_module.expr_types,
                 )
@@ -2226,7 +2226,7 @@ pub fn parallel_group_hints(
                 // update (exactly the class of drift E5 exists to catch).
                 collect_io_overlap_hints_in_nested_blocks(
                     &f.body.stmts,
-                    &suspends_with_promotions,
+                    suspends_with_promotions,
                     &sig_output.sig_table,
                     &sig_output.imported_fns,
                     &source_text,
@@ -2248,7 +2248,7 @@ pub fn parallel_group_hints(
                 // spawn set" promise. Do NOT add a second nested-blocks call in this arm.
                 collect_io_overlap_hints(
                     &f.body.stmts,
-                    &suspends_with_promotions,
+                    suspends_with_promotions,
                     &sig_output.sig_table,
                     &sig_output.imported_fns,
                     &source_text,
