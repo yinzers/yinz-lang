@@ -16015,7 +16015,7 @@ fn spike_host_cpu_supported<'a>(
 /// along with that function's parameter (see `admitted_cpu_group`'s doc comment). Kept as this
 /// function's own parameter (not removed) because it is ALSO unused, for the identical reason, in
 /// every one of this function's callers all the way up to `emit_artifact`/`build_frame_layouts_
-/// with_resolver`/`spike_host_subset` (three of them public API, ~10 signatures total) — a full
+/// with_resolver` (two of them public API, ~10 signatures total) — a full
 /// removal is a genuinely separate, wider cleanup pass than this should-fix's named scope
 /// (`admitted_cpu_group`'s own two params), deferred rather than risked this late in the
 /// milestone. See `.claude/todos.md` for the tracked follow-up.

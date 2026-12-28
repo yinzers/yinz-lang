@@ -453,9 +453,9 @@ fn fused_member_that_is_itself_a_promoted_cpu_host_matches_codegen_real_suspend_
     // WHY: should-fix (code-reviewer). Before this fix, the hint pass classified a fused group's
     // members against `effective_suspends` (the narrow, pre-CPU-promotion suspend set) while
     // codegen's real call site classifies against `suspends_with_promotions`
-    // (`base_suspend_set ∪ spike_hosts`, `queries.rs`'s `codegen_query`/`frame_layouts_query`).
+    // (`cpu_promotion_query(..).pausing`, read by `codegen_query`/`frame_layouts_query`).
     // `pureHelper` is itself a promoted CPU-group host (its own `crunch(3)`/`crunch(4)` pair
-    // admits) — under codegen's real set it is classified `Suspending` (it is in `spike_hosts`),
+    // admits) — under codegen's real set it is classified `Suspending` (it is in `hosts`),
     // so `entrypoint`'s group (`pureHelper`, `ioWork`) has TWO `Suspending` members, is NOT
     // mixed, and `admitted_fused_group` correctly returns `None`. Under the pre-fix narrow set,
     // `pureHelper` was NOT in `effective_suspends`, so it classified `Cpu` instead — the group
@@ -507,7 +507,7 @@ function entrypoint() -> Nothing {
     assert!(
         admitted_cpu_group(pure_helper, &suspends, &supported, &expr_types).is_some(),
         "sanity: pureHelper must be a genuine, self-admitting CPU-group host for this test to \
-         actually exercise the spike_hosts union"
+         actually exercise the published hosts"
     );
 
     let entry = parse
