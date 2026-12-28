@@ -5817,11 +5817,7 @@ cpu_return_class_table_high_case! {
     // silent regression.
     m3d_assert_fires_byte_identical_alloc_free("v0_3_m3d_return_class_float.ynz", "6\n15");
     }
-    // case: a bare Shape CPU pair declines or reads a dead worker stack instead of its counted result cell
     v03_m3d_return_class_shape_fires_byte_identical => {
-    // WHY: a bare shape is an LLVM aggregate that does not fit the 16-byte result slot, so the
-    // trampoline stores it in a counted heap cell and the join frees the cell. Invariant: the
-    // group FIRES (2 spawns), prints what `--no-auto-parallel` prints and allocs equal frees.
     m3d_assert_fires_byte_identical_alloc_free("v0_3_m3d_return_class_shape.ynz", "10\n5\n21\n6");
     }
     // case: a Number CPU pair ptr_to_ints the result pointer instead of dereferencing the i128
@@ -5897,10 +5893,7 @@ cpu_return_class_table_high_case! {
     // alloc==free.
     m3d_assert_fires_byte_identical_alloc_free("v0_3_m3d_same_callee_float.ynz", "3\n6");
     }
-    // case: two same-callee Shape members share one result cell
     v03_m3d_same_callee_shape_distinct_values => {
-    // WHY: same callee `tallyUp`, args 3 and 5 give distinct shapes; a callee-keyed result cell
-    // would make both members read one cell. FIRE + byte-identical + alloc==free.
     m3d_assert_fires_byte_identical_alloc_free("v0_3_m3d_same_callee_shape.ynz", "3\n3\n10\n5");
     }
     // case: two same-callee Number members point at one heap value
