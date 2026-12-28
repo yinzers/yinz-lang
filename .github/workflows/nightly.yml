@@ -5,6 +5,10 @@ name: Nightly
 # ratios, benchmarks, soak, load, and the dedicated-lane sweeps (ASan, leaks). The per-PR CI
 # leaves them out through the default-filter in .config/nextest.toml.
 #
+# A second job, `sanitized-compiled`, runs every fixture whose compiled program uses a group or a
+# background task under ThreadSanitizer and AddressSanitizer, linked against a runtime archive
+# built with the same sanitizer (script/sanitize-compiled-programs).
+#
 # It runs on a schedule, on demand, and on a PR that changes this lane's own definition, so a
 # broken selector is seen before it lands. It is not a required check.
 
@@ -76,4 +80,74 @@ jobs:
             .github/scripts/slowest-tests.sh target/nextest/nightly/junit.xml
           else
             echo "no junit.xml: no nightly test ran"
+          fi
+
+  # One leg per sanitizer, each building its own sanitized runtime archive. The archive needs
+  # -Zbuild-std, so it is built by the pinned nightly that ci.yml's sanitizers job uses; ynz itself
+  # builds on the lane's pinned stable.
+  sanitized-compiled:
+    name: Sanitized compiled programs (${{ matrix.sanitizer }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [thread, address]
+    env:
+      SANITIZER: ${{ matrix.sanitizer }}
+      SANITIZED_RUNTIME_ARCHIVE: target/sanitized-runtime/x86_64-unknown-linux-gnu/debug/libynz_runtime.a
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # libclang-rt-18-dev holds libclang_rt.asan and libclang_rt.tsan; llvm-18 holds llvm-symbolizer.
+      - name: Install LLVM 18 and the sanitizer runtimes
+        uses: ./.github/actions/install-apt
+        with:
+          packages: llvm-18 llvm-18-dev libclang-18-dev clang-18 libclang-rt-18-dev
+
+      - name: Point the build and the sanitizers at LLVM 18
+        run: |
+          {
+            echo "LLVM_SYS_181_PREFIX=/usr/lib/llvm-18"
+            echo "ASAN_SYMBOLIZER_PATH=/usr/lib/llvm-18/bin/llvm-symbolizer"
+            echo "TSAN_SYMBOLIZER_PATH=/usr/lib/llvm-18/bin/llvm-symbolizer"
+          } >> "$GITHUB_ENV"
+
+      - name: Install Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-name: sanitized-compiled-${{ matrix.sanitizer }}
+
+      - name: Install the nightly that builds the sanitized runtime (rust-src)
+        run: rustup toolchain install nightly-2026-11-20 --profile minimal --component rust-src
+
+      - name: Build ynz and its plain runtime archive (include_bytes! in driver/watch)
+        run: |
+          cargo build -p ynz-runtime
+          cargo build -p ynz-driver --bin ynz
+
+      - name: Build the ${{ matrix.sanitizer }}-sanitized runtime archive
+        run: |
+          RUSTFLAGS="-Zsanitizer=${SANITIZER}" cargo +nightly-2026-11-20 build -p ynz-runtime \
+            --target x86_64-unknown-linux-gnu -Zbuild-std --target-dir target/sanitized-runtime
+          ls -l "${SANITIZED_RUNTIME_ARCHIVE}"
+
+      # GitHub-hosted runners are unrestricted VMs, so TSan needs no retry loop and no personality
+      # shim (SANITIZER_START_ATTEMPTS stays 1). A run that cannot start fails the lane.
+      - name: Run the concurrent fixtures under the sanitizer
+        run: |
+          set -euo pipefail
+          find crates/ynz-driver/tests/fixtures -maxdepth 1 -name '*.ynz' -print0 | sort -z \
+            | xargs -0 -n 20 -P "$(nproc)" script/sanitize-compiled-programs \
+                target/debug/ynz "${SANITIZED_RUNTIME_ARCHIVE}" target/sanitized-programs \
+            | tee sweep.log \
+            || { echo "::error::A compiled program failed under the sanitizer: read its report above. Fix the code the report names, not the lane: do not narrow the marker, skip the fixture or add a suppression."; exit 1; }
+
+      - name: Sweep totals
+        if: always()
+        run: |
+          if [ -f sweep.log ]; then
+            awk '/^RESULT /{count[$2]++} END{for (class in count) print class, count[class]}' sweep.log | sort
+          else
+            echo "no sweep.log: the sweep did not start"
           fi
