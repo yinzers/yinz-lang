@@ -1,0 +1,24 @@
+shape Tally {
+  total: Int
+  steps: Int
+}
+
+function tallyUp(n: Int) -> Tally {
+  let total = 0
+  let i = 0
+  while (i < n) {
+    total = total + i
+    i = i + 1
+  }
+  let tally: Tally = { total: total, steps: i }
+  return tally
+}
+
+function entrypoint() -> Nothing {
+  let a = tallyUp(3)
+  let b = tallyUp(5)
+  print(a.total)
+  print(a.steps)
+  print(b.total)
+  print(b.steps)
+}

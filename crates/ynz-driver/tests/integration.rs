@@ -5817,6 +5817,9 @@ cpu_return_class_table_high_case! {
     // silent regression.
     m3d_assert_fires_byte_identical_alloc_free("v0_3_m3d_return_class_float.ynz", "6\n15");
     }
+    v03_m3d_return_class_shape_fires_byte_identical => {
+    m3d_assert_fires_byte_identical_alloc_free("v0_3_m3d_return_class_shape.ynz", "10\n5\n21\n6");
+    }
     // case: a Number CPU pair ptr_to_ints the result pointer instead of dereferencing the i128
     v03_m3d_return_class_number_fires_byte_identical => {
     // WHY: `number` (decimal128) is the trickiest class — the non-SM ABI returns a POINTER to
@@ -5889,6 +5892,9 @@ cpu_return_class_table_high_case! {
     // bound per member, not shared across two same-callee members. FIRE + byte-identical +
     // alloc==free.
     m3d_assert_fires_byte_identical_alloc_free("v0_3_m3d_same_callee_float.ynz", "3\n6");
+    }
+    v03_m3d_same_callee_shape_distinct_values => {
+    m3d_assert_fires_byte_identical_alloc_free("v0_3_m3d_same_callee_shape.ynz", "3\n3\n10\n5");
     }
     // case: two same-callee Number members point at one heap value
     v03_m3d_same_callee_number_distinct_values => {
@@ -6875,9 +6881,10 @@ fn runtime_axis_coverage(variant: &ynz_typeck::types::Type) -> RuntimeAxisCovera
         Type::BuiltinFixed { .. } => RuntimeAxisCoverage::Declines(
             "fixed's non-suspending return is a pre-existing base bug",
         ),
-        Type::Shape { .. } => {
-            RuntimeAxisCoverage::Declines("by-value shape needs variable-size frame staging")
-        }
+        Type::Shape { .. } => RuntimeAxisCoverage::Fires {
+            distinct: &["v0_3_m3d_return_class_shape.ynz"],
+            same_callee: "v0_3_m3d_same_callee_shape.ynz",
+        },
         Type::Dynamic { .. } => RuntimeAxisCoverage::Declines("dynamic value is a fat pointer"),
         Type::Generic { .. } => {
             RuntimeAxisCoverage::Declines("user-defined generic shape (distinct from array/map)")

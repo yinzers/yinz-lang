@@ -237,6 +237,7 @@ pub extern "C" fn ynz_rt_init() {
             .unwrap_or_else(num_cpus::get);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(worker_threads)
+            .thread_stack_size(crate::worker_stack::worker_stack_bytes())
             .enable_all()
             .build()
             .expect("ynz_rt_init: failed to create Tokio runtime");
@@ -1726,9 +1727,10 @@ pub struct YnzCpuResult(pub [i64; 2]);
 /// The inner field is private — all construction goes through `CpuJoinHandle::new` so
 /// codegen cannot directly call `.abort()` or `.poll()` on the handle (those paths are
 /// mutually exclusive and must stay that way: Ready poll drops the box; drop-shim detaches).
-pub(crate) struct CpuJoinHandle {
+pub struct CpuJoinHandle {
     inner: tokio::task::JoinHandle<YnzCpuResult>,
     detachable_result: Option<std::sync::Arc<DetachableCpuResult>>,
+    child_finish_gate: Option<crate::sync::Arc<crate::scoped_wait::ChildFinishGate>>,
     result_consumed: bool,
     /// Set once Tokio reports the child cancelled by runtime teardown; later polls must not
     /// touch `inner`, whose output has been consumed.
@@ -1804,6 +1806,7 @@ impl CpuJoinHandle {
         CpuJoinHandle {
             inner: h,
             detachable_result: None,
+            child_finish_gate: None,
             result_consumed: false,
             cancelled_by_shutdown: false,
             #[cfg(test)]
@@ -1827,6 +1830,17 @@ impl CpuJoinHandle {
     }
 }
 
+impl CpuJoinHandle {
+    fn wait_for_scoped_child(&self) {
+        if self.result_consumed {
+            return;
+        }
+        if let Some(child_finish_gate) = &self.child_finish_gate {
+            child_finish_gate.wait_without_starving_the_runtime();
+        }
+    }
+}
+
 impl Drop for CpuJoinHandle {
     /// Every handle-free path — Ready poll (`ynz_rt_join_poll`), detach free
     /// (`ynz_rt_join_handle_free`), and cancellation cleanup (`cleanup_spike_cpu_handles`)
@@ -1834,6 +1848,7 @@ impl Drop for CpuJoinHandle {
     /// choke point that observes them all for the env-gated handle parity counter.
     fn drop(&mut self) {
         crate::handle_counter_record_free();
+        self.wait_for_scoped_child();
         if !self.result_consumed {
             if let Some(detachable_result) = &self.detachable_result {
                 detachable_result.release_if_child_already_finished();
@@ -1890,6 +1905,7 @@ pub unsafe extern "C" fn ynz_rt_spawn_blocking_joinable(
     ctx_ptr: *mut u8,
     ctx_size: i64,
     release_result: Option<CpuResultRelease>,
+    scoped: i32,
 ) -> *mut u8 {
     // Resolve the runtime handle using the same ladder as ynz_rt_spawn_blocking:
     // try_current() first (avoids the RUNTIME mutex when already inside Tokio),
@@ -1966,7 +1982,12 @@ pub unsafe extern "C" fn ynz_rt_spawn_blocking_joinable(
     let detachable_result =
         release_result.map(|release| std::sync::Arc::new(DetachableCpuResult::new(release)));
     let detachable_result_for_child = detachable_result.clone();
+    let child_finish_gate = (scoped != 0).then(crate::scoped_wait::ChildFinishGate::new);
+    let finish_signal = child_finish_gate
+        .clone()
+        .map(crate::scoped_wait::FinishSignal);
     let join_handle = handle.spawn_blocking(move || {
+        let _finish_signal = finish_signal;
         // Drop `_pending` FIRST — see the identical rationale in `ynz_rt_spawn_blocking`,
         // above. This is exactly the mechanism the recursion-chain spike-cancellation
         // fixture exercises: a chain child's two `burn()` calls are joinable spawn_blocking
@@ -1998,6 +2019,7 @@ pub unsafe extern "C" fn ynz_rt_spawn_blocking_joinable(
     // returned pointer in the parent frame's handle slot.
     let mut cpu_handle = CpuJoinHandle::new(join_handle);
     cpu_handle.detachable_result = detachable_result;
+    cpu_handle.child_finish_gate = child_finish_gate;
     let boxed = Box::new(cpu_handle);
     Box::into_raw(boxed) as *mut u8
 }
@@ -2134,6 +2156,13 @@ pub unsafe extern "C-unwind" fn ynz_rt_join_poll(
                 1i32
             }
         }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ynz_rt_join_handle_await_finish(handle: Option<&CpuJoinHandle>) {
+    if let Some(handle) = handle {
+        handle.wait_for_scoped_child();
     }
 }
 

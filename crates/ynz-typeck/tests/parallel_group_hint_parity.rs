@@ -11,6 +11,8 @@
 
 use std::collections::HashSet;
 
+mod support;
+
 use ynz_parser::{CompilerDb, SourceFile};
 use ynz_typeck::cpu_admission::{
     admitted_cpu_group, admitted_fused_group, AdmittedCpuGroup, SuspendSet,
@@ -554,19 +556,6 @@ function entrypoint() -> Nothing {
     );
 }
 
-fn assert_type_checks(db: &CompilerDb, sf: SourceFile, src: &str) {
-    let errors: Vec<_> = check_query(db, sf)
-        .diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.severity == ynz_diagnostics::Severity::Error)
-        .map(|diagnostic| format!("{diagnostic:?}"))
-        .collect();
-    assert!(
-        errors.is_empty(),
-        "the case source must type-check: {errors:?}\n{src}"
-    );
-}
-
 fn admitted_entrypoint_group(db: &CompilerDb, sf: SourceFile) -> Option<AdmittedCpuGroup> {
     let parse = ynz_parser::parse_query(db, sf);
     let (suspends, supported, expr_types) = admission_inputs(db, sf);
@@ -584,7 +573,7 @@ fn admitted_entrypoint_group(db: &CompilerDb, sf: SourceFile) -> Option<Admitted
 
 fn entrypoint_cpu_group_size(src: &str) -> (Option<usize>, HashSet<usize>) {
     let (db, sf) = single_file(src);
-    assert_type_checks(&db, sf, src);
+    support::assert_type_checks(&db, sf, src);
     let admitted = admitted_entrypoint_group(&db, sf).map(|group| group.member_indices.len());
     (admitted, cpu_hint_lines(&db, sf))
 }
@@ -633,17 +622,17 @@ macro_rules! member_argument_type_case {
     };
 }
 
-mod high_cpu_member_argument_type_the_spawn_ctx_cannot_carry_is_admitted {
+mod high_cpu_member_argument_types_the_member_carrier_delivers_are_admitted {
     use super::*;
 
     member_argument_type_case!(int_local_argument_is_carried, param: "Int", binding: "let v = 7", argument: "v", admitted: Some(2));
     member_argument_type_case!(int_literal_argument_is_carried, param: "Int", binding: "let v = 7", argument: "5", admitted: Some(2));
     member_argument_type_case!(number_local_argument_is_carried, param: "Number", binding: "let v: Number = 1.5", argument: "v", admitted: Some(2));
-    member_argument_type_case!(float_local_argument_is_declined, param: "Float", binding: "let v: Float = 3.5.toFloat()", argument: "v", admitted: None);
-    member_argument_type_case!(int_literal_to_float_param_is_declined, param: "Float", binding: "let v = 7", argument: "2", admitted: None);
-    member_argument_type_case!(boolean_local_argument_is_declined, param: "Boolean", binding: "let v = true", argument: "v", admitted: None);
-    member_argument_type_case!(string_local_argument_is_declined, param: "String", binding: "let v = `hello`", argument: "v", admitted: None);
-    member_argument_type_case!(array_local_argument_is_declined, param: "Array<Int>", binding: "let v: Array<Int> = [1, 2, 3]", argument: "v", admitted: None);
+    member_argument_type_case!(float_local_argument_is_carried, param: "Float", binding: "let v: Float = 3.5.toFloat()", argument: "v", admitted: Some(2));
+    member_argument_type_case!(int_literal_to_float_param_is_carried, param: "Float", binding: "let v = 7", argument: "2", admitted: Some(2));
+    member_argument_type_case!(boolean_local_argument_is_carried, param: "Boolean", binding: "let v = true", argument: "v", admitted: Some(2));
+    member_argument_type_case!(string_local_argument_is_carried, param: "String", binding: "let v = `hello`", argument: "v", admitted: Some(2));
+    member_argument_type_case!(array_local_argument_is_carried, param: "Array<Int>", binding: "let v: Array<Int> = [1, 2, 3]", argument: "v", admitted: Some(2));
     member_argument_type_case!(map_local_argument_is_declined, param: "Map<String, Int>", binding: "let v: Map<String, Int> = {`a`: 1}", argument: "v", admitted: None);
 }
 
@@ -651,7 +640,7 @@ fn admitted_placement(entry_body: &str) -> Option<(usize, usize)> {
     let functions = first_and_second_functions("Int");
     let src = format!("{functions}\nfunction entrypoint() -> Nothing {{\n{entry_body}}}\n");
     let (db, sf) = single_file(&src);
-    assert_type_checks(&db, sf, &src);
+    support::assert_type_checks(&db, sf, &src);
     let admitted = admitted_entrypoint_group(&db, sf)
         .map(|group| (group.block_path.len(), group.member_indices.len()));
     let hinted = cpu_hint_lines(&db, sf).len();

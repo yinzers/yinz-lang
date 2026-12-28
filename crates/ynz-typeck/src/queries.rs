@@ -1238,6 +1238,7 @@ function entrypoint() -> Nothing {
             &sig_output.imported_fns,
             &check_out.suspends_set,
             &imported_fn_names,
+            &check_out.typed_module.cpu_supported_callees,
         );
         let _ = std::fs::remove_dir_all(&dir);
 

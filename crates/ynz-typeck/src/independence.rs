@@ -166,7 +166,7 @@ pub fn partition_independent_groups<'a>(
         // Check independence against every pending group member.
         let independent_of_all = pending
             .iter()
-            .all(|&prev| stmts_are_independent(prev, stmt, &write_effects));
+            .all(|&prev| stmts_are_independent(prev, stmt, &write_effects, false));
 
         if independent_of_all {
             pending.push(stmt);
@@ -216,6 +216,7 @@ pub struct CpuCandidacy<'a> {
     pub does_real_work: &'a HashSet<String>,
     /// The name of the function whose body is being partitioned.
     pub enclosing_fn: &'a str,
+    pub read_only_callees: &'a HashSet<String>,
 }
 
 /// Classify a statement as a CPU-parallel candidate, returning the callee name when
@@ -259,9 +260,55 @@ fn stmt_cpu_callee(
     Some(callee_name.to_string())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CpuArgClass {
+    Bits,
+    NumberCell,
+    Borrowed,
+}
+
+pub fn cpu_arg_class(ty: &crate::types::Type) -> Option<CpuArgClass> {
+    use crate::types::Type;
+    match ty {
+        Type::Int | Type::Float | Type::Bool => Some(CpuArgClass::Bits),
+        Type::Number { precision } if *precision <= 34 => Some(CpuArgClass::NumberCell),
+        Type::String => Some(CpuArgClass::Borrowed),
+        Type::BuiltinArray { elem }
+            if matches!(**elem, Type::Int | Type::Float | Type::Bool | Type::String) =>
+        {
+            Some(CpuArgClass::Borrowed)
+        }
+        _ => None,
+    }
+}
+
+fn cpu_member_params_are_carried(
+    function_name: &str,
+    signature: &FunctionSig,
+    ownership: &crate::effective_ownership::EffectiveOwnershipReport,
+) -> bool {
+    use crate::effective_ownership::EffectiveOwnership;
+    use ynz_ast::nodes::OwnershipModifier;
+    signature
+        .params
+        .iter()
+        .enumerate()
+        .all(|(position, (_, ty))| match cpu_arg_class(ty) {
+            None => false,
+            Some(CpuArgClass::Borrowed) => {
+                matches!(
+                    signature.param_ownerships.get(position),
+                    Some(None | Some(OwnershipModifier::Share))
+                ) && ownership.ownership_of(function_name, position) == EffectiveOwnership::Reads
+            }
+            Some(CpuArgClass::Bits | CpuArgClass::NumberCell) => true,
+        })
+}
+
 pub fn cpu_supported_callees(
     module: &ynz_ast::nodes::Module,
     sig_table: &SignatureTable,
+    ownership: &crate::effective_ownership::EffectiveOwnershipReport,
 ) -> HashSet<String> {
     module
         .items
@@ -271,10 +318,10 @@ pub fn cpu_supported_callees(
             _ => None,
         })
         .filter(|function| {
-            sig_table
-                .fns
-                .get(&function.name)
-                .is_some_and(|signature| cpu_result_abi_supports(&signature.ret))
+            sig_table.fns.get(&function.name).is_some_and(|signature| {
+                cpu_result_abi_supports(&signature.ret)
+                    && cpu_member_params_are_carried(&function.name, signature, ownership)
+            })
         })
         .map(|function| function.name.clone())
         .collect()
@@ -285,44 +332,18 @@ pub fn cpu_supported_callees(
 /// [`cpu_supported_callees`]) and the `parallel_groups` hint pass all read this one verdict, so
 /// the IDE hint and the emitted binary never disagree on which calls overlap.
 ///
-/// **ADMITS** (the value, or a heap-stable pointer to it, fits the 16-byte `YnzCpuResult`
-/// ABI and survives the worker thread that produced it):
-/// - `int` / `bool` / `float` — scalar in one i64/f64 word.
-/// - bare `number` (decimal128) — the non-SM ABI returns a pointer to a heap-stable i128, so
-///   the value outlives the worker frame.
-/// - `string` / `array<_>` / `map<_,_>` — a single owning heap pointer.
-/// - `T errors` ONLY when `T` is one of the above safe-to-carry classes whose success word is
-///   a value or a heap-stable pointer (int/bool/float/number/string/array/map). A `number` ok
-///   word is the counted 16-byte cell the callee's `return` made; the join frees it.
+/// **ADMITS**: `int` / `bool` / `float`, `number`, `string`, `array<_>`, `map<_,_>`, a bare
+/// `shape` (a counted cell the join frees), and `T errors` for those `T`, for a `shape` and for
+/// `fixed<T, N>` of scalars (a counted cell the join frees).
 ///
-/// **DECLINES** (sequential lowering is always correct — declining is a first-class
-/// auto-promotion outcome, never an error):
-/// - `Shape` / `Shape errors` — a by-value shape does not fit the 16-byte `YnzCpuResult` slot.
-/// - `maybe` / `union` / `dynamic` / `range` / `options` / a `MapEntry` / a `Sensitive`
-///   wrapper / any non-(array|fixed|map) `Generic` — outside this milestone's carried set;
-///   sequential is correct.
-/// - `nothing` — no value to join-bind. `Error` — an earlier type error poisoned the sig.
-///
-/// Time: O(d) where d = nesting depth of the `ErrorsCapable` wrapper (≤ 1 in practice).
-/// Space: O(1).
+/// **DECLINES**: everything else; sequential lowering is always correct.
 pub fn cpu_result_abi_supports(ret: &crate::types::Type) -> bool {
     use crate::types::Type;
     match ret {
         Type::Int | Type::Float | Type::Bool | Type::Number { .. } | Type::String => true,
-        // Growable/keyed heap collections return a single owning heap pointer. The resolver
-        // lowers `array<_>`/`map<_,_>` to `BuiltinArray`/`BuiltinMap` (never to `Generic`), so
-        // those are the only live admit forms here. `fixed` lowers to `BuiltinFixed` and is
-        // declined below by the catch-all (its non-suspending return path is a pre-existing
-        // base bug — see the codegen mirror's doc; admitting it would be dead since it never
-        // fires). A `Generic` here is always a user-defined generic shape, which declines.
         Type::BuiltinArray { .. } | Type::BuiltinMap { .. } => true,
-        // `T errors`: admitted only when the success word is a safe-to-carry class. A wide
-        // inner (number → a dead-worker-stack pointer; shape → variable-size staging) is
-        // declined to keep the ok-word stable across the worker boundary.
+        Type::Shape { name } => !name.is_empty(),
         Type::ErrorsCapable { inner } => cpu_result_ec_inner_is_safe(inner),
-        // Everything else declines (sequential is always correct):
-        // Shape, Dynamic, Maybe, Union, Range, Options, MapEntry, Sensitive, TypeParam,
-        // BuiltinFixed, Nothing, Error, and any Generic (user-defined generic shape).
         _ => false,
     }
 }
@@ -331,10 +352,14 @@ pub fn cpu_result_abi_supports(ret: &crate::types::Type) -> bool {
 /// `{i64, i64}` errors ABI within the 16-byte `YnzCpuResult` slot: scalars whose value fits a
 /// word, and heap classes whose owning pointer is stable across the worker boundary.
 ///
-/// A `number` ok word is a counted heap cell the callee's `return` made, stable across the worker
-/// boundary. Shapes are excluded: variable-size values.
+/// A `number` or `shape` ok word is a counted heap cell the callee's `return` made, stable across
+/// the worker boundary. A `fixed` list of scalars rides a counted cell the trampoline makes.
 fn cpu_result_ec_inner_is_safe(inner: &crate::types::Type) -> bool {
-    use crate::types::Type;
+    use crate::types::{FixedLength, Type};
+    if let Type::BuiltinFixed { elem, size } = inner {
+        return matches!(size, FixedLength::Known(count) if *count > 0)
+            && matches!(**elem, Type::Int | Type::Float | Type::Bool);
+    }
     // The resolver lowers `array<_>`/`map<_,_>` to `BuiltinArray`/`BuiltinMap` (never to
     // `Generic`), so those are the only heap-collection inners that can arrive here.
     matches!(
@@ -344,6 +369,7 @@ fn cpu_result_ec_inner_is_safe(inner: &crate::types::Type) -> bool {
             | Type::Bool
             | Type::Number { .. }
             | Type::String
+            | Type::Shape { .. }
             | Type::BuiltinArray { .. }
             | Type::BuiltinMap { .. }
     )
@@ -428,9 +454,13 @@ pub fn partition_groups_classified<'a>(
 
         // Independence against every pending member (class-agnostic data-dep +
         // write-effect floor — identical to the suspending-only path).
-        let independent_of_all = pending
-            .iter()
-            .all(|&(prev, _)| stmts_are_independent(prev, stmt, &write_effects));
+        let independent_of_all = pending.iter().all(|&(prev, prev_class)| {
+            let both_only_read_heap = prev_class == MemberClass::Cpu
+                && class == MemberClass::Cpu
+                && calls_one_of(prev, cpu.read_only_callees)
+                && calls_one_of(stmt, cpu.read_only_callees);
+            stmts_are_independent(prev, stmt, &write_effects, both_only_read_heap)
+        });
 
         if independent_of_all {
             pending.push((stmt, class));
@@ -484,6 +514,10 @@ fn flush_classified<'a>(
 
 // ── Independence predicate ────────────────────────────────────────────────────
 
+fn calls_one_of(stmt: &Stmt, callees: &HashSet<String>) -> bool {
+    stmt_call_args(stmt).is_some_and(|(callee, _)| callees.contains(callee))
+}
+
 /// Returns `true` ONLY when the analysis can PROVE `a` and `b` are independent:
 /// no data dependency AND no shared-write conflict.
 ///
@@ -491,7 +525,12 @@ fn flush_classified<'a>(
 ///
 /// Time: O(A²) where A = identifiers referenced across `a` and `b` (read/define set
 /// construction plus the read∩write conflict checks).  Space: O(A) for the name sets.
-fn stmts_are_independent(a: &Stmt, b: &Stmt, write_effects: &WriteEffectMap) -> bool {
+fn stmts_are_independent(
+    a: &Stmt,
+    b: &Stmt,
+    write_effects: &WriteEffectMap,
+    both_only_read_heap: bool,
+) -> bool {
     let defs_a = stmt_defines(a);
     let reads_a = stmt_reads(a);
     let defs_b = stmt_defines(b);
@@ -513,14 +552,17 @@ fn stmts_are_independent(a: &Stmt, b: &Stmt, write_effects: &WriteEffectMap) -> 
     let call_a = stmt_call_args(a);
     let call_b = stmt_call_args(b);
     if let (Some((callee_a, args_a)), Some((callee_b, args_b))) = (call_a, call_b) {
-        let write_a = write_effects
-            .get(callee_a)
-            .map(|v| v.as_slice())
-            .unwrap_or(&[]);
-        let write_b = write_effects
-            .get(callee_b)
-            .map(|v| v.as_slice())
-            .unwrap_or(&[]);
+        let write_positions_of = |callee: &str| -> &[usize] {
+            if both_only_read_heap {
+                return &[];
+            }
+            write_effects
+                .get(callee)
+                .map(|v| v.as_slice())
+                .unwrap_or(&[])
+        };
+        let write_a = write_positions_of(callee_a);
+        let write_b = write_positions_of(callee_b);
 
         // Aliasing-soundness guard (conservative floor): a write-capable argument is any
         // argument whose TYPE is mutable-heap (`shape`/`array`/`map`/...), per
@@ -1085,4 +1127,93 @@ mod tests {
         ],
         group_sizes: [2]
     );
+
+    fn fixed_of(elem: crate::types::Type, size: crate::types::FixedLength) -> crate::types::Type {
+        crate::types::Type::BuiltinFixed {
+            elem: Box::new(elem),
+            size,
+        }
+    }
+
+    fn errors_of(inner: crate::types::Type) -> crate::types::Type {
+        crate::types::Type::ErrorsCapable {
+            inner: Box::new(inner),
+        }
+    }
+
+    fn named_shape(name: &str) -> crate::types::Type {
+        crate::types::Type::Shape {
+            name: name.to_string(),
+        }
+    }
+
+    #[test]
+    fn high_cpu_argument_classes_carry_exactly_the_types_the_context_words_deliver() {
+        use crate::types::Type;
+        let array_of = |elem: Type| Type::BuiltinArray {
+            elem: Box::new(elem),
+        };
+        assert_eq!(cpu_arg_class(&Type::Int), Some(CpuArgClass::Bits));
+        assert_eq!(cpu_arg_class(&Type::Float), Some(CpuArgClass::Bits));
+        assert_eq!(cpu_arg_class(&Type::Bool), Some(CpuArgClass::Bits));
+        assert_eq!(
+            cpu_arg_class(&Type::Number { precision: 34 }),
+            Some(CpuArgClass::NumberCell)
+        );
+        assert_eq!(cpu_arg_class(&Type::Number { precision: 35 }), None);
+        assert_eq!(cpu_arg_class(&Type::String), Some(CpuArgClass::Borrowed));
+        for elem in [Type::Int, Type::Float, Type::Bool, Type::String] {
+            assert_eq!(
+                cpu_arg_class(&array_of(elem.clone())),
+                Some(CpuArgClass::Borrowed),
+                "{elem:?}"
+            );
+        }
+        assert_eq!(cpu_arg_class(&array_of(array_of(Type::Int))), None);
+        assert_eq!(cpu_arg_class(&array_of(named_shape("Row"))), None);
+        assert_eq!(cpu_arg_class(&named_shape("Row")), None);
+        assert_eq!(
+            cpu_arg_class(&Type::BuiltinMap {
+                key: Box::new(Type::String),
+                val: Box::new(Type::Int),
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn high_cpu_result_classes_admit_the_wide_set_and_decline_the_rest() {
+        use crate::types::{FixedLength, Type};
+        let admitted = [
+            Type::Int,
+            Type::Float,
+            Type::Bool,
+            Type::String,
+            Type::Number { precision: 34 },
+            named_shape("Tally"),
+            errors_of(Type::Int),
+            errors_of(named_shape("Tally")),
+            errors_of(fixed_of(Type::Int, FixedLength::Known(3))),
+            errors_of(fixed_of(Type::Float, FixedLength::Known(1))),
+            errors_of(fixed_of(Type::Bool, FixedLength::Known(2))),
+        ];
+        for ret in &admitted {
+            assert!(cpu_result_abi_supports(ret), "{ret:?} must be admitted");
+        }
+        let declined = [
+            Type::Nothing,
+            named_shape(""),
+            fixed_of(Type::Int, FixedLength::Known(3)),
+            errors_of(fixed_of(Type::Int, FixedLength::Known(0))),
+            errors_of(fixed_of(Type::Int, FixedLength::Unknown)),
+            errors_of(fixed_of(Type::String, FixedLength::Known(3))),
+            errors_of(Type::Nothing),
+            Type::Maybe {
+                inner: Box::new(Type::Int),
+            },
+        ];
+        for ret in &declined {
+            assert!(!cpu_result_abi_supports(ret), "{ret:?} must be declined");
+        }
+    }
 }

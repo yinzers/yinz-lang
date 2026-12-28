@@ -34,11 +34,12 @@ fn sorted_function_decls(module: &Module) -> Vec<&ynz_ast::nodes::FunctionDecl> 
 pub(crate) fn cpu_promotion_candidates(
     module: &Module,
     sig_table: &SignatureTable,
-    imported_fns: &std::collections::HashMap<String, FunctionSig>,
-    base_suspends: &std::collections::HashSet<String>,
-    imported_fn_names: &std::collections::HashSet<String>,
-) -> std::collections::HashSet<String> {
-    use std::collections::HashSet;
+    imported_fns: &HashMap<String, FunctionSig>,
+    base_suspends: &HashSet<String>,
+    imported_fn_names: &HashSet<String>,
+    cpu_supported_callees: &HashSet<String>,
+) -> HashSet<String> {
+    use HashSet;
     let does_real_work = does_real_work_names(sig_table);
     let all_fn_names: HashSet<String> = module
         .items
@@ -61,6 +62,7 @@ pub(crate) fn cpu_promotion_candidates(
         let cpu_here = crate::independence::CpuCandidacy {
             does_real_work: &does_real_work,
             enclosing_fn: &f.name,
+            read_only_callees: cpu_supported_callees,
         };
         let scope = CpuGroupScope {
             suspend_set: base_suspends,
@@ -78,9 +80,10 @@ pub(crate) fn cpu_promotion_candidates(
 pub(crate) fn may_pause_after_promotion(
     module: &Module,
     sig_table: &SignatureTable,
-    imported_fn_names: &std::collections::HashSet<String>,
-) -> std::collections::HashSet<String> {
-    use std::collections::HashSet;
+    imported_fn_names: &HashSet<String>,
+    cpu_supported_callees: &HashSet<String>,
+) -> HashSet<String> {
+    use HashSet;
     let base_suspends: HashSet<String> = sig_table
         .fns
         .iter()
@@ -98,6 +101,7 @@ pub(crate) fn may_pause_after_promotion(
         &sig_table.fns,
         &base_suspends,
         imported_fn_names,
+        cpu_supported_callees,
     );
     if candidates.is_empty() {
         return candidates;
@@ -182,6 +186,7 @@ pub(crate) fn decide_cpu_hosts(inputs: &HostDecisionInputs) -> CpuHostDecision {
         inputs.imported_fns,
         inputs.local_suspends,
         inputs.imported_fn_names,
+        inputs.cpu_supported_callees,
     );
     let mut hosts = hosts_admitted_against(inputs, &declarations, &base, candidates);
 
@@ -492,7 +497,12 @@ mod tests {
         let check_output = crate::queries::check_query(db, file);
         let merged_sig_table =
             crate::queries::merged_sig_table_with_analysis(&sig_output, &check_output);
-        may_pause_after_promotion(&parse.module, &merged_sig_table, &imported_fn_names)
+        may_pause_after_promotion(
+            &parse.module,
+            &merged_sig_table,
+            &imported_fn_names,
+            &check_output.typed_module.cpu_supported_callees,
+        )
     }
 
     #[test]

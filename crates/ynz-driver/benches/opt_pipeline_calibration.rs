@@ -94,6 +94,10 @@ const SHAPE_ALLOC_REPS: i64 = 8_388_608;
 const SOA_N: i64 = 64;
 const SOA_REPS: i64 = 262_144; // 16.8M element visits
 
+const TYPED_MEMBER_REPS: i64 = 33_554_432;
+const TYPED_MEMBER_VALUES: [i64; 8] = [3, 1, 4, 1, 5, 9, 2, 6];
+const TYPED_MEMBER_LABELS: [&str; 2] = ["alpha", "omega!"];
+
 /// sum_{i=0}^{reps-1} ((i % 7) + 1): full cycles of 1..=7 sum to 28.
 fn cpu_loop_checksum(reps: i64) -> i64 {
     let rem = reps % 7;
@@ -144,6 +148,48 @@ fn soa_physics_source(n: i64, reps: i64) -> String {
     src
 }
 
+fn typed_members_checksum(reps: i64) -> i64 {
+    TYPED_MEMBER_LABELS
+        .iter()
+        .map(|label| {
+            let mut acc: i64 = 0;
+            for i in 0..reps {
+                acc += TYPED_MEMBER_VALUES[(i % 8) as usize] * (i % 7 + 1) + label.len() as i64;
+            }
+            acc
+        })
+        .sum()
+}
+
+fn typed_members_hoisted_checksum(reps: i64) -> i64 {
+    let first = TYPED_MEMBER_VALUES[0];
+    let last = TYPED_MEMBER_VALUES[7];
+    TYPED_MEMBER_LABELS
+        .iter()
+        .map(|label| {
+            let mut acc: i64 = 0;
+            for i in 0..reps {
+                acc += (first + i % 7) * last + label.len() as i64;
+            }
+            acc
+        })
+        .sum()
+}
+
+fn typed_members_source(member_body: &str, reps: i64) -> String {
+    let values = TYPED_MEMBER_VALUES
+        .map(|value| value.to_string())
+        .join(", ");
+    let [first, second] = TYPED_MEMBER_LABELS;
+    format!(
+        "function member(values: Array<Int>, label: String, reps: Int) -> Int {{\n{member_body}}}\n\nfunction entrypoint() -> Nothing {{\n  let values = [{values}]\n  let first = `{first}`\n  let second = `{second}`\n  let a = member(values, first, {reps})\n  let b = member(values, second, {reps})\n  print((a + b).toString())\n}}\n"
+    )
+}
+
+const TYPED_MEMBER_READS_IN_LOOP: &str = "  let acc = 0\n  let i = 0\n  while (i < reps) {\n    acc = acc + values[i % 8].or(0) * (i % 7 + 1) + label.count()\n    i = i + 1\n  }\n  return acc\n";
+
+const TYPED_MEMBER_READS_HOISTED: &str = "  let first = values[0].or(0)\n  let last = values[7].or(0)\n  let width = label.count()\n  let acc = 0\n  let i = 0\n  while (i < reps) {\n    acc = acc + (first + i % 7) * last + width\n    i = i + 1\n  }\n  return acc\n";
+
 /// Compile one workload source under one forced pipeline tier (harness-only
 /// YNZ_OPT_FORCE override); returns the binary path. Spawn-and-assert plumbing
 /// is shared — see bench_common::compile_workload.
@@ -190,6 +236,16 @@ fn opt_pipeline_bench(c: &mut Criterion) {
             "soa_physics",
             soa_physics_source(SOA_N, SOA_REPS),
             soa_physics_checksum(SOA_N, SOA_REPS),
+        ),
+        (
+            "typed_members",
+            typed_members_source(TYPED_MEMBER_READS_IN_LOOP, TYPED_MEMBER_REPS),
+            typed_members_checksum(TYPED_MEMBER_REPS),
+        ),
+        (
+            "typed_members_hoisted",
+            typed_members_source(TYPED_MEMBER_READS_HOISTED, TYPED_MEMBER_REPS),
+            typed_members_hoisted_checksum(TYPED_MEMBER_REPS),
         ),
     ];
 
@@ -287,6 +343,11 @@ fn rust_equiv_bench(c: &mut Criterion) {
         ("cpu_loop", cpu_loop_checksum(CPU_LOOP_REPS)),
         ("shape_alloc", shape_alloc_checksum(SHAPE_ALLOC_REPS)),
         ("soa_physics", soa_physics_checksum(SOA_N, SOA_REPS)),
+        ("typed_members", typed_members_checksum(TYPED_MEMBER_REPS)),
+        (
+            "typed_members_hoisted",
+            typed_members_hoisted_checksum(TYPED_MEMBER_REPS),
+        ),
     ];
 
     let mut group = c.benchmark_group("rust_equiv");

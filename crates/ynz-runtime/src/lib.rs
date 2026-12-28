@@ -3,8 +3,10 @@ pub mod arc;
 pub mod channel;
 pub mod handle;
 pub mod runtime;
+pub(crate) mod scoped_wait;
 pub(crate) mod sync;
 pub(crate) mod task_failure;
+pub(crate) mod worker_stack;
 
 /// Loom model-checking harness (v0.3-M8 Phase 3) — compiled ONLY under
 /// `RUSTFLAGS='--cfg loom' cargo test`; see `sync.rs` for the swap and the boundary.
@@ -4027,7 +4029,8 @@ mod m3d_join_shims {
         fn_ptr: extern "C-unwind" fn(*mut u8) -> YnzCpuResult,
     ) -> AlignedResultSlot {
         unsafe {
-            let handle_ptr = ynz_rt_spawn_blocking_joinable(fn_ptr, std::ptr::null_mut(), 0, None);
+            let handle_ptr =
+                ynz_rt_spawn_blocking_joinable(fn_ptr, std::ptr::null_mut(), 0, None, 0);
             assert!(!handle_ptr.is_null(), "spawn must return a non-null handle");
 
             let mut slot = AlignedResultSlot([0i64; 2]);
@@ -4128,6 +4131,7 @@ mod m3d_join_shims {
                 ctx_data.as_mut_ptr() as *mut u8,
                 std::mem::size_of_val(&ctx_data) as i64,
                 None,
+                0,
             );
             assert!(!handle_ptr.is_null());
 
@@ -4237,6 +4241,7 @@ mod m3d_join_shims {
                 std::ptr::null_mut(),
                 0,
                 Some(release_after_running_detach),
+                0,
             )
         };
         assert!(!handle_ptr.is_null());
@@ -4272,6 +4277,7 @@ mod m3d_join_shims {
                 std::ptr::null_mut(),
                 0,
                 Some(release_after_finished_detach),
+                0,
             )
         };
         assert!(!handle_ptr.is_null());
@@ -4300,6 +4306,7 @@ mod m3d_join_shims {
                 std::ptr::null_mut(),
                 0,
                 Some(release_after_consumed_poll),
+                0,
             );
             assert!(!handle_ptr.is_null());
             let mut slot = AlignedResultSlot([0i64; 2]);
@@ -4338,6 +4345,7 @@ mod m3d_join_shims {
                     std::ptr::null_mut(),
                     0,
                     Some(release_after_raced_detach),
+                    0,
                 )
             };
             assert!(!handle_ptr.is_null());
@@ -4392,6 +4400,7 @@ mod m3d_join_shims {
                 ctx_ptr,
                 std::mem::size_of_val(&ctx_words) as i64,
                 None,
+                0,
             )
         };
         assert!(!handle_ptr.is_null(), "spawn must return a non-null handle");
@@ -4442,7 +4451,7 @@ mod m3d_join_shims {
             YnzCpuResult([1, 0])
         }
         let handle_ptr =
-            unsafe { ynz_rt_spawn_blocking_joinable(never_runs, std::ptr::null_mut(), 0, None) };
+            unsafe { ynz_rt_spawn_blocking_joinable(never_runs, std::ptr::null_mut(), 0, None, 0) };
         assert!(
             handle_ptr.is_null(),
             "spawn before ynz_rt_init (no Tokio context) must return a null handle (discard), \
@@ -4611,7 +4620,7 @@ mod m3d_join_shims {
             for i in 0..JOIN_COUNT {
                 ctx_data.push(i as i64);
                 let ctx_ptr = ctx_data.as_mut_ptr().add(i) as *mut u8;
-                let handle = ynz_rt_spawn_blocking_joinable(double_seq, ctx_ptr, 8, None);
+                let handle = ynz_rt_spawn_blocking_joinable(double_seq, ctx_ptr, 8, None, 0);
                 assert!(
                     !handle.is_null(),
                     "spawn {i}: expected non-null handle from live Tokio context"
