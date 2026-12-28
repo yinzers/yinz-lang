@@ -1260,7 +1260,7 @@ fn check_one_pass(
         inside_background: false,
         current_fn_suspends: false,
         current_fn_reassigned_names: HashSet::new(),
-        possibly_cpu_promoted: crate::queries::possibly_cpu_promoted(
+        possibly_cpu_promoted: crate::cpu_hosts::possibly_cpu_promoted(
             module,
             sig_table,
             imported_fn_names,
