@@ -52,7 +52,7 @@
 29 crates/ynz-driver/tests/fmt_cli.rs
 286 crates/ynz-driver/tests/fr23_uaf_planned_red.rs
 138 crates/ynz-driver/tests/frago002_c1_c2_planned_red.rs
-321 crates/ynz-driver/tests/fuzz_grammar/mod.rs
+317 crates/ynz-driver/tests/fuzz_grammar/mod.rs
 49 crates/ynz-driver/tests/hot_loop_stack_stress.rs
 28 crates/ynz-driver/tests/hotfix_bg_arg_number_field.rs
 3365 crates/ynz-driver/tests/integration.rs

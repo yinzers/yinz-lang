@@ -16,10 +16,13 @@
 
 use std::collections::BTreeSet;
 
+mod axis;
+mod failing;
 pub mod findings;
 mod groups;
 pub mod known_findings;
 
+pub use axis::Axis;
 use groups::{GroupFn, HostFn};
 pub use groups::{GroupKind, GroupScope, PlantedGroup};
 
@@ -163,6 +166,7 @@ pub struct Program {
     /// again.
     pub fired_pool_reuse: bool,
     pub planted_group: Option<PlantedGroup>,
+    pub axis: Axis,
 }
 
 /// Generate one type-valid program from `seed`.
@@ -249,6 +253,8 @@ struct Builder {
     /// see `Program::fired_pool_reuse`.
     fired_pool_reuse: bool,
     group_fns: Vec<GroupFn>,
+    axis: Axis,
+    extra_fns: Vec<String>,
     hosts: Vec<HostFn>,
     planted: Option<PlantedGroup>,
     allow_wait_io: bool,
@@ -283,6 +289,8 @@ impl Builder {
             fired_owned_heap_channel: false,
             fired_pool_reuse: false,
             group_fns: Vec::new(),
+            axis: Axis::for_seed(seed),
+            extra_fns: Vec::new(),
             hosts: Vec::new(),
             planted: None,
             allow_wait_io: true,
@@ -339,6 +347,9 @@ impl Builder {
             });
         }
         self.declare_group_fns();
+        if matches!(self.axis, Axis::FailingMember | Axis::LongRunningMember) {
+            self.declare_failing_fns();
+        }
         // A reader per declared shape (needs a shape to read).
         for (i, s) in self.shapes.iter().enumerate() {
             self.reader_fns.push(ReaderFn {
@@ -447,7 +458,12 @@ impl Builder {
         self.ints.push(v);
         self.stmt_count += 1;
 
-        let target = 9 + self.rng.below(10); // 9..=18 statements after the seed
+        let target = match self.axis {
+            Axis::Baseline => 9 + self.rng.below(10),
+            Axis::FailingMember | Axis::GroupInLoop | Axis::LongRunningMember => {
+                2 + self.rng.below(4)
+            }
+        };
         let entry_group = match self.planted {
             Some(PlantedGroup {
                 kind,
@@ -477,6 +493,13 @@ impl Builder {
     fn stmt_host_call(&mut self) {
         let host = self.rng.below(self.hosts.len());
         let name = self.hosts[host].name.clone();
+        if self.axis == Axis::FailingMember {
+            self.uses_background = true;
+            let task = self.fresh("hostTask");
+            self.push(format!("let {task} = background {name}()"));
+            self.push(format!("{task}.receive()"));
+            return;
+        }
         self.push(format!("{name}()"));
     }
 
@@ -1006,6 +1029,9 @@ impl Builder {
         for group_fn in &self.group_fns {
             out.push_str(&group_fn.render());
         }
+        for extra_fn in &self.extra_fns {
+            out.push_str(extra_fn);
+        }
         for host in &self.hosts {
             out.push_str(&format!("function {}() -> Nothing {{\n", host.name));
             for line in &host.body_lines {
@@ -1059,7 +1085,8 @@ impl Builder {
         let fired_shape_field_read = self.fired_shape_field_read;
         let fired_owned_heap_channel = self.fired_owned_heap_channel;
         let fired_pool_reuse = self.fired_pool_reuse;
-        let planted_group = self.planted;
+        let axis = self.axis;
+        let planted_group = self.planted.filter(|group| !group.kind.is_looped());
         self.body.clear();
         Program {
             source: out,
@@ -1076,6 +1103,7 @@ impl Builder {
             fired_owned_heap_channel,
             fired_pool_reuse,
             planted_group,
+            axis,
         }
     }
 }
@@ -1150,12 +1178,15 @@ mod generator_contract {
                 p.source.contains("function entrypoint() -> Nothing {"),
                 "seed {seed} emitted no entrypoint"
             );
-            // `build_body` GUARANTEES `stmt_count` is `10..=19` (the seed `let` plus a
-            // `9 + below(10)` draw) — this asserts the real invariant, not a line count that
-            // happened to always be large regardless of the generator's actual statement mix.
+            let guaranteed = if p.axis == Axis::Baseline {
+                10..=19
+            } else {
+                3..=6
+            };
             assert!(
-                (10..=19).contains(&p.stmt_count),
-                "seed {seed} emitted {} statements, outside the guaranteed 10..=19 range",
+                guaranteed.contains(&p.stmt_count),
+                "seed {seed} ({}) emitted {} statements, outside the guaranteed {guaranteed:?} range",
+                p.axis.label(),
                 p.stmt_count
             );
         }
@@ -1340,6 +1371,129 @@ mod generator_contract {
             assert!(
                 count >= 40,
                 "group scope {scope:?} planted only {count} of {programs} times; floor is 40"
+            );
+        }
+    }
+
+    fn function_text<'a>(source: &'a str, name: &str) -> &'a str {
+        let header = format!("function {name}(");
+        let start = source
+            .find(&header)
+            .unwrap_or_else(|| panic!("no function {name} in:\n{source}"));
+        let rest = &source[start..];
+        let end = rest.find("\n}\n").map_or(rest.len(), |at| at + 3);
+        &rest[..end]
+    }
+
+    fn seeds_on_axis(axis: Axis, window: std::ops::Range<u64>) -> Vec<u64> {
+        window
+            .filter(|seed| Axis::for_seed(*seed) == axis)
+            .collect()
+    }
+
+    #[test]
+    fn medium_every_96_seed_window_holds_twelve_programs_per_widened_axis() {
+        for base in [0u64, 1, 7, 96, 20_261_228, u64::MAX - 40] {
+            for axis in Axis::WIDENED {
+                let count = (0..96u64)
+                    .filter(|offset| Axis::for_seed(base.wrapping_add(*offset)) == axis)
+                    .count();
+                assert_eq!(
+                    count,
+                    12,
+                    "window of 96 seeds from {base} holds {count} {} programs, not 12: the \
+                     widened mix inside the per-PR corpus drifted",
+                    axis.label()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn medium_failing_member_programs_fail_exactly_one_member_and_join_by_handle() {
+        let seeds = seeds_on_axis(Axis::FailingMember, 0..256);
+        assert!(seeds.len() >= 32);
+        for seed in seeds {
+            let program = generate(seed);
+            let source = &program.source;
+            let failing_calls =
+                source.matches("failCpu0(0)").count() + source.matches("failIo0(0)").count();
+            assert_eq!(
+                failing_calls, 1,
+                "seed {seed}: a fused group with {failing_calls} failing members prints a \
+                 different error per mode (parked #2730) or tests nothing"
+            );
+            assert!(
+                function_text(source, "host0").contains("failCpu0(0)")
+                    || function_text(source, "host0").contains("failIo0(0)"),
+                "seed {seed}: the failing member is not in the group host"
+            );
+            assert!(
+                source.contains("= background host0()")
+                    && !function_text(source, "entrypoint").contains("sleep("),
+                "seed {seed}: the group host is not joined through its handle; a sleep as the \
+                 join makes a blocking lane depend on timing"
+            );
+            assert_eq!(
+                program.planted_group.map(|group| group.kind),
+                Some(GroupKind::Fused),
+                "seed {seed}"
+            );
+        }
+    }
+
+    #[test]
+    fn medium_group_in_loop_programs_loop_every_member_and_claim_no_group() {
+        let seeds = seeds_on_axis(Axis::GroupInLoop, 0..256);
+        assert!(seeds.len() >= 32);
+        for seed in seeds {
+            let program = generate(seed);
+            assert!(
+                program.planted_group.is_none(),
+                "seed {seed}: a group in a loop declines to sequential, so it must not be \
+                 counted as a planted parallel group"
+            );
+            let looped_members = program
+                .source
+                .lines()
+                .filter(|line| line.starts_with("    let grp"))
+                .count();
+            let all_members = program
+                .source
+                .lines()
+                .filter(|line| line.trim_start().starts_with("let grp"))
+                .count();
+            assert!(
+                looped_members >= 2,
+                "seed {seed}: no group members in the loop"
+            );
+            assert_eq!(
+                looped_members, all_members,
+                "seed {seed}: a group member sits outside the loop, so the program plants a \
+                 plain group instead of a group in a loop"
+            );
+        }
+    }
+
+    #[test]
+    fn medium_long_running_programs_hold_a_slow_member_and_no_failing_member() {
+        let seeds = seeds_on_axis(Axis::LongRunningMember, 0..256);
+        assert!(seeds.len() >= 32);
+        for seed in seeds {
+            let program = generate(seed);
+            let host = function_text(&program.source, "host0");
+            assert!(
+                host.contains("slowText0(") || host.contains("slowNames0("),
+                "seed {seed}: no slow member in the group host"
+            );
+            assert!(
+                !host.contains("failCpu0(") && !host.contains("failIo0("),
+                "seed {seed}: a long-running program fails a member and is a failing-member \
+                 program"
+            );
+            assert!(
+                !program.source.contains("= background host0()"),
+                "seed {seed}: the long-running host runs detached, so nothing joins it"
             );
         }
     }
