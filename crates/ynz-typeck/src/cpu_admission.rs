@@ -531,7 +531,9 @@ fn block_cpu_group_members(
             }
             | Stmt::Expr(Expr::Call(c)) => {
                 if let Expr::Ident(name, _) = &c.callee {
-                    !suspend_set.contains(name.as_str()) && supported_callees.contains(name)
+                    !suspend_set.contains(name.as_str())
+                        && supported_callees.contains(name)
+                        && cpu_member_carry(&c.args, &stmts[..i], expr_types)
                 } else {
                     false
                 }

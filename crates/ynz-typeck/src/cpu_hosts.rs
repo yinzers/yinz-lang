@@ -34,12 +34,12 @@ fn sorted_function_decls(module: &Module) -> Vec<&ynz_ast::nodes::FunctionDecl> 
 pub(crate) fn cpu_promotion_candidates(
     module: &Module,
     sig_table: &SignatureTable,
-    imported_fns: &std::collections::HashMap<String, FunctionSig>,
-    base_suspends: &std::collections::HashSet<String>,
-    imported_fn_names: &std::collections::HashSet<String>,
-    cpu_supported_callees: &std::collections::HashSet<String>,
-) -> std::collections::HashSet<String> {
-    use std::collections::HashSet;
+    imported_fns: &HashMap<String, FunctionSig>,
+    base_suspends: &HashSet<String>,
+    imported_fn_names: &HashSet<String>,
+    cpu_supported_callees: &HashSet<String>,
+) -> HashSet<String> {
+    use HashSet;
     let does_real_work = does_real_work_names(sig_table);
     let all_fn_names: HashSet<String> = module
         .items
@@ -80,10 +80,10 @@ pub(crate) fn cpu_promotion_candidates(
 pub(crate) fn may_pause_after_promotion(
     module: &Module,
     sig_table: &SignatureTable,
-    imported_fn_names: &std::collections::HashSet<String>,
-    cpu_supported_callees: &std::collections::HashSet<String>,
-) -> std::collections::HashSet<String> {
-    use std::collections::HashSet;
+    imported_fn_names: &HashSet<String>,
+    cpu_supported_callees: &HashSet<String>,
+) -> HashSet<String> {
+    use HashSet;
     let base_suspends: HashSet<String> = sig_table
         .fns
         .iter()
