@@ -1727,7 +1727,7 @@ pub struct YnzCpuResult(pub [i64; 2]);
 /// The inner field is private — all construction goes through `CpuJoinHandle::new` so
 /// codegen cannot directly call `.abort()` or `.poll()` on the handle (those paths are
 /// mutually exclusive and must stay that way: Ready poll drops the box; drop-shim detaches).
-pub(crate) struct CpuJoinHandle {
+pub struct CpuJoinHandle {
     inner: tokio::task::JoinHandle<YnzCpuResult>,
     detachable_result: Option<std::sync::Arc<DetachableCpuResult>>,
     child_finish_gate: Option<crate::sync::Arc<crate::scoped_wait::ChildFinishGate>>,
@@ -1830,6 +1830,17 @@ impl CpuJoinHandle {
     }
 }
 
+impl CpuJoinHandle {
+    fn wait_for_scoped_child(&self) {
+        if self.result_consumed {
+            return;
+        }
+        if let Some(child_finish_gate) = &self.child_finish_gate {
+            child_finish_gate.wait_without_starving_the_runtime();
+        }
+    }
+}
+
 impl Drop for CpuJoinHandle {
     /// Every handle-free path — Ready poll (`ynz_rt_join_poll`), detach free
     /// (`ynz_rt_join_handle_free`), and cancellation cleanup (`cleanup_spike_cpu_handles`)
@@ -1837,10 +1848,8 @@ impl Drop for CpuJoinHandle {
     /// choke point that observes them all for the env-gated handle parity counter.
     fn drop(&mut self) {
         crate::handle_counter_record_free();
+        self.wait_for_scoped_child();
         if !self.result_consumed {
-            if let Some(child_finish_gate) = &self.child_finish_gate {
-                child_finish_gate.wait_without_starving_the_runtime();
-            }
             if let Some(detachable_result) = &self.detachable_result {
                 detachable_result.release_if_child_already_finished();
             }
@@ -2147,6 +2156,13 @@ pub unsafe extern "C-unwind" fn ynz_rt_join_poll(
                 1i32
             }
         }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ynz_rt_join_handle_await_finish(handle: Option<&CpuJoinHandle>) {
+    if let Some(handle) = handle {
+        handle.wait_for_scoped_child();
     }
 }
 
