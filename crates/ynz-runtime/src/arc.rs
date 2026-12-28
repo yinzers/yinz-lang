@@ -41,7 +41,7 @@
 //!
 //! - **Clone: `Relaxed` increment.** The cloning thread already owns a reference, so the
 //!   data is already published to it; the increment needs no synchronization of its own.
-//! - **Free: `Release` decrement, `Acquire` fence before deallocating.** Every releasing
+//! - **Free: `Release` decrement, `Acquire` fence before deallocating (under ThreadSanitizer, `ynz_tsan`, an `Acquire` load of the count instead, since TSan does not model standalone fences).** Every releasing
 //!   thread's writes happen-before the decrement (Release); the thread that observes the
 //!   count hit zero acquires all of them (the fence) before freeing — no read of the data
 //!   can be torn loose from a stale cache line, and the free itself is ordered after every
@@ -63,7 +63,9 @@
 
 use std::sync::atomic::Ordering;
 
-use crate::sync::{fence, AtomicU64};
+#[cfg(not(ynz_tsan))]
+use crate::sync::fence;
+use crate::sync::AtomicU64;
 
 /// Observation counter for the runtime's own tests and the loom models: how many blocks the
 /// LAST release has freed (never read by generated code). A plain std atomic — under loom it
@@ -98,6 +100,18 @@ pub type ArcDropGlue = Option<unsafe extern "C" fn(data: *mut u8)>;
 /// yet released by the final [`ynz_arc_free`].
 unsafe fn header<'a>(data_ptr: *mut u8) -> &'a AtomicU64 {
     &*(data_ptr.sub(ARC_HEADER_SIZE) as *const AtomicU64)
+}
+
+#[cfg(not(ynz_tsan))]
+#[inline(always)]
+unsafe fn acquire_every_release(_data_ptr: *mut u8) {
+    fence(Ordering::Acquire);
+}
+
+#[cfg(ynz_tsan)]
+#[inline(always)]
+unsafe fn acquire_every_release(data_ptr: *mut u8) {
+    header(data_ptr).load(Ordering::Acquire);
 }
 
 /// Allocate a refcounted block for `size` data bytes. Returns the DATA pointer
@@ -148,8 +162,7 @@ pub unsafe extern "C" fn ynz_arc_free(data_ptr: *mut u8, size: usize) {
         return;
     }
     if header(data_ptr).fetch_sub(1, Ordering::Release) == 1 {
-        // Last reference: acquire every other releasing thread's writes before freeing.
-        fence(Ordering::Acquire);
+        acquire_every_release(data_ptr);
         let glue_slot = data_ptr.sub(ARC_HEADER_SIZE).add(ARC_GLUE_OFFSET) as *const ArcDropGlue;
         if let Some(drop_glue) = glue_slot.read() {
             drop_glue(data_ptr);
