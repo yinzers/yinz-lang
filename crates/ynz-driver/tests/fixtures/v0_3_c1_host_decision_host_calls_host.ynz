@@ -1,0 +1,25 @@
+function fib(n: Int) -> Int {
+  if (n < 2) {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+function inner() -> Int {
+  let a = fib(14)
+  let b = fib(15)
+  return a + b
+}
+
+function outer() -> Int {
+  let a = fib(15)
+  let b = fib(16)
+  let c = inner()
+  return a + b + c
+}
+
+function entrypoint() -> Nothing {
+  wait sleep(1)
+  let h = outer()
+  print(h)
+}

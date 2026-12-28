@@ -32,6 +32,7 @@ use ynz_ast::nodes::{
 };
 use ynz_numerics; // parse(s: &str) -> Option<u128>
 use ynz_typeck::generics::Substitution;
+use ynz_typeck::CpuHosts;
 use ynz_typeck::{
     build_effective_suspend_set, crossing_local_names_with_cpu_spike,
     find_let_annotation_type_in_stmts,
@@ -101,6 +102,11 @@ const MAYBE_ENVELOPE_BYTES: u64 = 16;
 static EMPTY_SUSPEND_SET: std::sync::OnceLock<SuspendSet> = std::sync::OnceLock::new();
 fn empty_suspend_set() -> &'static SuspendSet {
     EMPTY_SUSPEND_SET.get_or_init(SuspendSet::new)
+}
+
+static NO_CPU_HOSTS: std::sync::OnceLock<CpuHosts> = std::sync::OnceLock::new();
+fn no_cpu_hosts() -> &'static CpuHosts {
+    NO_CPU_HOSTS.get_or_init(CpuHosts::default)
 }
 
 static EMPTY_FRAME_LAYOUTS: std::sync::OnceLock<HashMap<String, FrameLayout>> =
@@ -279,7 +285,7 @@ struct OwnFrameShape {
 fn own_frame_shape(
     subject: &LayoutSubject<'_>,
     suspend_set: &SuspendSet,
-    base_suspends: &SuspendSet,
+    cpu_hosts: &CpuHosts,
     shape_table: &ShapeTable,
     shape_abi_sizes: &HashMap<String, u64>,
 ) -> OwnFrameShape {
@@ -293,7 +299,7 @@ fn own_frame_shape(
             function,
             typed,
             suspend_set,
-            base_suspends,
+            cpu_hosts,
             &cpu_supported_owner,
         )
     } else {
@@ -315,7 +321,7 @@ fn own_frame_shape(
     let crossing_slots =
         crossing_local_total_slots(function, &crossing, typed, shape_table, shape_abi_sizes);
     let (cpu_group_slots, cpu_reserve) = if subject.hosts_cpu_groups {
-        cpu_group_slots_and_reserve(function, typed, suspend_set, base_suspends)
+        cpu_group_slots_and_reserve(function, typed, suspend_set, cpu_hosts)
     } else {
         (Vec::new(), 0)
     };
@@ -373,7 +379,7 @@ fn own_frame_shape(
 pub(crate) fn build_frame_layouts_with_unions(
     typed: &TypedModule,
     suspend_set: &SuspendSet,
-    base_suspends: &SuspendSet,
+    cpu_hosts: &CpuHosts,
     shape_abi_sizes: &HashMap<String, u64>,
     shape_table: &ShapeTable,
     union_roles: &HashMap<String, Vec<(UnionRegionRole, u64)>>,
@@ -465,7 +471,7 @@ pub(crate) fn build_frame_layouts_with_unions(
                 own_frame_shape(
                     subject,
                     suspend_set,
-                    base_suspends,
+                    cpu_hosts,
                     shape_table,
                     shape_abi_sizes,
                 ),
@@ -637,9 +643,9 @@ fn cpu_group_slots_and_reserve(
     f: &FunctionDecl,
     typed: &TypedModule,
     suspend_set: &SuspendSet,
-    base_suspends: &SuspendSet,
+    cpu_hosts: &CpuHosts,
 ) -> (Vec<CpuGroupSlot>, u64) {
-    let member_count = if spike_cpu_candidates(f, typed, suspend_set, base_suspends).is_some() {
+    let member_count = if spike_cpu_candidates(f, typed, suspend_set, cpu_hosts).is_some() {
         spike_cpu_group_member_count(f, typed, suspend_set)
     } else if let Some(fused) = fused_admitted_group(f, typed, suspend_set) {
         // v0.3-M3g Phase 3: a fused (mixed CPU+I/O) group reserves the SAME handle/result
@@ -793,7 +799,7 @@ pub fn emit_artifact(
     base_suspends_arg: &HashSet<String>,
     imported_fns: &std::collections::HashMap<String, ynz_typeck::signatures::FunctionSig>,
     frame_layouts: &HashMap<String, FrameLayout>,
-    cpu_promoted: &HashSet<String>,
+    cpu_hosts: &CpuHosts,
     // THE one authoritative layout source (v0.3-M5 P4 / E3 B1, typeck's
     // `layout_decisions_query`). Phase 4 consumes ONLY `layout.padded_shapes`
     // (shape-type emission + padded-alloca alignment); ZERO consumers of
@@ -851,7 +857,7 @@ pub fn emit_artifact(
     // The promoted functions are ALREADY in `suspend_set` (unioned at the codegen_query
     // boundary), so they route through `lower_function_with_waits` automatically via the
     // existing `suspend_set.contains` dispatch — no separate suspend-set extension here.
-    let m3d_spike = !cpu_promoted.is_empty();
+    let m3d_spike = !cpu_hosts.is_empty();
 
     build_module(
         &context,
@@ -865,6 +871,7 @@ pub fn emit_artifact(
         imported_options,
         &suspend_set,
         &base_suspends,
+        cpu_hosts,
         imported_fns,
         frame_layouts,
         no_auto_parallel,
@@ -944,6 +951,7 @@ fn build_module<'ctx, 'g>(
     imported_options: &std::collections::HashMap<String, ynz_typeck::options_table::OptionsEntry>,
     suspend_set: &'g SuspendSet,
     base_suspends: &'g SuspendSet,
+    cpu_hosts: &'g CpuHosts,
     imported_fns: &std::collections::HashMap<String, ynz_typeck::signatures::FunctionSig>,
     frame_layouts_arg: &HashMap<String, FrameLayout>,
     no_auto_parallel: bool,
@@ -1371,6 +1379,7 @@ fn build_module<'ctx, 'g>(
                         &wait_cache,
                         suspend_set,
                         base_suspends,
+                        cpu_hosts,
                         frame_layouts,
                         imported_fns,
                         sig_table,
@@ -1408,6 +1417,7 @@ fn build_module<'ctx, 'g>(
             &wait_cache,
             suspend_set,
             base_suspends,
+            cpu_hosts,
             frame_layouts,
             imported_fns,
             sig_table,
@@ -1460,6 +1470,7 @@ fn build_module<'ctx, 'g>(
                 &wait_cache,
                 suspend_set,
                 base_suspends,
+                cpu_hosts,
                 frame_layouts,
                 imported_fns,
                 sig_table,
@@ -1700,6 +1711,7 @@ fn lower_generic_function<'ctx>(
         empty_wait_cache(),
         empty_suspend_set(),
         empty_suspend_set(),
+        no_cpu_hosts(),
         empty_frame_layouts(),
         empty_imported_fns(),
         empty_sig_table(),
@@ -2352,6 +2364,7 @@ struct Cg<'ctx, 'g> {
     // predicate — the one the block_on-fallback hard-error guard keys on, so a CPU-promoted host
     // driven synchronously at the top level (the designed path) is never mis-flagged.
     base_suspends: &'g SuspendSet,
+    cpu_hosts: &'g CpuHosts,
     // v0.3-M2 P7: composed-frame layouts for all suspending functions.
     frame_layouts: &'g HashMap<String, FrameLayout>,
     // v0.3-M3b: imported function signatures — needed so helpers that look up
@@ -8498,6 +8511,7 @@ fn lower_function<'ctx, 'g>(
     wait_cache: &'g WaitCache,
     suspend_set: &'g SuspendSet,
     base_suspends: &'g SuspendSet,
+    cpu_hosts: &'g CpuHosts,
     frame_layouts: &'g HashMap<String, FrameLayout>,
     imported_fns: &'g std::collections::HashMap<String, ynz_typeck::signatures::FunctionSig>,
     sig_table: &'g SignatureTable,
@@ -8526,6 +8540,7 @@ fn lower_function<'ctx, 'g>(
             wait_cache,
             suspend_set,
             base_suspends,
+            cpu_hosts,
             frame_layouts,
             imported_fns,
             sig_table,
@@ -8574,6 +8589,7 @@ fn lower_function<'ctx, 'g>(
         wait_cache,
         suspend_set,
         base_suspends,
+        cpu_hosts,
         frame_layouts,
         imported_fns,
         sig_table,
@@ -8705,6 +8721,7 @@ fn lower_shape_defaults_initializer<'ctx, 'g>(
     wait_cache: &'g WaitCache,
     suspend_set: &'g SuspendSet,
     base_suspends: &'g SuspendSet,
+    cpu_hosts: &'g CpuHosts,
     frame_layouts: &'g HashMap<String, FrameLayout>,
     imported_fns: &'g std::collections::HashMap<String, ynz_typeck::signatures::FunctionSig>,
     sig_table: &'g SignatureTable,
@@ -8740,6 +8757,7 @@ fn lower_shape_defaults_initializer<'ctx, 'g>(
         wait_cache,
         suspend_set,
         base_suspends,
+        cpu_hosts,
         frame_layouts,
         imported_fns,
         sig_table,
@@ -8857,6 +8875,7 @@ fn plain_cg<'ctx, 'g>(
     wait_cache: &'g WaitCache,
     suspend_set: &'g SuspendSet,
     base_suspends: &'g SuspendSet,
+    cpu_hosts: &'g CpuHosts,
     frame_layouts: &'g HashMap<String, FrameLayout>,
     imported_fns: &'g std::collections::HashMap<String, ynz_typeck::signatures::FunctionSig>,
     sig_table: &'g SignatureTable,
@@ -8910,6 +8929,7 @@ fn plain_cg<'ctx, 'g>(
         wait_cache,
         suspend_set,
         base_suspends,
+        cpu_hosts,
         frame_layouts,
         imported_fns,
         sm_frame_ptr: None,
@@ -9034,6 +9054,7 @@ fn lower_function_with_waits<'ctx, 'g>(
     wait_cache: &'g WaitCache,
     suspend_set: &'g SuspendSet,
     base_suspends: &'g SuspendSet,
+    cpu_hosts: &'g CpuHosts,
     frame_layouts: &'g HashMap<String, FrameLayout>,
     imported_fns: &'g std::collections::HashMap<String, ynz_typeck::signatures::FunctionSig>,
     sig_table: &'g SignatureTable,
@@ -9051,7 +9072,7 @@ fn lower_function_with_waits<'ctx, 'g>(
     // to identify an adjacent pure-CPU pair; calling it three times per function would
     // triple that scan cost. The result is stable (pure read of f + typed + suspend_set).
     let spike_candidates = if m3d_spike && hosts_cpu_groups {
-        spike_cpu_candidates(f, typed, suspend_set, base_suspends)
+        spike_cpu_candidates(f, typed, suspend_set, cpu_hosts)
     } else {
         None
     };
@@ -9408,6 +9429,7 @@ fn lower_function_with_waits<'ctx, 'g>(
         wait_cache,
         suspend_set,
         base_suspends,
+        cpu_hosts,
         frame_layouts,
         imported_fns,
         sm_frame_ptr: Some(frame_param),
@@ -12160,7 +12182,14 @@ fn lower_sm_block_stmts<'ctx, 'g>(
                 // lowering, so a CPU-group-bearing control-flow statement must not take it.
                 // `m3d_spike` gates the extra recursion to promoted functions only.
                 let routes_to_sm = stmt_needs_sm_walker(cg, stmt)
-                    || (cg.m3d_spike && stmt_contains_cpu_group(stmt, f, cg.suspend_set, cg.typed));
+                    || (cg.m3d_spike
+                        && stmt_contains_cpu_group(
+                            stmt,
+                            f,
+                            cg.suspend_set,
+                            cg.cpu_hosts,
+                            cg.typed,
+                        ));
                 if routes_to_sm {
                     lower_sm_stmt_with_wait(
                         cg,
@@ -14150,14 +14179,19 @@ fn lower_sm_match<'ctx, 'g>(
         // fires; the plain `lower_stmt` path below has none. The arm body is itself a
         // straight-line block, so a direct group there is detected with
         // `stmt_block_has_direct_cpu_group`.
-        let arm_routes_to_sm = function_contains_wait(&arm.body)
-            || arm
-                .body
-                .stmts
-                .iter()
-                .any(|s| stmt_contains_suspending_call(s, cg.suspend_set, &cg.typed.expr_types))
-            || (cg.m3d_spike
-                && stmt_block_has_direct_cpu_group(&arm.body.stmts, f, cg.suspend_set, cg.typed));
+        let arm_routes_to_sm =
+            function_contains_wait(&arm.body)
+                || arm.body.stmts.iter().any(|s| {
+                    stmt_contains_suspending_call(s, cg.suspend_set, &cg.typed.expr_types)
+                })
+                || (cg.m3d_spike
+                    && stmt_block_has_direct_cpu_group(
+                        &arm.body.stmts,
+                        f,
+                        cg.suspend_set,
+                        cg.cpu_hosts,
+                        cg.typed,
+                    ));
         let locals_snapshot = cg.locals.clone();
         // `is Variant =>`: re-point the scrutinee binding at the variant payload for the arm
         // body, the same window typeck's overlay uses. A `wait` inside the arm re-derives the
@@ -14218,7 +14252,13 @@ fn lower_sm_match<'ctx, 'g>(
                 .iter()
                 .any(|s| stmt_contains_suspending_call(s, cg.suspend_set, &cg.typed.expr_types))
             || (cg.m3d_spike
-                && stmt_block_has_direct_cpu_group(&else_body.stmts, f, cg.suspend_set, cg.typed));
+                && stmt_block_has_direct_cpu_group(
+                    &else_body.stmts,
+                    f,
+                    cg.suspend_set,
+                    cg.cpu_hosts,
+                    cg.typed,
+                ));
         let locals_snapshot = cg.locals.clone();
         cg.sm_scope_depth += 1;
         if else_routes_to_sm {
@@ -15920,10 +15960,10 @@ fn spike_host_cpu_supported<'a>(
     f: &FunctionDecl,
     typed: &TypedModule,
     suspend_set: &SuspendSet,
-    base_suspends: &SuspendSet,
+    cpu_hosts: &CpuHosts,
     owner: &'a std::collections::HashSet<String>,
 ) -> std::collections::HashSet<&'a str> {
-    if spike_cpu_candidates(f, typed, suspend_set, base_suspends).is_some() {
+    if spike_cpu_candidates(f, typed, suspend_set, cpu_hosts).is_some() {
         owner.iter().map(String::as_str).collect()
     } else {
         std::collections::HashSet::new()
@@ -15975,7 +16015,7 @@ fn spike_host_cpu_supported<'a>(
 /// along with that function's parameter (see `admitted_cpu_group`'s doc comment). Kept as this
 /// function's own parameter (not removed) because it is ALSO unused, for the identical reason, in
 /// every one of this function's callers all the way up to `emit_artifact`/`build_frame_layouts_
-/// with_resolver`/`spike_host_subset` (three of them public API, ~10 signatures total) — a full
+/// with_resolver` (two of them public API, ~10 signatures total) — a full
 /// removal is a genuinely separate, wider cleanup pass than this should-fix's named scope
 /// (`admitted_cpu_group`'s own two params), deferred rather than risked this late in the
 /// milestone. See `.claude/todos.md` for the tracked follow-up.
@@ -15985,8 +16025,11 @@ fn spike_cpu_candidates(
     f: &FunctionDecl,
     typed: &TypedModule,
     suspend_set: &SuspendSet,
-    _base_suspends: &SuspendSet,
+    cpu_hosts: &CpuHosts,
 ) -> Option<String> {
+    if !cpu_hosts.contains(&f.name) {
+        return None;
+    }
     // Any promoted host (not just `entrypoint`) may spike-host its own CPU group. The frame
     // a non-entrypoint host needs is sized through the SAME `cpu_group_slots_and_reserve`
     // single-source helper that feeds both `build_frame_layouts` (which the caller's
@@ -16056,8 +16099,12 @@ fn stmt_contains_cpu_group(
     stmt: &Stmt,
     f: &FunctionDecl,
     suspend_set: &SuspendSet,
+    cpu_hosts: &CpuHosts,
     typed: &TypedModule,
 ) -> bool {
+    if !cpu_hosts.contains(&f.name) {
+        return false;
+    }
     let supported = cpu_supported_callees(typed);
     ynz_typeck::cpu_admission::stmt_encloses_admitted_group(
         f,
@@ -16075,8 +16122,12 @@ fn stmt_block_has_direct_cpu_group(
     stmts: &[Stmt],
     f: &FunctionDecl,
     suspend_set: &SuspendSet,
+    cpu_hosts: &CpuHosts,
     typed: &TypedModule,
 ) -> bool {
+    if !cpu_hosts.contains(&f.name) {
+        return false;
+    }
     let supported = cpu_supported_callees(typed);
     ynz_typeck::cpu_admission::admitted_group_members_in_block(
         f,
@@ -16086,77 +16137,6 @@ fn stmt_block_has_direct_cpu_group(
         stmts,
     )
     .is_some()
-}
-
-/// Of the functions typeck promoted, the subset codegen will actually spike-HOST in this
-/// slice — probed against the EFFECTIVE suspend set (local suspending names ∪
-/// imported-suspending names), the SAME set both query boundaries size the frame with.
-///
-/// This reconciliation is the fix for the union-poisoning hazard: typeck's
-/// `compute_cpu_promotions` promotes EVERY function that owns a CPU group (e.g. both an
-/// inner `work` and an outer `entrypoint` in a nested program), but slice-1 codegen can
-/// only host `entrypoint` (the entrypoint-only gate in `spike_cpu_candidates`). Unioning
-/// the FULL promotion set into the SM suspend-set would (a) make a promoted-but-unhosted
-/// callee like `work` an SM whose callers still call it as a plain int-returning fn
-/// (trampoline mismatch), and (b) place `work` IN the suspend set `spike_cpu_candidates`
-/// reads, so the host's own callee-eligibility filter (`!suspend_set.contains(callee)`)
-/// would exclude `work` and the host's group would silently DECLINE — defeating the
-/// parallelism typeck approved. Reconciling down to the actual host subset keeps a promoted
-/// non-host callee out of the union: it neither becomes an SM nor poisons the host's
-/// admission.
-///
-/// WHY the EFFECTIVE set, not the bare local set: `spike_cpu_candidates`'s post-pair
-/// decline gate (`stmt_contains_suspending_call`) must see imported-suspending callees so
-/// that BOTH query boundaries — `frame_layouts_query` (which SIZES the frame) and
-/// `codegen_query` (which LAYS IT OUT) — reach the SAME spike-host admission decision and
-/// size the host's frame identically. An imported-suspending name is absent from the bare
-/// local set: probing with the bare set at one boundary would ADMIT a host that the other
-/// boundary, probing with the effective set, DECLINED — frame_layouts then sizes the frame
-/// sequentially (with the imported callee's child sub-frame) while codegen lays it out as a
-/// spike host (omitting that sub-frame), under-allocating the heap block by exactly the
-/// imported callee's frame size and corrupting it when the child writes at its offset. Both
-/// callers MUST pass the effective set; a future caller reverted to the bare set walks back
-/// into that under-allocation. The `imported_suspending_after_pair_*` tests are the tripwire.
-///
-/// Probe/emit-time asymmetry (benign over-allocation; tracked residual). This probe
-/// evaluates each candidate against `suspend_set` (the EFFECTIVE set, BEFORE the spike-host
-/// names are unioned in). The emit-time re-probe in `lower_function_with_waits` instead sees
-/// `suspends_with_promotions` (= effective ∪ spike-hosts). The two disagree for a host whose
-/// POST-PAIR statement calls ANOTHER host: at probe time the callee is not yet a known
-/// suspending name so the post-pair gate admits, but at emit time the callee is in the host
-/// union so the post-pair gate declines. The probe then reserves the 48-byte handle/result
-/// region for a host the emitter runs sequentially → dead reserve (OVER-allocation, never
-/// under — the embedded child sub-frame still fits, so no aliasing and no corruption; output
-/// stays correct and alloc==free). Reconciling the two sets exactly requires a fixpoint
-/// (removing a host can re-admit a fn that declined only because that host was suspending,
-/// which can in turn re-decline a third fn), so it is deferred rather than approximated here.
-///
-/// `base_suspends` is forwarded, UNCHANGED, to `spike_cpu_candidates`, which no longer consumes it
-/// as of the v0.3-M3g Phase 3 admission flip (see that function's doc comment for why it stays a
-/// parameter here anyway). At BOTH real call sites (`frame_layouts_query` and `codegen_query`)
-/// this is the SAME value as `suspend_set` — the pure pre-promotion effective suspend set, probed
-/// BEFORE the spike-host names are unioned in — so passing it separately here costs nothing at the
-/// real call sites and keeps this function honest about which set plays which role, rather than
-/// silently assuming `suspend_set` doubles as the authoritative base.
-///
-/// Time: O(p · k) where p = promoted fns, k = AST nodes scanned per candidate.
-/// Space: O(p).
-pub fn spike_host_subset(
-    typed: &TypedModule,
-    suspend_set: &SuspendSet,
-    base_suspends: &SuspendSet,
-    promoted: &HashSet<String>,
-) -> HashSet<String> {
-    let mut hosts: HashSet<String> = HashSet::new();
-    for item in &typed.module.items {
-        let Item::Function(f) = item else { continue };
-        if promoted.contains(&f.name)
-            && spike_cpu_candidates(f, typed, suspend_set, base_suspends).is_some()
-        {
-            hosts.insert(f.name.clone());
-        }
-    }
-    hosts
 }
 
 /// Split `stmts` around `f`'s admitted CPU group into `(pre_stmts, group_stmts, post_stmts)`.

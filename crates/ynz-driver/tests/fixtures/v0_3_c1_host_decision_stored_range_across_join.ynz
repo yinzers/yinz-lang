@@ -1,0 +1,21 @@
+function fib(n: Int) -> Int {
+  if (n < 2) {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+function host() -> Int {
+  let r = range(0, 3)
+  let a = fib(15)
+  let b = fib(16)
+  for (i in r) {
+    print(i)
+  }
+  return a + b
+}
+
+function entrypoint() -> Nothing {
+  let h = host()
+  print(h)
+}

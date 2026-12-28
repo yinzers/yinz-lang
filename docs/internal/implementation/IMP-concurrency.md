@@ -4,7 +4,7 @@ description: "Full design document. Companion to docs/reference/REF-concurrency.
 tags:
   - "yinz-compiler"
 created_at: "2026-05-12"
-updated_at: "2026-12-15"
+updated_at: "2026-12-28"
 status: "active"
 author: "patrick"
 metadata:
@@ -726,6 +726,98 @@ same-callee branch on `MemberClass::Suspending` only, so CPU members skip it ent
 The restriction REMAINS for suspending (I/O) members: two calls to the same suspending function
 still collapse to sequential, because the I/O sub-frame is keyed by callee name (one slot per
 unique callee).  See "Design Divergences" below for the I/O cost and reversal path.
+
+### One Host Decision — which functions pause or host a CPU group
+
+**Status**: built for card #2738. `decide_cpu_hosts` is `crates/ynz-typeck/src/cpu_hosts.rs:165`, called by `cpu_promotion_query` (`crates/ynz-typeck/src/queries.rs:746`). Codegen reads it at `crates/ynz-codegen/src/queries.rs:104` and `:394`; emit-time probing (`spike_cpu_candidates`, `stmt_contains_cpu_group`, `stmt_block_has_direct_cpu_group`, `crates/ynz-codegen/src/emit.rs:16024-16121`) gates on `hosts`; the hint reads it at `crates/ynz-typeck/src/inlay_hint_passes.rs:2173`. The proof programs are the `v0_3_c1_host_decision_*` fixtures; tests are `cpu_hosts.rs` (unit), `crates/ynz-codegen/tests/cpu_host_agreement.rs` and `crates/ynz-driver/tests/v03_c1_one_host_decision.rs`.
+
+#### The decision
+
+One pure function, `decide_cpu_hosts`, is the only place that decides which functions host a CPU group and so pause. `cpu_promotion_query` calls it after `check_query` and publishes two sets: `hosts` (the functions that spawn their admitted group) and `pausing` (`base` plus the closure of `hosts` under "calls a host", where `base` is the local suspending set plus the imported suspending names, `build_effective_suspend_set`). A caller of a host is in `pausing` because codegen must lower it as a state machine: a plain function that calls a host's state machine runs the runtime's `block_on` from inside a worker, which aborts ("Cannot start a runtime from within a runtime"). Before this change `pausing` held the hosts only, so a function that called a host, or a host that called a host, printed the right value under `--no-auto-parallel` and aborted in the default build. Typeck's guards cannot read it: `check_query` is upstream of `cpu_promotion_query`, so making `check` read the answer is a salsa cycle. They stay on the suspends-only set, and the function runs the same guard predicate on the set a promoted host would produce, so a host that would fail one declines.
+
+| Reader | Reads | Deleted |
+|---|---|---|
+| Codegen `frame_layouts_query` and `codegen_query` (`crates/ynz-codegen/src/queries.rs`) | `hosts` and `pausing` | `spike_host_subset` (`emit.rs`), the two unions of hosts into the base set, `promoted_refusals` (the post-hoc compile error, unreachable once the function covers every union slot) |
+| Emit-time probes (`spike_cpu_candidates`, `emit.rs`) | `hosts` (a function not in it lowers sequentially) | the emit-time re-decision by `admitted_cpu_group` over `base ∪ hosts` |
+| `parallel_group_hints` (`inlay_hint_passes.rs`) | `hosts` and `pausing` | the hint's own `spike_hosts` derivation |
+| `compute_cpu_promotions` and its `collect_cpu_callees` | — | replaced by the function |
+| `check_function`'s guards | the suspends-only set, unchanged | — |
+
+`possibly_cpu_promoted` is not deleted: it decides no host. It is the first stage of the same pipeline (every candidate and every caller of one, before any probe) and `check` reads it for ownership facts that must hold for any function that may pause (`loop_hands_rows_over`, `element_owner_dies_with_the_call`, `fixed_instances_of`, `unsized_lengths_of_once_only_functions`). It is renamed `may_pause_after_promotion` and defined in the same module as the function, from the same `cpu_promotion_candidates`; a test asserts `pausing ⊆ may_pause_after_promotion` for every proof program, because the probe only ever removes hosts.
+
+#### Algorithm
+
+```
+hosts := { c in cpu_promotion_candidates(module) : admitted_cpu_group(c, base) is Some }   // each alone, as `spike_host_subset` did
+loop:
+    hosts := { h in hosts : admitted_cpu_group(h, base ∪ closure(hosts)) is Some }     // the view emit has
+    closure := suspends_with_extra_seeds(hosts)                               // callers of a host pause too
+    probed := (closure ∖ base) ∪ (hosts ∩ base) ∪ { f in base : f calls a function of closure ∖ base }
+    for f in probed:
+        pausing_for_f := closure ∪ (the callees of f's admitted group, if f is a host)
+        if suspension_guards_fire_for_fn(f, pausing_for_f): remove every host reachable from f
+until hosts did not change
+pausing := base ∪ closure(hosts)                                     // callers of a host lower as state machines
+```
+
+Admission starts from each candidate alone against `base`. Seeding the first round with every candidate instead would let a candidate that is never admitted (a function whose spawn argument is an expression, say) make its callers' members pausing and decline their groups: `v0_3_m3d_spike_r_nested_groups.ynz`, where `entrypoint` spawns `work(5)` and `work(6)` and `work` is not admissible, must keep `entrypoint` as its host. When two admitted hosts conflict (an outer group whose members are themselves hosts), the round keeps the inner host and declines the outer one, which is the lowering emit gave before this change, without the dead reserve.
+
+Each round removes at least one host or ends, so it runs at most one round per candidate plus one; every round reads only the previous round's `hosts`, so the result does not depend on iteration order. A decline is always the sequential lowering `--no-auto-parallel` gives.
+
+Four differences from `compute_cpu_promotions` and codegen's own sets, each the producer of a bug reproduced on the spike or on main:
+
+- **The probe covers an already-suspending caller of a host in full.** Today only `newly-SM` functions and hosts that are themselves `base` get the guards. A `base` function that calls a host gets a new pause at that call and was probed for the union slot only. Today an already-suspending `entrypoint` holding `let r = range(0, 3)` across `let h = host()` prints `6, 7, 8, …` without end in the default build and `0, 1, 2` with `--no-auto-parallel`; `print(host())` in one panics in the state-machine lowering ("compiler bug"). Both are guards (`UnsupportedCrossingLocalType`, `SubExprSuspendViolation`) that fire for a real `wait` there.
+- **The probe's host set is the admitted set.** Today the closure is seeded by every candidate, so a candidate that codegen never hosts can decline a real host through its callers' guards. The seed is `hosts`, after admission.
+- **Admission is checked against `base ∪ closure(hosts)`, the set emit sees.** Today `spike_host_subset` admits against `base` and the emit-time probe against `base ∪ hosts`, so a host whose later statement calls another host is counted as a host (48 bytes of handle and result reserve) and then run sequentially (parked entry #554). The function drops it, so the reserve is not allocated.
+- **Callers of a host are published as pausing.** Codegen read `base ∪ hosts`, so a plain function that called a host (or a host that called a host) was lowered as an ordinary function and aborted in the default build with "Cannot start a runtime from within a runtime", on main as well as on the spike base. `pausing` is now `base ∪ closure(hosts)`, the set the guard probe already assumed.
+
+**Fused groups are not hosts.** A mixed CPU+I/O group (`admitted_fused_group`) sits in a function that already pauses at the group's own I/O member, so the group adds no pause and no guard a `wait` there did not already pass; `admitted_fused_group` stays its only decider, classifying members against the published `pausing`. A candidate that owns only a fused group is dropped from `hosts` by the admission step above. `v03_c1_one_host_decision.rs` pins this with a fused group next to crossing locals: it stays fused and prints what `--no-auto-parallel` prints, and the unit test asserts it is not in `hosts`.
+
+#### The guards a host must pass
+
+`suspension_guards_fire_for_fn` is the one predicate; `check_function` reports the same checks as diagnostics. Each row lists what a promoted host or a call to one can trip:
+
+| Guard | Trips when | Reachable from |
+|---|---|---|
+| Returns a `Shape` (or `Shape errors`) | the function returns one while pausing | the host; a caller of a host |
+| Union slot (below) | a `let` or `return` binds a pausing call's result into a union | a caller of a host, new or already pausing; a host's own member bind |
+| Pausing call in a sub-expression position | `print(host())`, `host() + 1` | a caller of a host, new or already pausing |
+| Unsupported crossing type, shadowed crossing name | a `dynamic`, a stored `range`, or an unsized `Fixed … errors` local, or a re-declared name, live across the host's join or across a call to a host | the host; an already-pausing caller of a host |
+| Parameter shadow | a host's nested `let` shares a parameter's name-keyed frame slot | the host |
+| Stored range, expression iterator, map entry field with a `wait` in the loop body | `block_contains_wait` on the loop body | none: a join or a host call is not a `wait`, so these are unchanged by promotion |
+
+`v03_c1_one_host_decision.rs` has one test per reachable row. Each asserts the host declines (no spike trampoline in the default build's IR) and the output equals `--no-auto-parallel`. Against the spike base, the range held across a host call, `print(host())`, `host() + 1` in an already-pausing caller and the host-calls-host program fail; the unit test `a_declining_program_publishes_no_host` fails with the guard probe removed.
+
+#### Union slots and union returns
+
+A pausing function binds its callee's result as the raw return word. Every union representation (a value-only union, a heap-variant union, an envelope union with a shape variant; `IMP-unions.md`) is wrapped at the one coercion point, `lower_expr`, which the state-machine `let` and `return` bypass, so a raw result bound into a union slot reads a wrong tag. Typeck records every wrapped value in `union_coercions`; `suspending_union_let_diagnostic` and `suspending_union_return_diagnostic` read it.
+
+| Case | Program shape | Before this change (default build) | After |
+|---|---|---|---|
+| Union slot, caller becomes a pausing function only because of the host | `let u: Int \| String = host()` | refusal "pauses and resumes before it gives its value" | the host declines; compiles; output equals `--no-auto-parallel` |
+| Union slot, caller already pauses | `wait sleep(1)` then `let m: Mixed = host()` | same refusal | same |
+| Union return, either caller state | `function pick() -> Mixed { return host() }` | refusal "can't be returned straight from this function" | same |
+| A host's own group member bound into a union (`let a: Mixed = leaf(10)`) | inside the host | compiles, no spawn today | pinned by a test: stays declined, output unchanged |
+| A real suspending callee (`wait`, `sleep`, I/O) into a union slot | `let m: Mixed = count()` with a pausing `count` | refusal in both modes | unchanged: wrong in both modes, so it stays a teaching error |
+
+The refusals of the first three rows were a default-build-only compile error; with the function they are declines. `--no-auto-parallel` already compiled all three, so the same source now compiles and prints the same in both modes. The two `v03_m9_union_coerce` tests that pinned the refusal assert the decline and identical output instead.
+
+#### When it runs, and what it costs
+
+- **Time**: after type checking, inside the promotion probe, in `cpu_promotion_query`. It is a salsa query, so an unchanged module is not re-analysed. A module with no parallelizable CPU group has no candidate, the loop ends at once, and it pays nothing.
+- **Cost**: each round is O(hosts · N · S²) for admission plus O(probed · stmts · crossings) for the guards, and at most one round per candidate plus one. The added work against `compute_cpu_promotions` is the guard probe of `base` callers of a host and the admission step. The removed work is three re-derivations (`spike_host_subset` in `frame_layouts_query` and in `codegen_query`, and the hint's own admission pass). Measured on the fixture with the most hosts (`v0_3_m3d_nested_group_with_suspending_callee.ynz`, release build, a fresh database per run, median of 40, so it includes `check_query` and the signatures): 305 µs on the spike base against 332 µs here. It is cheap enough to stay in debug builds.
+- **Flags**: the function takes `no_auto_parallel` and `kernel_mode` as arguments and returns no hosts under either. `cpu_promotion_query` reads them from `no_auto_parallel_input` and `kernel_mode_input` (card #2739's build-mode input), so a build-mode switch in one database re-decides the hosts. This change adds no environment read.
+
+#### Auto-promotion checklist
+
+- **A stricter or faster form the compiler can prove fits**: yes, the existing one. A group of independent CPU calls runs on separate cores. This change adds no new form; it makes the proof complete, so a group whose host would fail a guard stays sequential instead of compiling wrongly or failing only in the default build.
+- **Surfaces**: codegen promotion and the `parallel_groups` IDE hint, both existing and both now reading the same `hosts`. The hint has no typeable explicit form, so it is informational. No Tier 3 lint exists for this feature and none is added here.
+- **Hover**: unchanged (`parallel_groups`, `registry/features.toml`).
+- **Teaching error when the proof fails**: there is none and none is added: a host that fails a guard declines silently, as every earlier decline did. The union refusals are removed because the function turns them into declines. A decline reason in the hint or a lint (`prefer-…-when-…`, with the failing guard in its WHAT/WHAT INSTEAD/WHY) would be a new surface; it is not in this card's ask.
+- **Overrides**:
+  - *Force a decline*: `--no-auto-parallel` (global) and an explicit `wait` between two statements (per site) already say it. A per-function knob has no use case they do not cover and would be a second way to say it.
+  - *Force a host the function declined*: not possible. A declined host would compile wrongly (the already-pausing-caller cases above) and the compiler cannot manufacture the missing frame home.
+  - *`--kernel`*: no scheduler, so no host; the same flag input, not a new one.
 
 ---
 

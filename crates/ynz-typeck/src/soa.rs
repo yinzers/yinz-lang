@@ -319,7 +319,7 @@ struct BindingSignals {
 /// Pure core of the SoA candidate analysis.
 ///
 /// Takes the gate flags and the harness-only force override explicitly (the
-/// `compute_cpu_promotions` pattern) so unit tests can drive the decline paths
+/// `decide_cpu_hosts` pattern) so unit tests can drive the decline paths
 /// deterministically; the salsa entry (`soa_candidate_query`) threads
 /// `no_auto_parallel_input()` — the ONE predicate — and the production
 /// `kernel_mode_input()` (D1), and `soa_force_env()` (D8).

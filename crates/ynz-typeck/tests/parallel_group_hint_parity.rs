@@ -453,16 +453,15 @@ fn fused_member_that_is_itself_a_promoted_cpu_host_matches_codegen_real_suspend_
     // WHY: should-fix (code-reviewer). Before this fix, the hint pass classified a fused group's
     // members against `effective_suspends` (the narrow, pre-CPU-promotion suspend set) while
     // codegen's real call site classifies against `suspends_with_promotions`
-    // (`base_suspend_set ∪ spike_hosts`, `queries.rs`'s `codegen_query`/`frame_layouts_query`).
+    // (`cpu_promotion_query(..).pausing`, read by `codegen_query`/`frame_layouts_query`).
     // `pureHelper` is itself a promoted CPU-group host (its own `crunch(3)`/`crunch(4)` pair
-    // admits) — under codegen's real set it is classified `Suspending` (it is in `spike_hosts`),
+    // admits) — under codegen's real set it is classified `Suspending` (it is in `hosts`),
     // so `entrypoint`'s group (`pureHelper`, `ioWork`) has TWO `Suspending` members, is NOT
     // mixed, and `admitted_fused_group` correctly returns `None`. Under the pre-fix narrow set,
     // `pureHelper` was NOT in `effective_suspends`, so it classified `Cpu` instead — the group
     // looked mixed and admitted, and the hint would have falsely tagged `pureHelper`'s call
     // "separate core" for a group codegen never fuses. This test proves BOTH ends now agree:
-    // `admitted_fused_group` under the real unioned set (constructed here the same way
-    // `ynz_codegen::emit::spike_host_subset` does) returns `None`, and the actual hint pass's
+    // `admitted_fused_group` under the real unioned set (the published `pausing` set) returns `None`, and the actual hint pass's
     // output carries NO "separate core" tag anywhere in `entrypoint`.
     let src = "\
 function crunch(seed: Int) -> Int {
@@ -508,7 +507,7 @@ function entrypoint() -> Nothing {
     assert!(
         admitted_cpu_group(pure_helper, &suspends, &supported, &expr_types).is_some(),
         "sanity: pureHelper must be a genuine, self-admitting CPU-group host for this test to \
-         actually exercise the spike_hosts union"
+         actually exercise the published hosts"
     );
 
     let entry = parse
@@ -521,12 +520,11 @@ function entrypoint() -> Nothing {
         })
         .expect("entrypoint present");
 
-    // Codegen's real suspend set: `effective_suspends` unioned with every promoted candidate
-    // whose own group `admitted_cpu_group` admits — the exact shape
-    // `ynz_codegen::emit::spike_host_subset` computes (re-derived here rather than called
-    // directly, since `ynz-typeck` cannot depend on `ynz-codegen`).
-    let mut suspends_with_promotions = suspends.clone();
-    suspends_with_promotions.insert("pureHelper".to_string());
+    let suspends_with_promotions = ynz_typeck::cpu_promotion_query(&db, sf).pausing.clone();
+    assert!(
+        suspends_with_promotions.contains("pureHelper"),
+        "the published pausing set must hold the host pureHelper"
+    );
     assert!(
         admitted_fused_group(entry, &suspends_with_promotions, &supported, &expr_types).is_none(),
         "codegen's real (unioned) suspend set must classify BOTH `pureHelper` and `ioWork` as \

@@ -1267,7 +1267,7 @@ fn check_one_pass(
         inside_background: false,
         current_fn_suspends: false,
         current_fn_reassigned_names: HashSet::new(),
-        possibly_cpu_promoted: crate::queries::possibly_cpu_promoted(
+        may_pause_after_promotion: crate::cpu_hosts::may_pause_after_promotion(
             module,
             sig_table,
             imported_fn_names,
@@ -1334,12 +1334,12 @@ fn check_one_pass(
     let fixed_instances = fixed_instances_of(
         std::mem::take(&mut checker.fixed_calls),
         checker.sig_table,
-        &checker.possibly_cpu_promoted,
+        &checker.may_pause_after_promotion,
     );
     for refusal in unsized_lengths_of_once_only_functions(
         module,
         checker.sig_table,
-        &checker.possibly_cpu_promoted,
+        &checker.may_pause_after_promotion,
     ) {
         checker.diags.push(refusal);
     }
@@ -1448,7 +1448,7 @@ pub fn check_with_kernel_mode(
         inside_background: false,
         current_fn_suspends: false,
         current_fn_reassigned_names: HashSet::new(),
-        possibly_cpu_promoted: HashSet::new(),
+        may_pause_after_promotion: HashSet::new(),
         bg_inferred: HashMap::new(),
         arc_loop_hoists: HashMap::new(),
         arc_move_in_releases: HashMap::new(),
@@ -1982,8 +1982,8 @@ struct Checker<'b> {
     current_fn_suspends: bool,
     current_fn_reassigned_names: HashSet<String>,
     /// The functions that may be state machines although they do not suspend: CPU-promotion
-    /// candidates and their callers (`queries::possibly_cpu_promoted`).
-    possibly_cpu_promoted: HashSet<String>,
+    /// candidates and their callers (`queries::may_pause_after_promotion`).
+    may_pause_after_promotion: HashSet<String>,
 
     /// Inferred ownership modifier for each plain-ident argument at a `background` call site.
     ///
@@ -2544,34 +2544,22 @@ impl<'b> Checker<'b> {
                 }
             }
 
-            // Check 2c (MapEntryFieldAfterWait): a `for (entry in map)` loop whose body
-            // contains a `wait` and reads `entry.key` or `entry.value` AFTER the wait.
-            //
-            // The SM map codegen creates a fresh {key, value} entry struct on each body-bb
-            // entry from ynz_map_iter_get. When a wait suspends the resume function, the
-            // struct alloca lives on the resume function's stack — which is freed when the
-            // function returns. On the next resume call, reading entry.key or entry.value
-            // through the old stack alloca is a dangling-pointer read (SIGSEGV).
-            //
-            // The entry loop variable is intentionally NOT added to crossing_names for map
-            // loops (it is re-bound fresh on each body-bb entry and needs no frame slot).
-            // This guard catches the case where the programmer tries to use entry.* after
-            // a wait, which is the only dangerous pattern.
-            if let Some(span) = find_map_entry_field_after_wait(&f.body.stmts, &self.expr_types) {
+            if let Some(span) =
+                find_map_entry_field_after_pause(&f.body.stmts, &self.expr_types, &suspending_fns)
+            {
                 self.diags.push(Diagnostic::error(
                     span,
                     "a map entry field (`entry.key` or `entry.value`) cannot be read after a \
-                     `wait` inside a `for (entry in map)` loop.",
-                    "Read `entry.key` and `entry.value` before the `wait` and bind them to \
-                     separate `let` bindings — e.g. `let k = entry.key; let v = entry.value` — \
-                     then use `k` and `v` after the `wait`. An outer accumulator that does not \
-                     read entry fields can cross the `wait` freely.",
+                     `wait` or a call that pauses inside a `for (entry in map)` loop.",
+                    "Read `entry.key` and `entry.value` before the `wait` or the pausing call and \
+                     bind them to separate `let` bindings — e.g. `let k = entry.key; let v = \
+                     entry.value` — then use `k` and `v` after it. An outer accumulator that does \
+                     not read entry fields can cross the pause freely.",
                     "A map-iteration loop variable is rebound from the runtime on each \
-                     iteration. When a `wait` suspends the function, the entry's key-value data \
-                     lives on the resume function's stack, which is freed on suspension. On the \
-                     next resume, reading entry fields through the old stack address produces \
-                     garbage or a crash. \
-                     See design/concurrency.md 'map-entry-fields-after-wait'.",
+                     iteration. When a `wait` or a pausing call suspends the function, the \
+                     entry's key-value data lives in memory that is released on suspension. \
+                     When the function resumes, reading entry fields from that old place \
+                     produces garbage or a crash.",
                 ));
             }
 
@@ -5435,8 +5423,10 @@ impl<'b> Checker<'b> {
         let Expr::Ident(name, _) = iter else {
             return false;
         };
-        let may_suspend =
-            self.current_fn_suspends || self.possibly_cpu_promoted.contains(&self.current_fn_name);
+        let may_suspend = self.current_fn_suspends
+            || self
+                .may_pause_after_promotion
+                .contains(&self.current_fn_name);
         let items = match iter_ty {
             Type::BuiltinArray { elem } => elem,
             // A `fixed` list of shapes keeps each shape in a cell of its own that a take would
@@ -6691,7 +6681,11 @@ impl<'b> Checker<'b> {
     }
 
     fn element_owner_dies_with_the_call(&self, owner: &Expr) -> bool {
-        if self.current_fn_suspends || self.possibly_cpu_promoted.contains(&self.current_fn_name) {
+        if self.current_fn_suspends
+            || self
+                .may_pause_after_promotion
+                .contains(&self.current_fn_name)
+        {
             return false;
         }
         match owner {
@@ -12852,9 +12846,35 @@ pub fn suspending_union_diagnostics(
     typed: &TypedModule,
     callee_suspends: &dyn Fn(&str) -> bool,
 ) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for item in &typed.module.items {
+        if let Item::Function(function) = item {
+            out.extend(suspending_union_diagnostics_in_function(
+                function,
+                &typed.union_coercions,
+                &typed.expr_types,
+                callee_suspends,
+            ));
+        }
+    }
+    out
+}
+
+/// [`suspending_union_diagnostics`] for one function: the refusals its `let` and `return`
+/// statements earn, judged by `callee_suspends`. The CPU-promotion guard probe asks it per
+/// candidate host with the set it is probing, so a host that would hit the refusal is declined.
+///
+/// Time: O(n) for n statements  Space: O(r) for r refusals
+pub(crate) fn suspending_union_diagnostics_in_function(
+    function: &FunctionDecl,
+    union_coercions: &HashMap<(usize, usize), UnionCoercion>,
+    expr_types: &HashMap<(usize, usize), Type>,
+    callee_suspends: &dyn Fn(&str) -> bool,
+) -> Vec<Diagnostic> {
     fn walk_block(
         block: &Block,
-        typed: &TypedModule,
+        union_coercions: &HashMap<(usize, usize), UnionCoercion>,
+        expr_types: &HashMap<(usize, usize), Type>,
         callee_suspends: &dyn Fn(&str) -> bool,
         out: &mut Vec<Diagnostic>,
     ) {
@@ -12862,12 +12882,12 @@ pub fn suspending_union_diagnostics(
             match stmt {
                 Stmt::Let { name, value, .. } => {
                     let span = value.span();
-                    if let Some(coercion) = typed.union_coercions.get(&(span.start, span.end)) {
+                    if let Some(coercion) = union_coercions.get(&(span.start, span.end)) {
                         out.extend(suspending_union_let_diagnostic(
                             name,
                             value,
                             &coercion.slot,
-                            &typed.expr_types,
+                            expr_types,
                             callee_suspends,
                         ));
                     }
@@ -12876,24 +12896,30 @@ pub fn suspending_union_diagnostics(
                     value: Some(value), ..
                 } => {
                     let span = value.span();
-                    if let Some(coercion) = typed.union_coercions.get(&(span.start, span.end)) {
+                    if let Some(coercion) = union_coercions.get(&(span.start, span.end)) {
                         out.extend(suspending_union_return_diagnostic(
                             value,
                             &coercion.slot,
-                            &typed.expr_types,
+                            expr_types,
                             callee_suspends,
                         ));
                     }
                 }
                 Stmt::If { body, .. } | Stmt::While { body, .. } | Stmt::For { body, .. } => {
-                    walk_block(body, typed, callee_suspends, out)
+                    walk_block(body, union_coercions, expr_types, callee_suspends, out)
                 }
                 Stmt::Match { arms, else_arm, .. } => {
                     for arm in arms {
-                        walk_block(&arm.body, typed, callee_suspends, out);
+                        walk_block(&arm.body, union_coercions, expr_types, callee_suspends, out);
                     }
                     if let Some(else_block) = else_arm {
-                        walk_block(else_block, typed, callee_suspends, out);
+                        walk_block(
+                            else_block,
+                            union_coercions,
+                            expr_types,
+                            callee_suspends,
+                            out,
+                        );
                     }
                 }
                 _ => {}
@@ -12901,11 +12927,13 @@ pub fn suspending_union_diagnostics(
         }
     }
     let mut out = Vec::new();
-    for item in &typed.module.items {
-        if let Item::Function(function) = item {
-            walk_block(&function.body, typed, callee_suspends, &mut out);
-        }
-    }
+    walk_block(
+        &function.body,
+        union_coercions,
+        expr_types,
+        callee_suspends,
+        &mut out,
+    );
     out
 }
 
@@ -14742,6 +14770,7 @@ pub(crate) fn back_edge_yield_admission(
         ret_ty,
         suspending_fns,
         expr_types,
+        &HashMap::new(),
         kernel_mode,
         true, // back_edge_yield: probe the WIDENED crossing set
         release_reads,
@@ -15581,18 +15610,22 @@ pub(crate) fn find_expr_iter_wait_in_for(stmts: &[Stmt]) -> Option<SourceSpan> {
     None
 }
 
-/// Scan `stmts` for `for (entry in map)` loops whose body contains a `wait` AND
-/// reads `entry.key` or `entry.value` AFTER the wait.
-///
-/// Map-iteration loop variables are bound fresh on each body-bb entry from
-/// ynz_map_iter_get and do NOT have a crossing-local frame slot. If a `wait`
-/// suspends the function mid-body, the entry struct lives on the now-freed resume
-/// function's stack — reading entry fields after resume is a dangling-pointer
-/// access (SIGSEGV). Returns the span of the offending `for` statement, or `None`.
-fn find_map_entry_field_after_wait(
+fn find_map_entry_field_after_pause(
     stmts: &[Stmt],
     expr_types: &HashMap<(usize, usize), Type>,
+    suspending: &std::collections::HashSet<&str>,
 ) -> Option<SourceSpan> {
+    let suspending: std::collections::HashSet<String> =
+        suspending.iter().map(|name| name.to_string()).collect();
+    map_entry_field_after_pause_in(stmts, expr_types, &suspending)
+}
+
+fn map_entry_field_after_pause_in(
+    stmts: &[Stmt],
+    expr_types: &HashMap<(usize, usize), Type>,
+    suspending: &std::collections::HashSet<String>,
+) -> Option<SourceSpan> {
+    let pauses = |stmt: &Stmt| stmt_pauses(stmt, expr_types, suspending);
     for stmt in stmts {
         match stmt {
             Stmt::For {
@@ -15602,36 +15635,35 @@ fn find_map_entry_field_after_wait(
                 map_destructure_pattern,
                 span,
                 ..
-            } if map_destructure_pattern.is_none() && block_contains_wait(body) => {
-                // Check if the iterator is a map type.
+            } if map_destructure_pattern.is_none() && body.stmts.iter().any(pauses) => {
                 let iter_key = (iter.span().start, iter.span().end);
                 let is_map = matches!(expr_types.get(&iter_key), Some(Type::BuiltinMap { .. }));
-                if is_map && body_reads_field_after_wait(&body.stmts, var.as_str()) {
+                if is_map && body_reads_field_after_pause(&body.stmts, var.as_str(), &pauses) {
                     return Some(span.clone());
                 }
-                // Recurse into body for nested for-loops.
-                if let Some(s) = find_map_entry_field_after_wait(&body.stmts, expr_types) {
+                if let Some(s) = map_entry_field_after_pause_in(&body.stmts, expr_types, suspending)
+                {
                     return Some(s);
                 }
             }
-            Stmt::If { body, .. } => {
-                if let Some(s) = find_map_entry_field_after_wait(&body.stmts, expr_types) {
-                    return Some(s);
-                }
-            }
-            Stmt::While { body, .. } | Stmt::For { body, .. } => {
-                if let Some(s) = find_map_entry_field_after_wait(&body.stmts, expr_types) {
+            Stmt::If { body, .. } | Stmt::While { body, .. } | Stmt::For { body, .. } => {
+                if let Some(s) = map_entry_field_after_pause_in(&body.stmts, expr_types, suspending)
+                {
                     return Some(s);
                 }
             }
             Stmt::Match { arms, else_arm, .. } => {
                 for arm in arms {
-                    if let Some(s) = find_map_entry_field_after_wait(&arm.body.stmts, expr_types) {
+                    if let Some(s) =
+                        map_entry_field_after_pause_in(&arm.body.stmts, expr_types, suspending)
+                    {
                         return Some(s);
                     }
                 }
                 if let Some(eb) = else_arm {
-                    if let Some(s) = find_map_entry_field_after_wait(&eb.stmts, expr_types) {
+                    if let Some(s) =
+                        map_entry_field_after_pause_in(&eb.stmts, expr_types, suspending)
+                    {
                         return Some(s);
                     }
                 }
@@ -15642,20 +15674,27 @@ fn find_map_entry_field_after_wait(
     None
 }
 
-/// Returns `true` if `stmts` (a for-loop body) contains a `wait` followed by a
-/// field access of `entry_var` (i.e., `entry_var.key` or `entry_var.value`).
-/// A wait appears before a field-access if at least one `wait` statement precedes
-/// any statement that reads from `entry_var` via field access.
-fn body_reads_field_after_wait(stmts: &[Stmt], entry_var: &str) -> bool {
-    // stmt_contains_wait_anywhere recurses through if/while/match/for bodies, so a
-    // `wait` nested inside `if (c) { wait sleep(5) }` is correctly detected. A flat
-    // Stmt::Expr(Wait) match would miss nested waits and allow the SIGSEGV path.
-    let mut seen_wait = false;
+fn stmt_pauses(
+    stmt: &Stmt,
+    expr_types: &HashMap<(usize, usize), Type>,
+    suspending: &std::collections::HashSet<String>,
+) -> bool {
+    stmt_contains_wait_anywhere(stmt)
+        || stmt_is_conduit_suspend(stmt, expr_types)
+        || crate::cpu_admission::stmt_contains_suspending_call_deep(stmt, suspending, expr_types)
+}
+
+fn body_reads_field_after_pause(
+    stmts: &[Stmt],
+    entry_var: &str,
+    pauses: &dyn Fn(&Stmt) -> bool,
+) -> bool {
+    let mut seen_pause = false;
     for stmt in stmts {
-        if !seen_wait && stmt_contains_wait_anywhere(stmt) {
-            seen_wait = true;
+        if !seen_pause && pauses(stmt) {
+            seen_pause = true;
         }
-        if seen_wait && stmt_reads_field_of(stmt, entry_var) {
+        if seen_pause && stmt_reads_field_of(stmt, entry_var) {
             return true;
         }
     }
@@ -16785,6 +16824,7 @@ pub(crate) fn suspension_guards_fire_for_fn(
     ret_ty: &Type,
     suspending_fns: &std::collections::HashSet<&str>,
     expr_types: &HashMap<(usize, usize), Type>,
+    union_coercions: &HashMap<(usize, usize), UnionCoercion>,
     kernel_mode: bool,
     back_edge_yield: bool,
     release_reads: &ReleaseReads,
@@ -16800,6 +16840,14 @@ pub(crate) fn suspension_guards_fire_for_fn(
         _ => false,
     };
     if returns_a_shape {
+        return true;
+    }
+
+    if !suspending_union_diagnostics_in_function(f, union_coercions, expr_types, &|callee| {
+        suspending_fns.contains(callee) && !is_base_suspension_intrinsic(callee)
+    })
+    .is_empty()
+    {
         return true;
     }
 
@@ -16871,7 +16919,7 @@ pub(crate) fn suspension_guards_fire_for_fn(
     }
 
     // MapEntryFieldAfterWait.
-    if find_map_entry_field_after_wait(&f.body.stmts, expr_types).is_some() {
+    if find_map_entry_field_after_pause(&f.body.stmts, expr_types, suspending_fns).is_some() {
         return true;
     }
 

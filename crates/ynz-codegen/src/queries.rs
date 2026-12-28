@@ -12,8 +12,7 @@ use ynz_typeck::{
 use crate::{
     artifact::CompiledArtifact,
     emit::{
-        build_frame_layouts_with_unions, emit_artifact, spike_host_subset, union_region_roles,
-        FrameLayout, SuspendSet,
+        build_frame_layouts_with_unions, emit_artifact, union_region_roles, FrameLayout, SuspendSet,
     },
     state_machine,
     suspending_instance::suspending_instances,
@@ -102,42 +101,8 @@ pub fn frame_layouts_query(
     let sig_output = module_signatures_query(db, source);
     let source_path = source.path(db);
 
-    // WHY: single SSOT for the effective suspend set — local + imported suspending
-    // names.  `build_effective_suspend_set` is the canonical computation; using it
-    // here ensures frame-layout, codegen routing, and IDE hints all read the same set.
-    //
-    // v0.3-M3d: union the CPU-promotion set so promoted functions are sized as state
-    // machines (their CPU group joins are suspension points). `cpu_promotion_query` is the
-    // production trigger for CPU-statement parallelization; build_frame_layouts consumes the
-    // promoted functions through this set so the composed-frame size includes their CPU
-    // handle/result reserve (computed there, not via a fallback at emit time).
-    //
-    // Reconcile typeck's promotion set with what codegen will actually spike-HOST this
-    // slice (`spike_host_subset`, probed against the EFFECTIVE suspend set built above —
-    // local ∪ imported-suspending). Unioning the full promotion set would poison nested
-    // hosts: a promoted-but-unhosted inner callee would land IN the suspend set the host's
-    // callee-eligibility filter reads, silently declining the host's group. Probing with
-    // the effective set (the SAME set codegen_query uses) keeps both query boundaries'
-    // host-admission decisions identical. See `spike_host_subset` for the full rationale.
-    // `base_suspend_set` is the AUTHORITATIVE pre-CPU-promotion suspend set — no longer consulted
-    // by `admitted_cpu_group` itself post-v0.3-M3g-Phase-3 (that function dropped the parameter;
-    // see its doc comment), but still threaded, kept UNMUTATED here (never unioned with
-    // `spike_hosts`), through to `build_frame_layouts_with_resolver` as a separate argument from
-    // the union `effective_suspend_set` below, so a legitimate pure-CPU host (no suspension of its
-    // own) is never wrongly self-declined once its own name lands in the union.
-    let base_suspend_set: SuspendSet =
-        build_effective_suspend_set(&check.suspends_set, &sig_output.imported_fns);
     let promotion = cpu_promotion_query(db, source);
-    let spike_hosts = spike_host_subset(
-        &codegen_typed,
-        &base_suspend_set,
-        &base_suspend_set,
-        &promotion.promoted,
-    );
-    let mut effective_suspend_set = base_suspend_set.clone();
-    for name in &spike_hosts {
-        effective_suspend_set.insert(name.clone());
-    }
+    let effective_suspend_set = promotion.pausing.clone();
     let Ok(suspending_generic_instances) =
         suspending_instances(&codegen_typed, &effective_suspend_set, &check.mono_table)
     else {
@@ -303,7 +268,7 @@ pub fn frame_layouts_query(
     let Ok(mut layouts) = build_frame_layouts_with_unions(
         &codegen_typed,
         &effective_suspend_set,
-        &base_suspend_set,
+        &promotion.hosts,
         &shape_abi_sizes,
         &sig_output.shape_table,
         &union_roles,
@@ -424,94 +389,12 @@ pub fn codegen_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Cod
     // cached from the call above, so there is no re-parse or re-typecheck cost.
     let layouts_arc = frame_layouts_query(db, source);
 
-    // v0.3-M3d: the CPU-promotion set is the production trigger for CPU-statement
-    // parallelization. Functions codegen will spike-HOST route through the state-machine
-    // lowering (their CPU group joins are suspension points). Union ONLY the host subset
-    // into the suspends set emit_artifact consumes.
-    // Salsa memoizes this query (already evaluated inside frame_layouts_query above).
-    //
-    // Reconcile typeck's full promotion set down to what codegen actually hosts this slice
-    // (`spike_host_subset`). Unioning the full set would land a promoted-but-unhosted inner
-    // callee in the suspend set the host's own callee-eligibility filter reads, silently
-    // declining the host's group — and would SM-lower that callee while its callers still
-    // call it as a plain int-returning fn (trampoline mismatch). See `spike_host_subset`.
-    //
-    // The probe MUST run against the SAME effective suspend set `frame_layouts_query` uses
-    // (`build_effective_suspend_set` = local ∪ imported-suspending names). The base set
-    // alone omits imported suspending callees, so `spike_cpu_candidates`'s post-pair decline
-    // gate would admit a host here that `frame_layouts_query` declined — and the host's frame
-    // would be sized (there) sequentially-with-the-imported-child-sub-frame while codegen
-    // (here) lays it out as a spike host, under-allocating the heap block by exactly that
-    // sub-frame and corrupting it when the imported child writes at its layout offset. One
-    // canonical set across both query boundaries is the only thing that keeps the two
-    // sizing decisions in lock-step.
-    // `base_suspend_set` is the AUTHORITATIVE pre-CPU-promotion suspend set — no longer consulted
-    // by `admitted_cpu_group` itself post-v0.3-M3g-Phase-3 (that function dropped the parameter;
-    // see its doc comment), but still kept UNMUTATED (never unioned with `spike_hosts`) and
-    // threaded through to `emit_artifact` as a separate argument from the union
-    // `suspends_with_promotions` below, so a legitimate pure-CPU host is never wrongly
-    // self-declined once its own name lands in the union.
     let base_suspend_set: SuspendSet =
         build_effective_suspend_set(&check.suspends_set, &sig_output.imported_fns);
     let promotion = cpu_promotion_query(db, source);
-    let spike_hosts = spike_host_subset(
-        &codegen_typed,
-        &base_suspend_set,
-        &base_suspend_set,
-        &promotion.promoted,
-    );
-    // emit_artifact's emit-time re-probe (`lower_function_with_waits` → `spike_cpu_candidates`)
-    // reads THIS set, so it too must carry the imported-suspending names to agree with the
-    // frame-layout sizing decision above.
-    //
-    // Probe/emit-time asymmetry (benign over-allocation; tracked residual): a host whose
-    // post-pair statement calls ANOTHER host lands that callee in this union, so the
-    // emit-time re-probe declines the host (post-pair-suspending gate) while
-    // `spike_host_subset` — probed against the effective set BEFORE this union — admitted it.
-    // The admitted-but-declined host gets a dead 48-byte reserve (OVER-allocation, never
-    // under, so output stays correct and alloc==free). Exact reconciliation needs a fixpoint
-    // over the host set, so it is deferred rather than approximated. See `spike_host_subset`.
-    let mut suspends_with_promotions = base_suspend_set.clone();
-    for name in &spike_hosts {
-        suspends_with_promotions.insert(name.clone());
-    }
+    let suspends_with_promotions = promotion.pausing.clone();
 
-    // Pass suspends_with_promotions (may_block::analyze's transitive set ∪ CPU spike hosts)
-    // directly to emit_artifact so codegen reads the TRANSITIVE suspends flags plus the
-    // spike-host functions, not the pre-analysis sig_table (which has suspends=false for all
-    // fns — the Phase-7 seam fix).
-    //
-    // Pass imported_fns so emit_artifact can forward-declare cross-module functions as
-    // LLVM external declarations — without these, calls to imported functions fail with
-    // "function not found in module" during codegen (the linker would resolve them, but
-    // LLVM's verifier needs them declared before it will emit a reference).
-    // THE one layout authority (v0.3-M5 P4 / E3 B1): emit_artifact reads the padded
-    // set (and, from Phase 5, SoA decisions) from this single source. Salsa memoizes —
-    // already evaluated inside frame_layouts_query above.
     let layout = layout_decisions_query(db, source);
-
-    // Refuse, as the teaching diagnostic, a union `let` or `return` whose value is a call only the
-    // effective suspend set knows is suspending (a CPU-promoted function). Typeck judged the
-    // same slot with its own set; codegen's `refuse_unwrapped_suspending_let` and
-    // `refuse_unwrapped_suspending_return` stay as the internal guards behind both.
-    let promoted_refusals =
-        ynz_typeck::check::suspending_union_diagnostics(&check.typed_module, &|callee| {
-            suspends_with_promotions.contains(callee)
-                && !ynz_typeck::is_base_suspension_intrinsic(callee)
-        });
-    if !promoted_refusals.is_empty() {
-        for refusal in promoted_refusals {
-            diagnostics.push(refusal);
-        }
-        return Arc::new(CodegenOutput {
-            artifact: CompiledArtifact {
-                object_bytes: Vec::new(),
-                ir_text: String::new(),
-                sha256: [0u8; 32],
-            },
-            diagnostics,
-        });
-    }
 
     match emit_artifact(
         source_path.as_str(),
@@ -526,7 +409,7 @@ pub fn codegen_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Cod
         &base_suspend_set,
         &sig_output.imported_fns,
         &layouts_arc,
-        &spike_hosts,
+        &promotion.hosts,
         &layout,
         &check.effective_ownership,
         ynz_typeck::no_auto_parallel_input(db) || ynz_typeck::kernel_mode_input(db),

@@ -1,0 +1,29 @@
+function crunch(seed: Int) -> Int {
+  let total = 0
+  let i = 0
+  while (i < 20000) {
+    total = total + i
+    i = i + 1
+  }
+  return total + seed
+}
+
+function pauseThenCount(count: Int) -> Int {
+  wait sleep(1)
+  return count + 1
+}
+
+function fused() -> Int {
+  let tag = `fused`
+  let note = 41
+  let a = crunch(5)
+  let b = pauseThenCount(7)
+  print(tag)
+  print(note + 1)
+  return a + b
+}
+
+function entrypoint() -> Nothing {
+  let total = fused()
+  print(total)
+}

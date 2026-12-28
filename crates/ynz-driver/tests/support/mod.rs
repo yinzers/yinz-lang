@@ -1334,3 +1334,81 @@ macro_rules! shared_block_high_cases {
         shared_block_high_cases! { $($remaining_cases)* }
     };
 }
+
+pub fn spike_host_trampoline_count(ir: &str) -> usize {
+    ir.lines()
+        .filter(|line| line.starts_with("define") && line.contains("@__ynz_spike_trampoline_"))
+        .count()
+}
+
+fn print_alike_in_both_modes_and_count_spawned_members(
+    label: &str,
+    program: &str,
+    expected: &str,
+) -> usize {
+    let spawned_members = std::sync::atomic::AtomicUsize::new(0);
+    at_both_optimization_levels(|no_optimize| {
+        let default_build = build_source(program, label, no_optimize);
+        let sequential_build = build_source_no_auto_parallel(program, label, no_optimize);
+        let default_run = run_built(&default_build);
+        let sequential_run = run_built(&sequential_build);
+        assert_eq!(
+            sequential_run.exit_code, 0,
+            "{label} (no_optimize={no_optimize}): the --no-auto-parallel reference must exit 0; stderr:\n{}",
+            sequential_run.stderr
+        );
+        assert_eq!(
+            default_run.exit_code, 0,
+            "{label} (no_optimize={no_optimize}): the default build must exit 0; stderr:\n{}",
+            default_run.stderr
+        );
+        assert_eq!(
+            default_run.stdout, sequential_run.stdout,
+            "{label} (no_optimize={no_optimize}): the default build prints what --no-auto-parallel does not"
+        );
+        assert_eq!(
+            default_run.stdout, expected,
+            "{label} (no_optimize={no_optimize})"
+        );
+        if no_optimize {
+            let ir =
+                std::fs::read_to_string(&default_build.ir).expect("read the default build's IR");
+            spawned_members.store(
+                spike_host_trampoline_count(&ir),
+                std::sync::atomic::Ordering::SeqCst,
+            );
+        }
+    });
+    spawned_members.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+pub fn assert_host_declines_and_prints_like_no_auto_parallel(
+    label: &str,
+    program: &str,
+    expected: &str,
+) {
+    let spawned_members =
+        print_alike_in_both_modes_and_count_spawned_members(label, program, expected);
+    assert_eq!(
+        spawned_members, 0,
+        "{label}: the host must decline to the sequential lowering, but the default build spawned its group"
+    );
+}
+
+pub fn assert_host_spawns_and_prints_like_no_auto_parallel(
+    label: &str,
+    program: &str,
+    expected: &str,
+) {
+    let spawned_members =
+        print_alike_in_both_modes_and_count_spawned_members(label, program, expected);
+    assert!(
+        spawned_members > 0,
+        "{label}: the host must spawn its group in the default build, or the program proves nothing about declining"
+    );
+}
+
+pub fn fixture_source(fixture_name: &str) -> String {
+    std::fs::read_to_string(fixture_path(fixture_name))
+        .unwrap_or_else(|err| panic!("read fixture {fixture_name}: {err}"))
+}

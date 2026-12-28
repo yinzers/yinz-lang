@@ -5479,7 +5479,7 @@ fn v03_m3d_nested_groups_byte_identical_and_fires() {
     // WHY: regression guard for the union-poisoning hazard (deviation-judge #2). When typeck
     // promotes BOTH an inner host (`work`) and the outer host (`entrypoint`), codegen must
     // reconcile the promotion set down to what it can actually spike-host
-    // (`spike_host_subset`). If it instead unioned the full set, `work` would land in the
+    // (`decide_cpu_hosts`). If it instead unioned the full set, `work` would land in the
     // suspend set entrypoint's callee-eligibility filter reads, silently DECLINING
     // entrypoint's group. This test asserts (a) output is correct + byte-identical in both
     // modes, and (b) entrypoint's group actually FIRES (2 spawn-call instructions, NOT 0).
@@ -6540,12 +6540,12 @@ cpu_group_declines_table_high_case! {
     // error) — the hazard is visible ONLY to the promotion-layer guard-probe, which augments
     // `suspending_fns` with this candidate's own CPU-group callee before probing. This is a
     // PERMANENT safety decline (unlike the neutrality fixtures above) — the guard-probe
-    // extension to `base_suspends` hosts (`compute_cpu_promotions`'s rollback loop) must exclude
+    // extension to `base_suspends` hosts (`decide_cpu_hosts`'s guard probe) must exclude
     // this host from the typeck `promoted` set regardless of the Phase-2 temporary
     // admission-gate decline, because "a suspending call inside a larger expression" is a real,
     // permanent codegen constraint. 0 spawns, byte-identical to `--no-auto-parallel`. If this
-    // shows ANY spawns, the guard-probe extension regressed — fix `compute_cpu_promotions`'s
-    // rollback loop, not this test. (Direct, precise proof of the `promoted`-set exclusion lives
+    // shows ANY spawns, the guard-probe extension regressed — fix `decide_cpu_hosts`'s
+    // guard probe, not this test. (Direct, precise proof of the `promoted`-set exclusion lives
     // in `ynz-typeck`'s `base_suspends_host_with_subexpr_position_guard_declines_promotion` unit
     // test — this fixture proves the observable byte-identical behavior.)
     m3d_assert_declines_byte_identical(
@@ -7041,7 +7041,7 @@ fn cpu_runtime_axis_fixtures_compile_forced_exhaustive() {
 // region, so it declines ALL spiking. Every decline lowers sequentially, byte-identical.
 
 // WHY (group): v0.3-M3g Phase 2 (typeck front half) neutrality fixtures, UPDATED in Phase 3.
-// Phase 2 lifted `compute_cpu_promotions`'s `base_suspends` skip so a suspending host can host
+// Phase 2 lifted the promotion analysis's `base_suspends` skip so a suspending host can host
 // its own CPU-promotion candidate group, and extended the guard-probe (E6) to `base_suspends`
 // hosts that are themselves direct candidates — both TYPECK-side machinery changes — while a
 // TEMPORARY admission-gate decline kept the phase provably behavior-neutral (every fixture below

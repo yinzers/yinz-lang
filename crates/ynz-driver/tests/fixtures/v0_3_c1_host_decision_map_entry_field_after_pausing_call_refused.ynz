@@ -1,0 +1,10 @@
+function nap() -> Nothing {
+  wait sleep(1)
+}
+function entrypoint() -> Nothing {
+  let m = {`a`: 1, `b`: 2}
+  for (e in m) {
+    nap()
+    print(e.key)
+  }
+}
