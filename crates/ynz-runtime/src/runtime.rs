@@ -237,6 +237,7 @@ pub extern "C" fn ynz_rt_init() {
             .unwrap_or_else(num_cpus::get);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(worker_threads)
+            .thread_stack_size(crate::worker_stack::worker_stack_bytes())
             .enable_all()
             .build()
             .expect("ynz_rt_init: failed to create Tokio runtime");

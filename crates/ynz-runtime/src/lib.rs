@@ -5,6 +5,7 @@ pub mod handle;
 pub mod runtime;
 pub(crate) mod sync;
 pub(crate) mod task_failure;
+pub(crate) mod worker_stack;
 
 /// Loom model-checking harness (v0.3-M8 Phase 3) — compiled ONLY under
 /// `RUSTFLAGS='--cfg loom' cargo test`; see `sync.rs` for the swap and the boundary.
