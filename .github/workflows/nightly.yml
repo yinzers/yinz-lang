@@ -151,3 +151,12 @@ jobs:
           else
             echo "no sweep.log: the sweep did not start"
           fi
+
+      - name: Red probe (temporary; must turn this leg red)
+        run: |
+          case "${SANITIZER}" in
+            thread) probe_source=script/tsan-probe-race.c ;;
+            address) probe_source=script/asan-probe-use-after-free.c ;;
+          esac
+          clang-18 -g -fsanitize="${SANITIZER}" -o probe "${probe_source}"
+          ASAN_OPTIONS=detect_leaks=0:exitcode=66 TSAN_OPTIONS=exitcode=66 ./probe
