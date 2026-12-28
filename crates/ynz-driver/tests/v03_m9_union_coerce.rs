@@ -17,16 +17,17 @@
 //!
 //! The refusal table has one case per refused path, each a distinct compile-time path that must
 //! teach instead of panicking: channel element, number precision, a suspending call's result into
-//! a union `let` (`wait`, direct, CPU-promoted) and into a union `return` (`wait`, direct,
-//! CPU-promoted). Each compiles only, so none costs a run. Non-shape variants are matched with
-//! `else =>`; an `is int =>` arm does not lower (#418).
+//! a union `let` (`wait`, direct) and into a union `return` (`wait`, direct). Each compiles only,
+//! so none costs a run. A CPU-promoted callee bound into a union `let` or returned into a union is
+//! not a refusal: its host declines and the program prints what `--no-auto-parallel` prints (#2738).
+//! Non-shape variants are matched with `else =>`; an `is int =>` arm does not lower (#418).
 
 mod support;
 
-use std::path::Path;
-use std::process::Command;
-
-use support::{assert_prints_and_asan_clean_at_both_levels, assert_refused_with};
+use support::{
+    assert_host_declines_and_prints_like_no_auto_parallel,
+    assert_prints_and_asan_clean_at_both_levels, assert_refused_with,
+};
 
 /// The program as shipped and under AddressSanitizer, at both levels: a plain value reaching a
 /// union slot carries its own variant tag.
@@ -73,11 +74,6 @@ union_coerce_high_case! {
     a_suspending_result_returned_through_a_variable_is_wrapped, "v0_3_m9_union_coerce_return_via_variable.ynz", "int\nint\nend\n";
 }
 
-/// `combine` has no `wait`, so typeck sees an ordinary function; the compiler promotes it to a
-/// pausing function (the two `leaf` calls run at the same time) and `entrypoint` holds a
-/// `wait`, so `let m: Mixed = combine()` is bound by the state-machine lowering. Inline, not a
-/// fixture: under `--no-auto-parallel` nothing is promoted and it compiles, which the
-/// every-mode corpus sweep would report as a divergence.
 const PROMOTED_CALLEE_PROGRAM: &str = r#"
 shape Circle {
   name: String
@@ -118,36 +114,6 @@ function entrypoint() -> Nothing {
 }
 "#;
 
-/// `program` must fail `ynz build`, with `refusal` in its diagnostics and never codegen's "This is
-/// a compiler bug" box (Golden Rule 3). For a refusal that only the default (auto-parallel) build
-/// gives, so the program cannot sit in the fixture corpus the mode-matrix sweep compiles in every
-/// mode.
-fn assert_source_refused(label: &str, program: &str, refusal: &str) {
-    let directory = tempfile::tempdir().expect("create temp directory");
-    let source = directory.path().join("program.ynz");
-    std::fs::write(&source, program).expect("write program");
-    let output = Command::new(env!("CARGO_BIN_EXE_ynz"))
-        .arg("build")
-        .arg(Path::new(&source))
-        .env("CLICOLOR", "0")
-        .output()
-        .expect("spawn `ynz build`");
-    let diagnostics = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(!output.status.success(), "{label} compiled:\n{diagnostics}");
-    assert!(
-        !diagnostics.contains("compiler bug"),
-        "{label}: a user-reachable refusal must not say `compiler bug`; got:\n{diagnostics}"
-    );
-    assert!(
-        diagnostics.contains(refusal),
-        "{label}: refusal must contain `{refusal}`; got:\n{diagnostics}"
-    );
-}
-
 /// One named test per refused path of the `plain value into a union slot refusal` typeck unit.
 macro_rules! union_coerce_refusal_high_case {
     ($($case_name:ident => $case_body:block)+) => { $(
@@ -186,14 +152,6 @@ union_coerce_refusal_high_case! {
             &["`count()` pauses and resumes before it gives its value"],
         );
     }
-    // case: a callee typeck sees as plain but the compiler promotes to a pausing function (two independent `leaf` calls) reached codegen's guard, so the user saw "compiler bug" instead of the teaching refusal
-    a_cpu_promoted_result_bound_to_a_union_let_is_refused => {
-        assert_source_refused(
-            "promoted callee into a union let",
-            PROMOTED_CALLEE_PROGRAM,
-            "`combine()` pauses and resumes before it gives its value",
-        );
-    }
     // case: `return wait count()` from a union-returning pausing function panicked in the state-machine lowering ("no handler", the compiler-bug box)
     a_waited_suspending_result_returned_into_a_union_is_refused => {
         assert_refused_with(
@@ -208,21 +166,34 @@ union_coerce_refusal_high_case! {
             &["can't be returned straight from this function"],
         );
     }
-    // case: a callee typeck sees as plain but the compiler promotes to a pausing function reached the `return` arm's panic instead of the teaching refusal
-    a_cpu_promoted_result_returned_into_a_union_is_refused => {
-        let program = PROMOTED_CALLEE_PROGRAM.replace(
-            "function entrypoint() -> Nothing {\n  wait sleep(1)\n  let m: Mixed = combine()\n  print(show(m))\n}",
-            "function pick() -> Mixed {\n  wait sleep(1)\n  return combine()\n}\n\n\
-             function entrypoint() -> Nothing {\n  let m = pick()\n  print(show(m))\n}",
-        );
-        assert!(
-            program.contains("return combine()"),
-            "the promoted-callee program must carry the `return` under test"
-        );
-        assert_source_refused(
-            "promoted callee returned into a union",
-            &program,
-            "can't be returned straight from this function",
-        );
-    }
+}
+
+const PROMOTED_CALLEE_RETURNED_INTO_A_UNION_PROGRAM_TAIL: &str = "function pick() -> Mixed {\n  wait sleep(1)\n  return combine()\n}\n\nfunction entrypoint() -> Nothing {\n  let m = pick()\n  print(show(m))\n}";
+
+#[test]
+fn high_tier_a_cpu_promoted_result_bound_to_a_union_let_declines_and_prints_like_no_auto_parallel()
+{
+    assert_host_declines_and_prints_like_no_auto_parallel(
+        "promoted callee into a union let",
+        PROMOTED_CALLEE_PROGRAM,
+        "int\n",
+    );
+}
+
+#[test]
+fn high_tier_a_cpu_promoted_result_returned_into_a_union_declines_and_prints_like_no_auto_parallel()
+{
+    let program = PROMOTED_CALLEE_PROGRAM.replace(
+        "function entrypoint() -> Nothing {\n  wait sleep(1)\n  let m: Mixed = combine()\n  print(show(m))\n}",
+        PROMOTED_CALLEE_RETURNED_INTO_A_UNION_PROGRAM_TAIL,
+    );
+    assert!(
+        program.contains("return combine()"),
+        "the promoted-callee program must carry the `return` under test"
+    );
+    assert_host_declines_and_prints_like_no_auto_parallel(
+        "promoted callee returned into a union",
+        &program,
+        "int\n",
+    );
 }
