@@ -810,6 +810,7 @@ pub fn emit_artifact(
     // modifier — when emitting `readonly`/`noalias` parameter attributes
     // (authoritative-derivation: consume the computed answer downstream).
     effective_ownership: &ynz_typeck::EffectiveOwnershipReport,
+    no_auto_parallel: bool,
 ) -> Result<CompiledArtifact, String> {
     let context = Context::create();
     let module_id = module_identifier(source_path);
@@ -823,8 +824,7 @@ pub fn emit_artifact(
     // inline `create_target_machine` that could drift on pipeline config.
     //
     // Tier resolution (v0.3-M7 Phase 3): optimized by default; `YNZ_NO_OPTIMIZE=1`
-    // (set by `ynz build --no-optimize` before the first salsa call, same barrier
-    // pattern as YNZ_NO_AUTO_PARALLEL below) selects the exact pre-M7 O0 path;
+    // (set by `ynz build --no-optimize` before the first salsa call) selects the exact pre-M7 O0 path;
     // `YNZ_OPT_FORCE` is the dev/bench harness override. One env read, one config,
     // driving BOTH the backend level here and the mid-end `run_passes` stage below.
     let pipeline_config = crate::state_machine::pipeline_config_from_env();
@@ -847,16 +847,6 @@ pub fn emit_artifact(
     let base_suspends: SuspendSet = base_suspends_arg.clone();
     let _ = sig_table; // sig_table kept in signature for API compatibility
 
-    // Read the auto-parallel kill switch set by main.rs before the salsa dispatch.
-    // The env var is set once before the first salsa call in the CLI path, so the
-    // process-per-build model keeps the memo valid for the lifetime of the process.
-    //
-    // Latent hazard: `ynz watch` (long-lived) and LSP (incremental) would NOT invalidate
-    // the memoized codegen_query when this env var changes between rebuilds — salsa has
-    // no visibility into env vars. The correct fix is to thread `no_auto_parallel` as an
-    // explicit salsa input parameter. Deferred until `ynz watch --no-auto-parallel` or
-    // LSP codegen integration lands. Tracked: .claude/todos.md "no-auto-parallel env-var".
-    let no_auto_parallel = ynz_typeck::no_auto_parallel_env();
     // v0.3-M3d CPU-statement parallelization trigger. `cpu_promoted` is the typeck
     // promotion set (`cpu_promotion_query`) — the single source of truth that drives the
     // suspend-set extension, the inlay hints, and codegen routing per the registry's
@@ -24093,13 +24083,6 @@ fn lower_expr_node<'ctx>(
                     Ok(slot.into())
                 }
                 // v0.3-M4 Phase 1: `channel<T>()` / `channel<T>(N)` — bounded channel construction.
-                // Lowers to `ynz_channel_create(capacity)` returning an opaque channel pointer.
-                // The no-argument default threads from the ONE authoritative constant
-                // (`ynz_typeck::DEFAULT_CHANNEL_CAPACITY`, P0-locked — authoritative-derivation.md);
-                // the typeck path (`check_channel_construction`) has already rejected a
-                // non-positive literal capacity and gated `--kernel` mode, so codegen only
-                // supplies the value. The suspending `.send()`/`.receive()` surface is
-                // Phase 2 (FRAGO 004).
                 "Channel" => {
                     let capacity = match call.args.len() {
                         0 => cg

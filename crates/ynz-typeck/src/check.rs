@@ -1149,6 +1149,8 @@ pub fn check(
     imported_options: &std::collections::HashMap<String, crate::options_table::OptionsEntry>,
     ownership: &crate::effective_ownership::EffectiveOwnershipReport,
     imported_fn_names: &HashSet<String>,
+    kernel_mode: bool,
+    no_auto_parallel: bool,
 ) -> (
     TypedModule,
     MonomorphizationTable,
@@ -1179,6 +1181,8 @@ pub fn check(
             ownership,
             imported_fn_names,
             &inferred_returns,
+            kernel_mode,
+            no_auto_parallel,
         );
         if worked_out == inferred_returns || passes > function_count {
             typed.inferred_return_types = worked_out.into_iter().collect();
@@ -1204,6 +1208,8 @@ fn check_one_pass(
     ownership: &crate::effective_ownership::EffectiveOwnershipReport,
     imported_fn_names: &HashSet<String>,
     inferred_returns: &HashMap<String, Type>,
+    kernel_mode: bool,
+    no_auto_parallel: bool,
 ) -> (
     TypedModule,
     MonomorphizationTable,
@@ -1255,7 +1261,8 @@ fn check_one_pass(
         errors_failed_true_branch: Vec::new(),
         current_fn_errors_capable: false,
         referenced_names: HashSet::new(),
-        kernel_mode: false,
+        kernel_mode,
+        no_auto_parallel,
         inside_wait: false,
         inside_background: false,
         current_fn_suspends: false,
@@ -1436,6 +1443,7 @@ pub fn check_with_kernel_mode(
         current_fn_errors_capable: false,
         referenced_names: HashSet::new(),
         kernel_mode: true,
+        no_auto_parallel: false,
         inside_wait: false,
         inside_background: false,
         current_fn_suspends: false,
@@ -1891,8 +1899,9 @@ struct Checker<'b> {
     current_fn_errors_capable: bool,
     /// True when building for --kernel mode. `wait` and `background` are rejected
     /// at compile time because the thread-pool runtime does not run in kernel mode.
-    /// Defaults to false; set to true only via `check_with_kernel_mode`.
+    /// Set from the tracked build-mode input (or by `check_with_kernel_mode`).
     kernel_mode: bool,
+    no_auto_parallel: bool,
 
     // ── Flow-sensitive sets (reset per function; persist through if/else branches) ──
     //
@@ -2192,6 +2201,7 @@ impl<'b> Checker<'b> {
             module,
             self.shape_table,
             self.kernel_mode,
+            self.no_auto_parallel,
         );
         self.padded_shapes = outcome.padded;
         for diag in outcome.lints {
@@ -5937,7 +5947,7 @@ impl<'b> Checker<'b> {
                         span.clone(),
                         "`wait` is not available in --kernel mode.",
                         "Remove the keyword or build without `--kernel`. Kernel-mode programs run without a scheduler runtime.",
-                        "The thread-pool runtime that powers `wait` does not run in kernel mode. See `design/no-runtime-mode.md` for the kernel-mode contract.",
+                        "The thread-pool runtime that powers `wait` does not run in kernel mode.",
                     ));
                     // Return Type::Error without recursing into the inner expression. Recursing
                     // would visit the inner Expr::Call and trigger the call-dispatch kernel guard,
@@ -5975,7 +5985,7 @@ impl<'b> Checker<'b> {
                         span.clone(),
                         "`background` is not available in --kernel mode.",
                         "Remove the keyword or build without `--kernel`. Kernel-mode programs run without a scheduler runtime.",
-                        "The thread-pool runtime that powers `background` does not run in kernel mode. See `design/no-runtime-mode.md` for the kernel-mode contract.",
+                        "The thread-pool runtime that powers `background` does not run in kernel mode.",
                     ));
                     // Still infer inner for completeness; return Nothing.
                     let _ = self.infer_expr(inner, None);
@@ -7228,8 +7238,7 @@ impl<'b> Checker<'b> {
                         "Use `sleepBlocking` for blocking sleep, or remove the call. \
                          Kernel-mode programs run without a scheduler runtime.",
                         "`sleep` requires the Tokio runtime (started by `ynz_rt_init`), \
-                         which does not run in kernel mode. \
-                         See `design/no-runtime-mode.md` for the kernel-mode contract.",
+                         which does not run in kernel mode.",
                     ));
                     for arg in &call.args {
                         self.infer_expr(arg, None);
@@ -7367,7 +7376,7 @@ impl<'b> Checker<'b> {
                             call.span.clone(),
                             format!("`{name}` suspends, which is not available in --kernel mode."),
                             format!("Remove the call to `{name}` or build without `--kernel`. Kernel-mode programs run without a scheduler runtime."),
-                            "Suspension requires the thread-pool runtime, which does not run in kernel mode. See `design/no-runtime-mode.md` for the kernel-mode contract.",
+                            "Suspension requires the thread-pool runtime, which does not run in kernel mode.",
                         ));
                     }
 
@@ -7491,8 +7500,7 @@ impl<'b> Checker<'b> {
                 ),
                 "Remove the channel operation, or build without `--kernel`.",
                 "Channel operations suspend the calling task, which requires the thread-pool \
-                 runtime started by `ynz_rt_init` — that runtime does not run in kernel mode. \
-                 See `IMP-no-runtime-mode.md` for the kernel-mode contract.",
+                 runtime started by `ynz_rt_init` — that runtime does not run in kernel mode.",
             ));
             return Type::Error;
         }
@@ -7894,7 +7902,7 @@ impl<'b> Checker<'b> {
                 call.span.clone(),
                 "`Channel<T>` is not available in --kernel mode.",
                 "Remove the channel, or build without `--kernel`. Kernel-mode programs run without a scheduler runtime, so there are no tasks to communicate between.",
-                "A `Channel<T>` suspends a task on `send()`-when-full and `receive()`-when-empty, which requires the thread-pool runtime started by `ynz_rt_init` — that runtime does not run in kernel mode. See `IMP-no-runtime-mode.md` for the kernel-mode contract.",
+                "A `Channel<T>` suspends a task on `send()`-when-full and `receive()`-when-empty, which requires the thread-pool runtime started by `ynz_rt_init` — that runtime does not run in kernel mode.",
             ));
         }
 
@@ -9980,7 +9988,7 @@ impl<'b> Checker<'b> {
                                 method_span.clone(),
                                 format!("`{method}` suspends, which is not available in --kernel mode."),
                                 format!("Remove the call to `{method}` or build without `--kernel`. Kernel-mode programs run without a scheduler runtime."),
-                                "Suspension requires the thread-pool runtime, which does not run in kernel mode. See `design/no-runtime-mode.md` for the kernel-mode contract.",
+                                "Suspension requires the thread-pool runtime, which does not run in kernel mode.",
                             ));
                             return returned;
                         }

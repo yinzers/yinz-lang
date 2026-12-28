@@ -3,6 +3,8 @@ use std::{path::Path, process};
 #[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 
+use ynz_parser::BuildModeFlags;
+
 use crate::build::{build_into, FailureKind};
 
 /// Build and execute `source_path`. Propagates the exit code of the produced binary.
@@ -19,7 +21,13 @@ use crate::build::{build_into, FailureKind};
 /// process environment. The runtime reads this to print sensitive values in plain text
 /// instead of `[REDACTED]`. Dev-only flag; stripped from release builds when `--release`
 /// ships.
-pub fn run(source_path: &Path, keep: bool, emit_ir: bool, reveal_sensitive: bool) -> i32 {
+pub fn run(
+    source_path: &Path,
+    keep: bool,
+    emit_ir: bool,
+    reveal_sensitive: bool,
+    mode: BuildModeFlags,
+) -> i32 {
     let bin_dir = match tempfile::tempdir() {
         Ok(d) => d,
         Err(e) => {
@@ -28,7 +36,7 @@ pub fn run(source_path: &Path, keep: bool, emit_ir: bool, reveal_sensitive: bool
         }
     };
 
-    let result = build_into(source_path, bin_dir.path());
+    let result = build_into(source_path, bin_dir.path(), mode);
 
     if !result.success {
         eprint!("{}", result.stderr_output);

@@ -95,10 +95,8 @@ fn run_ynz(path: &Path) -> (String, String, i32) {
 }
 
 /// Run `ynz run <path>` in any combination of the two compilation-mode axes and return
-/// (stdout, stderr, exit_code). Both axes are selected via env vars the compiler reads
-/// through the salsa barrier (the `build` subcommand's `--no-auto-parallel` /
-/// `--no-optimize` flags set the same vars — both routes select the same lowering):
-/// - `YNZ_NO_AUTO_PARALLEL=1` — forced-sequential statement lowering (no auto-parallel pass);
+/// (stdout, stderr, exit_code). The axes are:
+/// - `--no-auto-parallel` — forced-sequential statement lowering (no auto-parallel pass);
 /// - `YNZ_NO_OPTIMIZE=1` — LLVM pipeline off, -O0 backend (the pre-M7 `ynz build` behavior;
 ///   read by `pipeline_config_from_env`, crates/ynz-codegen/src/state_machine.rs).
 fn run_ynz_mode(path: &Path, no_auto_parallel: bool, no_optimize: bool) -> (String, String, i32) {
@@ -112,7 +110,7 @@ fn run_ynz_mode(path: &Path, no_auto_parallel: bool, no_optimize: bool) -> (Stri
     )
 }
 
-/// The single place the `ynz run` invocation (args + both mode env vars) is built. Both the
+/// The single place the `ynz run` invocation (args, the `--no-auto-parallel` flag and the `YNZ_NO_OPTIMIZE` env var) is built. Both the
 /// blocking `run_ynz_mode` above and the bounded `run_ynz_mode_bounded` below go through it, so
 /// the two runners cannot drift on how a mode is selected.
 fn ynz_cmd(path: &Path, no_auto_parallel: bool, no_optimize: bool) -> Command {
@@ -120,7 +118,7 @@ fn ynz_cmd(path: &Path, no_auto_parallel: bool, no_optimize: bool) -> Command {
     cmd.args(["run", path.to_str().unwrap()])
         .env("CLICOLOR", "0");
     if no_auto_parallel {
-        cmd.env("YNZ_NO_AUTO_PARALLEL", "1");
+        cmd.arg("--no-auto-parallel");
     }
     if no_optimize {
         cmd.env("YNZ_NO_OPTIMIZE", "1");

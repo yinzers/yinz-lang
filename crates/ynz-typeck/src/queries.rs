@@ -535,6 +535,8 @@ pub fn check_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Check
         &sig_output.imported_options,
         &effective_ownership_report,
         &imported_fn_names,
+        kernel_mode_input(db),
+        no_auto_parallel_input(db),
     );
     for d in check_diags.into_iter() {
         all_diags.push(d);
@@ -688,16 +690,18 @@ fn cpu_promotion_cycle_fn(
     value
 }
 
-/// The single predicate for the `--no-auto-parallel` kill switch.
+/// The `--no-auto-parallel` kill switch, read from the tracked [`ynz_parser::BuildMode`] input.
 ///
-/// `main.rs` sets `YNZ_NO_AUTO_PARALLEL="1"` when the user passes `--no-auto-parallel`,
-/// threading the flag across the salsa barrier via the environment. BOTH the typeck
-/// promotion query and the codegen lowering path read the switch through this one
-/// function so the promotion decision and the binary can never disagree on what counts
-/// as "off" (any value vs. exactly `"1"`). Codegen calls
-/// `ynz_typeck::no_auto_parallel_env()` rather than re-reading the var itself.
-pub fn no_auto_parallel_env() -> bool {
-    std::env::var("YNZ_NO_AUTO_PARALLEL").is_ok_and(|v| v == "1")
+/// The driver sets the input; every query and the codegen lowering read it through this one
+/// function, so the promotion decision and the binary can never disagree, and a database that
+/// outlives one build (watch, IDE) recompiles when the switch changes.
+pub fn no_auto_parallel_input(db: &dyn SourceFileRegistry) -> bool {
+    ynz_parser::BuildMode::get(db).no_auto_parallel(db)
+}
+
+/// The `--kernel` build mode, read from the tracked [`ynz_parser::BuildMode`] input.
+pub fn kernel_mode_input(db: &dyn SourceFileRegistry) -> bool {
+    ynz_parser::BuildMode::get(db).kernel(db)
 }
 
 /// Read the harness-only `YNZ_SOA_FORCE` layout override (recorded decision D8).
@@ -706,8 +710,8 @@ pub fn no_auto_parallel_env() -> bool {
 /// (or unset) is ignored. NEVER user-facing — no CLI flag sets it; it exists solely
 /// for the Phase 6 SIZE_THRESHOLD calibration harness to pin each compiled workload
 /// to one layout. Read ONLY at `soa_candidate_query` entry (one read site, same
-/// discipline as [`no_auto_parallel_env`]) and threaded explicitly into the pure
-/// core. Precedence: kernel mode and `YNZ_NO_AUTO_PARALLEL` outrank it.
+/// discipline as [`no_auto_parallel_input`]) and threaded explicitly into the pure
+/// core. Precedence: kernel mode and `--no-auto-parallel` outrank it.
 pub fn soa_force_env() -> Option<crate::soa::SoaForce> {
     match std::env::var("YNZ_SOA_FORCE").as_deref() {
         Ok("soa") => Some(crate::soa::SoaForce::Soa),
@@ -743,8 +747,8 @@ pub fn cpu_promotion_query(
     db: &dyn SourceFileRegistry,
     source: SourceFile,
 ) -> Arc<CpuHostDecision> {
-    let no_auto_parallel = no_auto_parallel_env();
-    let kernel_mode = false;
+    let no_auto_parallel = no_auto_parallel_input(db);
+    let kernel_mode = kernel_mode_input(db);
 
     let parse = parse_query(db, source);
     let sig_output = module_signatures_query(db, source);
@@ -807,7 +811,7 @@ fn soa_candidate_cycle_fn(
 /// `module_signatures_query` (the shape table for param/lend-self resolution).
 ///
 /// Gating is at the query entry: `--no-auto-parallel` (read via
-/// [`no_auto_parallel_env`], the SAME predicate codegen reads — D1) and kernel mode
+/// [`no_auto_parallel_input`], the SAME predicate codegen reads — D1) and kernel mode
 /// both disable SoA analysis entirely; the harness-only `YNZ_SOA_FORCE` override
 /// (read via [`soa_force_env`], D8) is subordinate to both. The pure core
 /// [`crate::soa::analyze`] takes the flags explicitly so unit tests can drive the
@@ -820,11 +824,8 @@ pub fn soa_candidate_query(
     db: &dyn SourceFileRegistry,
     source: SourceFile,
 ) -> Arc<Vec<crate::soa::SoaCandidate>> {
-    let no_auto_parallel = no_auto_parallel_env();
-    // The production check path is never kernel mode today (`--kernel` is wired only
-    // through the test-only `check_with_kernel_mode`); when it lands, this reads the
-    // same kernel signal check_query uses. SoA analysis declines under kernel mode.
-    let kernel_mode = false;
+    let no_auto_parallel = no_auto_parallel_input(db);
+    let kernel_mode = kernel_mode_input(db);
 
     let check_out = check_query(db, source);
     if check_out.diagnostics.has_errors() {
@@ -934,12 +935,7 @@ pub fn soa_layout_lints(
 #[cfg(test)]
 mod promotion_tests {
     use super::*;
-    use ynz_parser::{CompilerDb, SourceFile};
-
-    /// Serializes every test that reads or writes the process-global `YNZ_NO_AUTO_PARALLEL` env
-    /// var (`cpu_promotion_query` reads it at its entry); under plain `cargo test` the tests of
-    /// this module share one process, and one test's `set_var` would race another's query.
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use ynz_parser::{BuildModeFlags, CompilerDb, SourceFile};
 
     const FIB: &str = r#"
 function fib(n: Int) -> Int {
@@ -956,10 +952,6 @@ function fib(n: Int) -> Int {
 
     /// The functions `cpu_promotion_query` promotes, with the kill switch off.
     fn promoted_functions(source: &str) -> std::collections::HashSet<String> {
-        let _guard = ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        std::env::remove_var("YNZ_NO_AUTO_PARALLEL");
         let mut db = CompilerDb::default();
         let source_file = source_file(&mut db, "test.ynz", source);
         cpu_promotion_query(&db, source_file).hosts.names().clone()
@@ -1139,47 +1131,58 @@ function tick() -> Int {
         guard_text: "call-expression iterator cannot yet be used"
     );
 
-    // bug: cpu_promotion_query ignores the `--no-auto-parallel` kill switch (YNZ_NO_AUTO_PARALLEL), so the user's off switch does not turn promotion off | tier: Medium
+    // bug: a build-mode switch changed on a long-lived database (watch, IDE) leaves `cpu_promotion_query` answering from its cache, so the user's `--no-auto-parallel` or `--kernel` is ignored until a restart | tier: Medium
     #[test]
-    fn the_no_auto_parallel_switch_declines_every_promotion() {
-        let _guard = ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    fn a_build_mode_switch_changes_promotion_in_one_long_lived_database() {
         let source = [
             FIB,
             "function entrypoint() -> Nothing {\n    let a = fib(20)\n    let b = fib(21)\n    print(a)\n    print(b)\n}\n",
         ]
         .concat();
+        let mut db = CompilerDb::default();
+        let file = source_file(&mut db, "build_mode.ynz", &source);
 
-        std::env::remove_var("YNZ_NO_AUTO_PARALLEL");
-        let mut db_without_switch = CompilerDb::default();
-        let file_without_switch = source_file(&mut db_without_switch, "envtest.ynz", &source);
-        let promoted_without_switch = cpu_promotion_query(&db_without_switch, file_without_switch);
+        let default_build = cpu_promotion_query(&db, file).hosts.clone();
         assert!(
-            promoted_without_switch.hosts.contains("entrypoint"),
-            "without the switch the host should promote; got: {:?}",
-            promoted_without_switch.hosts
+            default_build.contains("entrypoint"),
+            "the default build should promote the host; got: {default_build:?}"
         );
 
-        // A fresh db, so the salsa cache re-evaluates with the env var visible.
-        std::env::set_var("YNZ_NO_AUTO_PARALLEL", "1");
-        let mut db_with_switch = CompilerDb::default();
-        let file_with_switch = source_file(&mut db_with_switch, "envtest2.ynz", &source);
-        let promoted_with_switch = cpu_promotion_query(&db_with_switch, file_with_switch);
-        std::env::remove_var("YNZ_NO_AUTO_PARALLEL");
-        assert!(
-            promoted_with_switch.hosts.is_empty(),
-            "with the switch the query must decline; got: {:?}",
-            promoted_with_switch.hosts
-        );
+        for (switch, mode) in [
+            (
+                "--no-auto-parallel",
+                BuildModeFlags {
+                    no_auto_parallel: true,
+                    kernel: false,
+                },
+            ),
+            (
+                "--kernel",
+                BuildModeFlags {
+                    no_auto_parallel: false,
+                    kernel: true,
+                },
+            ),
+        ] {
+            db.set_build_mode(mode);
+            let promoted = cpu_promotion_query(&db, file).hosts.clone();
+            assert!(
+                promoted.is_empty(),
+                "{switch} must decline every promotion in the same database; got: {promoted:?}"
+            );
+
+            db.set_build_mode(BuildModeFlags::default());
+            let restored = cpu_promotion_query(&db, file).hosts.clone();
+            assert_eq!(
+                restored, default_build,
+                "clearing {switch} must restore the default promotion"
+            );
+        }
     }
 
     // bug: an importer's call to an imported loop/recursion callee is not worth-it, because the callee's `does_real_work` flag does not ride the export table (cross-module propagation) | tier: Medium
     #[test]
     fn an_imported_real_work_callee_makes_its_importer_a_promotion_candidate() {
-        let _guard = ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = std::env::temp_dir().join(format!(
             "ynz_m3d_promo_{}",
             std::time::SystemTime::now()
