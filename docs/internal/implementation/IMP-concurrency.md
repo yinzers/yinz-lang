@@ -723,9 +723,7 @@ parallel: each spawn gets a per-invocation ctx, and the handle/result slots are 
 other's frame slots.  The independence analysis (`partition_groups_classified`) gates the
 same-callee branch on `MemberClass::Suspending` only, so CPU members skip it entirely.
 
-The restriction REMAINS for suspending (I/O) members: two calls to the same suspending function
-still collapse to sequential, because the I/O sub-frame is keyed by callee name (one slot per
-unique callee).  See "Design Divergences" below for the I/O cost and reversal path.
+Two calls to the same suspending (I/O) function overlap too, in a pure-I/O group: see "Same-Callee I/O Calls" below. Inside a fused CPU+I/O group the same-callee rule for suspending members remains.
 
 ### One Host Decision — which functions pause or host a CPU group
 
@@ -819,6 +817,64 @@ The refusals of the first three rows were a default-build-only compile error; wi
   - *Force a host the function declined*: not possible. A declined host would compile wrongly (the already-pausing-caller cases above) and the compiler cannot manufacture the missing frame home.
   - *`--kernel`*: no scheduler, so no host; the same flag input, not a new one.
 
+### Same-Callee I/O Calls — one sub-frame slot per overlapping call
+
+**Status**: designed for card #2742 (plan #35, gap 3); not built. The gap today: `fetch(1); fetch(2)` lowers sequentially (measured 824 ms against 443 ms for one call) because the I/O partition, the frame layout and six child lookups key the sub-frame by callee name.
+
+#### The decision
+
+An I/O sub-frame slot is keyed by `(callee symbol, ordinal)`, where the ordinal is the member's position among the members of the SAME callee inside one `Parallel` group (0 for the first, 1 for the second). A call outside a group, and the first same-callee member of a group, use ordinal 0, which is today's one slot. A callee's slot count in a frame is the largest number of its members in any one group of that function. Groups run one after another, so they reuse the same slots; only calls that overlap pay for a second sub-frame. Alternatives weighed in the commit: a slot per call site (every sequential repeat grows the frame) and `(group, member)` as the CPU path keys (no reuse across groups).
+
+| Producer | Today | After |
+|---|---|---|
+| `partition_independent_groups` (`crates/ynz-typeck/src/independence.rs`), read by codegen's `lower_sm_block` and the `parallel_groups` hint | flushes the pending group when a member's callee is already in it | no callee-name rule. The enclosing function's own name is passed in; two members that both call it still flush, see below |
+| `build_frame_layouts` and `compute_frame_size` (`crates/ynz-codegen/src/emit.rs`) | one `(callee, offset)` per unique callee in `direct_children` | one `(callee, ordinal, offset)` per slot; `direct_children` carries the slot count; `compute_frame_size` adds `slots × child size` |
+| The six lookups that `find` a child by callee name: `emit_io_member_init`, the I/O member poll, the group post-read in `emit_independent_group_poll`, `embedded_drop_child`, the fused group's I/O bind, the sequential `emit_suspending_call_inline_poll` | name only | `(callee, ordinal)`; the pure-I/O group emitters take each member's ordinal from the one helper below; the fused group and the sequential call always use ordinal 0 |
+| `admitted_fused_group` rule 4 and the `partition_groups_classified` same-callee rule | distinct suspending callees | unchanged, see "What stays sequential" |
+
+`state_machine.rs` holds no key: only its `child_frame_ptr(offset)` is read, and its layout comment (one sub-frame per callee) is corrected. The change there is the comment's table, nothing else.
+
+**One producer of the slot list.** A function `io_group_member_slots(group) -> Vec<(callee symbol, ordinal)>` is the only place that numbers members. `build_frame_layouts` calls it for every `Parallel` group of every block emit lowers through `lower_sm_block` (the function body, `if` and `match` arms, loop bodies) to find each callee's slot count; the group emitters call it for the group they lower. A lookup that finds no slot is an `Err`, as the missing-slot lookups are today, so a layout that drifts from emit fails the build and not the run. A parity test builds the layouts for the proof programs and asserts every group member resolves.
+
+
+#### What stays sequential
+
+- **Two members of the enclosing function itself.** A recursive callee has no embedded slot; it has one heap-pointer slot (`recursion_slot`) freed after each call. Two overlapping recursive calls would need two, so the partition still flushes a group that already holds a call of the enclosing function. Mutual cycles are already a compile error (`MutualSuspensionCycle`), so a callee that is a cycle but not the function itself does not occur. The build confirms by run what an I/O group holding a recursive call does today before it relies on this.
+- **A fused CPU+I/O group.** `admitted_fused_group` rule 4 (no two suspending members share a callee) and `partition_groups_classified` keep their rule. Their consumers (`decide_cpu_hosts`, `admitted_fused_group`) size a CPU reserve and a result block next to the I/O sub-frames, and lifting the rule there is a separate change with its own fixtures (`v0_3_m3g_matrix_*`). `fetch(1); fetch(2); crunch(3)` still overlaps the two fetches: the CPU call is a `Singleton` in the I/O partition. Parked, not built.
+- **Everything the independence analysis already sequences**: a data dependency, a mutable-heap argument (the conservative write floor), an explicit `wait`, a non-direct call. Unchanged; the name rule was the only one of its checks that was about frame layout rather than safety.
+
+#### Why the slot is per call and not shared
+
+Two same-callee members that share a slot would write one callee's `resume_point`, locals, return slot and `number errors` staging slot twice, so the second member's arguments overwrite the first's in flight. That is the hazard the name rule guarded. A slot per overlapping member makes each member's state and result its own, which is what the post-read already assumes (each member reads its own `child_frame`). Cancellation follows: `register_drop_state` already takes one embedded member per group member, each at its own offset, so a dropped parent releases each sub-frame once.
+
+#### When it runs, and what it costs
+
+- **Time**: the layout walk calls `partition_independent_groups` once more per block per function (O(S²) per block, already paid by emit and the hint). Runs inside `frame_layouts_query`, a salsa query, so an unchanged module pays nothing.
+- **Memory**: a group of k same-callee members adds `(k - 1) ×` that callee's frame size to the parent's one `ynz_alloc`. A function with no same-callee group has a byte-identical layout. No extra allocation per call: still one `ynz_alloc` and one free per task tree.
+- **Runtime**: none beyond the overlap itself. Each resume re-polls every pending member, as it does for distinct callees.
+
+#### Foundation and proof
+
+The foundation is the frame layout: offsets the six lookups read. It is proven by the first run, the overlap test, not by a spike: the layout is predictable from the existing distinct-callee path, which already embeds N sub-frames and polls them in one group. Exit test (High tier: data integrity, a wrong slot corrupts a result):
+
+- `fetch(1); fetch(2)` against a delayed I/O stub takes under 1.3× one call's wall time.
+- Two same-callee calls with different arguments return their own results, for each return class the group path carries (Int, String, Number, an `errors` result), and stdout equals `--no-auto-parallel` byte for byte.
+- ASan, with balanced alloc/free counts, at `-O0` and `-O2`.
+- With the layout change reverted (one slot per name), the overlap test fails.
+- The tests that pin the name rule (the unit case `two_calls_of_one_callee_are_sequenced`, and any I/O fixture the suite shows pinning sequential output) change with it; `v0_3_m3b_p4_*_sequentializes` pin the heap-argument floor and must not change.
+
+#### Auto-promotion checklist
+
+- **A stricter or faster form the compiler can prove fits**: yes, the existing one. Independent I/O calls run overlapped. The proof (the independence analysis) is unchanged; this change removes a layout limit, not a safety check, so the same program that was proven independent now gets the form.
+- **Surfaces**: codegen promotion and the `parallel_groups` IDE hint (`registry/features.toml`), both reading `partition_independent_groups`, so the hint now marks a same-callee pair with no change to the hint code. The form has no typeable explicit Yinz syntax (the overlap is not a keyword), so the hint is informational, as for distinct callees.
+- **Lint rule name**: none. No Tier 3 lint exists for I/O overlap and none is added: there is no explicit form for a lint to suggest, and a lint with no promotion is banned.
+- **IDE hint and hover**: unchanged, `parallel_groups`. Inline text and hover are the distinct-callee text.
+- **Teaching error when the proof fails**: none. A group that fails a rule stays sequential silently, as every earlier decline did; the same-callee decline that was silent is gone for I/O. A decline reason would be a new surface and is not in this card's ask.
+- **Overrides**:
+  - *Force sequential*: `--no-auto-parallel` (global) and an explicit `wait` between the calls (per site) already say it; a per-call knob would be a second way to say it.
+  - *Force overlap the compiler declined*: not possible for a data dependency or a mutable-heap argument (it would race), and for two calls of the enclosing function it has no use case that justifies a second heap slot.
+  - *`--kernel`*: no scheduler and no I/O overlap, so it is unaffected; this adds no environment read.
+
 ---
 
 ## Mixed CPU+I/O Overlap — Poll-Path Fusion
@@ -870,7 +926,7 @@ A top-level group is admitted for fusion (`admitted_fused_group`, `crates/ynz-ty
    single-class run is not "fused"; it is handled entirely by the existing, separately-tested
    pure-CPU or pure-I/O path, unchanged.
 4. **No two `Suspending` members share the same callee name** — the
-   same-callee-I/O restriction (above) still applies within a fused group; `Cpu` members are
+   same-callee rule stays in a fused group (see "Same-Callee I/O Calls", "What stays sequential"); `Cpu` members are
    unaffected ("Same-Callee CPU Calls" above).
 5. **No member's argument references an earlier member's bind name** — the same independence
    check `admitted_cpu_group` already applies to CPU members.
@@ -893,8 +949,7 @@ did without fusion (unchanged pure-CPU or pure-I/O path, or fully sequential).
 - **A NESTED mixed group** (inside `if`/`while`/`for`/`match`) — the existing pure-CPU nested
   machinery's frame-slot reasoning does not yet extend to a nested fused group.
 - **A parameter-bearing host** — rule 7 above.
-- **Two members of the same suspending callee** — rule 4 above (the
-  same-callee-I/O restriction, unchanged by fusion).
+- **Two members of the same suspending callee** — rule 4 above, only inside a fused group (a pure-I/O group overlaps them).
 - **A loop-body group, or a function with a second (multi-group ≥2) parallelizable run** — the
   same decline shapes as the pure-CPU path, unchanged; a mixed group is not a new escape hatch for either.
 - **A wide-EC-return member** (`Shape errors` / any return class the `YnzCpuResult` ABI cannot
@@ -903,11 +958,7 @@ did without fusion (unchanged pure-CPU or pure-I/O path, or fully sequential).
   decimal cell the callee's `return` made, and the join frees it.
 - **A non-scalar argument** (anything other than a bare `IntLit`/`Ident`), or a CPU member's argument that is a `Float`, `String` or `Boolean` or an expression — rule 2 above. The whole group declines and the function runs sequentially.
 
-Each of these is a scoped, permanent-for-now decline with its own trigger and cost (multi-group ≥2,
-loop-body groups, and same-callee I/O overlap are the pure-CPU and I/O-overlap declines this section already
-cross-references above; nested fused groups and the parameter-bearing bar are fused-specific). Each of these shapes runs
-fully sequential without fusion too — fusion only ADDS a fused path for shapes that were
-never fusable otherwise; it never narrows what already fires.
+Multi-group ≥2 and loop-body groups are the pure-CPU declines this section already cross-references above; nested fused groups, the parameter-bearing bar and the same-callee rule are fused-specific. Fusion only ADDS a fused path; a declined shape lowers as it did without fusion, and a same-callee I/O pair there still overlaps in its own pure-I/O group.
 
 ---
 
@@ -1195,18 +1246,6 @@ In force, with nothing open: the close mechanism, the name, `receive()` → `May
 ## Design Divergences (Auto-Parallelization Pass)
 
 Where the shipped auto-parallelization pass is narrower than the concurrency model, each limit names its concrete cost and reversal path. (The heading name is referenced from `crates/ynz-typeck/src/independence.rs` and the `v0_3_m3b_p4_*_sequentializes.ynz` fixtures.)
-
-### Same-callee concurrent calls run sequentially (suspending/I/O members only)
-
-**Scope**: applies to I/O-overlap parallelization only.  CPU parallelization has no such restriction (see "Same-Callee CPU Calls" above): two data-independent calls to the same CPU callee DO run in parallel, because CPU spawns are keyed by `(group, member-index)` with a per-invocation ctx rather than by callee name.
-
-**The model**: independent operations auto-parallelize regardless of which function they call.
-
-**What the pass does**: two calls to the same *suspending* function (e.g., `worker(1)` followed by `worker(2)`) are lowered sequentially, even when they are data-independent.  This does NOT apply to CPU calls: two data-independent `crunchStat(x)` + `crunchStat(y)` (or `fib(40)` + `fib(41)`) parallelize, since the CPU path uses per-invocation ctx + member-index slot keying.
-
-**Named cost**: the I/O sub-frame allocates one slot per unique suspending callee name. Two concurrent invocations of the same *suspending* callee would require two slots with a disambiguation scheme — a separate concern in `build_frame_layouts`. Calling the same suspending helper twice in a row doesn't parallelize; it runs sequentially, which is always correct.  CPU members pay no such cost.
-
-**Reversal path**: extend `build_frame_layouts` to allocate N sub-frame slots per suspending callee name when a suspending function is called more than once in a straight-line block, keyed on (callee_name, invocation_index) — mirroring the (group, member-index) keying the CPU path already uses. The independence analysis and join codegen are already class-agnostic; only the I/O frame-layout phase needs the extension.
 
 ### Write-effect uses a TYPE-BASED conservative floor — mutable-heap arguments never parallelize
 
