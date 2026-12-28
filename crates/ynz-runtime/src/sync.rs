@@ -35,10 +35,10 @@
 //! loom model).
 
 #[cfg(not(loom))]
-pub(crate) use std::sync::{Arc, Mutex, MutexGuard};
+pub(crate) use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 #[cfg(loom)]
-pub(crate) use loom::sync::{Arc, Mutex, MutexGuard};
+pub(crate) use loom::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 // v0.3-M8 Phase 5: the Auto-Arc refcount header (`arc.rs`) is the one raw atomic the runtime
 // owns outside a `Mutex`. Swapped the same way so `loom_tests::arc_*` schedules every

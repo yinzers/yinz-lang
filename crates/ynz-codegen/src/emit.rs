@@ -16581,6 +16581,7 @@ fn emit_cpu_member_spawn<'ctx, 'g>(
                 ctx_alloca.into(),
                 i64_ty.const_int(8, false).into(),
                 release_arg.into(),
+                ctx.i32_type().const_zero().into(),
             ],
             &format!("{name_prefix}_handle_{idx}"),
         )
