@@ -36,25 +36,52 @@ impl Builder {
             ""
         };
         let name_use = if holds_string { "  print(name)\n" } else { "" };
-        self.extra_fns.push(format!(
+        self.failing_fn_pool.push((
+            "failCpu0",
+            format!(
             "function failCpu0(n: Int) -> Int {{\n{name_local}  let total = 0\n  let i = 0\n  while (i < {failing_loop}) {{\n    total = (total * 31 + i) % 1000003\n    i = i + 1\n  }}\n  let broken = total / n\n{name_use}  return broken\n}}\n\n"
+            ),
         ));
-        self.extra_fns.push(format!(
+        self.failing_fn_pool.push((
+            "failIo0",
+            format!(
             "function failIo0(n: Int) -> Int {{\n  wait sleep({failing_io_pause})\n  let broken = 100 / n\n  return broken\n}}\n\n"
+            ),
         ));
-        self.extra_fns.push(format!(
+        self.failing_fn_pool.push((
+            "slowText0",
+            format!(
             "function slowText0(n: Int) -> String {{\n  let name: String = `ab`.toUpperCase()\n  let total = 0\n  let i = 0\n  while (i < {slow_loop}) {{\n    total = (total * 31 + i) % 1000003\n    i = i + 1\n  }}\n  if (total < 0) {{\n    return `never`\n  }}\n  return name\n}}\n\n"
+            ),
         ));
-        self.extra_fns.push(format!(
+        self.failing_fn_pool.push((
+            "slowNames0",
+            format!(
             "function slowNames0(n: Int) -> Array<String> {{\n  let names: Array<String> = [`a`.toUpperCase(), `b`.toUpperCase()]\n  let total = 0\n  let i = 0\n  while (i < {slow_loop}) {{\n    total = (total * 31 + i) % 1000003\n    i = i + 1\n  }}\n  if (total < 0) {{\n    return [`never`]\n  }}\n  return names\n}}\n\n"
+            ),
         ));
-        self.extra_fns.push(format!(
+        self.failing_fn_pool.push((
+            "nap0",
+            format!(
             "function nap0(n: Int) -> Int {{\n  wait sleep({nap_pause})\n  return n + 1\n}}\n\n"
+            ),
         ));
-        self.extra_fns.push(
+        self.failing_fn_pool.push((
+            "napText0",
             "function napText0(n: Int) -> String {\n  wait sleep(10)\n  let name: String = `cd`.toUpperCase()\n  return name\n}\n\n"
                 .to_string(),
-        );
+        ));
+    }
+
+    fn use_failing_fn(&mut self, name: &str) {
+        if let Some(position) = self
+            .failing_fn_pool
+            .iter()
+            .position(|(pooled_name, _)| *pooled_name == name)
+        {
+            let (_, source) = self.failing_fn_pool.remove(position);
+            self.extra_fns.push(source);
+        }
     }
 
     pub(super) fn plant_failing_group(&mut self, kind: GroupKind, one_member_fails: bool) {
@@ -153,6 +180,7 @@ impl Builder {
                 }
                 used_naps.push(nap_name);
             }
+            self.use_failing_fn(&callee);
             self.push(format!("let {bound_name} = {callee}({argument})"));
             members.push(GroupMember {
                 bound_name,

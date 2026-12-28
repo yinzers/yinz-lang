@@ -255,6 +255,7 @@ struct Builder {
     group_fns: Vec<GroupFn>,
     axis: Axis,
     extra_fns: Vec<String>,
+    failing_fn_pool: Vec<(&'static str, String)>,
     hosts: Vec<HostFn>,
     planted: Option<PlantedGroup>,
     allow_wait_io: bool,
@@ -291,6 +292,7 @@ impl Builder {
             group_fns: Vec::new(),
             axis: Axis::for_seed(seed),
             extra_fns: Vec::new(),
+            failing_fn_pool: Vec::new(),
             hosts: Vec::new(),
             planted: None,
             allow_wait_io: true,
@@ -461,7 +463,7 @@ impl Builder {
         let target = match self.axis {
             Axis::Baseline => 9 + self.rng.below(10),
             Axis::FailingMember | Axis::GroupInLoop | Axis::LongRunningMember => {
-                2 + self.rng.below(4)
+                1 + self.rng.below(4)
             }
         };
         let entry_group = match self.planted {
@@ -1181,7 +1183,7 @@ mod generator_contract {
             let guaranteed = if p.axis == Axis::Baseline {
                 10..=19
             } else {
-                3..=6
+                2..=5
             };
             assert!(
                 guaranteed.contains(&p.stmt_count),
