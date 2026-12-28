@@ -386,7 +386,7 @@ A suspending function (one whose body contains a `wait`) returns a `Shape`, a sh
 
 **`background`.** A bare-shape task result uses `HANDLE_RET_KIND_UNION`: the spawn wrapper's move function copies the region into one heap cell, the completion's ok word, which `h.receive()` reads as it reads a `Shape errors` ok word. An unreceived result, a failed `errors` task, a discarded call, and a group member that returned before the group joined are each released once (`handle_result_release_fn`, `callee_result_type`, `release_returned_value`).
 
-**Still declined, silently and never as an error:** a CPU group host that returns a shape. The host guard ("The guards a host must pass", `suspension_guards_fire_for_fn`, `crates/ynz-typeck/src/check.rs:16840-16847`) declines a host whose return is a `Shape` or `Shape errors`, and the host then lowers sequentially.
+**Still declined, silently and never as an error:** a CPU group host that returns a shape. The host guard ("The guards a host must pass", `suspension_guards_fire_for_fn`, `crates/ynz-typeck/src/check.rs:16840-16847`, applied to a host or a function that pauses only because of one, `crates/ynz-typeck/src/cpu_hosts.rs:316-320`) declines a host whose return is a `Shape` or `Shape errors`, and the host then lowers sequentially.
 
 ### Generic functions that wait
 
@@ -872,7 +872,7 @@ Four differences from `compute_cpu_promotions` and codegen's own sets, each the 
 
 | Guard | Trips when | Reachable from |
 |---|---|---|
-| Returns a `Shape` (or `Shape errors`) | the function returns one while pausing | the host; a caller of a host |
+| Returns a `Shape` (or `Shape errors`) | the function returns one and is a host or pauses only because of a host (`returns_checked`, `crates/ynz-typeck/src/cpu_hosts.rs:316-320`); a function that already suspends is not checked, so it may return a shape ("A suspending function returning a shape by value") | the host; a caller that pauses only because of a host |
 | Union slot (below) | a `let` or `return` binds a pausing call's result into a union | a caller of a host, new or already pausing; a host's own member bind |
 | Pausing call in a sub-expression position | `print(host())`, `host() + 1` | a caller of a host, new or already pausing |
 | Unsupported crossing type, shadowed crossing name | a `dynamic`, a stored `range`, or an unsized `Fixed … errors` local, or a re-declared name, live across the host's join or across a call to a host | the host; an already-pausing caller of a host |

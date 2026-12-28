@@ -13,9 +13,13 @@ metadata:
 
 # No-Runtime Mode — `--kernel` Flag for Bare-Metal Targets
 
-**Status**: Design locked. **Not built**: the compiler has no `--kernel` flag, and the `runtime.set*` functions below do not exist yet.
+**Status**: Design locked; the flag is partly built.
 
-User spec target: [`docs/reference/REF-tooling.md`](../../reference/REF-tooling.md) (gets a `--kernel` flag section when the flag ships).
+**Built**: `ynz build --kernel` (`crates/ynz-driver/src/main.rs:85-89`) sets `kernel` on the `BuildMode` salsa input (`crates/ynz-driver/src/main.rs:232-235`, `crates/ynz-parser/src/db.rs:36-46`); `ynz run` has no `--kernel` (`main.rs:290-293`). Under it, auto-parallelization and auto-SoA are off (`crates/ynz-typeck/src/cpu_hosts.rs:175-180`, `crates/ynz-typeck/src/soa.rs:343-345`), and these are compile errors with what, what instead and why: `wait` (`crates/ynz-typeck/src/check.rs:5948-5960`), `background` (`check.rs:5986-5996`), `sleep` (`check.rs:7236-7252`), a call to a suspending function (`check.rs:7377-7384`, as a method `check.rs:9989-9997`), `Channel<T>` construction (`check.rs:7903-7910`) and channel operations (`check.rs:7498-7509`).
+
+**Not built**: the other rows of the table below, and the `runtime.set*` functions. A program that uses `Array<T>`, `Map<K, V>`, `String` and `print` still builds and runs against the standard runtime under `--kernel` (checked with `ynz build --kernel`), so no allocator, output or panic primitive is required or injectable, and the binary is not libc-free.
+
+User spec target: [`docs/reference/REF-tooling.md`](../../reference/REF-tooling.md), which has no `--kernel` section yet.
 
 ---
 
@@ -123,7 +127,7 @@ Formal verification (for example "this function never allocates after initializa
 
 ## Open questions
 
-- Exact flag name: `--kernel`, `--bare` or `--no-runtime`.
+- Whether `--bare` or `--no-runtime` become aliases of `--kernel`, the flag name `ynz build` takes today.
 - Runtime-injection API shape: function pointers, contracts, or global static initialization.
 - Cross-compilation targets: which target triples `--kernel` supports (ARM Cortex-M, RISC-V, custom MMIO platforms).
 - Binary size: the no-runtime binary size baseline.
