@@ -1,6 +1,3 @@
-// WHY: the IDE keeps one compiler database for the whole session. The build mode is a tracked
-// input of that database, so a mode change must reach the next request without a restart.
-
 use lsp_types::{InlayHintLabel, Position, Range};
 use ynz_lsp::{
     capabilities::PositionEncoding, inlay_hint::inlay_hint_response, state::ServerState,
@@ -29,9 +26,8 @@ fn parallel_group_labels(state: &ServerState, uri: &lsp_types::Url) -> Vec<Strin
         .collect()
 }
 
-// bug: a build-mode change made while the IDE session is open does not reach the next inlay-hint request, so the editor keeps showing a parallel group the build no longer forms | tier: Medium
 #[test]
-fn a_build_mode_change_reaches_the_next_inlay_hint_request_without_a_restart() {
+fn medium_build_mode_change_is_ignored_by_the_next_inlay_hint_request_in_an_open_session() {
     let mut state = ServerState::new(PositionEncoding::Utf8);
     let uri = lsp_types::Url::from_file_path("/tmp/build_mode_input.ynz").expect("valid path");
     state.open_document(uri.clone(), TWO_INDEPENDENT_CALLS.to_string());

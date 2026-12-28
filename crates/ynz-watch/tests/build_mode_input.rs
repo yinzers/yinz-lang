@@ -1,7 +1,3 @@
-// WHY: `ynz watch` keeps one compiler database for the whole session and recreates it
-// periodically. The build mode is a tracked input of that database: a change must reach the
-// next rebuild without a restart, and must survive the periodic recreation.
-
 use std::path::{Path, PathBuf};
 
 use ynz_parser::BuildModeFlags;
@@ -23,9 +19,8 @@ fn spawns_in_next_rebuild(db: &mut WatchDb) -> bool {
     }
 }
 
-// bug: a build-mode change on a running watch session is ignored by the next rebuild, or is lost when the periodic rebuild recreates the database | tier: Medium
 #[test]
-fn a_build_mode_change_reaches_the_next_rebuild_and_survives_database_recreation() {
+fn medium_build_mode_change_is_ignored_by_the_next_rebuild_or_lost_on_database_recreation() {
     let mut db = init_db(&[WatchSourceFile {
         path: PathBuf::from(ENTRY),
         text: TWO_INDEPENDENT_CALLS.to_string(),
