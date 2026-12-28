@@ -269,6 +269,13 @@ function entrypoint() -> Nothing {
   print(`${kept.name} ${kept.nicknames.count() + 35}`)
 }
 "]));
+    high_a_discarded_suspending_shape_call_beside_a_different_used_callee_leaks_the_discarded_shape, "ada 36\n", ProgramSource::Inline(program(&[PERSON_WITH_NICKNAMES, MAKE_PERSON_WITH_NICKNAME_AFTER_SLEEP, &MAKE_PERSON_WITH_NICKNAME_AFTER_SLEEP.replace("makePerson", "makeOther"), "
+function entrypoint() -> Nothing {
+  makeOther()
+  let kept = makePerson()
+  print(`${kept.name} ${kept.nicknames.count() + 35}`)
+}
+"]));
     high_a_returned_shape_with_heap_fields_held_across_a_later_wait_is_lost_or_leaked, "ada 2 grace 1\n", ProgramSource::Inline(program(&[PERSON_WITH_NICKNAMES, "
 function makePerson(label: String) -> Person {
   wait sleep(1)

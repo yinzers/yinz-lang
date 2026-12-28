@@ -25,6 +25,10 @@ pub struct CodegenOutput {
     pub diagnostics: DiagnosticBucket,
 }
 
+fn auto_parallel_disabled(db: &dyn SourceFileRegistry) -> bool {
+    ynz_typeck::no_auto_parallel_input(db) || ynz_typeck::kernel_mode_input(db)
+}
+
 // ── frame_layouts_query cycle recovery ───────────────────────────────────────
 
 /// Cycle-initial placeholder for `frame_layouts_query` when the module is part of a
@@ -274,6 +278,11 @@ pub fn frame_layouts_query(
         &union_roles,
         &callee_size_resolver,
         &suspending_generic_instances,
+        &crate::emit::LayoutOverlap {
+            io_groups: !auto_parallel_disabled(db),
+            sig_table: &sig_output.sig_table,
+            imported_fns: &sig_output.imported_fns,
+        },
     ) else {
         return Arc::new(HashMap::new());
     };
@@ -412,7 +421,7 @@ pub fn codegen_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Cod
         &promotion.hosts,
         &layout,
         &check.effective_ownership,
-        ynz_typeck::no_auto_parallel_input(db) || ynz_typeck::kernel_mode_input(db),
+        auto_parallel_disabled(db),
     ) {
         Ok(artifact) => Arc::new(CodegenOutput {
             artifact,

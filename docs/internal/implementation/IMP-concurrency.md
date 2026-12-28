@@ -723,9 +723,157 @@ parallel: each spawn gets a per-invocation ctx, and the handle/result slots are 
 other's frame slots.  The independence analysis (`partition_groups_classified`) gates the
 same-callee branch on `MemberClass::Suspending` only, so CPU members skip it entirely.
 
-The restriction REMAINS for suspending (I/O) members: two calls to the same suspending function
-still collapse to sequential, because the I/O sub-frame is keyed by callee name (one slot per
-unique callee).  See "Design Divergences" below for the I/O cost and reversal path.
+Two calls to the same suspending (I/O) function overlap too, in a pure-I/O group: see "Same-Callee I/O Calls" below. Inside a fused CPU+I/O group the same-callee rule for suspending members remains.
+
+### One Host Decision — which functions pause or host a CPU group
+
+**Status**: built for card #2738. `decide_cpu_hosts` is `crates/ynz-typeck/src/cpu_hosts.rs:165`, called by `cpu_promotion_query` (`crates/ynz-typeck/src/queries.rs:746`). Codegen reads it at `crates/ynz-codegen/src/queries.rs:104` and `:394`; emit-time probing (`spike_cpu_candidates`, `stmt_contains_cpu_group`, `stmt_block_has_direct_cpu_group`, `crates/ynz-codegen/src/emit.rs:16024-16121`) gates on `hosts`; the hint reads it at `crates/ynz-typeck/src/inlay_hint_passes.rs:2173`. The proof programs are the `v0_3_c1_host_decision_*` fixtures; tests are `cpu_hosts.rs` (unit), `crates/ynz-codegen/tests/cpu_host_agreement.rs` and `crates/ynz-driver/tests/v03_c1_one_host_decision.rs`.
+
+#### The decision
+
+One pure function, `decide_cpu_hosts`, is the only place that decides which functions host a CPU group and so pause. `cpu_promotion_query` calls it after `check_query` and publishes two sets: `hosts` (the functions that spawn their admitted group) and `pausing` (`base` plus the closure of `hosts` under "calls a host", where `base` is the local suspending set plus the imported suspending names, `build_effective_suspend_set`). A caller of a host is in `pausing` because codegen must lower it as a state machine: a plain function that calls a host's state machine runs the runtime's `block_on` from inside a worker, which aborts ("Cannot start a runtime from within a runtime"). Before this change `pausing` held the hosts only, so a function that called a host, or a host that called a host, printed the right value under `--no-auto-parallel` and aborted in the default build. Typeck's guards cannot read it: `check_query` is upstream of `cpu_promotion_query`, so making `check` read the answer is a salsa cycle. They stay on the suspends-only set, and the function runs the same guard predicate on the set a promoted host would produce, so a host that would fail one declines.
+
+| Reader | Reads | Deleted |
+|---|---|---|
+| Codegen `frame_layouts_query` and `codegen_query` (`crates/ynz-codegen/src/queries.rs`) | `hosts` and `pausing` | `spike_host_subset` (`emit.rs`), the two unions of hosts into the base set, `promoted_refusals` (the post-hoc compile error, unreachable once the function covers every union slot) |
+| Emit-time probes (`spike_cpu_candidates`, `emit.rs`) | `hosts` (a function not in it lowers sequentially) | the emit-time re-decision by `admitted_cpu_group` over `base ∪ hosts` |
+| `parallel_group_hints` (`inlay_hint_passes.rs`) | `hosts` and `pausing` | the hint's own `spike_hosts` derivation |
+| `compute_cpu_promotions` and its `collect_cpu_callees` | — | replaced by the function |
+| `check_function`'s guards | the suspends-only set, unchanged | — |
+
+`possibly_cpu_promoted` is not deleted: it decides no host. It is the first stage of the same pipeline (every candidate and every caller of one, before any probe) and `check` reads it for ownership facts that must hold for any function that may pause (`loop_hands_rows_over`, `element_owner_dies_with_the_call`, `fixed_instances_of`, `unsized_lengths_of_once_only_functions`). It is renamed `may_pause_after_promotion` and defined in the same module as the function, from the same `cpu_promotion_candidates`; a test asserts `pausing ⊆ may_pause_after_promotion` for every proof program, because the probe only ever removes hosts.
+
+#### Algorithm
+
+```
+hosts := { c in cpu_promotion_candidates(module) : admitted_cpu_group(c, base) is Some }   // each alone, as `spike_host_subset` did
+loop:
+    hosts := { h in hosts : admitted_cpu_group(h, base ∪ closure(hosts)) is Some }     // the view emit has
+    closure := suspends_with_extra_seeds(hosts)                               // callers of a host pause too
+    probed := (closure ∖ base) ∪ (hosts ∩ base) ∪ { f in base : f calls a function of closure ∖ base }
+    for f in probed:
+        pausing_for_f := closure ∪ (the callees of f's admitted group, if f is a host)
+        if suspension_guards_fire_for_fn(f, pausing_for_f): remove every host reachable from f
+until hosts did not change
+pausing := base ∪ closure(hosts)                                     // callers of a host lower as state machines
+```
+
+Admission starts from each candidate alone against `base`. Seeding the first round with every candidate instead would let a candidate that is never admitted (a function whose spawn argument is an expression, say) make its callers' members pausing and decline their groups: `v0_3_m3d_spike_r_nested_groups.ynz`, where `entrypoint` spawns `work(5)` and `work(6)` and `work` is not admissible, must keep `entrypoint` as its host. When two admitted hosts conflict (an outer group whose members are themselves hosts), the round keeps the inner host and declines the outer one, which is the lowering emit gave before this change, without the dead reserve.
+
+Each round removes at least one host or ends, so it runs at most one round per candidate plus one; every round reads only the previous round's `hosts`, so the result does not depend on iteration order. A decline is always the sequential lowering `--no-auto-parallel` gives.
+
+Four differences from `compute_cpu_promotions` and codegen's own sets, each the producer of a bug reproduced on the spike or on main:
+
+- **The probe covers an already-suspending caller of a host in full.** Today only `newly-SM` functions and hosts that are themselves `base` get the guards. A `base` function that calls a host gets a new pause at that call and was probed for the union slot only. Today an already-suspending `entrypoint` holding `let r = range(0, 3)` across `let h = host()` prints `6, 7, 8, …` without end in the default build and `0, 1, 2` with `--no-auto-parallel`; `print(host())` in one panics in the state-machine lowering ("compiler bug"). Both are guards (`UnsupportedCrossingLocalType`, `SubExprSuspendViolation`) that fire for a real `wait` there.
+- **The probe's host set is the admitted set.** Today the closure is seeded by every candidate, so a candidate that codegen never hosts can decline a real host through its callers' guards. The seed is `hosts`, after admission.
+- **Admission is checked against `base ∪ closure(hosts)`, the set emit sees.** Today `spike_host_subset` admits against `base` and the emit-time probe against `base ∪ hosts`, so a host whose later statement calls another host is counted as a host (48 bytes of handle and result reserve) and then run sequentially (parked entry #554). The function drops it, so the reserve is not allocated.
+- **Callers of a host are published as pausing.** Codegen read `base ∪ hosts`, so a plain function that called a host (or a host that called a host) was lowered as an ordinary function and aborted in the default build with "Cannot start a runtime from within a runtime", on main as well as on the spike base. `pausing` is now `base ∪ closure(hosts)`, the set the guard probe already assumed.
+
+**Fused groups are not hosts.** A mixed CPU+I/O group (`admitted_fused_group`) sits in a function that already pauses at the group's own I/O member, so the group adds no pause and no guard a `wait` there did not already pass; `admitted_fused_group` stays its only decider, classifying members against the published `pausing`. A candidate that owns only a fused group is dropped from `hosts` by the admission step above. `v03_c1_one_host_decision.rs` pins this with a fused group next to crossing locals: it stays fused and prints what `--no-auto-parallel` prints, and the unit test asserts it is not in `hosts`.
+
+#### The guards a host must pass
+
+`suspension_guards_fire_for_fn` is the one predicate; `check_function` reports the same checks as diagnostics. Each row lists what a promoted host or a call to one can trip:
+
+| Guard | Trips when | Reachable from |
+|---|---|---|
+| Returns a `Shape` (or `Shape errors`) | the function returns one while pausing | the host; a caller of a host |
+| Union slot (below) | a `let` or `return` binds a pausing call's result into a union | a caller of a host, new or already pausing; a host's own member bind |
+| Pausing call in a sub-expression position | `print(host())`, `host() + 1` | a caller of a host, new or already pausing |
+| Unsupported crossing type, shadowed crossing name | a `dynamic`, a stored `range`, or an unsized `Fixed … errors` local, or a re-declared name, live across the host's join or across a call to a host | the host; an already-pausing caller of a host |
+| Parameter shadow | a host's nested `let` shares a parameter's name-keyed frame slot | the host |
+| Stored range, expression iterator, map entry field with a `wait` in the loop body | `block_contains_wait` on the loop body | none: a join or a host call is not a `wait`, so these are unchanged by promotion |
+
+`v03_c1_one_host_decision.rs` has one test per reachable row. Each asserts the host declines (no spike trampoline in the default build's IR) and the output equals `--no-auto-parallel`. Against the spike base, the range held across a host call, `print(host())`, `host() + 1` in an already-pausing caller and the host-calls-host program fail; the unit test `a_declining_program_publishes_no_host` fails with the guard probe removed.
+
+#### Union slots and union returns
+
+A pausing function binds its callee's result as the raw return word. Every union representation (a value-only union, a heap-variant union, an envelope union with a shape variant; `IMP-unions.md`) is wrapped at the one coercion point, `lower_expr`, which the state-machine `let` and `return` bypass, so a raw result bound into a union slot reads a wrong tag. Typeck records every wrapped value in `union_coercions`; `suspending_union_let_diagnostic` and `suspending_union_return_diagnostic` read it.
+
+| Case | Program shape | Before this change (default build) | After |
+|---|---|---|---|
+| Union slot, caller becomes a pausing function only because of the host | `let u: Int \| String = host()` | refusal "pauses and resumes before it gives its value" | the host declines; compiles; output equals `--no-auto-parallel` |
+| Union slot, caller already pauses | `wait sleep(1)` then `let m: Mixed = host()` | same refusal | same |
+| Union return, either caller state | `function pick() -> Mixed { return host() }` | refusal "can't be returned straight from this function" | same |
+| A host's own group member bound into a union (`let a: Mixed = leaf(10)`) | inside the host | compiles, no spawn today | pinned by a test: stays declined, output unchanged |
+| A real suspending callee (`wait`, `sleep`, I/O) into a union slot | `let m: Mixed = count()` with a pausing `count` | refusal in both modes | unchanged: wrong in both modes, so it stays a teaching error |
+
+The refusals of the first three rows were a default-build-only compile error; with the function they are declines. `--no-auto-parallel` already compiled all three, so the same source now compiles and prints the same in both modes. The two `v03_m9_union_coerce` tests that pinned the refusal assert the decline and identical output instead.
+
+#### When it runs, and what it costs
+
+- **Time**: after type checking, inside the promotion probe, in `cpu_promotion_query`. It is a salsa query, so an unchanged module is not re-analysed. A module with no parallelizable CPU group has no candidate, the loop ends at once, and it pays nothing.
+- **Cost**: each round is O(hosts · N · S²) for admission plus O(probed · stmts · crossings) for the guards, and at most one round per candidate plus one. The added work against `compute_cpu_promotions` is the guard probe of `base` callers of a host and the admission step. The removed work is three re-derivations (`spike_host_subset` in `frame_layouts_query` and in `codegen_query`, and the hint's own admission pass). Measured on the fixture with the most hosts (`v0_3_m3d_nested_group_with_suspending_callee.ynz`, release build, a fresh database per run, median of 40, so it includes `check_query` and the signatures): 305 µs on the spike base against 332 µs here. It is cheap enough to stay in debug builds.
+- **Flags**: the function takes `no_auto_parallel` and `kernel_mode` as arguments and returns no hosts under either. `cpu_promotion_query` reads them from `no_auto_parallel_input` and `kernel_mode_input` (card #2739's build-mode input), so a build-mode switch in one database re-decides the hosts. This change adds no environment read.
+
+#### Auto-promotion checklist
+
+- **A stricter or faster form the compiler can prove fits**: yes, the existing one. A group of independent CPU calls runs on separate cores. This change adds no new form; it makes the proof complete, so a group whose host would fail a guard stays sequential instead of compiling wrongly or failing only in the default build.
+- **Surfaces**: codegen promotion and the `parallel_groups` IDE hint, both existing and both now reading the same `hosts`. The hint has no typeable explicit form, so it is informational. No Tier 3 lint exists for this feature and none is added here.
+- **Hover**: unchanged (`parallel_groups`, `registry/features.toml`).
+- **Teaching error when the proof fails**: there is none and none is added: a host that fails a guard declines silently, as every earlier decline did. The union refusals are removed because the function turns them into declines. A decline reason in the hint or a lint (`prefer-…-when-…`, with the failing guard in its WHAT/WHAT INSTEAD/WHY) would be a new surface; it is not in this card's ask.
+- **Overrides**:
+  - *Force a decline*: `--no-auto-parallel` (global) and an explicit `wait` between two statements (per site) already say it. A per-function knob has no use case they do not cover and would be a second way to say it.
+  - *Force a host the function declined*: not possible. A declined host would compile wrongly (the already-pausing-caller cases above) and the compiler cannot manufacture the missing frame home.
+  - *`--kernel`*: no scheduler, so no host; the same flag input, not a new one.
+
+### Same-Callee I/O Calls — one sub-frame slot per overlapping call
+
+**Status**: built for card #2742 (plan #35, gap 3). Before it, `fetch(1); fetch(2)` lowered sequentially because the I/O partition, the frame layout and six child lookups keyed the sub-frame by callee name. The code is `io_group_slots.rs` (the numbering, the layout walk), `FrameLayout::child_offset` and `LayoutOverlap` in `crates/ynz-codegen/src/emit.rs`, and the `enclosing_fn` parameter of `partition_independent_groups`. The proof programs are `crates/ynz-driver/tests/v03_c3_same_callee_io_overlap.rs` and the `same_callee_slot_case!` cases in `crates/ynz-codegen/tests/frame_layouts_query.rs`. Measured by running the compiled program (`wait sleep(200)` per call, debug-built `ynz`, `-O2` program, three runs each): at `7d78796c3b1e`, before this change, one call 203 ms and the pair 404 ms; at `bfc1a3d7cf51`, one call 204 ms and the pair 204 to 207 ms. The driver test `high_tier_two_same_callee_io_calls_take_about_one_calls_wall_time` asserts the pair under 1.3× one call (400 ms sleeps).
+
+#### The decision
+
+An I/O sub-frame slot is keyed by `(callee symbol, ordinal)`, where the ordinal is the member's position among the members of the SAME callee inside one `Parallel` group (0 for the first, 1 for the second). A call outside a group, and the first same-callee member of a group, use ordinal 0, which is today's one slot. A callee's slot count in a frame is the largest number of its members in any one group of that function. Groups run one after another, so they reuse the same slots; only calls that overlap pay for a second sub-frame. Alternatives weighed in the commit: a slot per call site (every sequential repeat grows the frame) and `(group, member)` as the CPU path keys (no reuse across groups).
+
+| Producer | Today | After |
+|---|---|---|
+| `partition_independent_groups` (`crates/ynz-typeck/src/independence.rs`), read by codegen's `lower_sm_block` and the `parallel_groups` hint | flushes the pending group when a member's callee is already in it | no callee-name rule. The enclosing function's own name is passed in; two members that both call it still flush, see below |
+| `build_frame_layouts` and `compute_frame_size` (`crates/ynz-codegen/src/emit.rs`) | one `(callee, offset)` per unique callee in `direct_children` | one `(callee, ordinal, offset)` per slot; `direct_children` carries the slot count; `compute_frame_size` adds `slots × child size` |
+| The six lookups that `find` a child by callee name: `emit_io_member_init`, the I/O member poll, the group post-read in `emit_independent_group_poll`, `embedded_drop_child`, the fused group's I/O bind, the sequential `emit_suspending_call_inline_poll` | name only | `(callee, ordinal)`; the pure-I/O group emitters take each member's ordinal from the one helper below; the fused group and the sequential call always use ordinal 0 |
+| `admitted_fused_group` rule 4 and the `partition_groups_classified` same-callee rule | distinct suspending callees | unchanged, see "What stays sequential" |
+
+`state_machine.rs` holds no key: only its `child_frame_ptr(offset)` is read, and its layout comment (one sub-frame per callee) is corrected. The change there is the comment's table, nothing else.
+
+**One producer of the slot list.** A function `io_group_member_slots(group) -> Vec<(callee symbol, ordinal)>` is the only place that numbers members. `build_frame_layouts` calls it for every `Parallel` group of every block emit lowers through `lower_sm_block` (the function body, `if` and `match` arms, loop bodies) to find each callee's slot count; the group emitters call it for the group they lower. A lookup that finds no slot is an `Err`, as the missing-slot lookups are today, so a layout that drifts from emit fails the build and not the run. A parity test builds the layouts for the proof programs and asserts every group member resolves.
+
+
+#### What stays sequential
+
+- **Two members of the enclosing function itself.** A recursive callee has no embedded slot; it has one heap-pointer slot (`recursion_slot`) freed after each call. Two overlapping recursive calls would need two, so the partition still flushes a group that already holds a call of the enclosing function. Mutual cycles are already a compile error (`MutualSuspensionCycle`), so a callee that is a cycle but not the function itself does not occur. Two calls of the enclosing function in a function body build and print what `--no-auto-parallel` prints (`down(n - 1); down(n - 2)`); a group of one call of the enclosing function and one call of another callee fails the build ("no child frame slot for `down` in `down`", measured at 7d78796c3b1e, before this change), and this change does not touch it. Decline reason: one `recursion_slot` serves one in-flight recursive call. Parked with the fused lift.
+- **A fused CPU+I/O group.** `admitted_fused_group` rule 4 (no two suspending members share a callee) and `partition_groups_classified` keep their rule. Their consumers (`decide_cpu_hosts`, `admitted_fused_group`) size a CPU reserve and a result block next to the I/O sub-frames, and lifting the rule there is a separate change with its own fixtures (`v0_3_m3g_matrix_*`). `fetch(1); fetch(2); crunch(3)` still overlaps the two fetches: the CPU call is a `Singleton` in the I/O partition. Decline reason: the fused group's reserve and result block are sized per member class by `decide_cpu_hosts`' admission, which this change does not touch. Parked, not built.
+- **Everything the independence analysis already sequences**: a data dependency, a mutable-heap argument (the conservative write floor), an explicit `wait`, a non-direct call. Unchanged; the name rule was the only one of its checks that was about frame layout rather than safety.
+
+#### Why the slot is per call and not shared
+
+Two same-callee members that share a slot would write one callee's `resume_point`, locals, return slot and `number errors` staging slot twice, so the second member's arguments overwrite the first's in flight. That is the hazard the name rule guarded. A slot per overlapping member makes each member's state and result its own, which is what the post-read already assumes (each member reads its own `child_frame`). Cancellation follows: `register_drop_state` already takes one embedded member per group member, each at its own offset, so a dropped parent releases each sub-frame once.
+
+#### When it runs, and what it costs
+
+- **Time**: the layout walk calls `partition_independent_groups` once more per block per function (O(S²) per block, already paid by emit and the hint). Runs inside `frame_layouts_query`, a salsa query, so an unchanged module pays nothing.
+- **Memory**: a group of k same-callee members adds `(k - 1) ×` that callee's frame size to the parent's one `ynz_alloc`. A function with no same-callee group has a byte-identical layout. No extra allocation per call: still one `ynz_alloc` and one free per task tree.
+- **Runtime**: none beyond the overlap itself. Each resume re-polls every pending member, as it does for distinct callees.
+
+#### Foundation and proof
+
+The foundation is the frame layout: offsets the six lookups read. It is proven by the first run, the overlap test, not by a spike: the layout is predictable from the existing distinct-callee path, which already embeds N sub-frames and polls them in one group. Exit test (High tier: data integrity, a wrong slot corrupts a result):
+
+- `fetch(1); fetch(2)` against a delayed I/O stub takes under 1.3× one call's wall time.
+- Two same-callee calls with different arguments return their own results, for each return class the group path carries (Int, String, Number, an `errors` result), and stdout equals `--no-auto-parallel` byte for byte.
+- ASan, with balanced alloc/free counts, at `-O0` and `-O2` (the nested-groups program, which also pins that a group formed).
+- With the same-callee rule restored in the partition, the overlap test and every pair case fail.
+- The unit case `two_calls_of_one_callee_are_sequenced` became `two_independent_calls_of_one_callee_run_in_one_group`; `v0_3_m3b_p4_*_sequentializes` pin the heap-argument floor and did not change.
+
+#### Auto-promotion checklist
+
+- **A stricter or faster form the compiler can prove fits**: yes, the existing one. Independent I/O calls run overlapped. The proof (the independence analysis) is unchanged; this change removes a layout limit, not a safety check, so the same program that was proven independent now gets the form.
+- **Surfaces**: codegen promotion and the `parallel_groups` IDE hint (`registry/features.toml`), both reading `partition_independent_groups`, so the hint now marks a same-callee pair with no change to the hint code. The form has no typeable explicit Yinz syntax (the overlap is not a keyword), so the hint is informational, as for distinct callees.
+- **Lint rule name**: none. No Tier 3 lint exists for I/O overlap and none is added: there is no explicit form for a lint to suggest, and a lint with no promotion is banned.
+- **IDE hint and hover**: unchanged, `parallel_groups`. Inline text and hover are the distinct-callee text.
+- **Teaching error when the proof fails**: none. A group that fails a rule stays sequential silently, as every earlier decline did; the same-callee decline that was silent is gone for I/O. A decline reason would be a new surface and is not in this card's ask.
+- **Overrides**:
+  - *Force sequential*: `--no-auto-parallel` (global) and an explicit `wait` between the calls (per site) already say it; a per-call knob would be a second way to say it.
+  - *Force overlap the compiler declined*: not possible for a data dependency or a mutable-heap argument (it would race), and for two calls of the enclosing function it has no use case that justifies a second heap slot.
+  - *`--kernel`*: no scheduler and no I/O overlap, so it is unaffected; this adds no environment read.
 
 ### One Host Decision — which functions pause or host a CPU group
 
@@ -870,7 +1018,7 @@ A top-level group is admitted for fusion (`admitted_fused_group`, `crates/ynz-ty
    single-class run is not "fused"; it is handled entirely by the existing, separately-tested
    pure-CPU or pure-I/O path, unchanged.
 4. **No two `Suspending` members share the same callee name** — the
-   same-callee-I/O restriction (above) still applies within a fused group; `Cpu` members are
+   same-callee rule stays in a fused group (see "Same-Callee I/O Calls", "What stays sequential"); `Cpu` members are
    unaffected ("Same-Callee CPU Calls" above).
 5. **No member's argument references an earlier member's bind name** — the same independence
    check `admitted_cpu_group` already applies to CPU members.
@@ -893,8 +1041,7 @@ did without fusion (unchanged pure-CPU or pure-I/O path, or fully sequential).
 - **A NESTED mixed group** (inside `if`/`while`/`for`/`match`) — the existing pure-CPU nested
   machinery's frame-slot reasoning does not yet extend to a nested fused group.
 - **A parameter-bearing host** — rule 7 above.
-- **Two members of the same suspending callee** — rule 4 above (the
-  same-callee-I/O restriction, unchanged by fusion).
+- **Two members of the same suspending callee** — rule 4 above, only inside a fused group (a pure-I/O group overlaps them).
 - **A loop-body group, or a function with a second (multi-group ≥2) parallelizable run** — the
   same decline shapes as the pure-CPU path, unchanged; a mixed group is not a new escape hatch for either.
 - **A wide-EC-return member** (`Shape errors` / any return class the `YnzCpuResult` ABI cannot
@@ -903,11 +1050,7 @@ did without fusion (unchanged pure-CPU or pure-I/O path, or fully sequential).
   decimal cell the callee's `return` made, and the join frees it.
 - **A non-scalar argument** (anything other than a bare `IntLit`/`Ident`), or a CPU member's argument that is a `Float`, `String` or `Boolean` or an expression — rule 2 above. The whole group declines and the function runs sequentially.
 
-Each of these is a scoped, permanent-for-now decline with its own trigger and cost (multi-group ≥2,
-loop-body groups, and same-callee I/O overlap are the pure-CPU and I/O-overlap declines this section already
-cross-references above; nested fused groups and the parameter-bearing bar are fused-specific). Each of these shapes runs
-fully sequential without fusion too — fusion only ADDS a fused path for shapes that were
-never fusable otherwise; it never narrows what already fires.
+Multi-group ≥2 and loop-body groups are the pure-CPU declines this section already cross-references above; nested fused groups, the parameter-bearing bar and the same-callee rule are fused-specific. Fusion only ADDS a fused path; a declined shape lowers as it did without fusion, and a same-callee I/O pair there still overlaps in its own pure-I/O group.
 
 ---
 
@@ -1195,18 +1338,6 @@ In force, with nothing open: the close mechanism, the name, `receive()` → `May
 ## Design Divergences (Auto-Parallelization Pass)
 
 Where the shipped auto-parallelization pass is narrower than the concurrency model, each limit names its concrete cost and reversal path. (The heading name is referenced from `crates/ynz-typeck/src/independence.rs` and the `v0_3_m3b_p4_*_sequentializes.ynz` fixtures.)
-
-### Same-callee concurrent calls run sequentially (suspending/I/O members only)
-
-**Scope**: applies to I/O-overlap parallelization only.  CPU parallelization has no such restriction (see "Same-Callee CPU Calls" above): two data-independent calls to the same CPU callee DO run in parallel, because CPU spawns are keyed by `(group, member-index)` with a per-invocation ctx rather than by callee name.
-
-**The model**: independent operations auto-parallelize regardless of which function they call.
-
-**What the pass does**: two calls to the same *suspending* function (e.g., `worker(1)` followed by `worker(2)`) are lowered sequentially, even when they are data-independent.  This does NOT apply to CPU calls: two data-independent `crunchStat(x)` + `crunchStat(y)` (or `fib(40)` + `fib(41)`) parallelize, since the CPU path uses per-invocation ctx + member-index slot keying.
-
-**Named cost**: the I/O sub-frame allocates one slot per unique suspending callee name. Two concurrent invocations of the same *suspending* callee would require two slots with a disambiguation scheme — a separate concern in `build_frame_layouts`. Calling the same suspending helper twice in a row doesn't parallelize; it runs sequentially, which is always correct.  CPU members pay no such cost.
-
-**Reversal path**: extend `build_frame_layouts` to allocate N sub-frame slots per suspending callee name when a suspending function is called more than once in a straight-line block, keyed on (callee_name, invocation_index) — mirroring the (group, member-index) keying the CPU path already uses. The independence analysis and join codegen are already class-agnostic; only the I/O frame-layout phase needs the extension.
 
 ### Write-effect uses a TYPE-BASED conservative floor — mutable-heap arguments never parallelize
 

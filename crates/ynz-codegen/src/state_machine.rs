@@ -17,7 +17,7 @@
 /// # Composed frame layout (P7 — inline poll-and-yield, no bridge)
 ///
 /// Each suspending fn has a composed frame: its own header + return_slot + locals +
-/// embedded sub-frames for each suspending callee at compile-time-fixed offsets.
+/// embedded sub-frames for each suspending callee call that overlaps another, at compile-time-fixed offsets.
 /// The entire call tree shares ONE `ynz_alloc` per spawned task.
 ///
 /// Per frame / sub-frame:
