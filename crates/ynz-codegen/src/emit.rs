@@ -17730,7 +17730,9 @@ fn emit_independent_group_poll<'ctx, 'g>(
                 cg.errors_capable_locals.insert(name.clone());
             }
         }
-        // For Stmt::Expr, return value is discarded (the existing sequential path does the same).
+        if let Stmt::Expr(call) = stmt {
+            bind_discarded_sm_call_result(cg, call, ret_val)?;
+        }
     }
 
     for opened in opened_temporary_frames.into_iter().rev() {
