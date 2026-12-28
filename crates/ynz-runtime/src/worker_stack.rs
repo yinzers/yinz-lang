@@ -2,22 +2,22 @@ const TOKIO_DEFAULT_STACK_BYTES: usize = 2 * 1024 * 1024;
 const FALLBACK_STACK_BYTES: usize = 8 * 1024 * 1024;
 const MAX_STACK_BYTES: usize = 256 * 1024 * 1024;
 
-#[cfg(all(unix, target_pointer_width = "64"))]
+#[cfg(all(unix, target_pointer_width = "64", not(miri)))]
 #[repr(C)]
 struct Rlimit {
     current: u64,
     _hard_limit: u64,
 }
 
-#[cfg(all(unix, target_pointer_width = "64"))]
+#[cfg(all(unix, target_pointer_width = "64", not(miri)))]
 const RLIMIT_STACK: std::ffi::c_int = 3;
 
-#[cfg(all(unix, target_pointer_width = "64"))]
+#[cfg(all(unix, target_pointer_width = "64", not(miri)))]
 extern "C" {
     fn getrlimit(resource: std::ffi::c_int, limit: *mut Rlimit) -> std::ffi::c_int;
 }
 
-#[cfg(all(unix, target_pointer_width = "64"))]
+#[cfg(all(unix, target_pointer_width = "64", not(miri)))]
 fn main_thread_stack_limit() -> Option<u64> {
     let mut limit = Rlimit {
         current: 0,
@@ -28,7 +28,7 @@ fn main_thread_stack_limit() -> Option<u64> {
     (status == 0).then_some(limit.current)
 }
 
-#[cfg(not(all(unix, target_pointer_width = "64")))]
+#[cfg(any(not(unix), not(target_pointer_width = "64"), miri))]
 fn main_thread_stack_limit() -> Option<u64> {
     None
 }
@@ -68,7 +68,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[cfg(all(unix, target_pointer_width = "64", not(miri)))]
     #[test]
     fn high_the_real_main_thread_limit_is_readable() {
         assert!(main_thread_stack_limit().is_some());
