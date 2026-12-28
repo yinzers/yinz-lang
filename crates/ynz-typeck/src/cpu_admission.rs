@@ -26,7 +26,9 @@ use std::collections::{HashMap, HashSet};
 
 use ynz_ast::nodes::{Block, Expr, FunctionDecl, Stmt};
 
-use crate::independence::{collect_ident_names, stmt_call_args, stmt_has_explicit_wait};
+use crate::independence::{
+    collect_ident_names, cpu_arg_class, stmt_call_args, stmt_has_explicit_wait, CpuArgClass,
+};
 use crate::release_plan::stmt_span;
 use crate::suspension_source::is_base_suspension_intrinsic;
 use crate::types::Type;
@@ -284,6 +286,59 @@ fn arg_carried_by_spawn_ctx(arg: &Expr, expr_types: &ExprTypes) -> bool {
     }
 }
 
+fn expression_is_owned_by_the_host(value: &Expr) -> bool {
+    matches!(
+        value,
+        Expr::StringLit(..) | Expr::ArrayLit { .. } | Expr::InterpolatedString(..) | Expr::Call(_)
+    )
+}
+
+fn local_is_owned_by_the_host(name: &str, earlier_stmts: &[Stmt]) -> bool {
+    if earlier_stmts
+        .iter()
+        .any(|stmt| stmt_assigns_name(stmt, name))
+    {
+        return false;
+    }
+    earlier_stmts
+        .iter()
+        .rev()
+        .find_map(|stmt| match stmt {
+            Stmt::Let {
+                name: bound, value, ..
+            } if bound == name => Some(expression_is_owned_by_the_host(value)),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
+fn literal_argument_is_carried(span: &ynz_diagnostics::SourceSpan, expr_types: &ExprTypes) -> bool {
+    expr_types
+        .get(&(span.start, span.end))
+        .and_then(cpu_arg_class)
+        .is_some_and(|class| class == CpuArgClass::Bits)
+}
+
+pub fn cpu_member_carry(args: &[Expr], earlier_stmts: &[Stmt], expr_types: &ExprTypes) -> bool {
+    !args.is_empty()
+        && args.iter().all(|arg| match arg {
+            Expr::IntLit(_, span) | Expr::BoolLit(_, span) | Expr::NumberLit(_, span) => {
+                literal_argument_is_carried(span, expr_types)
+            }
+            Expr::Ident(name, span) => {
+                match expr_types
+                    .get(&(span.start, span.end))
+                    .and_then(cpu_arg_class)
+                {
+                    Some(CpuArgClass::Bits | CpuArgClass::NumberCell) => true,
+                    Some(CpuArgClass::Borrowed) => local_is_owned_by_the_host(name, earlier_stmts),
+                    None => false,
+                }
+            }
+            _ => false,
+        })
+}
+
 fn single_carried_scalar_arg(args: &[Expr], expr_types: &ExprTypes) -> bool {
     single_scalar_arg(args) && arg_carried_by_spawn_ctx(&args[0], expr_types)
 }
@@ -508,7 +563,7 @@ fn block_cpu_group_members(
             | Stmt::Expr(Expr::Call(c)) => c,
             _ => return false,
         };
-        single_carried_scalar_arg(&call.args, expr_types)
+        cpu_member_carry(&call.args, &stmts[..first_idx], expr_types)
     };
     if member_indices.iter().any(|&i| !args_lowerable(i)) {
         return None;

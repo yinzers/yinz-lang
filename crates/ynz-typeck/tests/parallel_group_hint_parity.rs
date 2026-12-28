@@ -633,17 +633,17 @@ macro_rules! member_argument_type_case {
     };
 }
 
-mod high_cpu_member_argument_type_the_spawn_ctx_cannot_carry_is_admitted {
+mod high_cpu_member_argument_types_the_member_carrier_delivers_are_admitted {
     use super::*;
 
     member_argument_type_case!(int_local_argument_is_carried, param: "Int", binding: "let v = 7", argument: "v", admitted: Some(2));
     member_argument_type_case!(int_literal_argument_is_carried, param: "Int", binding: "let v = 7", argument: "5", admitted: Some(2));
     member_argument_type_case!(number_local_argument_is_carried, param: "Number", binding: "let v: Number = 1.5", argument: "v", admitted: Some(2));
-    member_argument_type_case!(float_local_argument_is_declined, param: "Float", binding: "let v: Float = 3.5.toFloat()", argument: "v", admitted: None);
-    member_argument_type_case!(int_literal_to_float_param_is_declined, param: "Float", binding: "let v = 7", argument: "2", admitted: None);
-    member_argument_type_case!(boolean_local_argument_is_declined, param: "Boolean", binding: "let v = true", argument: "v", admitted: None);
-    member_argument_type_case!(string_local_argument_is_declined, param: "String", binding: "let v = `hello`", argument: "v", admitted: None);
-    member_argument_type_case!(array_local_argument_is_declined, param: "Array<Int>", binding: "let v: Array<Int> = [1, 2, 3]", argument: "v", admitted: None);
+    member_argument_type_case!(float_local_argument_is_carried, param: "Float", binding: "let v: Float = 3.5.toFloat()", argument: "v", admitted: Some(2));
+    member_argument_type_case!(int_literal_to_float_param_is_carried, param: "Float", binding: "let v = 7", argument: "2", admitted: Some(2));
+    member_argument_type_case!(boolean_local_argument_is_carried, param: "Boolean", binding: "let v = true", argument: "v", admitted: Some(2));
+    member_argument_type_case!(string_local_argument_is_carried, param: "String", binding: "let v = `hello`", argument: "v", admitted: Some(2));
+    member_argument_type_case!(array_local_argument_is_carried, param: "Array<Int>", binding: "let v: Array<Int> = [1, 2, 3]", argument: "v", admitted: Some(2));
     member_argument_type_case!(map_local_argument_is_declined, param: "Map<String, Int>", binding: "let v: Map<String, Int> = {`a`: 1}", argument: "v", admitted: None);
 }
 

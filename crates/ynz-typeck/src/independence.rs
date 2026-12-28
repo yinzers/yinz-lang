@@ -166,7 +166,7 @@ pub fn partition_independent_groups<'a>(
         // Check independence against every pending group member.
         let independent_of_all = pending
             .iter()
-            .all(|&prev| stmts_are_independent(prev, stmt, &write_effects));
+            .all(|&prev| stmts_are_independent(prev, stmt, &write_effects, false));
 
         if independent_of_all {
             pending.push(stmt);
@@ -216,6 +216,7 @@ pub struct CpuCandidacy<'a> {
     pub does_real_work: &'a HashSet<String>,
     /// The name of the function whose body is being partitioned.
     pub enclosing_fn: &'a str,
+    pub read_only_callees: &'a HashSet<String>,
 }
 
 /// Classify a statement as a CPU-parallel candidate, returning the callee name when
@@ -259,9 +260,55 @@ fn stmt_cpu_callee(
     Some(callee_name.to_string())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CpuArgClass {
+    Bits,
+    NumberCell,
+    Borrowed,
+}
+
+pub fn cpu_arg_class(ty: &crate::types::Type) -> Option<CpuArgClass> {
+    use crate::types::Type;
+    match ty {
+        Type::Int | Type::Float | Type::Bool => Some(CpuArgClass::Bits),
+        Type::Number { precision } if *precision <= 34 => Some(CpuArgClass::NumberCell),
+        Type::String => Some(CpuArgClass::Borrowed),
+        Type::BuiltinArray { elem }
+            if matches!(**elem, Type::Int | Type::Float | Type::Bool | Type::String) =>
+        {
+            Some(CpuArgClass::Borrowed)
+        }
+        _ => None,
+    }
+}
+
+fn cpu_member_params_are_carried(
+    function_name: &str,
+    signature: &FunctionSig,
+    ownership: &crate::effective_ownership::EffectiveOwnershipReport,
+) -> bool {
+    use crate::effective_ownership::EffectiveOwnership;
+    use ynz_ast::nodes::OwnershipModifier;
+    signature
+        .params
+        .iter()
+        .enumerate()
+        .all(|(position, (_, ty))| match cpu_arg_class(ty) {
+            None => false,
+            Some(CpuArgClass::Borrowed) => {
+                matches!(
+                    signature.param_ownerships.get(position),
+                    Some(None | Some(OwnershipModifier::Share))
+                ) && ownership.ownership_of(function_name, position) == EffectiveOwnership::Reads
+            }
+            Some(CpuArgClass::Bits | CpuArgClass::NumberCell) => true,
+        })
+}
+
 pub fn cpu_supported_callees(
     module: &ynz_ast::nodes::Module,
     sig_table: &SignatureTable,
+    ownership: &crate::effective_ownership::EffectiveOwnershipReport,
 ) -> HashSet<String> {
     module
         .items
@@ -271,10 +318,10 @@ pub fn cpu_supported_callees(
             _ => None,
         })
         .filter(|function| {
-            sig_table
-                .fns
-                .get(&function.name)
-                .is_some_and(|signature| cpu_result_abi_supports(&signature.ret))
+            sig_table.fns.get(&function.name).is_some_and(|signature| {
+                cpu_result_abi_supports(&signature.ret)
+                    && cpu_member_params_are_carried(&function.name, signature, ownership)
+            })
         })
         .map(|function| function.name.clone())
         .collect()
@@ -344,6 +391,7 @@ fn cpu_result_ec_inner_is_safe(inner: &crate::types::Type) -> bool {
             | Type::Bool
             | Type::Number { .. }
             | Type::String
+            | Type::Shape { .. }
             | Type::BuiltinArray { .. }
             | Type::BuiltinMap { .. }
     )
@@ -428,9 +476,13 @@ pub fn partition_groups_classified<'a>(
 
         // Independence against every pending member (class-agnostic data-dep +
         // write-effect floor — identical to the suspending-only path).
-        let independent_of_all = pending
-            .iter()
-            .all(|&(prev, _)| stmts_are_independent(prev, stmt, &write_effects));
+        let independent_of_all = pending.iter().all(|&(prev, prev_class)| {
+            let both_only_read_heap = prev_class == MemberClass::Cpu
+                && class == MemberClass::Cpu
+                && calls_one_of(prev, cpu.read_only_callees)
+                && calls_one_of(stmt, cpu.read_only_callees);
+            stmts_are_independent(prev, stmt, &write_effects, both_only_read_heap)
+        });
 
         if independent_of_all {
             pending.push((stmt, class));
@@ -484,6 +536,10 @@ fn flush_classified<'a>(
 
 // ── Independence predicate ────────────────────────────────────────────────────
 
+fn calls_one_of(stmt: &Stmt, callees: &HashSet<String>) -> bool {
+    stmt_call_args(stmt).is_some_and(|(callee, _)| callees.contains(callee))
+}
+
 /// Returns `true` ONLY when the analysis can PROVE `a` and `b` are independent:
 /// no data dependency AND no shared-write conflict.
 ///
@@ -491,7 +547,12 @@ fn flush_classified<'a>(
 ///
 /// Time: O(A²) where A = identifiers referenced across `a` and `b` (read/define set
 /// construction plus the read∩write conflict checks).  Space: O(A) for the name sets.
-fn stmts_are_independent(a: &Stmt, b: &Stmt, write_effects: &WriteEffectMap) -> bool {
+fn stmts_are_independent(
+    a: &Stmt,
+    b: &Stmt,
+    write_effects: &WriteEffectMap,
+    both_only_read_heap: bool,
+) -> bool {
     let defs_a = stmt_defines(a);
     let reads_a = stmt_reads(a);
     let defs_b = stmt_defines(b);
@@ -513,14 +574,17 @@ fn stmts_are_independent(a: &Stmt, b: &Stmt, write_effects: &WriteEffectMap) -> 
     let call_a = stmt_call_args(a);
     let call_b = stmt_call_args(b);
     if let (Some((callee_a, args_a)), Some((callee_b, args_b))) = (call_a, call_b) {
-        let write_a = write_effects
-            .get(callee_a)
-            .map(|v| v.as_slice())
-            .unwrap_or(&[]);
-        let write_b = write_effects
-            .get(callee_b)
-            .map(|v| v.as_slice())
-            .unwrap_or(&[]);
+        let write_positions_of = |callee: &str| -> &[usize] {
+            if both_only_read_heap {
+                return &[];
+            }
+            write_effects
+                .get(callee)
+                .map(|v| v.as_slice())
+                .unwrap_or(&[])
+        };
+        let write_a = write_positions_of(callee_a);
+        let write_b = write_positions_of(callee_b);
 
         // Aliasing-soundness guard (conservative floor): a write-capable argument is any
         // argument whose TYPE is mutable-heap (`shape`/`array`/`map`/...), per

@@ -1271,6 +1271,7 @@ fn check_one_pass(
             module,
             sig_table,
             imported_fn_names,
+            &crate::independence::cpu_supported_callees(module, sig_table, ownership),
         ),
         bg_inferred: HashMap::new(),
         arc_loop_hoists: HashMap::new(),
@@ -1370,6 +1371,7 @@ fn check_one_pass(
         cpu_supported_callees: crate::independence::cpu_supported_callees(
             module,
             checker.sig_table,
+            checker.ownership,
         ),
     };
     (
@@ -1535,6 +1537,7 @@ pub fn check_with_kernel_mode(
         cpu_supported_callees: crate::independence::cpu_supported_callees(
             module,
             checker.sig_table,
+            checker.ownership,
         ),
     };
     (typed, checker.mono_table, checker.diags)
