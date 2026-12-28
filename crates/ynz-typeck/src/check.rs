@@ -12844,9 +12844,35 @@ pub fn suspending_union_diagnostics(
     typed: &TypedModule,
     callee_suspends: &dyn Fn(&str) -> bool,
 ) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for item in &typed.module.items {
+        if let Item::Function(function) = item {
+            out.extend(suspending_union_diagnostics_in_function(
+                function,
+                &typed.union_coercions,
+                &typed.expr_types,
+                callee_suspends,
+            ));
+        }
+    }
+    out
+}
+
+/// [`suspending_union_diagnostics`] for one function: the refusals its `let` and `return`
+/// statements earn, judged by `callee_suspends`. The CPU-promotion guard probe asks it per
+/// candidate host with the set it is probing, so a host that would hit the refusal is declined.
+///
+/// Time: O(n) for n statements  Space: O(r) for r refusals
+pub(crate) fn suspending_union_diagnostics_in_function(
+    function: &FunctionDecl,
+    union_coercions: &HashMap<(usize, usize), UnionCoercion>,
+    expr_types: &HashMap<(usize, usize), Type>,
+    callee_suspends: &dyn Fn(&str) -> bool,
+) -> Vec<Diagnostic> {
     fn walk_block(
         block: &Block,
-        typed: &TypedModule,
+        union_coercions: &HashMap<(usize, usize), UnionCoercion>,
+        expr_types: &HashMap<(usize, usize), Type>,
         callee_suspends: &dyn Fn(&str) -> bool,
         out: &mut Vec<Diagnostic>,
     ) {
@@ -12854,12 +12880,12 @@ pub fn suspending_union_diagnostics(
             match stmt {
                 Stmt::Let { name, value, .. } => {
                     let span = value.span();
-                    if let Some(coercion) = typed.union_coercions.get(&(span.start, span.end)) {
+                    if let Some(coercion) = union_coercions.get(&(span.start, span.end)) {
                         out.extend(suspending_union_let_diagnostic(
                             name,
                             value,
                             &coercion.slot,
-                            &typed.expr_types,
+                            expr_types,
                             callee_suspends,
                         ));
                     }
@@ -12868,24 +12894,30 @@ pub fn suspending_union_diagnostics(
                     value: Some(value), ..
                 } => {
                     let span = value.span();
-                    if let Some(coercion) = typed.union_coercions.get(&(span.start, span.end)) {
+                    if let Some(coercion) = union_coercions.get(&(span.start, span.end)) {
                         out.extend(suspending_union_return_diagnostic(
                             value,
                             &coercion.slot,
-                            &typed.expr_types,
+                            expr_types,
                             callee_suspends,
                         ));
                     }
                 }
                 Stmt::If { body, .. } | Stmt::While { body, .. } | Stmt::For { body, .. } => {
-                    walk_block(body, typed, callee_suspends, out)
+                    walk_block(body, union_coercions, expr_types, callee_suspends, out)
                 }
                 Stmt::Match { arms, else_arm, .. } => {
                     for arm in arms {
-                        walk_block(&arm.body, typed, callee_suspends, out);
+                        walk_block(&arm.body, union_coercions, expr_types, callee_suspends, out);
                     }
                     if let Some(else_block) = else_arm {
-                        walk_block(else_block, typed, callee_suspends, out);
+                        walk_block(
+                            else_block,
+                            union_coercions,
+                            expr_types,
+                            callee_suspends,
+                            out,
+                        );
                     }
                 }
                 _ => {}
@@ -12893,11 +12925,13 @@ pub fn suspending_union_diagnostics(
         }
     }
     let mut out = Vec::new();
-    for item in &typed.module.items {
-        if let Item::Function(function) = item {
-            walk_block(&function.body, typed, callee_suspends, &mut out);
-        }
-    }
+    walk_block(
+        &function.body,
+        union_coercions,
+        expr_types,
+        callee_suspends,
+        &mut out,
+    );
     out
 }
 
@@ -14734,6 +14768,7 @@ pub(crate) fn back_edge_yield_admission(
         ret_ty,
         suspending_fns,
         expr_types,
+        &HashMap::new(),
         kernel_mode,
         true, // back_edge_yield: probe the WIDENED crossing set
         release_reads,
@@ -16777,6 +16812,7 @@ pub(crate) fn suspension_guards_fire_for_fn(
     ret_ty: &Type,
     suspending_fns: &std::collections::HashSet<&str>,
     expr_types: &HashMap<(usize, usize), Type>,
+    union_coercions: &HashMap<(usize, usize), UnionCoercion>,
     kernel_mode: bool,
     back_edge_yield: bool,
     release_reads: &ReleaseReads,
@@ -16792,6 +16828,14 @@ pub(crate) fn suspension_guards_fire_for_fn(
         _ => false,
     };
     if returns_a_shape {
+        return true;
+    }
+
+    if !suspending_union_diagnostics_in_function(f, union_coercions, expr_types, &|callee| {
+        suspending_fns.contains(callee) && !is_base_suspension_intrinsic(callee)
+    })
+    .is_empty()
+    {
         return true;
     }
 

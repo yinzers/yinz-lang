@@ -809,6 +809,7 @@ pub fn cpu_promotion_query(
         &check_out.typed_module.expr_types,
         kernel_mode,
         no_auto_parallel,
+        &check_out.typed_module.union_coercions,
         &check_out.typed_module.release_plan,
     );
 
@@ -1132,6 +1133,7 @@ pub(crate) fn compute_cpu_promotions(
     expr_types: &std::collections::HashMap<(usize, usize), crate::types::Type>,
     kernel_mode: bool,
     no_auto_parallel: bool,
+    union_coercions: &std::collections::HashMap<(usize, usize), crate::check::UnionCoercion>,
     release_plan: &crate::release_plan::ReleasePlan,
 ) -> std::collections::HashSet<String> {
     use std::collections::HashSet;
@@ -1226,7 +1228,27 @@ pub(crate) fn compute_cpu_promotions(
             let is_base_suspends_direct_candidate =
                 base_suspends.contains(&f.name) && candidates.contains(&f.name);
             if !is_newly_sm && !is_base_suspends_direct_candidate {
-                continue; // not newly-SM and not a base_suspends host with its own CPU join
+                let already_suspending_caller_of_a_promotion = closure.contains(&f.name)
+                    && !crate::check::suspending_union_diagnostics_in_function(
+                        f,
+                        union_coercions,
+                        expr_types,
+                        &|callee| {
+                            closure_suspending.contains(callee)
+                                && !base_suspends.contains(callee)
+                                && !crate::is_base_suspension_intrinsic(callee)
+                        },
+                    )
+                    .is_empty();
+                if already_suspending_caller_of_a_promotion {
+                    to_remove.extend(candidates_reachable_from(
+                        &f.name,
+                        module,
+                        imported_fn_names,
+                        &candidates,
+                    ));
+                }
+                continue;
             }
             // Augment the suspending set with this function's OWN CPU callees only when
             // it is itself a promotion candidate (its CPU joins are its suspension points).
@@ -1246,6 +1268,7 @@ pub(crate) fn compute_cpu_promotions(
                 &ret_ty,
                 &suspending_fns,
                 expr_types,
+                union_coercions,
                 kernel_mode,
                 // M3d decline probe: baseline crossing set, never the Phase 6 widening
                 // (only back_edge_yield_admission probes with true).
@@ -1562,6 +1585,13 @@ function fib(n: Int) -> Int {
     promotion_case!(
         a_host_with_a_nested_parameter_shadow_declines,
         source: [FIB, "function host(seed: Int) -> Nothing {\n    let a = fib(20)\n    let b = fib(21)\n    if (a > 0) {\n        let seed = a + b\n        print(seed)\n    }\n    print(a)\n    print(b)\n}\nfunction entrypoint() -> Nothing {\n    host(1)\n}\n"].concat(),
+        promoted: [],
+        declined: ["host"]
+    );
+    // Case bug: a host whose result a caller stores straight into a union slot is promoted, and the pausing call is then refused (a compile error that `--no-auto-parallel` does not give).
+    promotion_case!(
+        a_host_bound_straight_into_a_union_let_declines,
+        source: [FIB, "shape Circle {\n    name: String\n}\nshape Mixed = Circle | Int\nfunction host() -> Int {\n    let a = fib(20)\n    let b = fib(21)\n    return a + b\n}\nfunction entrypoint() -> Nothing {\n    wait sleep(1)\n    let m: Mixed = host()\n    print(1)\n}\n"].concat(),
         promoted: [],
         declined: ["host"]
     );
