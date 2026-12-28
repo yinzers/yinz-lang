@@ -9,6 +9,10 @@ name: Nightly
 # background task under ThreadSanitizer and AddressSanitizer, linked against a runtime archive
 # built with the same sanitizer (script/sanitize-compiled-programs).
 #
+# A third job, `fuzz-nightly`, runs the structured fuzzer over a larger corpus than the per-PR
+# `fuzz` job, from a seed derived from the run date, so each night generates programs no earlier
+# run saw. A finding names its seed; replay it with the command in fuzz_grammar/README.md.
+#
 # It runs on a schedule, on demand, and on a PR that changes this lane's own definition, so a
 # broken selector is seen before it lands. It is not a required check.
 
@@ -20,6 +24,7 @@ on:
     branches: [main]
     paths:
       - .github/workflows/nightly.yml
+      - .github/scripts/fuzz-lane.sh
       - .github/actions/**
       - .config/nextest.toml
 
@@ -151,3 +156,56 @@ jobs:
           else
             echo "no sweep.log: the sweep did not start"
           fi
+
+  fuzz-nightly:
+    name: Structured fuzzing, date seed (generated .ynz corpus × mode matrix)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      FUZZ_NIGHTLY_PROGRAMS: "768"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install LLVM 18
+        uses: ./.github/actions/install-apt
+        with:
+          packages: llvm-18 llvm-18-dev libclang-18-dev clang-18
+
+      - name: Point the build at LLVM 18
+        run: echo "LLVM_SYS_181_PREFIX=/usr/lib/llvm-18" >> "$GITHUB_ENV"
+
+      - name: Install Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-name: fuzz-nightly
+
+      - name: Build runtime archive (required by include_bytes! in driver)
+        run: cargo build -p ynz-runtime
+
+      # The seed base is the UTC date times 10000, so one night's corpus (at most 10000 programs)
+      # never overlaps another night's. The per-PR job keeps seed base 0, where known_findings.rs
+      # lists its entries; a date seed lists none, so any finding fails this job.
+      - name: Seed from the run date
+        run: |
+          seed_base="$(( $(date -u +%Y%m%d) * 10000 ))"
+          echo "FUZZ_NIGHTLY_SEED=${seed_base}" >> "$GITHUB_ENV"
+          echo "::notice title=fuzz seed::seed base ${seed_base}, ${FUZZ_NIGHTLY_PROGRAMS} programs"
+
+      - name: Structured fuzzing (date seed × 4 compilation modes + alloc counters)
+        run: .github/scripts/fuzz-lane.sh "${FUZZ_NIGHTLY_PROGRAMS}" "${FUZZ_NIGHTLY_SEED}"
+
+      - name: Upload fuzz.log on failure (the summary + embedded finding sources)
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuzz-nightly-log
+          path: fuzz.log
+          if-no-files-found: warn
+
+      - name: Upload kept fuzz corpus on failure (full per-mode capture files, replay input)
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuzz-nightly-corpus
+          path: /tmp/ynz-fuzz-*
+          if-no-files-found: warn
