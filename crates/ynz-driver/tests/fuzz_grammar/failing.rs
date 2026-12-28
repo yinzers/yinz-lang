@@ -15,14 +15,14 @@ enum Slot {
 
 const SLOW_LOOP_RANGE: (i64, i64) = (1_000_000, 3_000_000);
 const FAILING_LOOP_RANGE: (i64, i64) = (1000, 1_000_000);
-const LONG_NAP_MILLIS: i64 = 600;
+const LONG_NAP_MILLIS: i64 = 250;
 const SHORT_NAP_MILLIS: i64 = 50;
 
 impl Builder {
     pub(super) fn declare_failing_fns(&mut self) {
         let holds_string = self.rng.one_in(2);
         let failing_loop = self.rng.range(FAILING_LOOP_RANGE.0, FAILING_LOOP_RANGE.1);
-        let failing_io_pause = if self.rng.one_in(2) { 1 } else { 100 };
+        let failing_io_pause = if self.rng.one_in(2) { 1 } else { 60 };
         let slow_loop = self.rng.range(SLOW_LOOP_RANGE.0, SLOW_LOOP_RANGE.1);
         let nap_pause = if self.rng.one_in(2) {
             SHORT_NAP_MILLIS
