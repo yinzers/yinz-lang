@@ -1,7 +1,7 @@
 // v0.3-M5 Phase 4 step 5: the SoA analysis exit-criterion suite. Asserts the exact verdict and
 // reason payload for every `m5_p4_soa_*` fixture at the analysis level (`soa_candidate_query`),
 // the layout authority (`layout_decisions_query`: padding wins over SoA) and the entry gates
-// (`YNZ_NO_AUTO_PARALLEL`, `YNZ_SOA_FORCE`, kernel mode through the pure `soa::analyze` core).
+// (`--no-auto-parallel`, `YNZ_SOA_FORCE`, kernel mode through the pure `soa::analyze` core).
 // The fixtures live in crates/ynz-driver/tests/fixtures/, the same files the driver's byte-layout
 // integration test runs, so analysis verdicts and runtime behaviour are asserted against one
 // artifact.
@@ -13,25 +13,23 @@
 
 use std::sync::Mutex;
 
-use ynz_parser::{CompilerDb, SourceFile};
+use ynz_parser::{BuildModeFlags, CompilerDb, SourceFile};
 use ynz_typeck::soa;
 use ynz_typeck::{
     check_query, layout_decisions_query, module_signatures_query, soa_candidate_query,
     FieldSegment, LayoutDecisions, LayoutKind, SoaCandidate, SoaDeclineReason, SoaVerdict,
 };
 
-/// Serializes every test in this binary on the process-global environment variables
-/// `YNZ_NO_AUTO_PARALLEL` and `YNZ_SOA_FORCE`: the salsa queries read them at their entry, and
-/// cargo runs the tests of this file on parallel threads, so without the lock one test's
-/// `set_var` races another test's query. Every test holds the lock and clears both variables
-/// before querying.
+/// Serializes every test in this binary on the process-global environment variable
+/// `YNZ_SOA_FORCE`: the salsa queries read it at their entry, and cargo runs the tests of this
+/// file on parallel threads, so without the lock one test's `set_var` races another test's
+/// query. Every test holds the lock and clears the variable before querying.
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 fn env_guard() -> std::sync::MutexGuard<'static, ()> {
     let guard = ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    std::env::remove_var("YNZ_NO_AUTO_PARALLEL");
     std::env::remove_var("YNZ_SOA_FORCE");
     guard
 }
@@ -85,13 +83,19 @@ fn assert_rows(found: Vec<SoaCandidate>, expected: Vec<ExpectedRow>) {
     assert_eq!(found, expected);
 }
 
-/// `soa_candidate_query` rows for one fixture in a fresh database, under the given environment.
-fn candidates_under_env(name: &str, environment: &[(&str, &str)]) -> Vec<SoaCandidate> {
+/// `soa_candidate_query` rows for one fixture in a fresh database, under the given build mode and
+/// environment.
+fn candidates_under_env(
+    name: &str,
+    environment: &[(&str, &str)],
+    mode: BuildModeFlags,
+) -> Vec<SoaCandidate> {
     let _guard = env_guard();
     for (variable, value) in environment {
         std::env::set_var(variable, value);
     }
     let mut db = CompilerDb::default();
+    db.set_build_mode(mode);
     let source_file = SourceFile::new(&db, name.to_string(), fixture_src(name));
     db.register_source(source_file);
     let rows = (*soa_candidate_query(&db, source_file)).clone();
@@ -102,7 +106,10 @@ fn candidates_under_env(name: &str, environment: &[(&str, &str)]) -> Vec<SoaCand
 }
 
 fn assert_candidates(name: &str, expected: Vec<ExpectedRow>) {
-    assert_rows(candidates_under_env(name, &[]), expected);
+    assert_rows(
+        candidates_under_env(name, &[], BuildModeFlags::default()),
+        expected,
+    );
 }
 
 /// Pure-core `soa::analyze` rows for one fixture with explicit flags (the checker itself never
@@ -197,12 +204,12 @@ macro_rules! gate_cases {
 }
 
 macro_rules! environment_cases {
-    ($($case:ident: $fixture:expr, $environment:expr => $rows:expr;)+) => {
+    ($($case:ident: $fixture:expr, $environment:expr, $mode:expr => $rows:expr;)+) => {
         $(
-            // bug: `soa_candidate_query` misreads `YNZ_NO_AUTO_PARALLEL` or `YNZ_SOA_FORCE` (an unrecognised value not ignored, force outranking the no-auto-parallel gate), so the layout differs from the one requested (output unchanged) | tier: Medium
+            // bug: `soa_candidate_query` misreads the no-auto-parallel build mode or `YNZ_SOA_FORCE` (an unrecognised value not ignored, force outranking the no-auto-parallel gate), so the layout differs from the one requested (output unchanged) | tier: Medium
             #[test]
             fn $case() {
-                assert_rows(candidates_under_env($fixture, $environment), $rows);
+                assert_rows(candidates_under_env($fixture, $environment, $mode), $rows);
             }
         )+
     };
@@ -333,19 +340,22 @@ gate_cases! {
 }
 
 environment_cases! {
-    the_no_auto_parallel_variable_empties_the_candidate_list:
-        "m5_p4_soa_qualifying.ynz", &[("YNZ_NO_AUTO_PARALLEL", "1")]
+    the_no_auto_parallel_build_mode_empties_the_candidate_list:
+        "m5_p4_soa_qualifying.ynz", &[], BuildModeFlags { no_auto_parallel: true, kernel: false }
         => vec![];
     the_force_soa_variable_admits_the_below_threshold_array:
-        "m5_p4_soa_small_n.ynz", &[("YNZ_SOA_FORCE", "soa")]
+        "m5_p4_soa_small_n.ynz", &[("YNZ_SOA_FORCE", "soa")], BuildModeFlags::default()
         => vec![row("pts", "Point", admitted(4, &["x", "y"]))];
     the_force_aos_variable_empties_the_candidate_list:
-        "m5_p4_soa_qualifying.ynz", &[("YNZ_SOA_FORCE", "aos")]
+        "m5_p4_soa_qualifying.ynz", &[("YNZ_SOA_FORCE", "aos")], BuildModeFlags::default()
         => vec![];
     an_unrecognised_force_value_is_ignored:
-        "m5_p4_soa_small_n.ynz", &[("YNZ_SOA_FORCE", "SOA")]
+        "m5_p4_soa_small_n.ynz", &[("YNZ_SOA_FORCE", "SOA")], BuildModeFlags::default()
         => vec![row("pts", "Point", SoaVerdict::Declined(SoaDeclineReason::BelowSizeThreshold { len: 4 }))];
-    the_no_auto_parallel_variable_outranks_the_force_soa_variable:
-        "m5_p4_soa_qualifying.ynz", &[("YNZ_NO_AUTO_PARALLEL", "1"), ("YNZ_SOA_FORCE", "soa")]
+    the_no_auto_parallel_build_mode_outranks_the_force_soa_variable:
+        "m5_p4_soa_qualifying.ynz", &[("YNZ_SOA_FORCE", "soa")], BuildModeFlags { no_auto_parallel: true, kernel: false }
+        => vec![];
+    the_kernel_build_mode_empties_the_candidate_list:
+        "m5_p4_soa_qualifying.ynz", &[], BuildModeFlags { no_auto_parallel: false, kernel: true }
         => vec![];
 }

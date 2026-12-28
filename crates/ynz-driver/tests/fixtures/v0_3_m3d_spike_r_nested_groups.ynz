@@ -10,7 +10,7 @@
 //   work(6) = fib(6) + fib(7) = 8 + 13 = 21
 //   total   = 13 + 21 = 34
 //
-// Expected output (both modes — default and YNZ_NO_AUTO_PARALLEL=1):
+// Expected output (both modes — default and --no-auto-parallel):
 //   13
 //   21
 //   34

@@ -4,8 +4,10 @@ use support::{assert_built_balanced_and_asan_clean, at_both_optimization_levels}
 
 fn assert_crossing_reads_back_in_every_build(fixture: &str, expected_stdout: &str) {
     at_both_optimization_levels(|no_optimize| {
-        for environment in [&[][..], &[("YNZ_NO_AUTO_PARALLEL", "1")][..]] {
-            let built = support::build_with_environment(fixture, no_optimize, environment);
+        for built in [
+            support::build(fixture, no_optimize),
+            support::build_without_auto_parallel(fixture, no_optimize),
+        ] {
             assert_built_balanced_and_asan_clean(fixture, &built, expected_stdout, no_optimize);
         }
     });

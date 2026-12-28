@@ -6,7 +6,7 @@
 //
 // Arithmetic: fib(10)=55, fib(11)=89.
 //
-// Expected output (both modes — default and YNZ_NO_AUTO_PARALLEL=1):
+// Expected output (both modes — default and --no-auto-parallel):
 //   55
 //   89
 import { ioWork } from `io_lib`

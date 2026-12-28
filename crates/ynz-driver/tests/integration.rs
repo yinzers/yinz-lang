@@ -5460,7 +5460,7 @@ fn build_to_tmpdir_emit_ir_mode(src: &Path, no_auto_parallel: bool) -> String {
         .arg("--emit-ir")
         .env("CLICOLOR", "0");
     if no_auto_parallel {
-        cmd.env("YNZ_NO_AUTO_PARALLEL", "1");
+        cmd.arg("--no-auto-parallel");
     }
     let build_out = cmd.output().expect("failed to spawn ynz build");
     assert!(

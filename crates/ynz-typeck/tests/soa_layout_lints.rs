@@ -35,9 +35,8 @@ fn cross_thread_padded_shape_array_fires_no_lint() {
     // to AoS in the authority, so the lint (which reads ONLY the authority) must
     // stay silent even though the analysis admitted the candidate.
     //
-    // The salsa queries read the process-global `YNZ_NO_AUTO_PARALLEL` / `YNZ_SOA_FORCE` env vars;
-    // this is the only test in its binary, so clearing them here cannot race another test.
-    std::env::remove_var("YNZ_NO_AUTO_PARALLEL");
+    // The salsa queries read the process-global `YNZ_SOA_FORCE` env var;
+    // this is the only test in its binary, so clearing it here cannot race another test.
     std::env::remove_var("YNZ_SOA_FORCE");
     let lints = lints_for("m5_p4_soa_both_candidate.ynz");
     assert!(

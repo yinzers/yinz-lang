@@ -55,7 +55,7 @@ use crate::channel::{
     DriveGuard, CHANNEL_CLOSED, CHANNEL_PENDING, CHANNEL_READY,
 };
 use crate::handle::{ynz_handle_free, ynz_handle_send_poll, ynz_rt_spawn_handle};
-use crate::runtime::{BgArgDropEntry, SpawnStateFnFuture};
+use crate::runtime::{BgArgDropEntry, DetachableCpuResult, SpawnStateFnFuture, YnzCpuResult};
 use ynz_abi::{BG_ARG_KIND_SHARED_CHANNEL, HANDLE_RET_KIND_VALUE_WORD};
 
 // ── model runner ────────────────────────────────────────────────────────────────────────
@@ -722,6 +722,7 @@ fn loom_refuse_closed_releases_the_ladder_slot_then_glues_exactly_once() {
         let cell = crate::ynz_alloc(16);
         *(cell as *mut i64) = payload(TAG_REFUSE_CLOSED, iteration, 1);
         let bits = cell as i64;
+        let glued_before_this_iteration = glue_count(bits);
         let chan = make_glued_chan(1);
         let (fut, descs) = plant_channel_and_cell_ladder(chan, bits);
         let c = P(chan);
@@ -753,7 +754,11 @@ fn loom_refuse_closed_releases_the_ladder_slot_then_glues_exactly_once() {
                     released,
                     "a landed ladder payload must be RELEASED from the ladder"
                 );
-                assert_eq!(glue_count(bits), 0, "landed: nothing freed it yet");
+                assert_eq!(
+                    glue_count(bits) - glued_before_this_iteration,
+                    0,
+                    "landed: nothing freed it yet"
+                );
                 // Teardown below is the channel's free (it owns the buffered cell).
             }
             CHANNEL_CLOSED => {
@@ -763,7 +768,7 @@ fn loom_refuse_closed_releases_the_ladder_slot_then_glues_exactly_once() {
                      task's drop ladder frees the payload a second time"
                 );
                 assert_eq!(
-                    glue_count(bits),
+                    glue_count(bits) - glued_before_this_iteration,
                     1,
                     "refuse_closed must free the refused payload through the glue exactly once"
                 );
@@ -777,7 +782,7 @@ fn loom_refuse_closed_releases_the_ladder_slot_then_glues_exactly_once() {
         // The survivor releases the last reference: teardown glue frees a landed payload.
         ynz_channel_free(chan);
         assert_eq!(
-            glue_count(bits),
+            glue_count(bits) - glued_before_this_iteration,
             1,
             "exactly one free across refuse_closed / teardown glue / the ladder"
         );
@@ -852,6 +857,51 @@ fn loom_arc_group_clone_per_task_then_transient_release_frees_exactly_once() {
             ARC_BLOCK_FREES.load(Ordering::Relaxed) - frees_before,
             1,
             "the block must be freed exactly once, by the last of the three releases"
+        );
+    });
+}
+
+static RELEASE_LOG: std::sync::Mutex<Vec<(i64, i64)>> = std::sync::Mutex::new(Vec::new());
+
+extern "C" fn logging_release(first: i64, second: i64) {
+    RELEASE_LOG.lock().unwrap().push((first, second));
+}
+
+fn release_count(result: (i64, i64)) -> usize {
+    RELEASE_LOG
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|released| **released == result)
+        .count()
+}
+
+const TAG_DETACHABLE_RESULT: i64 = 6;
+const DETACHABLE_RESULT_SECOND_WORD: i64 = 777;
+
+#[test]
+fn loom_high_detachable_cpu_result_leaked_or_double_freed_when_detach_races_child_finish() {
+    model("detachable_cpu_result_handshake", |iteration| {
+        let first_word = payload(TAG_DETACHABLE_RESULT, iteration, 1);
+        let produced = (first_word, DETACHABLE_RESULT_SECOND_WORD);
+        let detachable = crate::sync::Arc::new(DetachableCpuResult::new(logging_release));
+
+        let for_child = detachable.clone();
+        let child = thread::spawn(move || {
+            for_child.publish_result_from_child(YnzCpuResult([produced.0, produced.1]));
+        });
+        let for_handle = detachable.clone();
+        let handle_drop = thread::spawn(move || {
+            for_handle.release_if_child_already_finished();
+        });
+        child.join().expect("child thread panicked");
+        handle_drop.join().expect("handle-drop thread panicked");
+
+        assert_eq!(
+            release_count(produced),
+            1,
+            "the result must be freed exactly once with the words the child produced, by \
+             whichever of child-finish and handle-detach is second"
         );
     });
 }
