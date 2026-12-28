@@ -1,0 +1,21 @@
+shape Tag {
+  id: Int
+}
+
+shape Wrap {
+  inner: Tag
+  count: Int
+}
+
+function entrypoint() -> Nothing {
+  let reps: Int = 4194304
+  let i: Int = 1
+  let acc: Int = 0
+  while (i <= reps) {
+    let tag: Tag = { id: i }
+    let wrap: Wrap = { inner: tag, count: 3 }
+    acc = acc + wrap.inner.id + wrap.count
+    i = i + 1
+  }
+  print(acc.toString())
+}

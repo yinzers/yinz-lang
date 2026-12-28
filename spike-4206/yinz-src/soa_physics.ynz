@@ -1,0 +1,89 @@
+shape Player {
+  x: Int
+  y: Int
+  dx: Int
+  dy: Int
+  health: Int
+  stamina: Int
+  gold: Int
+  level: Int
+}
+
+function entrypoint() -> Nothing {
+  let players: Array<Player> = [
+    { x: 1, y: 2, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 2, y: 4, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 3, y: 6, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 4, y: 8, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 5, y: 10, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 6, y: 12, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 7, y: 14, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 8, y: 16, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 9, y: 18, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 10, y: 20, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 11, y: 22, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 12, y: 24, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 13, y: 26, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 14, y: 28, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 15, y: 30, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 16, y: 32, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 17, y: 34, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 18, y: 36, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 19, y: 38, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 20, y: 40, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 21, y: 42, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 22, y: 44, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 23, y: 46, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 24, y: 48, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 25, y: 50, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 26, y: 52, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 27, y: 54, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 28, y: 56, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 29, y: 58, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 30, y: 60, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 31, y: 62, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 32, y: 64, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 33, y: 66, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 34, y: 68, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 35, y: 70, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 36, y: 72, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 37, y: 74, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 38, y: 76, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 39, y: 78, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 40, y: 80, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 41, y: 82, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 42, y: 84, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 43, y: 86, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 44, y: 88, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 45, y: 90, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 46, y: 92, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 47, y: 94, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 48, y: 96, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 49, y: 98, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 50, y: 100, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 51, y: 102, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 52, y: 104, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 53, y: 106, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 54, y: 108, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 55, y: 110, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 56, y: 112, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 57, y: 114, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 58, y: 116, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 59, y: 118, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 60, y: 120, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 61, y: 122, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 62, y: 124, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 63, y: 126, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 },
+    { x: 64, y: 128, dx: 1, dy: 1, health: 100, stamina: 50, gold: 7, level: 3 }
+  ]
+  let reps: Int = 262144
+  let r: Int = 0
+  let acc: Int = 0
+  while (r < reps) {
+    for (p in players) {
+      acc = acc + p.x + p.y
+    }
+    r = r + 1
+  }
+  print(acc.toString())
+}

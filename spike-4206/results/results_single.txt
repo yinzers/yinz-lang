@@ -1,0 +1,18 @@
+typed_members e0_roundtrip                   median   989.39 ms  min   981.92  max  1029.76 (n=7)
+typed_members e1_nopreempt                   median   858.85 ms  min   846.73  max   882.86 (n=7)
+typed_members e2_nostack                     median   973.25 ms  min   953.30  max   976.55 (n=7)
+typed_members e3_noovf                       median  1014.27 ms  min   998.71  max  1021.87 (n=7)
+typed_members e4_inlineget                   median   903.46 ms  min   868.94  max   953.25 (n=7)
+typed_members e5_pure_count                  median  1019.18 ms  min  1010.99  max  1086.58 (n=7)
+typed_members e6_strlen                      median   389.37 ms  min   386.37  max   404.94 (n=7)
+typed_members e7_inlinepreempt               median   863.04 ms  min   843.45  max   882.89 (n=7)
+c1 -> 1409286162
+typed_members c1                             median   802.66 ms  min   781.90  max   821.83 (n=7)
+c2 -> 1409286162
+typed_members c2                             median   689.41 ms  min   681.92  max   703.72 (n=7)
+c3 -> 1409286162
+typed_members c3                             median    98.12 ms  min    96.15  max   102.45 (n=7)
+c4 -> 1409286162
+typed_members c4                             median   176.05 ms  min   167.79  max   188.92 (n=7)
+c5 -> 1409286162
+typed_members c5                             median   158.63 ms  min   152.83  max   160.99 (n=7)

@@ -1,0 +1,17 @@
+shape Point {
+  x: Int
+  y: Int
+  z: Int
+}
+
+function entrypoint() -> Nothing {
+  let reps: Int = 8388608
+  let i: Int = 1
+  let acc: Int = 0
+  while (i <= reps) {
+    let p: Point = { x: i, y: i + i, z: 3 }
+    acc = acc + p.x + p.y + p.z
+    i = i + 1
+  }
+  print(acc.toString())
+}

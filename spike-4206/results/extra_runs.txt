@@ -1,0 +1,31 @@
+# one-off runs (pinned to core 0 unless noted); medians of n=9 or 11 wall ms, one process at a time
+# typed_members, bounds-check removal on top of all-else-removed (z_all)
+typed_members z_nobounds                     median    91.53 ms  (n=11)
+typed_members z_all                          median   100.23 ms  (n=11)
+typed_members RUST release                   median    90.58 ms  (n=11)
+# typed_members: reps constant-propagated into member (z_const) and default<O3> mid-end: no effect
+typed_members z_const (reps const)           median   103.95 ms
+typed_members z_all_o3                       median    97.58 ms  (z_all O2 98.35, RUST 86.10)
+# typed_members: dereferenceable(32) on the array param: no effect
+typed_members f0 (regp,inlineget,hoistcount,nostack)        100.39 ms
+typed_members f1 (f0 + dereferenceable(32))                 100.45 ms
+typed_members f2 (f1 + noovf)                               101.92 ms
+typed_members RUST par pinned                                87.43 ms
+# auto-parallel, unpinned (16 cores)
+typed_members YINZ shipped unpinned          median   527.91 ms
+typed_members f0 unpinned                    median    53.00 ms
+typed_members RUST thread::scope unpinned    median    53.53 ms
+typed_members RUST sequential unpinned       median    86.01 ms   (rust-seq/typed_members_seq.rs)
+typed_members RUST sequential pinned         median    82.41 ms
+# soa_physics: inline 64-byte element get (+regp,nostack) / (+noovf)
+soa_physics s1 = inlineget64,regpreempt,nostack            15.84 ms
+soa_physics s2 = s1 + noovf                                13.80 ms
+soa_physics RUST release                                    9.35 ms   shipped 63-65 ms
+# string_cycle: ynz_string_count -> ynz_string_byte_count (+regp,nostack) / (+noovf)
+string_cycle t1                                            81.21 ms
+string_cycle t2                                            88.87 ms
+string_cycle RUST release                                  70.74 ms   shipped 118 ms
+# cpu_loop: all three costs removed, then default<O3> + unroll count 2
+cpu_loop zt (nopreempt,nostack,noovf)                      19.59 ms
+cpu_loop zt_u2 (opt default<O3> -unroll-count=2 -unroll-allow-partial)  16.03 ms
+cpu_loop RUST release                                      18.33 ms (other runs 16.1-16.3)
