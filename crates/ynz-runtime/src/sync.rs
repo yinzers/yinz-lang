@@ -58,3 +58,9 @@ pub(crate) use loom::sync::atomic::AtomicU64;
 // variants at its own site rather than through a macro here: its production form uses the
 // `const { .. }` initializer, which loom's `thread_local!` has no equivalent for, and a shim
 // macro would have to special-case exactly that one declaration.
+
+#[cfg(not(loom))]
+pub(crate) use std::sync::atomic::AtomicU8;
+
+#[cfg(loom)]
+pub(crate) use loom::sync::atomic::AtomicU8;
