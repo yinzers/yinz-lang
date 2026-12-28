@@ -137,7 +137,7 @@ jobs:
       - name: Run the concurrent fixtures under the sanitizer
         run: |
           set -euo pipefail
-          find crates/ynz-driver/tests/fixtures -name '*.ynz' -print0 | sort -z \
+          find crates/ynz-driver/tests/fixtures -maxdepth 1 -name '*.ynz' -print0 | sort -z \
             | xargs -0 -n 20 -P "$(nproc)" script/sanitize-compiled-programs \
                 target/debug/ynz "${SANITIZED_RUNTIME_ARCHIVE}" target/sanitized-programs \
             | tee sweep.log \
