@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# Run Yinz programs under ThreadSanitizer or AddressSanitizer: instrument the emitted LLVM IR, link it with a
+# runtime archive built with the same sanitizer, run it, and compare its exit status with the uninstrumented build.
+# Stdout is not compared: a program that does not wait for its background task prints a line only if the task
+# finishes first, and instrumentation changes that (v0_3_m7_p6_backedge_residual_nonsm).
+#
+# usage: script/sanitize-compiled-programs <ynz-binary> <sanitized-runtime-archive> <work-dir> <program.ynz>...
+#
+# Env: SANITIZER           thread (default) or address
+#      CLANG_RESOURCE_DIR  clang -resource-dir holding libclang_rt.<sanitizer> (default: the system's)
+#      MARKER_REGEX        IR must match this to count as a concurrent program (default: group, fused group or spawn)
+#      SANITIZER_START_ATTEMPTS attempts for a run that TSan cannot start: exit 66 with empty stderr ("memory layout is
+#                          incompatible", silent at verbosity 0) or a CHECK failure naming personality(2). Default 1; a
+#                          sandbox whose seccomp filter blocks personality(2) needs about 60
+#
+# Prints one line per program: RESULT <clean|report|status-differs|link-failed|run-failed|no-group|build-failed> <program>
+# Exit 0 only when no program is report, status-differs, link-failed or run-failed. Run it on chunks of programs in parallel (xargs -P) for a sweep.
+
+set -uo pipefail
+
+ynz_binary=$1
+runtime_archive=$2
+work_dir=$3
+shift 3
+
+sanitizer=${SANITIZER:-thread}
+case "$sanitizer" in
+    thread)
+        report_marker="WARNING: ThreadSanitizer"
+        sanitizer_options_variable=TSAN_OPTIONS
+        sanitizer_options="halt_on_error=0 exitcode=66"
+        ;;
+    address)
+        report_marker="ERROR: AddressSanitizer"
+        sanitizer_options_variable=ASAN_OPTIONS
+        sanitizer_options="detect_leaks=0:max_free_fill_size=65536:free_fill_byte=0:exitcode=66"
+        ;;
+    *)
+        echo "SANITIZER must be thread or address, got: $sanitizer" >&2
+        exit 2
+        ;;
+esac
+
+clang_flags=(-O0 -g "-fsanitize=$sanitizer" -no-pie)
+if [[ -n "${CLANG_RESOURCE_DIR:-}" ]]; then
+    clang_flags+=(-resource-dir "$CLANG_RESOURCE_DIR")
+fi
+marker_regex=${MARKER_REGEX:-par_cf_|fused_cf_init_|ynz_rt_spawn}
+start_attempts=${SANITIZER_START_ATTEMPTS:-1}
+
+run_sanitized() {
+    local binary=$1 stdout_file=$2 stderr_file=$3 attempt
+    for ((attempt = 1; attempt <= start_attempts; attempt++)); do
+        env "$sanitizer_options_variable=$sanitizer_options" timeout 120 "$binary" >"$stdout_file" 2>"$stderr_file"
+        local status=$?
+        if grep -q "personality(" "$stderr_file"; then
+            continue
+        fi
+        if [[ $status -ne 66 || -s "$stderr_file" ]]; then
+            return $status
+        fi
+    done
+    return 99
+}
+
+show_report() {
+    echo "--- $1: first lines of the sanitized run's stderr" >&2
+    head -n 60 "$2" >&2
+}
+
+check_program() {
+    local program=$1 name directory
+    name=$(basename "$program" .ynz)
+    directory="$work_dir/$name"
+    rm -rf "$directory"
+    mkdir -p "$directory"
+    cp "$program" "$directory/program.ynz"
+    if ! "$ynz_binary" build "$directory/program.ynz" --emit-ir >"$directory/build.log" 2>&1; then
+        echo "RESULT build-failed $program"
+        return 0
+    fi
+    if ! grep -Eq "$marker_regex" "$directory/program.ll"; then
+        echo "RESULT no-group $program"
+        return 0
+    fi
+    sed -E "/^define /{s/ personality / sanitize_$sanitizer personality /; t; s/ \\{\$/ sanitize_$sanitizer {/}" \
+        "$directory/program.ll" >"$directory/program.sanitized.ll"
+    if ! clang-18 "${clang_flags[@]}" "$directory/program.sanitized.ll" "$runtime_archive" \
+        -lpthread -ldl -lm -lrt -o "$directory/program.sanitized" >"$directory/link.log" 2>&1; then
+        show_report "$program" "$directory/link.log"
+        echo "RESULT link-failed $program"
+        return 0
+    fi
+    timeout 120 "$directory/program" >"$directory/plain.stdout" 2>/dev/null
+    local plain_status=$?
+    run_sanitized "$directory/program.sanitized" "$directory/sanitized.stdout" "$directory/sanitized.stderr"
+    local sanitized_status=$?
+    if grep -q "$report_marker" "$directory/sanitized.stderr"; then
+        show_report "$program" "$directory/sanitized.stderr"
+        echo "RESULT report $program"
+    elif [[ $sanitized_status -eq 99 ]]; then
+        show_report "$program" "$directory/sanitized.stderr"
+        echo "RESULT run-failed $program (sanitizer never started)"
+    elif [[ $sanitized_status -ne $plain_status ]]; then
+        show_report "$program" "$directory/sanitized.stderr"
+        echo "RESULT status-differs $program (plain exit $plain_status, sanitized exit $sanitized_status)"
+    else
+        echo "RESULT clean $program"
+    fi
+}
+
+mkdir -p "$work_dir"
+results_file=$(mktemp)
+for program in "$@"; do
+    check_program "$program"
+done | tee "$results_file"
+! grep -Eq '^RESULT (report|status-differs|link-failed|run-failed) ' "$results_file"
