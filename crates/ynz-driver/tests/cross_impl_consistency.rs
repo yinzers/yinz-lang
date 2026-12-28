@@ -948,6 +948,7 @@ fn generated_corpus_byte_identical_across_mode_matrix() {
             seed: program.seed,
             path,
             planted_group: program.planted_group,
+            axis: program.axis,
         });
     }
 
@@ -962,7 +963,9 @@ fn generated_corpus_byte_identical_across_mode_matrix() {
     let group_outcomes = Mutex::new(Vec::new());
 
     let findings = parallel_sweep(&corpus, |program| {
-        let GeneratedProgram { seed, path, .. } = program;
+        let GeneratedProgram {
+            seed, path, axis, ..
+        } = program;
         let seed = *seed;
         let mut findings: Vec<Finding> = Vec::new();
         let name = path
@@ -1015,6 +1018,19 @@ fn generated_corpus_byte_identical_across_mode_matrix() {
             return findings;
         }
         ran_ok.fetch_add(1, Ordering::Relaxed);
+
+        if *axis == fuzz_grammar::Axis::FailingMember && !base_err.contains("division by zero") {
+            findings.push(Finding::new(
+                seed,
+                FindingKind::GeneratorBug,
+                format!(
+                    "{name}: the failing member of a failing-member program never failed, so the \
+                     program tests nothing\n  stderr: {}\n{}",
+                    truncate(&base_err, 600),
+                    indent_source(path)
+                ),
+            ));
+        }
 
         // Same authoritative classifier the hand-written sweeps use — derived from the source
         // text, never from the file name.
@@ -1184,6 +1200,15 @@ fn generated_corpus_byte_identical_across_mode_matrix() {
         gated.known.len(),
         elapsed.as_secs_f64()
     );
+    let mix = std::iter::once(fuzz_grammar::Axis::Baseline)
+        .chain(fuzz_grammar::Axis::WIDENED)
+        .map(|axis| {
+            let count = corpus.iter().filter(|program| program.axis == axis).count();
+            format!("{count} {}", axis.label())
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    println!("fuzz mix: seed base {base_seed}, {programs} programs: {mix}");
     println!(
         "fuzz groups: seed base {base_seed}, {formed} of {programs} programs formed a CPU or \
          fused group ({:.1}%); {} planted a group the compiler declined: {:?}",
@@ -1248,6 +1273,7 @@ struct GeneratedProgram {
     seed: u64,
     path: PathBuf,
     planted_group: Option<fuzz_grammar::PlantedGroup>,
+    axis: fuzz_grammar::Axis,
 }
 
 enum CountedResult {

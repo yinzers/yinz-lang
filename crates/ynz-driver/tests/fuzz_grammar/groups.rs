@@ -1,3 +1,4 @@
+use super::axis::Axis;
 use super::Builder;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -5,6 +6,8 @@ pub enum GroupKind {
     PureCpu,
     Fused,
     NestedPureCpu,
+    LoopedPureCpu,
+    LoopedFused,
 }
 
 impl GroupKind {
@@ -13,6 +16,10 @@ impl GroupKind {
         GroupKind::Fused,
         GroupKind::NestedPureCpu,
     ];
+
+    pub fn is_looped(self) -> bool {
+        matches!(self, GroupKind::LoopedPureCpu | GroupKind::LoopedFused)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -52,10 +59,10 @@ enum MemberClass {
     Suspending,
 }
 
-struct GroupMember {
-    bound_name: String,
-    value: GroupValue,
-    array_len: usize,
+pub(super) struct GroupMember {
+    pub(super) bound_name: String,
+    pub(super) value: GroupValue,
+    pub(super) array_len: usize,
 }
 
 impl GroupFn {
@@ -110,6 +117,42 @@ impl Builder {
     }
 
     pub(super) fn draw_group_plan(&mut self) {
+        match self.axis {
+            Axis::Baseline => {}
+            Axis::FailingMember => {
+                self.planted = Some(PlantedGroup {
+                    kind: GroupKind::Fused,
+                    scope: GroupScope::Host,
+                });
+                return;
+            }
+            Axis::LongRunningMember => {
+                let kind = if self.rng.one_in(2) {
+                    GroupKind::PureCpu
+                } else {
+                    GroupKind::Fused
+                };
+                self.planted = Some(PlantedGroup {
+                    kind,
+                    scope: GroupScope::Host,
+                });
+                return;
+            }
+            Axis::GroupInLoop => {
+                let kind = if self.rng.one_in(2) {
+                    GroupKind::LoopedPureCpu
+                } else {
+                    GroupKind::LoopedFused
+                };
+                let scope = if self.rng.one_in(2) {
+                    GroupScope::Entrypoint
+                } else {
+                    GroupScope::Host
+                };
+                self.planted = Some(PlantedGroup { kind, scope });
+                return;
+            }
+        }
         let kind = *self.rng.pick(&GroupKind::ALL);
         let scope = match self.rng.below(20) {
             0..=5 => return,
@@ -156,9 +199,15 @@ impl Builder {
         for _ in 0..self.rng.below(4) {
             self.emit_statement();
         }
-        self.plant_group(kind);
-        for _ in 0..self.rng.below(4) {
-            self.emit_statement();
+        match self.axis {
+            Axis::FailingMember => self.plant_failing_group(kind, true),
+            Axis::LongRunningMember => self.plant_failing_group(kind, false),
+            Axis::Baseline | Axis::GroupInLoop => {
+                self.plant_group(kind);
+                for _ in 0..self.rng.below(4) {
+                    self.emit_statement();
+                }
+            }
         }
     }
 
@@ -173,7 +222,23 @@ impl Builder {
                 self.use_group_members_top_level(members);
             }
             GroupKind::NestedPureCpu => self.plant_nested_group(),
+            GroupKind::LoopedPureCpu => self.plant_looped_group(false),
+            GroupKind::LoopedFused => self.plant_looped_group(true),
         }
+    }
+
+    fn plant_looped_group(&mut self, fused: bool) {
+        let counter = self.fresh("round");
+        let rounds = 2 + self.rng.below(3);
+        self.push(format!("let {counter} = 0"));
+        self.push(format!("while ({counter} < {rounds}) {{"));
+        let members = self.emit_group_members(fused, "  ");
+        for member in &members {
+            let line = print_member(member);
+            self.push(format!("  {line}"));
+        }
+        self.push(format!("  {counter} = {counter} + 1"));
+        self.push("}".to_string());
     }
 
     fn plant_nested_group(&mut self) {
@@ -258,7 +323,7 @@ impl Builder {
     }
 }
 
-fn print_member(member: &GroupMember) -> String {
+pub(super) fn print_member(member: &GroupMember) -> String {
     let name = &member.bound_name;
     match member.value {
         GroupValue::Int => format!("print({name}.toString())"),

@@ -2,12 +2,19 @@
 # Called by the `Tests` job in ci.yml with the result GitHub reports for the `test` matrix
 # (needs.test.result). Only "success" passes: "failure", "cancelled" and "skipped" (a failed
 # `archive` skips every partition) all fail, and so does an empty result (a mistyped job id).
-# Usage: script/check-test-partitions <result>
+# The `Tests` job also calls it with the result of the fuzz job and the lane name "fuzz lane".
+# Usage: script/check-test-partitions <result> [lane]
 set -euo pipefail
 
 partitions_result="${1:-}"
+lane="${2:-test partitions}"
 if [ "${partitions_result}" != "success" ]; then
-  echo "::error title=tests::The test partitions finished as '${partitions_result:-no result}', not 'success'. Open the failed or skipped 'Tests, partition N/4' job (or 'Build and archive the tests' when every partition was skipped), fix the failing test at its cause, and do not rerun until green."
+  if [ "${lane}" = "test partitions" ]; then
+    where_to_look="Open the failed or skipped 'Tests, partition N/4' job (or 'Build and archive the tests' when every partition was skipped), fix the failing test at its cause, and do not rerun until green."
+  else
+    where_to_look="Open the failed or skipped job behind the ${lane} ('Structured fuzzing lane' in ci.yml), fix the finding it printed at its cause (the compiler bug, or the generator when it printed a generator bug), and do not rerun until green. A fuzz finding is not made green by listing it in known_findings.rs without a board card, by skipping the job or by shrinking the corpus."
+  fi
+  echo "::error title=tests::The ${lane} finished as '${partitions_result:-no result}', not 'success'. ${where_to_look}"
   exit 1
 fi
-echo "every test partition passed"
+echo "the ${lane} passed"
