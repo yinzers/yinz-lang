@@ -2081,6 +2081,7 @@ fn collect_io_overlap_hints_in_nested_blocks(
     suspend_set: &HashSet<String>,
     sig_table: &SignatureTable,
     imported_fns: &HashMap<String, FunctionSig>,
+    enclosing_fn: &str,
     source_text: &str,
     out: &mut Vec<ParallelGroupHint>,
 ) {
@@ -2091,6 +2092,7 @@ fn collect_io_overlap_hints_in_nested_blocks(
                 suspend_set,
                 sig_table,
                 imported_fns,
+                enclosing_fn,
                 source_text,
                 out,
             );
@@ -2109,6 +2111,7 @@ fn collect_io_overlap_hints(
     suspend_set: &HashSet<String>,
     sig_table: &SignatureTable,
     imported_fns: &HashMap<String, FunctionSig>,
+    enclosing_fn: &str,
     source_text: &str,
     out: &mut Vec<ParallelGroupHint>,
 ) {
@@ -2117,6 +2120,7 @@ fn collect_io_overlap_hints(
         suspend_set,
         sig_table,
         imported_fns,
+        enclosing_fn,
     );
     for group in &groups {
         if let crate::independence::IndependentGroup::Parallel(members) = group {
@@ -2129,6 +2133,7 @@ fn collect_io_overlap_hints(
         suspend_set,
         sig_table,
         imported_fns,
+        enclosing_fn,
         source_text,
         out,
     );
@@ -2229,6 +2234,7 @@ pub fn parallel_group_hints(
                     suspends_with_promotions,
                     &sig_output.sig_table,
                     &sig_output.imported_fns,
+                    &f.name,
                     &source_text,
                     &mut hints,
                 );
@@ -2251,6 +2257,7 @@ pub fn parallel_group_hints(
                     suspends_with_promotions,
                     &sig_output.sig_table,
                     &sig_output.imported_fns,
+                    &f.name,
                     &source_text,
                     &mut hints,
                 );

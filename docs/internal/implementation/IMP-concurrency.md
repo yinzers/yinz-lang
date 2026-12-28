@@ -819,7 +819,7 @@ The refusals of the first three rows were a default-build-only compile error; wi
 
 ### Same-Callee I/O Calls — one sub-frame slot per overlapping call
 
-**Status**: designed for card #2742 (plan #35, gap 3); not built. The gap today: `fetch(1); fetch(2)` lowers sequentially (measured 824 ms against 443 ms for one call) because the I/O partition, the frame layout and six child lookups key the sub-frame by callee name.
+**Status**: built for card #2742 (plan #35, gap 3). Before it, `fetch(1); fetch(2)` lowered sequentially because the I/O partition, the frame layout and six child lookups keyed the sub-frame by callee name. The code is `io_group_slots.rs` (the numbering, the layout walk), `FrameLayout::child_offset` and `LayoutOverlap` in `crates/ynz-codegen/src/emit.rs`, and the `enclosing_fn` parameter of `partition_independent_groups`. The proof programs are `crates/ynz-driver/tests/v03_c3_same_callee_io_overlap.rs` and the `same_callee_slot_case!` cases in `crates/ynz-codegen/tests/frame_layouts_query.rs`.
 
 #### The decision
 
@@ -839,8 +839,8 @@ An I/O sub-frame slot is keyed by `(callee symbol, ordinal)`, where the ordinal 
 
 #### What stays sequential
 
-- **Two members of the enclosing function itself.** A recursive callee has no embedded slot; it has one heap-pointer slot (`recursion_slot`) freed after each call. Two overlapping recursive calls would need two, so the partition still flushes a group that already holds a call of the enclosing function. Mutual cycles are already a compile error (`MutualSuspensionCycle`), so a callee that is a cycle but not the function itself does not occur. The build confirms by run what an I/O group holding a recursive call does today before it relies on this.
-- **A fused CPU+I/O group.** `admitted_fused_group` rule 4 (no two suspending members share a callee) and `partition_groups_classified` keep their rule. Their consumers (`decide_cpu_hosts`, `admitted_fused_group`) size a CPU reserve and a result block next to the I/O sub-frames, and lifting the rule there is a separate change with its own fixtures (`v0_3_m3g_matrix_*`). `fetch(1); fetch(2); crunch(3)` still overlaps the two fetches: the CPU call is a `Singleton` in the I/O partition. Parked, not built.
+- **Two members of the enclosing function itself.** A recursive callee has no embedded slot; it has one heap-pointer slot (`recursion_slot`) freed after each call. Two overlapping recursive calls would need two, so the partition still flushes a group that already holds a call of the enclosing function. Mutual cycles are already a compile error (`MutualSuspensionCycle`), so a callee that is a cycle but not the function itself does not occur. Two calls of the enclosing function in a function body build and print what `--no-auto-parallel` prints (`down(n - 1); down(n - 2)`); a group of one call of the enclosing function and one call of another callee fails the build ("no child frame slot for `down` in `down`", measured at 7d78796c3b1e, before this change), and this change does not touch it. Decline reason: one `recursion_slot` serves one in-flight recursive call. Parked with the fused lift.
+- **A fused CPU+I/O group.** `admitted_fused_group` rule 4 (no two suspending members share a callee) and `partition_groups_classified` keep their rule. Their consumers (`decide_cpu_hosts`, `admitted_fused_group`) size a CPU reserve and a result block next to the I/O sub-frames, and lifting the rule there is a separate change with its own fixtures (`v0_3_m3g_matrix_*`). `fetch(1); fetch(2); crunch(3)` still overlaps the two fetches: the CPU call is a `Singleton` in the I/O partition. Decline reason: the fused group's reserve and result block are sized per member class by `decide_cpu_hosts`' admission, which this change does not touch. Parked, not built.
 - **Everything the independence analysis already sequences**: a data dependency, a mutable-heap argument (the conservative write floor), an explicit `wait`, a non-direct call. Unchanged; the name rule was the only one of its checks that was about frame layout rather than safety.
 
 #### Why the slot is per call and not shared
@@ -859,9 +859,9 @@ The foundation is the frame layout: offsets the six lookups read. It is proven b
 
 - `fetch(1); fetch(2)` against a delayed I/O stub takes under 1.3× one call's wall time.
 - Two same-callee calls with different arguments return their own results, for each return class the group path carries (Int, String, Number, an `errors` result), and stdout equals `--no-auto-parallel` byte for byte.
-- ASan, with balanced alloc/free counts, at `-O0` and `-O2`.
-- With the layout change reverted (one slot per name), the overlap test fails.
-- The tests that pin the name rule (the unit case `two_calls_of_one_callee_are_sequenced`, and any I/O fixture the suite shows pinning sequential output) change with it; `v0_3_m3b_p4_*_sequentializes` pin the heap-argument floor and must not change.
+- ASan, with balanced alloc/free counts, at `-O0` and `-O2` (the nested-groups program, which also pins that a group formed).
+- With the same-callee rule restored in the partition, the overlap test and every pair case fail.
+- The unit case `two_calls_of_one_callee_are_sequenced` became `two_independent_calls_of_one_callee_run_in_one_group`; `v0_3_m3b_p4_*_sequentializes` pin the heap-argument floor and did not change.
 
 #### Auto-promotion checklist
 

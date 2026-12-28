@@ -46,6 +46,7 @@ use ynz_typeck::{
 
 use crate::{
     artifact::{sha256, CompiledArtifact},
+    io_group_slots,
     runtime_decls::RuntimeDecls,
     shape_types::{emit_shape_types, ShapeLlvmTypes, UnionLayout, UNION_NONE_TAG},
     state_machine,
@@ -214,10 +215,6 @@ pub struct FrameLayout {
     pub total_size: u64,
     /// Number of own local slots (params in M2).
     pub n_locals: usize,
-    /// Unique directly-called suspending callees with their byte offsets within this frame.
-    ///
-    /// Multiple calls to the same callee share ONE embedded slot (sequential calls
-    /// never overlap; they reuse the same sub-frame). Ordered by first appearance.
     pub children: Vec<(String, u64)>,
     /// Byte offset of the recursion heap-pointer slot, when this function has a
     /// recursive edge in its call graph. The slot stores a `*mut u8` to a heap-boxed
@@ -242,6 +239,18 @@ pub struct FrameLayout {
     /// hardcoded `SPIKE_*_OFFSET` constants at the emission site.
     pub cpu_group_slots: Vec<CpuGroupSlot>,
 }
+
+impl FrameLayout {
+    pub fn child_offset(&self, callee: &str, ordinal: usize) -> Option<u64> {
+        self.children
+            .iter()
+            .filter(|(name, _)| name == callee)
+            .nth(ordinal)
+            .map(|(_, offset)| *offset)
+    }
+}
+
+const LONE_CALL_SLOT_ORDINAL: usize = 0;
 
 /// True when `f` is a suspending function that returns `-> number errors` (decimal128 EC).
 ///
@@ -340,6 +349,12 @@ fn own_frame_shape(
     }
 }
 
+pub(crate) struct LayoutOverlap<'a> {
+    pub io_groups: bool,
+    pub sig_table: &'a SignatureTable,
+    pub imported_fns: &'a std::collections::HashMap<String, ynz_typeck::signatures::FunctionSig>,
+}
+
 /// Build `FrameLayout` for every suspending function in the module, and for every monomorphised
 /// instance of a suspending generic function (`instances`), keyed by the instance's symbol.
 ///
@@ -385,6 +400,7 @@ pub(crate) fn build_frame_layouts_with_unions(
     union_roles: &HashMap<String, Vec<(UnionRegionRole, u64)>>,
     callee_size_resolver: &dyn Fn(&str) -> Option<u64>,
     instances: &[SuspendingInstance],
+    overlap: &LayoutOverlap<'_>,
 ) -> Result<HashMap<String, FrameLayout>, String> {
     let plain_substitution = Substitution::new();
     let mut subjects: Vec<LayoutSubject<'_>> = Vec::new();
@@ -423,6 +439,22 @@ pub(crate) fn build_frame_layouts_with_unions(
             &subject.typed.expr_types,
             &resolver,
         )?;
+        let callees = if overlap.io_groups {
+            let context = io_group_slots::OverlapContext {
+                suspend_set,
+                sig_table: overlap.sig_table,
+                imported_fns: overlap.imported_fns,
+                enclosing_fn: &subject.declaration.name,
+            };
+            let slots_needed = io_group_slots::overlap_slot_demand(
+                &subject.declaration.body,
+                &context,
+                &|name, call_span| resolver.symbol(name, call_span),
+            )?;
+            io_group_slots::repeat_callees_per_slot(callees, &slots_needed)
+        } else {
+            callees
+        };
         direct_children.insert(subject.key.to_string(), callees);
     }
 
@@ -11557,18 +11589,13 @@ fn embedded_drop_child<'ctx>(
     cg: &Cg<'ctx, '_>,
     f: &FunctionDecl,
     callee_name: &str,
+    slot_ordinal: usize,
     resume_fn: FunctionValue<'ctx>,
 ) -> Result<DropMember<'ctx>, String> {
     let offset = cg
         .frame_layouts
         .get(&f.name)
-        .and_then(|layout| {
-            layout
-                .children
-                .iter()
-                .find(|(name, _)| name == callee_name)
-                .map(|(_, offset)| *offset)
-        })
+        .and_then(|layout| layout.child_offset(callee_name, slot_ordinal))
         .ok_or_else(|| {
             format!(
                 "drop state: no child frame slot for `{callee_name}` in `{}`",
@@ -12163,8 +12190,13 @@ fn lower_sm_block_stmts<'ctx, 'g>(
     // Auto-parallel path: partition the block into independent groups.
     // The suspend_set is the effective suspend set (including imported fns) passed
     // into this codegen context — `cg.suspend_set` is authoritative (corpse b).
-    let groups =
-        partition_independent_groups(&block.stmts, cg.suspend_set, cg.sig_table, cg.imported_fns);
+    let groups = partition_independent_groups(
+        &block.stmts,
+        cg.suspend_set,
+        cg.sig_table,
+        cg.imported_fns,
+        &f.name,
+    );
 
     for group in &groups {
         if is_block_terminated(cg) {
@@ -16718,6 +16750,7 @@ fn emit_io_member_init<'ctx, 'g>(
     f: &FunctionDecl,
     frame_ptr: PointerValue<'ctx>,
     callee_name: &str,
+    slot_ordinal: usize,
     call_args: &[Expr],
     err_prefix: &str,
     frame_label: &str,
@@ -16728,13 +16761,7 @@ fn emit_io_member_init<'ctx, 'g>(
     let child_offset = cg
         .frame_layouts
         .get(&f.name)
-        .and_then(|layout| {
-            layout
-                .children
-                .iter()
-                .find(|(n, _)| n == callee_name)
-                .map(|(_, off)| *off)
-        })
+        .and_then(|layout| layout.child_offset(callee_name, slot_ordinal))
         .ok_or_else(|| {
             format!(
                 "{err_prefix}: no child frame slot for `{callee_name}` in `{}`",
@@ -16829,6 +16856,7 @@ fn emit_io_member_poll<'ctx, 'g>(
     waker_ctx: PointerValue<'ctx>,
     member_index: usize,
     callee_name: &str,
+    slot_ordinal: usize,
     resume_fn: FunctionValue<'ctx>,
     any_pending: PointerValue<'ctx>,
     child_frame_name: &str,
@@ -16843,13 +16871,7 @@ fn emit_io_member_poll<'ctx, 'g>(
     let child_offset = cg
         .frame_layouts
         .get(&f.name)
-        .and_then(|layout| {
-            layout
-                .children
-                .iter()
-                .find(|(n, _)| n == callee_name)
-                .map(|(_, off)| *off)
-        })
+        .and_then(|layout| layout.child_offset(callee_name, slot_ordinal))
         .ok_or_else(|| format!("io member poll: no child frame slot for `{callee_name}`"))?;
 
     let child_frame = state_machine::child_frame_ptr(
@@ -17359,6 +17381,7 @@ fn emit_independent_group_poll<'ctx, 'g>(
 
     struct Child<'ctx> {
         callee_name: String,
+        slot_ordinal: usize,
         child_frame: PointerValue<'ctx>,
         resume_fn: inkwell::values::FunctionValue<'ctx>,
     }
@@ -17366,15 +17389,18 @@ fn emit_independent_group_poll<'ctx, 'g>(
     let mut children: Vec<Child<'ctx>> = Vec::with_capacity(stmts.len());
     let mut opened_temporary_frames: Vec<bool> = Vec::with_capacity(stmts.len());
 
-    for &stmt in stmts {
+    let member_symbols = io_group_slots::group_member_callee_symbols(stmts, &|name, call_span| {
+        cg.suspending_callee_symbol(name, call_span)
+    })?;
+    let slot_ordinals = io_group_slots::same_callee_ordinals(&member_symbols);
+
+    for ((&stmt, callee_name), slot_ordinal) in stmts.iter().zip(member_symbols).zip(slot_ordinals)
+    {
         opened_temporary_frames
             .push(cg.open_wait_temporaries(ynz_typeck::release_plan::stmt_span(stmt))?);
-        // Extract (callee_name, call_args) from the statement.
-        let (written_callee, call_args, call_span) =
-            extract_call_and_args(stmt).ok_or_else(|| {
-                "emit_independent_group_poll: stmt is not a direct ident call".to_string()
-            })?;
-        let callee_name = cg.suspending_callee_symbol(&written_callee, call_span)?;
+        let (_, call_args, _) = extract_call_and_args(stmt).ok_or_else(|| {
+            "emit_independent_group_poll: stmt is not a direct ident call".to_string()
+        })?;
 
         // Find the child frame offset, resolve the resume fn, init the child header, and write
         // call args — delegates to the shared `emit_io_member_init` (shared with
@@ -17386,6 +17412,7 @@ fn emit_independent_group_poll<'ctx, 'g>(
             f,
             parent_frame,
             &callee_name,
+            slot_ordinal,
             call_args,
             "emit_independent_group_poll",
             "par_cf_",
@@ -17394,6 +17421,7 @@ fn emit_independent_group_poll<'ctx, 'g>(
 
         children.push(Child {
             callee_name,
+            slot_ordinal,
             child_frame,
             resume_fn,
         });
@@ -17418,7 +17446,13 @@ fn emit_independent_group_poll<'ctx, 'g>(
     let group_drop_children = children
         .iter()
         .map(|child| {
-            let mut member = embedded_drop_child(cg, f, &child.callee_name, child.resume_fn)?;
+            let mut member = embedded_drop_child(
+                cg,
+                f,
+                &child.callee_name,
+                child.slot_ordinal,
+                child.resume_fn,
+            )?;
             member.returned_value = callee_result_type(cg, &child.callee_name);
             Ok(member)
         })
@@ -17591,6 +17625,7 @@ fn emit_independent_group_poll<'ctx, 'g>(
             waker_ctx,
             member_index,
             &child.callee_name,
+            child.slot_ordinal,
             child.resume_fn,
             re_any_pending_alloca,
             &format!("par_cf_{}_re", child.callee_name),
@@ -17648,13 +17683,7 @@ fn emit_independent_group_poll<'ctx, 'g>(
         let child_offset = cg
             .frame_layouts
             .get(&f.name)
-            .and_then(|layout| {
-                layout
-                    .children
-                    .iter()
-                    .find(|(n, _)| n == &child.callee_name)
-                    .map(|(_, off)| *off)
-            })
+            .and_then(|layout| layout.child_offset(&child.callee_name, child.slot_ordinal))
             .ok_or_else(|| {
                 format!(
                     "emit_independent_group_poll post: no child frame slot for `{}`",
@@ -17717,7 +17746,9 @@ fn emit_independent_group_poll<'ctx, 'g>(
 ///
 /// Handles `let _ = calleeF(args)` and `calleeF(args)` (bare expression).
 /// Returns `None` for anything else.
-fn extract_call_and_args(stmt: &Stmt) -> Option<(String, &[Expr], &ynz_diagnostics::SourceSpan)> {
+pub(crate) fn extract_call_and_args(
+    stmt: &Stmt,
+) -> Option<(String, &[Expr], &ynz_diagnostics::SourceSpan)> {
     match stmt {
         Stmt::Let {
             value: Expr::Call(c),
@@ -17950,6 +17981,7 @@ fn emit_fused_group_spawn_poll<'ctx, 'g>(
             f,
             frame_ptr,
             callee_name,
+            LONE_CALL_SLOT_ORDINAL,
             &member.args,
             "fused",
             "fused_cf_init_",
@@ -17970,7 +18002,13 @@ fn emit_fused_group_spawn_poll<'ctx, 'g>(
         let io_drop_members = io_children
             .iter()
             .map(|child| {
-                let mut member = embedded_drop_child(cg, f, child.callee_name, child.resume_fn)?;
+                let mut member = embedded_drop_child(
+                    cg,
+                    f,
+                    child.callee_name,
+                    LONE_CALL_SLOT_ORDINAL,
+                    child.resume_fn,
+                )?;
                 member.returned_value = callee_result_type(cg, child.callee_name);
                 Ok(member)
             })
@@ -18057,6 +18095,7 @@ fn emit_fused_group_spawn_poll<'ctx, 'g>(
             waker_ctx,
             member_index,
             child.callee_name,
+            LONE_CALL_SLOT_ORDINAL,
             child.resume_fn,
             any_pending,
             &format!("fused_cf_poll_{}", child.callee_name),
@@ -18149,12 +18188,7 @@ fn emit_fused_group_spawn_poll<'ctx, 'g>(
         let child_offset = cg
             .frame_layouts
             .get(&f.name)
-            .and_then(|l| {
-                l.children
-                    .iter()
-                    .find(|(n, _)| n == child.callee_name)
-                    .map(|(_, o)| *o)
-            })
+            .and_then(|layout| layout.child_offset(child.callee_name, LONE_CALL_SLOT_ORDINAL))
             .ok_or_else(|| {
                 format!(
                     "fused bind: no child frame slot for `{}`",
@@ -18261,13 +18295,7 @@ fn emit_suspending_call_inline_poll<'ctx, 'g>(
     let child_offset_opt = cg
         .frame_layouts
         .get(&f.name)
-        .and_then(|layout| {
-            layout
-                .children
-                .iter()
-                .find(|(name, _)| name == &callee_name)
-        })
-        .map(|(_, offset)| *offset);
+        .and_then(|layout| layout.child_offset(&callee_name, LONE_CALL_SLOT_ORDINAL));
 
     // Recursion edge: the callee is the same function as the caller (or causes a cycle).
     // We cannot embed the frame (infinite size). Use a heap-allocated child frame instead.

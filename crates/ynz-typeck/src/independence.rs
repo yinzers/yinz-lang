@@ -13,10 +13,10 @@
 //!    Trivially-copyable scalars and immutable strings are never write hazards. The analysis
 //!    deliberately does NOT consult a per-form ownership classification to narrow this — that
 //!    cannot be made sound without a full type+alias-aware borrow checker (see below).
-//! 3. **Both are suspending calls** to DISTINCT callee names — same-callee concurrent
-//!    calls are lowered sequentially because the composed frame allocates one sub-frame
-//!    slot per unique callee name; two simultaneous invocations of the same callee would
-//!    require two sub-frame slots, which is a separate future concern.
+//! 3. **Both are suspending calls** — two members may call the same callee: the composed
+//!    frame reserves one sub-frame slot per same-callee member of a group. The enclosing
+//!    function's own calls are the exception: a recursive callee has one heap-pointer slot,
+//!    so two members calling the enclosing function are sequenced.
 //!
 //! # Conservative-correct
 //!
@@ -73,11 +73,6 @@
 //!
 //! # Design divergences (documented costs)
 //!
-//! - **Same-callee concurrency**: two independent calls to the same suspending function
-//!   are lowered sequentially. Cost: no parallelism when the same I/O function is called
-//!   twice in a row. Fix in a future phase extending `build_frame_layouts` to allocate
-//!   N sub-frame slots per callee name (one per concurrent invocation).
-//!
 //! - **Mutable-heap arguments never parallelize**: any suspending call taking a mutable-heap
 //!   argument (`shape`/`array`/`map`/...) is sequenced against every other statement, even
 //!   when the callee only reads it. Cost: forfeits the read-only-mutable-heap-argument
@@ -119,6 +114,8 @@ pub enum IndependentGroup<'a> {
 /// `suspend_set` is the transitive suspending-function name set (from typeck).
 /// `sig_table` is used for `params` (the parameter types, for the mutable-heap test).
 /// `imported_fns` covers cross-module callees.
+/// `enclosing_fn` is the name of the function whose body `stmts` belongs to: two members that
+/// both call it share its single recursion slot, so they are never grouped.
 ///
 /// A call argument is a potential aliased write iff its parameter TYPE is a mutable heap
 /// reference (`shape`/`array`/`map`/...) — the conservative floor in `write_positions_for_sig`.
@@ -133,6 +130,7 @@ pub fn partition_independent_groups<'a>(
     suspend_set: &HashSet<String>,
     sig_table: &SignatureTable,
     imported_fns: &HashMap<String, FunctionSig>,
+    enclosing_fn: &str,
 ) -> Vec<IndependentGroup<'a>> {
     let write_effects = build_write_effect_summary(sig_table, imported_fns);
 
@@ -154,11 +152,12 @@ pub fn partition_independent_groups<'a>(
             continue;
         };
 
-        // Same-callee constraint: sequential (one sub-frame slot per unique callee name).
-        let callee_already_in_group = pending.iter().any(|s| {
-            stmt_direct_suspending_callee(s, suspend_set).as_deref() == Some(&callee_name)
-        });
-        if callee_already_in_group {
+        let enclosing_fn_already_in_group = callee_name == enclosing_fn
+            && pending.iter().any(|pending_stmt| {
+                stmt_direct_suspending_callee(pending_stmt, suspend_set).as_deref()
+                    == Some(enclosing_fn)
+            });
+        if enclosing_fn_already_in_group {
             flush_pending(&mut pending, &mut groups);
             pending.push(stmt);
             continue;
@@ -355,8 +354,9 @@ fn cpu_result_ec_inner_is_safe(inner: &crate::types::Type) -> bool {
 /// Shares ALL independence machinery with [`partition_independent_groups`]
 /// (`stmts_are_independent`, `build_write_effect_summary`, the wait-barrier reset) —
 /// the only addition is class-aware candidacy and same-callee rules:
-/// - **Suspending members** keep M3b's distinct-callee restriction (the composed
-///   frame allocates one sub-frame slot per unique callee name).
+/// - **Suspending members** keep the distinct-callee restriction: this partition feeds the CPU
+///   host and fused-group admission, whose I/O sub-frames are one per callee (the pure-I/O
+///   [`partition_independent_groups`] lifts it).
 /// - **CPU members** lift it (per-invocation ctx + member-index slot keying, Research
 ///   Finding 6) — two calls to the same CPU callee CAN share a group.
 /// - **Mixed groups** (a CPU member next to a suspending member) are permitted; the
@@ -984,6 +984,7 @@ mod tests {
                     &suspend_set(&$suspends),
                     &table,
                     &HashMap::new(),
+                    "entrypoint",
                 );
                 let group_sizes: Vec<usize> = groups
                     .iter()
@@ -1036,15 +1037,23 @@ mod tests {
         ],
         group_sizes: [1, 1]
     );
-    // Case bug: two calls of one callee share a sub-frame slot and run in one group. Scalar
-    // arguments, so only the same-callee rule (not the heap-argument floor) sequences them.
     partition_case!(
-        two_calls_of_one_callee_are_sequenced,
+        two_independent_calls_of_one_callee_run_in_one_group,
         table: [("slowBump", vec![crate::types::Type::Int])],
         suspends: ["slowBump"],
         stmts: vec![
             call_stmt("slowBump", vec![ident("a")]),
             call_stmt("slowBump", vec![ident("b")]),
+        ],
+        group_sizes: [2]
+    );
+    partition_case!(
+        two_calls_of_the_enclosing_function_share_one_recursion_slot_and_are_sequenced,
+        table: [("entrypoint", vec![crate::types::Type::Int])],
+        suspends: ["entrypoint"],
+        stmts: vec![
+            call_stmt("entrypoint", vec![ident("a")]),
+            call_stmt("entrypoint", vec![ident("b")]),
         ],
         group_sizes: [1, 1]
     );

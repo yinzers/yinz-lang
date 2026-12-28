@@ -252,3 +252,63 @@ empty_layout_case!(
     path: "/tmp/ynz_test_cycle/a_cycle.ynz",
     source: "import { doB } from `b_cycle`\n\nexport function doA() -> Nothing {\n  sleep(10)\n}\n"
 );
+
+const SAME_CALLEE_HEADER: &str =
+    "function fetch(n: Int) -> Int {\n  wait sleep(1)\n  return n\n}\n";
+
+macro_rules! same_callee_slot_case {
+    ($test_name:ident, body: $body:expr, fetch_slots: $fetch_slots:expr) => {
+        #[test]
+        fn $test_name() {
+            let mut db = CompilerDb::default();
+            let source = format!(
+                "{SAME_CALLEE_HEADER}\nfunction entrypoint() -> Nothing {{\n{}\n}}\n",
+                $body
+            );
+            let source_file = register_inline(&mut db, "entrypoint.ynz", &source);
+            let layouts = frame_layouts_query(&db, source_file);
+            let entrypoint = layouts.get("entrypoint").expect("entrypoint has a layout");
+            let fetch_frame_size = layouts.get("fetch").expect("fetch has a layout").total_size;
+            let fetch_slots: usize = $fetch_slots;
+            for ordinal in 0..fetch_slots {
+                let offset = entrypoint
+                    .child_offset("fetch", ordinal)
+                    .unwrap_or_else(|| {
+                        panic!("no slot for ordinal {ordinal}: {:?}", entrypoint.children)
+                    });
+                assert_eq!(
+                    offset,
+                    entrypoint.child_offset("fetch", 0).expect("slot 0")
+                        + ordinal as u64 * fetch_frame_size
+                );
+            }
+            assert_eq!(
+                entrypoint.child_offset("fetch", fetch_slots),
+                None,
+                "{:?}",
+                entrypoint.children
+            );
+        }
+    };
+}
+
+same_callee_slot_case!(
+    two_independent_calls_reserve_two_slots,
+    body: "  let a = fetch(1)\n  let b = fetch(2)\n  print(a + b)",
+    fetch_slots: 2
+);
+same_callee_slot_case!(
+    sequential_calls_ordered_by_wait_reserve_one_slot,
+    body: "  let a = wait fetch(1)\n  let b = wait fetch(2)\n  print(a + b)",
+    fetch_slots: 1
+);
+same_callee_slot_case!(
+    a_pair_in_an_if_arm_and_a_triple_at_the_top_reserve_the_largest_group,
+    body: "  let a = fetch(1)\n  let b = fetch(2)\n  let c = fetch(3)\n  if (a > 0) {\n    let d = fetch(4)\n    let e = fetch(5)\n    print(d + e)\n  }\n  print(a + b + c)",
+    fetch_slots: 3
+);
+same_callee_slot_case!(
+    a_pair_in_a_loop_body_reserves_two_slots,
+    body: "  for (i in range(0, 2)) {\n    let a = fetch(i)\n    let b = fetch(i + 10)\n    print(a + b)\n  }",
+    fetch_slots: 2
+);
