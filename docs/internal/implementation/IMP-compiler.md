@@ -38,11 +38,13 @@ Yinz targets two speeds:
 
 **What ships today:** `ynz build` always runs the LLVM optimization pipeline. `ynz build --no-optimize` compiles at `-O0` for faster compiles; program behavior is identical in both modes. There is no `--release` flag yet (`crates/ynz-driver/src/main.rs`; `--reveal-sensitive` is documented as stripped from release builds "when it ships").
 
+Two more switches change what the compiler emits: the hidden `--no-auto-parallel` flag, which turns auto-parallelization off (`ynz build` and `ynz run`), and `ynz build --kernel`, which turns it off and rejects `wait`, `background`, `sleep` and channels (`crates/ynz-driver/src/main.rs:83-89`, `:290-293`). They are compiler inputs, not environment variables: the driver stores both in the `BuildMode` salsa input (`crates/ynz-driver/src/main.rs:232-235`, `crates/ynz-driver/src/build.rs:156`, `:224`, `:512`, `crates/ynz-parser/src/db.rs:36-46`), and the typeck and codegen queries read it through `no_auto_parallel_input` and `kernel_mode_input` (`crates/ynz-typeck/src/queries.rs:698-705`), so one database that outlives a build (`ynz watch`, `crates/ynz-watch/src/db.rs:64-66`) recompiles when a switch changes. `--no-optimize` is still passed to codegen as the `YNZ_NO_OPTIMIZE` environment variable (`crates/ynz-driver/src/main.rs:247-249`).
+
 **Designed, not built:**
 
 - `ynz build --release`: full LLVM optimization, the mode for production binaries.
 - A statically linked binary against `musl libc` by default for `--release`, so the binary runs on any Linux kernel from 3.2 with no glibc version dependency. `ynz build --dynamic-glibc` is the escape hatch for programs that need glibc-specific behavior (locale support beyond musl, NSS plugins). musl's slower allocator is covered by a per-request arena allocator ([`SCRATCH-future-arena.md`](../scratchpad/SCRATCH-future-arena.md)); its DNS limits by the network stdlib using its own resolver (decided at the `request` module).
-- The `--kernel` build, which uses no libc at all ([`IMP-no-runtime-mode.md`](IMP-no-runtime-mode.md)).
+- The libc-free `--kernel` output: the flag and its compile-time rejections are built (above); a binary that uses no libc is not ([`IMP-no-runtime-mode.md`](IMP-no-runtime-mode.md)).
 
 ---
 

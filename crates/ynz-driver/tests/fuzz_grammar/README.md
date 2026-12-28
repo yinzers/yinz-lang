@@ -270,15 +270,15 @@ the entries for seeds 0 to 23).
 
 ## The budget
 
-Bounded three ways, none of them open-ended:
+Bounded by the limits below, none of them open-ended:
 
 | Bound | Value | Where |
 |---|---|---|
-| Corpus size, local default | 24 programs | `FUZZ_DEFAULT_PROGRAMS` in `cross_impl_consistency.rs` |
-| Corpus size, `fuzz` job | 96 programs | `.github/scripts/fuzz-lane.sh 96 0` in the `fuzz` job of `.github/workflows/ci.yml` |
-| Corpus size, nightly `fuzz-nightly` job | 768 programs from seed base `UTC date × 10000` | `FUZZ_NIGHTLY_PROGRAMS` in `.github/workflows/nightly.yml` |
-| Per (program × mode) liveness kill | 90s | `FUZZ_RUN_BUDGET` in `cross_impl_consistency.rs` |
-| Whole `fuzz` job wall clock | 30 min | `timeout-minutes` of the `fuzz` job |
+| Corpus size, local default | 24 programs | `FUZZ_DEFAULT_PROGRAMS`, `crates/ynz-driver/tests/cross_impl_consistency.rs:887` |
+| Corpus size, `fuzz` job | 96 programs | `.github/scripts/fuzz-lane.sh 96 0`, `.github/workflows/ci.yml:351` |
+| Corpus size, nightly `fuzz-nightly` job | 768 programs from seed base `UTC date × 10000` | `FUZZ_NIGHTLY_PROGRAMS`, `.github/workflows/nightly.yml:165`; the seed base, `nightly.yml:190-191` |
+| Per (program × mode) liveness kill | 90s | `FUZZ_RUN_BUDGET`, `crates/ynz-driver/tests/cross_impl_consistency.rs:894` |
+| Whole `fuzz` job wall clock | 30 min | `timeout-minutes`, `.github/workflows/ci.yml:312` |
 
 Each program is compiled and run five times (four modes plus the alloc-counter run, which builds
 once more to keep the IR). Measured with the process limited to 4 CPUs: 96 programs = **83 s to

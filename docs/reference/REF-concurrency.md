@@ -72,6 +72,9 @@ What the compiler sees:
 
 You write 6 lines of normal code. The compiler runs the three independent fetches at the same time.
 
+Two calls to the same function run at the same time too, as long as neither needs the other's result. With `let first = fetchScore(1)` and `let second = fetchScore(2)` on two lines, both calls start together and the pair takes about as long as one call.
+<!-- code: crates/ynz-typeck/src/independence.rs:128-181 -->
+
 ---
 
 ## The IDE shows you the execution plan
@@ -902,8 +905,14 @@ The compiler only does this when `crunchStat` does heavy work (a loop or
 lots of math inside).  A small function that returns right away isn't worth it:
 starting work on another core would take longer than just running it.
 
-Each call must also pass exactly one argument, written as a whole number or as a variable name, and its type must be `Int` (or `Number`, for a variable). A call that passes a `Float`, a `String`, a `Boolean` or an expression such as `seed + 1`, or that passes more than one argument, runs in order with the other lines. It prints the same result, only without the extra cores.
-<!-- code: crates/ynz-typeck/src/cpu_admission.rs:295-308, crates/ynz-typeck/src/cpu_admission.rs:502-621 -->
+Each call must pass at least one argument, and each argument must be a variable or a literal (a whole number, `true` or `false`, or a `Number`). These argument types run on their own core:
+
+- `Int`, `Float` and `Boolean` values.
+- A `Number` of up to 34 digits.
+- A `String`, or an `Array` of `Int`, `Float`, `Boolean` or `String`, that you built earlier in the same block of the function (from a literal or a call) and never changed afterward. The function you call must only read it: its parameter has no `lend` or `give`, and the function never changes it. The core reads your value where it is, so nothing is copied.
+
+A call runs in order with the other lines when it passes anything else: an expression such as `seed + 1`, a `String` or `Array` that is a parameter of the calling function, a `lend` or `give` argument, a nested array, a `Map`, a shape, a `Maybe`, a union, a `Channel`, a `Number` of more than 34 digits, or no argument at all. It prints the same result, only without the extra cores.
+<!-- code: crates/ynz-typeck/src/cpu_admission.rs:296-340, crates/ynz-typeck/src/cpu_admission.rs:519-640, crates/ynz-typeck/src/independence.rs:270-306 -->
 
 Your editor shows what is happening in muted text. Line numbers count from the top of the example above:
 
