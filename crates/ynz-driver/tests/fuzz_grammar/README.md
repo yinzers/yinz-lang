@@ -290,8 +290,8 @@ The per-PR test partitions skip `generated_corpus_byte_identical_across_mode_mat
 `FUZZ_TEST` nextest filterset in `ci.yml`); the `fuzz` job runs it once, with `cargo test`. A plain
 local `cargo test` still runs the 24-program default.
 
-The `fuzz` job is a required check (`fuzz` in `verification.json`): a finding in the fixed 96
-programs blocks the merge. Its vacuity guard (`.github/scripts/fuzz-lane.sh`) fails the step on zero
+The `fuzz` job blocks the merge: the `Tests` job (the check `verification.json` requires) needs it, so a
+finding in the fixed 96 programs fails `Tests`. Its vacuity guard (`.github/scripts/fuzz-lane.sh`) fails the step on zero
 programs generated, zero compiled, no CPU or fused group formed, or a widened axis with no program.
 
 The `fuzz-nightly` job of `.github/workflows/nightly.yml` runs 768 programs from a seed base

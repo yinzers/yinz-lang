@@ -52,10 +52,6 @@
       "check": "Tests",
       "defines": [".github/workflows/ci.yml", ".github/actions/install-nextest/action.yml", ".github/actions/prepare-test-runner/action.yml", ".github/actions/setup-rust/action.yml", ".github/actions/install-apt/action.yml", ".github/scripts/*.sh", ".config/nextest.toml", "script/check-test-partitions", "rust-toolchain.toml", ".cargo/config.toml"]
     },
-    "fuzz": {
-      "check": "Structured fuzzing lane (generated .ynz corpus × mode matrix)",
-      "defines": [".github/workflows/ci.yml", ".github/scripts/fuzz-lane.sh", ".github/actions/install-apt/action.yml", ".github/actions/setup-rust/action.yml", "crates/ynz-driver/tests/fuzz_grammar/known_findings.rs", "rust-toolchain.toml", ".cargo/config.toml"]
-    },
     "ui-exploration": { "na": "static docs site, no app state or user flows" },
     "ui-proof": { "na": "static docs site, no app state or user flows" },
     "infra-validators": {
