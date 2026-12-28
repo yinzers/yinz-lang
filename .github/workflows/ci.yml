@@ -27,7 +27,7 @@ permissions:
 #   release         release build + Loom
 #   archive         builds every test binary once, archives them, checks the test count
 #   test            the archived tests, split over N runners by `cargo nextest --partition`
-#   fuzz            generated-corpus mode matrix (non-blocking, see below)
+#   fuzz            generated-corpus mode matrix
 #   miri            Miri, one runner per ynz-runtime test target
 #   sanitizers      ThreadSanitizer and AddressSanitizer
 # Third-party actions are pinned to a commit SHA, the toolchains to an exact version, and the
@@ -245,10 +245,11 @@ jobs:
 
   # One check for the four partitions: the verification manifest names a single job per kind, and
   # a required check on only partition 1 would let the other three fail unseen. `always()` makes it
-  # run when a partition failed or was skipped, and it fails then.
+  # run when a partition failed or was skipped, and it fails then. The fuzz job is part of the same
+  # check, so a fuzz finding fails `Tests`; it is not in the partitions, whose filterset excludes it.
   tests:
     name: Tests
-    needs: test
+    needs: [test, fuzz]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -259,6 +260,11 @@ jobs:
         env:
           PARTITIONS_RESULT: ${{ needs.test.result }}
         run: script/check-test-partitions "${PARTITIONS_RESULT}"
+
+      - name: Fail unless the fuzz lane passed
+        env:
+          FUZZ_RESULT: ${{ needs.fuzz.result }}
+        run: script/check-test-partitions "${FUZZ_RESULT}" "fuzz lane"
 
   # The two corpus sweeps, one runner each (see `test` above). Keep the matrix names in step with
   # SWEEP_TESTS. /tmp is a tmpfs here (prepare-test-runner): the sweeps write and link a 53 MB
@@ -298,20 +304,11 @@ jobs:
   fuzz:
     name: Structured fuzzing lane (generated .ynz corpus × mode matrix)
     runs-on: ubuntu-24.04
-    # NON-BLOCKING on first landing, by v0.3-M8 Phase 8 step 4's design. A genuine finding here
-    # routes through the plan-amendment/FRAGO seam (risk R5), not an immediate red build, until
-    # the lane has proven it does not flake.
-    #
-    # PROMOTE-TO-BLOCKING TRIGGER (delete this flag and the two lines above when it fires):
-    # thirty consecutive CI runs of this job with zero findings AND zero TIMED OUT reports. At
-    # that point a finding is evidence about the compiler rather than about the harness, and a
-    # non-blocking lane nobody reads is worse than no lane.
-    continue-on-error: true
     # Hard wall-clock ceiling on the whole job — the "never open-ended, never AFL-style
     # continuous fuzzing" requirement, enforced by the runner rather than trusted to the corpus
-    # size. Measured: 96 programs (each built and run 5 times) = 83 s to 96 s with the process
-    # limited to 4 CPUs; the corpus size below is fixed at 96 and the rest of this budget is build
-    # time.
+    # size. The corpus size below is fixed at 96, and the widened mix (failing members, groups in
+    # loops, long-running members) changes which 96 programs run, never how many, so this job's time
+    # stays at its pre-widening level.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -347,27 +344,11 @@ jobs:
       #   YNZ_FUZZ_SEED=<seed> cargo test -p ynz-driver --test cross_impl_consistency \
       #     print_generated_program -- --ignored --nocapture
       #
-      # `pipefail` is load-bearing for the same reason it is in the Loom step: without it the
-      # `tee` pipe would swallow cargo's exit status and the greps would become the sole gate.
-      #
-      # The four greps are the VACUITY GUARD. A lane that generated zero programs, compiled
-      # zero of them, matched zero tests, or formed no CPU or fused group must FAIL, not pass
-      # quietly — that is the exact green-rot shape the Loom step's own grep exists to catch.
-      # (`continue-on-error` above means a failure is reported, not fatal — that is the
-      # non-blocking policy, not an excuse to skip the guard.)
+      # The script holds the vacuity guard (zero programs generated or compiled, no group formed,
+      # a widened axis missing all fail the step) and `pipefail` for the tee pipe. Nightly runs the
+      # same script over a larger corpus and a date seed.
       - name: Structured fuzzing (96 generated programs × 4 compilation modes + alloc counters)
-        shell: bash
-        env:
-          YNZ_FUZZ_PROGRAMS: "96"
-          YNZ_FUZZ_SEED: "0"
-        run: |
-          set -euo pipefail
-          cargo test -p ynz-driver --test cross_impl_consistency \
-            generated_corpus_byte_identical_across_mode_matrix -- --nocapture 2>&1 | tee fuzz.log
-          grep -Eq 'test result: ok\. [1-9][0-9]* passed' fuzz.log
-          grep -Eq 'fuzz corpus: .* [1-9][0-9]* generated \([1-9][0-9]* distinct' fuzz.log
-          grep -Eq '[1-9][0-9]* compiled and ran to exit 0' fuzz.log
-          grep -Eq 'fuzz groups: .* [1-9][0-9]* of [0-9]+ programs formed a CPU or fused group' fuzz.log
+        run: .github/scripts/fuzz-lane.sh 96 0
 
       - name: Upload fuzz.log on failure (the summary + embedded finding sources)
         if: failure()

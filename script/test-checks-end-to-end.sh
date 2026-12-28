@@ -182,9 +182,22 @@ done
 expect_equal "tests gate: no argument at all (a mistyped job id)" "fail" "$(gate_status)"
 expect_output_has "tests gate: names what the partitions finished as" "${output_file}" "finished as 'no result'"
 expect_output_has "tests gate: tells the author to fix the failing test" "${output_file}" "fix the failing test at its cause"
+fuzz_gate_status() {
+  if "${repo_root}/script/check-test-partitions" "$1" "fuzz lane" > "${output_file}" 2>&1; then
+    echo pass
+  else
+    echo fail
+  fi
+}
+expect_equal "tests gate: the fuzz lane passed" "pass" "$(fuzz_gate_status success)"
+for fuzz_result in failure skipped cancelled ""; do
+  expect_equal "tests gate: the fuzz lane finished as [${fuzz_result}]" "fail" "$(fuzz_gate_status "${fuzz_result}")"
+done
+expect_output_has "tests gate: names the fuzz lane that failed" "${output_file}" "The fuzz lane finished as 'no result'"
+expect_output_has "tests gate: tells the author not to list a finding to get green" "${output_file}" "fix the finding it printed at its cause"
 
 tests_job="$(awk '/^  tests:$/ { in_job = 1; print; next } in_job && /^  [a-z]/ { exit } in_job { print }' "${repo_root}/.github/workflows/ci.yml")"
-for required_line in 'needs: test' 'if: always()' 'needs.test.result' 'script/check-test-partitions'; do
+for required_line in 'needs: [test, fuzz]' 'if: always()' 'needs.test.result' 'needs.fuzz.result' 'script/check-test-partitions'; do
   if ! printf '%s\n' "${tests_job}" | grep -qF -- "${required_line}"; then
     echo "FAIL tests gate: the 'tests' job in ci.yml lacks [${required_line}]"
     failures=$((failures + 1))

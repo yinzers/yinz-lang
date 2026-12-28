@@ -78,6 +78,38 @@ seed is a finding about the compiler's admission, listed, not failed.
 The sweep **fails** when fewer than 25% of the programs form a group (vacuity guard), and the
 `fuzz` CI job fails when the `fuzz groups:` line reports zero.
 
+## The widened mix (`axis.rs`, `failing.rs`)
+
+The seed picks an axis (`seed % 8`), so any 96 consecutive seeds hold exactly 12 programs of each
+widened axis and 60 of the baseline grammar above. The widening changes the mix inside a corpus,
+never its size, and a baseline seed generates the same program as before the widening.
+
+| Axis | What the program does | Why |
+|---|---|---|
+| `FailingMember` | a fused group in `host0` where exactly one member fails by dividing by zero (`failCpu0(0)` or `failIo0(0)`), next to quick, slow and napping siblings; `entrypoint` runs `let hostTask = background host0()` and joins it with `hostTask.receive()` | the crash exit and the alloc counters caught the three known bugs in the group failure path (#2539, #2544, #2633); the parallel against `--no-auto-parallel` comparison caught none of them |
+| `GroupInLoop` | a group of 2–4 CPU or fused members inside a `while` loop of 2–4 rounds, in `host0` or in `entrypoint` | a group in a loop body declines to sequential today (parked #551), so these programs exercise the decline path for the crash and alloc signals. They are not counted as formed groups and not listed as planted-but-declined |
+| `LongRunningMember` | a group in `host0` with at least one member that loops 1–3 million times (`slowText0`, `slowNames0`), called directly | members that outlive their siblings |
+
+Constraints the axes keep:
+
+- One failing member per group. Two failing members in a fused group print different errors in
+  each mode (parked #2730), which the comparison would flag.
+- A member fails by division, because an out-of-range `xs[i]` returns `Maybe<Int>` and does not fail.
+- The failing host is joined through its handle, never by a sleep: a sleep long enough for the
+  sequential mode (which runs the members one after another) makes a blocking lane depend on
+  timing. The handle form needs a suspending function, so the failing group is always the fused
+  kind; a pure CPU host cannot be joined this way (`host0` never suspends), and a failure one call
+  deeper aborts the process.
+- Widened programs have a lean `entrypoint` (3 to 6 statements), which pays for their longer
+  members so the lane takes no longer than before the widening.
+- The harness fails a failing-member program whose default run printed no `division by zero`
+  (the failing member never failed, so the program tests nothing) and prints `fuzz mix:` with the
+  count per axis; `.github/scripts/fuzz-lane.sh` fails the lane when a widened axis is missing.
+
+Not covered: a failure directly in `entrypoint` or in an entrypoint-scope group (the default
+build's exit code would be the failure, which the oracle reads as a crash), and a failing member
+inside a loop.
+
 ## The owned-heap widening (v0.3-M8 Phase 8 fix round 3)
 
 Channel element types were, until this round, locked to `int` — the prior text here claimed
@@ -243,7 +275,8 @@ Bounded three ways, none of them open-ended:
 | Bound | Value | Where |
 |---|---|---|
 | Corpus size, local default | 24 programs | `FUZZ_DEFAULT_PROGRAMS` in `cross_impl_consistency.rs` |
-| Corpus size, `fuzz` job | 96 programs | `YNZ_FUZZ_PROGRAMS` in the `fuzz` job of `.github/workflows/ci.yml` |
+| Corpus size, `fuzz` job | 96 programs | `.github/scripts/fuzz-lane.sh 96 0` in the `fuzz` job of `.github/workflows/ci.yml` |
+| Corpus size, nightly `fuzz-nightly` job | 768 programs from seed base `UTC date × 10000` | `FUZZ_NIGHTLY_PROGRAMS` in `.github/workflows/nightly.yml` |
 | Per (program × mode) liveness kill | 90s | `FUZZ_RUN_BUDGET` in `cross_impl_consistency.rs` |
 | Whole `fuzz` job wall clock | 30 min | `timeout-minutes` of the `fuzz` job |
 
@@ -257,13 +290,17 @@ The per-PR test partitions skip `generated_corpus_byte_identical_across_mode_mat
 `FUZZ_TEST` nextest filterset in `ci.yml`); the `fuzz` job runs it once, with `cargo test`. A plain
 local `cargo test` still runs the 24-program default.
 
-The `fuzz` job is **non-blocking** (`continue-on-error: true`), with its promote-to-blocking
-trigger written beside the flag. It carries a four-part vacuity guard: zero programs generated, zero
-compiled, zero tests matched, or no CPU or fused group formed all FAIL the step.
+The `fuzz` job blocks the merge: the `Tests` job (the check `verification.json` requires) needs it, so a
+finding in the fixed 96 programs fails `Tests`. Its vacuity guard (`.github/scripts/fuzz-lane.sh`) fails the step on zero
+programs generated, zero compiled, no CPU or fused group formed, or a widened axis with no program.
+
+The `fuzz-nightly` job of `.github/workflows/nightly.yml` runs 768 programs from a seed base
+derived from the run date, so each night generates programs no earlier run saw. A date seed has no
+`KNOWN_FINDINGS` entries, so any finding fails the job; read the seed from the `FUZZ_NIGHTLY_SEED`
+notice and replay it below.
 
 **A genuine finding does not get an inline fix.** It routes through the plan-amendment/FRAGO seam
-(risk R5) instead — never a silent same-round patch — until the lane has proven it does not flake
-(the thirty-consecutive-clean-runs trigger beside the flag).
+(risk R5) instead of a silent same-round patch.
 
 ## Replay
 
