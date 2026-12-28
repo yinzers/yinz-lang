@@ -62,13 +62,13 @@ pub(crate) fn cpu_promotion_candidates(
             does_real_work: &does_real_work,
             enclosing_fn: &f.name,
         };
-        if function_has_cpu_group(
-            &f.body.stmts,
-            base_suspends,
+        let scope = CpuGroupScope {
+            suspend_set: base_suspends,
             sig_table,
             imported_fns,
-            &cpu_here,
-        ) {
+            cpu: &cpu_here,
+        };
+        if function_has_cpu_group(&f.body.stmts, &scope) {
             candidates.insert(f.name.clone());
         }
     }
@@ -336,12 +336,16 @@ fn hosts_failing_a_guard(
     failing
 }
 
+struct CpuGroupScope<'a> {
+    suspend_set: &'a HashSet<String>,
+    sig_table: &'a SignatureTable,
+    imported_fns: &'a HashMap<String, FunctionSig>,
+    cpu: &'a crate::independence::CpuCandidacy<'a>,
+}
+
 fn walk_cpu_groups(
     stmts: &[ynz_ast::nodes::Stmt],
-    suspend_set: &std::collections::HashSet<String>,
-    sig_table: &SignatureTable,
-    imported_fns: &std::collections::HashMap<String, FunctionSig>,
-    cpu: &crate::independence::CpuCandidacy,
+    scope: &CpuGroupScope,
     visit: &mut dyn FnMut(&[&ynz_ast::nodes::Stmt], &[crate::independence::MemberClass]),
 ) {
     use crate::independence::ClassifiedGroup;
@@ -349,10 +353,10 @@ fn walk_cpu_groups(
 
     let groups = crate::independence::partition_groups_classified(
         stmts,
-        suspend_set,
-        sig_table,
-        imported_fns,
-        cpu,
+        scope.suspend_set,
+        scope.sig_table,
+        scope.imported_fns,
+        scope.cpu,
     );
     for group in &groups {
         if let ClassifiedGroup::Parallel {
@@ -380,29 +384,16 @@ fn walk_cpu_groups(
             _ => Vec::new(),
         };
         for block in nested {
-            walk_cpu_groups(block, suspend_set, sig_table, imported_fns, cpu, visit);
+            walk_cpu_groups(block, scope, visit);
         }
     }
 }
 
-fn function_has_cpu_group(
-    stmts: &[ynz_ast::nodes::Stmt],
-    suspend_set: &std::collections::HashSet<String>,
-    sig_table: &SignatureTable,
-    imported_fns: &std::collections::HashMap<String, FunctionSig>,
-    cpu: &crate::independence::CpuCandidacy,
-) -> bool {
+fn function_has_cpu_group(stmts: &[ynz_ast::nodes::Stmt], scope: &CpuGroupScope) -> bool {
     let mut found = false;
-    walk_cpu_groups(
-        stmts,
-        suspend_set,
-        sig_table,
-        imported_fns,
-        cpu,
-        &mut |_, _| {
-            found = true;
-        },
-    );
+    walk_cpu_groups(stmts, scope, &mut |_, _| {
+        found = true;
+    });
     found
 }
 
