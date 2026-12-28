@@ -24,6 +24,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+pub mod typed_member_cases;
+
 /// Liveness ceiling for one compiled fixture run. A trip is a hang, never a slow test:
 /// generous by an order of magnitude over the observed run so a loaded parallel lane cannot
 /// false-trip it.
