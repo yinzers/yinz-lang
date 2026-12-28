@@ -7632,6 +7632,61 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(())
     }
 
+    fn free_wide_shape_result_cell(
+        &self,
+        result_frame: PointerValue<'ctx>,
+        shape_type: &Type,
+        site: &str,
+    ) -> Result<(), String> {
+        let Type::Shape { name } = shape_type else {
+            return Err(format!(
+                "{site}: a wide shape cell was asked for a non-shape"
+            ));
+        };
+        let cell_bits = state_machine::load_return_value_i64(
+            self.ctx,
+            &self.builder,
+            result_frame,
+            &format!("{site}_wide_cell_bits"),
+        )?;
+        let cell = self
+            .builder
+            .build_int_to_ptr(cell_bits, self.ptr(), &format!("{site}_wide_cell"))
+            .map_err(|e| format!("{site}: wide cell cast: {e}"))?;
+        let size = self.shape_abi_size_const(name, "free_wide_shape_result_cell")?;
+        let free_bb = self.append_block(&format!("{site}_wide_cell_free"));
+        let after_bb = self.append_block(&format!("{site}_wide_cell_freed"));
+        let live = self
+            .builder
+            .build_is_not_null(cell, &format!("{site}_wide_cell_live"))
+            .map_err(|e| format!("{site}: wide cell null check: {e}"))?;
+        self.builder
+            .build_conditional_branch(live, free_bb, after_bb)
+            .map_err(|e| format!("{site}: wide cell branch: {e}"))?;
+        self.builder.position_at_end(free_bb);
+        self.free_shape_cell(cell, size)?;
+        self.builder
+            .build_unconditional_branch(after_bb)
+            .map_err(|e| format!("{site}: wide cell free->after: {e}"))?;
+        self.builder.position_at_end(after_bb);
+        Ok(())
+    }
+
+    fn free_fixed_errors_result_cell(
+        &self,
+        result_frame: PointerValue<'ctx>,
+        bytes: u64,
+        site: &str,
+    ) -> Result<(), String> {
+        let (_, cell_bits) =
+            state_machine::load_return_value_errors(self.ctx, &self.builder, result_frame)?;
+        let cell = self
+            .builder
+            .build_int_to_ptr(cell_bits, self.ptr(), &format!("{site}_fixed_cell"))
+            .map_err(|e| format!("{site}: fixed cell cast: {e}"))?;
+        self.free_shape_cell(cell, self.i64().const_int(bytes, false))
+    }
+
     /// The ONE stable-bits marshalling point for persist surfaces (v0.3-M5 P2
     /// fix rounds 2–3; generalized from the round-2 map-only form).
     ///
@@ -11206,6 +11261,12 @@ enum CpuDropResult {
     Value(Type),
     /// A `-> number errors` result: the ok word is a 16-byte decimal cell, freed when ok.
     NumberCell,
+    /// A bare shape result: word 0 is a counted cell holding the shape's bytes, whose interior
+    /// is released through the shape's release glue before the cell itself is freed.
+    ShapeCell(Type),
+    /// A `Fixed<T, N> errors` result: word 0 is the error word, word 1 a counted cell holding the
+    /// list's cells. The cell is freed whether or not the member failed.
+    FixedErrorsCell { bytes: u64 },
 }
 
 /// The innermost statement of `block` (nested blocks included) whose span holds source offset
@@ -11585,6 +11646,13 @@ fn release_cpu_result_in_frame<'ctx>(
                 state_machine::load_return_value_errors(cg.ctx, &cg.builder, synthetic_frame)?;
             cg.free_number_ok_cell_if_ok(error_bits, ok_bits, site)
         }
+        CpuDropResult::ShapeCell(shape_type) => {
+            cg.release_returned_value(synthetic_frame, shape_type)?;
+            cg.free_wide_shape_result_cell(synthetic_frame, shape_type, site)
+        }
+        CpuDropResult::FixedErrorsCell { bytes } => {
+            cg.free_fixed_errors_result_cell(synthetic_frame, *bytes, site)
+        }
     }
 }
 
@@ -11676,9 +11744,28 @@ fn cpu_group_slot_ptr<'ctx>(
 fn cpu_member_result(cg: &Cg<'_, '_>, callee: &str) -> Option<CpuDropResult> {
     if is_number_errors_callee(cg.typed, cg.imported_fns, callee) {
         Some(CpuDropResult::NumberCell)
+    } else if let Some(shape_type) = cpu_member_wide_shape_result(cg, callee) {
+        Some(CpuDropResult::ShapeCell(shape_type))
+    } else if let Some(bytes) = cpu_member_fixed_errors_cell_bytes(cg, callee) {
+        Some(CpuDropResult::FixedErrorsCell { bytes })
     } else {
         callee_result_type(cg, callee).map(CpuDropResult::Value)
     }
+}
+
+fn cpu_member_fixed_errors_cell_bytes(cg: &Cg<'_, '_>, callee: &str) -> Option<u64> {
+    match cg.callee_ec_slot(callee)? {
+        EcSlot::Fixed { elem, count } => Some(fixed_region_bytes(&elem, count)),
+        EcSlot::Union { .. } => None,
+    }
+}
+
+fn cpu_member_wide_shape_result(cg: &Cg<'_, '_>, callee: &str) -> Option<Type> {
+    if is_errors_capable_fn(cg.typed, cg.imported_fns, callee) {
+        return None;
+    }
+    let returned = cg.resolve_type(&sm_callee_return_type(cg, callee)?);
+    matches!(&returned, Type::Shape { name } if !name.is_empty()).then_some(returned)
 }
 
 fn release_unclaimed_cpu_result<'ctx>(
@@ -16484,6 +16571,47 @@ fn fill_cpu_trampoline<'ctx, 'g>(
                 .map_err(|e| format!("trampoline ptr_to_int {trampoline_name}: {e}"))?;
             (bits, i64_ty.const_int(0, false))
         }
+        inkwell::values::BasicValueEnum::StructValue(sv)
+            if cpu_member_wide_shape_result(cg, callee).is_some() =>
+        {
+            let Some(Type::Shape { name }) = cpu_member_wide_shape_result(cg, callee) else {
+                return Err(format!(
+                    "trampoline {trampoline_name}: lost the shape result"
+                ));
+            };
+            let size = cg.shape_abi_size_const(&name, "spike trampoline wide shape")?;
+            let cell = cg.heap_cell(size, "spike_wide")?;
+            cg.builder
+                .build_store(cell, sv)
+                .map_err(|e| format!("trampoline wide shape store {trampoline_name}: {e}"))?;
+            let bits = cg
+                .builder
+                .build_ptr_to_int(cell, i64_ty, "spike_wide_to_i")
+                .map_err(|e| format!("trampoline wide ptr_to_int {trampoline_name}: {e}"))?;
+            (bits, i64_ty.const_int(0, false))
+        }
+        inkwell::values::BasicValueEnum::StructValue(sv)
+            if cpu_member_fixed_errors_cell_bytes(cg, callee).is_some() =>
+        {
+            let bytes = cpu_member_fixed_errors_cell_bytes(cg, callee).unwrap_or(0);
+            let err = cg
+                .builder
+                .build_extract_value(sv, 0, "spike_fixed_err")
+                .map_err(|e| format!("trampoline fixed err {trampoline_name}: {e}"))?
+                .into_int_value();
+            let cells = cg
+                .builder
+                .build_extract_value(sv, 1, "spike_fixed_cells")
+                .map_err(|e| format!("trampoline fixed cells {trampoline_name}: {e}"))?
+                .into_array_value();
+            let cell = cg.heap_cell(i64_ty.const_int(bytes, false), "spike_fixed")?;
+            store_fixed_cells(&cg.builder, cell, cells)?;
+            let cell_bits = cg
+                .builder
+                .build_ptr_to_int(cell, i64_ty, "spike_fixed_to_i")
+                .map_err(|e| format!("trampoline fixed ptr_to_int {trampoline_name}: {e}"))?;
+            (err, cell_bits)
+        }
         inkwell::values::BasicValueEnum::StructValue(sv) => {
             // `T errors` {i64 error, i64 success} — or, post-R9, a by-value
             // `maybe<T>` envelope {i64 flag, i64 bits}: both are the same two-word
@@ -17005,17 +17133,25 @@ fn emit_io_member_poll<'ctx, 'g>(
     Ok(())
 }
 
-/// After a CPU member's `-> number errors` result is bound (the binder copied the decimal out of
-/// the ok word's cell), free that cell: the join is its one consumer. Any other result owns
-/// nothing here.
+/// After a CPU member's result is bound (the binder copied the value out of the cell its word
+/// names), free that cell: the join is its one consumer. A `-> number errors` result frees the
+/// decimal cell its ok word names; a bare shape result frees the cell word 0 names. Any other
+/// result owns nothing here.
 ///
 /// Time: O(1)  Space: O(1)
-fn free_joined_cpu_number_cell<'ctx>(
+fn free_joined_cpu_result_cell<'ctx>(
     cg: &Cg<'ctx, '_>,
     ret_val: inkwell::values::BasicValueEnum<'ctx>,
+    result_frame: PointerValue<'ctx>,
     callee: &str,
     site: &str,
 ) -> Result<(), String> {
+    if let Some(shape_type) = cpu_member_wide_shape_result(cg, callee) {
+        return cg.free_wide_shape_result_cell(result_frame, &shape_type, site);
+    }
+    if let Some(bytes) = cpu_member_fixed_errors_cell_bytes(cg, callee) {
+        return cg.free_fixed_errors_result_cell(result_frame, bytes, site);
+    }
     if !is_number_errors_callee(cg.typed, cg.imported_fns, callee) {
         return Ok(());
     }
@@ -17371,7 +17507,13 @@ fn emit_cpu_group_spawn_join<'ctx, 'g>(
         // crossing result it reuses the dominating entry-block alloca and flushes to its frame
         // slot(s).
         let alloca = bind_sm_result_and_flush(cg, bind_name, ret_val, frame_ptr, &child.callee)?;
-        free_joined_cpu_number_cell(cg, ret_val, &child.callee, &format!("spike_ret_{idx}"))?;
+        free_joined_cpu_result_cell(
+            cg,
+            ret_val,
+            synth_frame,
+            &child.callee,
+            &format!("spike_ret_{idx}"),
+        )?;
         cg.locals.insert(bind_name.clone(), alloca);
 
         // `T errors` results must be tracked so a later `.or(...)` / propagation extracts the
@@ -18243,7 +18385,13 @@ fn emit_fused_group_spawn_poll<'ctx, 'g>(
             &format!("fused_cpu_ret_{idx}"),
         )?;
         let alloca = bind_sm_result_and_flush(cg, bind_name, ret_val, frame_ptr, &child.callee)?;
-        free_joined_cpu_number_cell(cg, ret_val, &child.callee, &format!("fused_cpu_ret_{idx}"))?;
+        free_joined_cpu_result_cell(
+            cg,
+            ret_val,
+            synth_frame,
+            &child.callee,
+            &format!("fused_cpu_ret_{idx}"),
+        )?;
         cg.locals.insert(bind_name.clone(), alloca);
         if cg
             .sm_crossing_errors_capable_set

@@ -332,44 +332,18 @@ pub fn cpu_supported_callees(
 /// [`cpu_supported_callees`]) and the `parallel_groups` hint pass all read this one verdict, so
 /// the IDE hint and the emitted binary never disagree on which calls overlap.
 ///
-/// **ADMITS** (the value, or a heap-stable pointer to it, fits the 16-byte `YnzCpuResult`
-/// ABI and survives the worker thread that produced it):
-/// - `int` / `bool` / `float` — scalar in one i64/f64 word.
-/// - bare `number` (decimal128) — the non-SM ABI returns a pointer to a heap-stable i128, so
-///   the value outlives the worker frame.
-/// - `string` / `array<_>` / `map<_,_>` — a single owning heap pointer.
-/// - `T errors` ONLY when `T` is one of the above safe-to-carry classes whose success word is
-///   a value or a heap-stable pointer (int/bool/float/number/string/array/map). A `number` ok
-///   word is the counted 16-byte cell the callee's `return` made; the join frees it.
+/// **ADMITS**: `int` / `bool` / `float`, `number`, `string`, `array<_>`, `map<_,_>`, a bare
+/// `shape` (a counted cell the join frees), and `T errors` for those `T`, for a `shape` and for
+/// `fixed<T, N>` of scalars (a counted cell the join frees).
 ///
-/// **DECLINES** (sequential lowering is always correct — declining is a first-class
-/// auto-promotion outcome, never an error):
-/// - `Shape` / `Shape errors` — a by-value shape does not fit the 16-byte `YnzCpuResult` slot.
-/// - `maybe` / `union` / `dynamic` / `range` / `options` / a `MapEntry` / a `Sensitive`
-///   wrapper / any non-(array|fixed|map) `Generic` — outside this milestone's carried set;
-///   sequential is correct.
-/// - `nothing` — no value to join-bind. `Error` — an earlier type error poisoned the sig.
-///
-/// Time: O(d) where d = nesting depth of the `ErrorsCapable` wrapper (≤ 1 in practice).
-/// Space: O(1).
+/// **DECLINES**: everything else; sequential lowering is always correct.
 pub fn cpu_result_abi_supports(ret: &crate::types::Type) -> bool {
     use crate::types::Type;
     match ret {
         Type::Int | Type::Float | Type::Bool | Type::Number { .. } | Type::String => true,
-        // Growable/keyed heap collections return a single owning heap pointer. The resolver
-        // lowers `array<_>`/`map<_,_>` to `BuiltinArray`/`BuiltinMap` (never to `Generic`), so
-        // those are the only live admit forms here. `fixed` lowers to `BuiltinFixed` and is
-        // declined below by the catch-all (its non-suspending return path is a pre-existing
-        // base bug — see the codegen mirror's doc; admitting it would be dead since it never
-        // fires). A `Generic` here is always a user-defined generic shape, which declines.
         Type::BuiltinArray { .. } | Type::BuiltinMap { .. } => true,
-        // `T errors`: admitted only when the success word is a safe-to-carry class. A wide
-        // inner (number → a dead-worker-stack pointer; shape → variable-size staging) is
-        // declined to keep the ok-word stable across the worker boundary.
+        Type::Shape { name } => !name.is_empty(),
         Type::ErrorsCapable { inner } => cpu_result_ec_inner_is_safe(inner),
-        // Everything else declines (sequential is always correct):
-        // Shape, Dynamic, Maybe, Union, Range, Options, MapEntry, Sensitive, TypeParam,
-        // BuiltinFixed, Nothing, Error, and any Generic (user-defined generic shape).
         _ => false,
     }
 }
@@ -378,10 +352,14 @@ pub fn cpu_result_abi_supports(ret: &crate::types::Type) -> bool {
 /// `{i64, i64}` errors ABI within the 16-byte `YnzCpuResult` slot: scalars whose value fits a
 /// word, and heap classes whose owning pointer is stable across the worker boundary.
 ///
-/// A `number` ok word is a counted heap cell the callee's `return` made, stable across the worker
-/// boundary. Shapes are excluded: variable-size values.
+/// A `number` or `shape` ok word is a counted heap cell the callee's `return` made, stable across
+/// the worker boundary. A `fixed` list of scalars rides a counted cell the trampoline makes.
 fn cpu_result_ec_inner_is_safe(inner: &crate::types::Type) -> bool {
-    use crate::types::Type;
+    use crate::types::{FixedLength, Type};
+    if let Type::BuiltinFixed { elem, size } = inner {
+        return matches!(size, FixedLength::Known(count) if *count > 0)
+            && matches!(**elem, Type::Int | Type::Float | Type::Bool);
+    }
     // The resolver lowers `array<_>`/`map<_,_>` to `BuiltinArray`/`BuiltinMap` (never to
     // `Generic`), so those are the only heap-collection inners that can arrive here.
     matches!(
@@ -1149,4 +1127,93 @@ mod tests {
         ],
         group_sizes: [2]
     );
+
+    fn fixed_of(elem: crate::types::Type, size: crate::types::FixedLength) -> crate::types::Type {
+        crate::types::Type::BuiltinFixed {
+            elem: Box::new(elem),
+            size,
+        }
+    }
+
+    fn errors_of(inner: crate::types::Type) -> crate::types::Type {
+        crate::types::Type::ErrorsCapable {
+            inner: Box::new(inner),
+        }
+    }
+
+    fn named_shape(name: &str) -> crate::types::Type {
+        crate::types::Type::Shape {
+            name: name.to_string(),
+        }
+    }
+
+    #[test]
+    fn high_cpu_argument_classes_carry_exactly_the_types_the_context_words_deliver() {
+        use crate::types::Type;
+        let array_of = |elem: Type| Type::BuiltinArray {
+            elem: Box::new(elem),
+        };
+        assert_eq!(cpu_arg_class(&Type::Int), Some(CpuArgClass::Bits));
+        assert_eq!(cpu_arg_class(&Type::Float), Some(CpuArgClass::Bits));
+        assert_eq!(cpu_arg_class(&Type::Bool), Some(CpuArgClass::Bits));
+        assert_eq!(
+            cpu_arg_class(&Type::Number { precision: 34 }),
+            Some(CpuArgClass::NumberCell)
+        );
+        assert_eq!(cpu_arg_class(&Type::Number { precision: 35 }), None);
+        assert_eq!(cpu_arg_class(&Type::String), Some(CpuArgClass::Borrowed));
+        for elem in [Type::Int, Type::Float, Type::Bool, Type::String] {
+            assert_eq!(
+                cpu_arg_class(&array_of(elem.clone())),
+                Some(CpuArgClass::Borrowed),
+                "{elem:?}"
+            );
+        }
+        assert_eq!(cpu_arg_class(&array_of(array_of(Type::Int))), None);
+        assert_eq!(cpu_arg_class(&array_of(named_shape("Row"))), None);
+        assert_eq!(cpu_arg_class(&named_shape("Row")), None);
+        assert_eq!(
+            cpu_arg_class(&Type::BuiltinMap {
+                key: Box::new(Type::String),
+                val: Box::new(Type::Int),
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn high_cpu_result_classes_admit_the_wide_set_and_decline_the_rest() {
+        use crate::types::{FixedLength, Type};
+        let admitted = [
+            Type::Int,
+            Type::Float,
+            Type::Bool,
+            Type::String,
+            Type::Number { precision: 34 },
+            named_shape("Tally"),
+            errors_of(Type::Int),
+            errors_of(named_shape("Tally")),
+            errors_of(fixed_of(Type::Int, FixedLength::Known(3))),
+            errors_of(fixed_of(Type::Float, FixedLength::Known(1))),
+            errors_of(fixed_of(Type::Bool, FixedLength::Known(2))),
+        ];
+        for ret in &admitted {
+            assert!(cpu_result_abi_supports(ret), "{ret:?} must be admitted");
+        }
+        let declined = [
+            Type::Nothing,
+            named_shape(""),
+            fixed_of(Type::Int, FixedLength::Known(3)),
+            errors_of(fixed_of(Type::Int, FixedLength::Known(0))),
+            errors_of(fixed_of(Type::Int, FixedLength::Unknown)),
+            errors_of(fixed_of(Type::String, FixedLength::Known(3))),
+            errors_of(Type::Nothing),
+            Type::Maybe {
+                inner: Box::new(Type::Int),
+            },
+        ];
+        for ret in &declined {
+            assert!(!cpu_result_abi_supports(ret), "{ret:?} must be declined");
+        }
+    }
 }
