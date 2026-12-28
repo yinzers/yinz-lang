@@ -223,90 +223,58 @@ fn high_a_string_whose_last_use_is_the_member_call_stays_alive_until_the_member_
     });
 }
 
-const SUMMING_MEMBERS: &str = "function reader(values: Array<Int>) -> Int {
+fn churn_member(header: &str, mix: &str, before_return: &str, returned: &str) -> String {
+    format!(
+        "function {header} -> Int {{
   let total = 0
   let i = 0
-  while (i < 3000000) {
-    total = (total * 31 + values[i % 3].or(0)) % 1000003
+  while (i < 3000000) {{
+    total = (total * 31 + {mix}) % 1000003
     i = i + 1
-  }
-  return total
+  }}
+{before_return}  return {returned}
+}}
+"
+    )
 }
-
-function writer(lend values: Array<Int>) -> Int {
-  let total = 0
-  let i = 0
-  while (i < 3000000) {
-    total = (total * 31 + i) % 1000003
-    i = i + 1
-  }
-  values.add(total)
-  return total
-}
-
-function giver(give values: Array<Int>) -> Int {
-  let total = 0
-  let i = 0
-  while (i < 3000000) {
-    total = (total * 31 + values[i % 3].or(0)) % 1000003
-    i = i + 1
-  }
-  return total
-}
-
-function crunch(seed: Int) -> Int {
-  let total = 0
-  let i = 0
-  while (i < 3000000) {
-    total = (total * 31 + i + seed) % 1000003
-    i = i + 1
-  }
-  return total
-}
-
-function constant() -> Int {
-  let total = 0
-  let i = 0
-  while (i < 3000000) {
-    total = (total * 31 + i) % 1000003
-    i = i + 1
-  }
-  return total
-}
-
-function nested(rows: Array<Array<Int>>) -> Int {
-  let total = 0
-  let i = 0
-  while (i < 3000000) {
-    total = (total * 31 + i) % 1000003
-    i = i + 1
-  }
-  return total + rows.count()
-}
-
-function keyed(table: Map<String, Int>) -> Int {
-  let total = 0
-  let i = 0
-  while (i < 3000000) {
-    total = (total * 31 + i) % 1000003
-    i = i + 1
-  }
-  return total + table.count()
-}
-
-function named(label: String) -> Int {
-  let total = 0
-  let i = 0
-  while (i < 3000000) {
-    total = (total * 31 + i + label.count()) % 1000003
-    i = i + 1
-  }
-  return total
-}
-";
 
 fn with_members(entry_and_hosts: &str) -> String {
-    format!("{SUMMING_MEMBERS}\n{entry_and_hosts}")
+    let members = [
+        churn_member(
+            "reader(values: Array<Int>)",
+            "values[i % 3].or(0)",
+            "",
+            "total",
+        ),
+        churn_member(
+            "writer(lend values: Array<Int>)",
+            "i",
+            "  values.add(total)\n",
+            "total",
+        ),
+        churn_member(
+            "giver(give values: Array<Int>)",
+            "values[i % 3].or(0)",
+            "",
+            "total",
+        ),
+        churn_member("crunch(seed: Int)", "i + seed", "", "total"),
+        churn_member("constant()", "i", "", "total"),
+        churn_member(
+            "nested(rows: Array<Array<Int>>)",
+            "i",
+            "",
+            "total + rows.count()",
+        ),
+        churn_member(
+            "keyed(table: Map<String, Int>)",
+            "i",
+            "",
+            "total + table.count()",
+        ),
+        churn_member("named(label: String)", "i + label.count()", "", "total"),
+    ];
+    format!("{}\n{entry_and_hosts}", members.join("\n"))
 }
 
 fn declined_cases() -> Vec<(String, String, &'static str)> {

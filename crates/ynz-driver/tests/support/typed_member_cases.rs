@@ -12,8 +12,18 @@ pub struct TypedMemberCase {
     pub timed_iterations: &'static str,
 }
 
+const SEED_CHURN: &str = "let total = 0
+  let i = 0
+  while (i < __ITER__) {
+    total = (total * 31 + i + seed) % 1000003
+    i = i + 1
+  }";
+
 pub fn program_of(case: &TypedMemberCase, member_count: usize, iterations: &str) -> String {
-    let mut program = case.functions.replace("__ITER__", iterations);
+    let mut program = case
+        .functions
+        .replace("__SEED_CHURN__", SEED_CHURN)
+        .replace("__ITER__", iterations);
     program.push_str("\nfunction entrypoint() -> Nothing {\n");
     program.push_str(case.setup);
     for (position, call) in case.calls.iter().take(member_count).enumerate() {
@@ -171,12 +181,7 @@ const FLOAT_RESULT: TypedMemberCase = TypedMemberCase {
 const STRING_RESULT: TypedMemberCase = TypedMemberCase {
     name: "string_result",
     functions: "function member(seed: Int) -> String {
-  let total = 0
-  let i = 0
-  while (i < __ITER__) {
-    total = (total * 31 + i + seed) % 1000003
-    i = i + 1
-  }
+  __SEED_CHURN__
   return total.toString()
 }
 ",
@@ -190,12 +195,7 @@ const STRING_RESULT: TypedMemberCase = TypedMemberCase {
 const BOOLEAN_RESULT: TypedMemberCase = TypedMemberCase {
     name: "boolean_result",
     functions: "function member(seed: Int) -> Boolean {
-  let total = 0
-  let i = 0
-  while (i < __ITER__) {
-    total = (total * 31 + i + seed) % 1000003
-    i = i + 1
-  }
+  __SEED_CHURN__
   return total % 2 == 0
 }
 ",
@@ -209,12 +209,7 @@ const BOOLEAN_RESULT: TypedMemberCase = TypedMemberCase {
 const ARRAY_RESULT: TypedMemberCase = TypedMemberCase {
     name: "array_result",
     functions: "function member(seed: Int) -> Array<Int> {
-  let total = 0
-  let i = 0
-  while (i < __ITER__) {
-    total = (total * 31 + i + seed) % 1000003
-    i = i + 1
-  }
+  __SEED_CHURN__
   return [total, seed, total + seed]
 }
 ",
@@ -236,12 +231,7 @@ const SHAPE_RESULT: TypedMemberCase = TypedMemberCase {
 }
 
 function member(seed: Int) -> Tally {
-  let total = 0
-  let i = 0
-  while (i < __ITER__) {
-    total = (total * 31 + i + seed) % 1000003
-    i = i + 1
-  }
+  __SEED_CHURN__
   let tally: Tally = { total: total, seed: seed }
   return tally
 }
@@ -265,12 +255,7 @@ const SHAPE_WITH_STRING_RESULT: TypedMemberCase = TypedMemberCase {
 }
 
 function member(seed: Int) -> Report {
-  let total = 0
-  let i = 0
-  while (i < __ITER__) {
-    total = (total * 31 + i + seed) % 1000003
-    i = i + 1
-  }
+  __SEED_CHURN__
   let report: Report = { label: `member-${seed}`, total: total, scale: 2.5.toFloat() }
   return report
 }
@@ -293,12 +278,7 @@ const SHAPE_ERRORS_RESULT: TypedMemberCase = TypedMemberCase {
 }
 
 function member(seed: Int) -> Tally errors {
-  let total = 0
-  let i = 0
-  while (i < __ITER__) {
-    total = (total * 31 + i + seed) % 1000003
-    i = i + 1
-  }
+  __SEED_CHURN__
   let tally: Tally = { total: total, seed: seed }
   return tally
 }
@@ -321,12 +301,7 @@ const SHAPE_WITH_STRING_ERRORS_RESULT: TypedMemberCase = TypedMemberCase {
 }
 
 function member(seed: Int) -> Report errors {
-  let total = 0
-  let i = 0
-  while (i < __ITER__) {
-    total = (total * 31 + i + seed) % 1000003
-    i = i + 1
-  }
+  __SEED_CHURN__
   let report: Report = { label: `member-${seed}`, total: total }
   return report
 }
@@ -344,12 +319,7 @@ function member(seed: Int) -> Report errors {
 const FIXED_ERRORS_RESULT: TypedMemberCase = TypedMemberCase {
     name: "fixed_errors_result",
     functions: "function member(seed: Int) -> Fixed<Int, 3> errors {
-  let total = 0
-  let i = 0
-  while (i < __ITER__) {
-    total = (total * 31 + i + seed) % 1000003
-    i = i + 1
-  }
+  __SEED_CHURN__
   let row: Fixed<Int> = [total, seed, 7]
   return row
 }

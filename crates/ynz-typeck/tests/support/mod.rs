@@ -85,3 +85,27 @@ pub fn assert_rejected_with(source: &str, needle: &str) {
         "expected an error containing {needle:?} for:\n{source}\ngot {found:#?}"
     );
 }
+
+pub fn in_memory_source(label: &str, src: &str) -> (CompilerDb, SourceFile) {
+    let mut db = CompilerDb::default();
+    let source_file = SourceFile::new(
+        &db,
+        format!("/tmp/ynz_{label}_{}.ynz", src.len()),
+        src.to_string(),
+    );
+    db.register_source(source_file);
+    (db, source_file)
+}
+
+pub fn assert_type_checks(db: &CompilerDb, source_file: SourceFile, src: &str) {
+    let errors: Vec<_> = check_query(db, source_file)
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| matches!(diagnostic.severity, Severity::Error))
+        .map(|diagnostic| format!("{diagnostic:?}"))
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "the case source must type-check: {errors:?}\n{src}"
+    );
+}

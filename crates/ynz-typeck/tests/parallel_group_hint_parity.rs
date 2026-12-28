@@ -11,6 +11,8 @@
 
 use std::collections::HashSet;
 
+mod support;
+
 use ynz_parser::{CompilerDb, SourceFile};
 use ynz_typeck::cpu_admission::{
     admitted_cpu_group, admitted_fused_group, AdmittedCpuGroup, SuspendSet,
@@ -554,19 +556,6 @@ function entrypoint() -> Nothing {
     );
 }
 
-fn assert_type_checks(db: &CompilerDb, sf: SourceFile, src: &str) {
-    let errors: Vec<_> = check_query(db, sf)
-        .diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.severity == ynz_diagnostics::Severity::Error)
-        .map(|diagnostic| format!("{diagnostic:?}"))
-        .collect();
-    assert!(
-        errors.is_empty(),
-        "the case source must type-check: {errors:?}\n{src}"
-    );
-}
-
 fn admitted_entrypoint_group(db: &CompilerDb, sf: SourceFile) -> Option<AdmittedCpuGroup> {
     let parse = ynz_parser::parse_query(db, sf);
     let (suspends, supported, expr_types) = admission_inputs(db, sf);
@@ -584,7 +573,7 @@ fn admitted_entrypoint_group(db: &CompilerDb, sf: SourceFile) -> Option<Admitted
 
 fn entrypoint_cpu_group_size(src: &str) -> (Option<usize>, HashSet<usize>) {
     let (db, sf) = single_file(src);
-    assert_type_checks(&db, sf, src);
+    support::assert_type_checks(&db, sf, src);
     let admitted = admitted_entrypoint_group(&db, sf).map(|group| group.member_indices.len());
     (admitted, cpu_hint_lines(&db, sf))
 }
@@ -651,7 +640,7 @@ fn admitted_placement(entry_body: &str) -> Option<(usize, usize)> {
     let functions = first_and_second_functions("Int");
     let src = format!("{functions}\nfunction entrypoint() -> Nothing {{\n{entry_body}}}\n");
     let (db, sf) = single_file(&src);
-    assert_type_checks(&db, sf, &src);
+    support::assert_type_checks(&db, sf, &src);
     let admitted = admitted_entrypoint_group(&db, sf)
         .map(|group| (group.block_path.len(), group.member_indices.len()));
     let hinted = cpu_hint_lines(&db, sf).len();

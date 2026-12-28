@@ -1,16 +1,10 @@
 use std::collections::HashSet;
 
+mod support;
+
 use ynz_parser::{CompilerDb, SourceFile};
 use ynz_typeck::parallel_group_hints;
 use ynz_typeck::queries::check_query;
-
-fn single_file(src: &str) -> (CompilerDb, SourceFile) {
-    let path = format!("/tmp/ynz_cpu_member_carry_{}.ynz", src.len());
-    let mut db = CompilerDb::default();
-    let sf = SourceFile::new(&db, path, src.to_string());
-    db.register_source(sf);
-    (db, sf)
-}
 
 fn separate_core_lines(db: &CompilerDb, sf: SourceFile) -> HashSet<usize> {
     let text = sf.text(db);
@@ -29,21 +23,17 @@ fn line_of(src: &str, needle: &str) -> usize {
 }
 
 fn spawned_member_count(src: &str) -> usize {
-    let (db, sf) = single_file(src);
-    let errors: Vec<_> = check_query(&db, sf)
-        .diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.severity == ynz_diagnostics::Severity::Error)
-        .map(|diagnostic| format!("{diagnostic:?}"))
-        .collect();
-    assert!(
-        errors.is_empty(),
-        "the case must type-check: {errors:?}\n{src}"
-    );
+    let (db, sf) = support::in_memory_source("cpu_member_carry", src);
+    support::assert_type_checks(&db, sf, src);
     separate_core_lines(&db, sf).len()
 }
 
-const ARRAY_READER: &str = "function reader(values: Array<Int>) -> Int {
+macro_rules! array_reading_function {
+    ($parameters:literal) => {
+        concat!(
+            "function ",
+            $parameters,
+            " -> Int {
   let total = 0
   let i = 0
   while (i < 30) {
@@ -52,7 +42,12 @@ const ARRAY_READER: &str = "function reader(values: Array<Int>) -> Int {
   }
   return total
 }
-";
+"
+        )
+    };
+}
+
+const ARRAY_READER: &str = array_reading_function!("reader(values: Array<Int>)");
 
 const ARRAY_WRITER: &str = "function writer(lend values: Array<Int>) -> Int {
   let total = 0
@@ -66,16 +61,7 @@ const ARRAY_WRITER: &str = "function writer(lend values: Array<Int>) -> Int {
 }
 ";
 
-const ARRAY_GIVER: &str = "function giver(give values: Array<Int>) -> Int {
-  let total = 0
-  let i = 0
-  while (i < 30) {
-    total = total + values[i % 3].or(0)
-    i = i + 1
-  }
-  return total
-}
-";
+const ARRAY_GIVER: &str = array_reading_function!("giver(give values: Array<Int>)");
 
 const SCALAR_LOOP: &str = "function crunch(seed: Int) -> Int {
   let total = 0
@@ -152,7 +138,7 @@ fn high_a_value_given_to_one_member_cannot_be_borrowed_by_a_later_one_at_all() {
         &format!("{ARRAY_READER}\n{ARRAY_GIVER}"),
         "  let data = [1, 2, 3]\n  let a = giver(data)\n  let b = reader(data)\n  print(a)\n  print(b)\n",
     );
-    let (db, sf) = single_file(&src);
+    let (db, sf) = support::in_memory_source("cpu_member_carry", &src);
     let rejected = check_query(&db, sf)
         .diagnostics
         .iter()
@@ -289,7 +275,7 @@ fn high_the_admitted_members_are_the_two_call_lines() {
         ARRAY_READER,
         "  let data = [1, 2, 3]\n  let a = reader(data)\n  let b = reader(data)\n  print(a)\n  print(b)\n",
     );
-    let (db, sf) = single_file(&src);
+    let (db, sf) = support::in_memory_source("cpu_member_carry", &src);
     assert_eq!(
         separate_core_lines(&db, sf),
         HashSet::from([
