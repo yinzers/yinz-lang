@@ -24,7 +24,7 @@ const SLOWEST_MEMBER_SHARE_LIMIT: f64 = 1.3;
 const SMALLEST_MEMBER_TIME_THAT_MEASURES_WORK: Duration = Duration::from_millis(150);
 
 #[test]
-fn high_a_group_of_typed_members_takes_under_1_3_times_its_slowest_member() {
+fn nightly_high_a_group_of_typed_members_takes_under_1_3_times_its_slowest_member() {
     for case in CASES {
         let group_program = program_of(case, case.calls.len(), case.timed_iterations);
         let slowest_alone_program = program_of(case, 1, case.timed_iterations);
