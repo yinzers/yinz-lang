@@ -1,0 +1,33 @@
+shape Circle {
+  name: String
+}
+shape Mixed = Circle | Int
+
+function show(share m: Mixed) -> String {
+  if (m) {
+    is Circle => {
+      return `circle`
+    }
+    else => {
+      return `int`
+    }
+  }
+}
+
+function fib(n: Int) -> Int {
+  if (n < 2) {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+function host() -> Int {
+  let a = fib(15)
+  let b = fib(16)
+  return a + b
+}
+
+function entrypoint() -> Nothing {
+  let m: Mixed = host()
+  print(show(m))
+}

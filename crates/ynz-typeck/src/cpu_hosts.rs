@@ -199,12 +199,26 @@ pub(crate) fn decide_cpu_hosts(inputs: &HostDecisionInputs) -> CpuHostDecision {
         }
     }
 
-    let mut pausing = base;
-    pausing.extend(hosts.iter().cloned());
+    let pausing = pausing_with_callers_of_hosts(inputs, &base, &hosts);
     CpuHostDecision {
         hosts: hosts.into_iter().collect(),
         pausing,
     }
+}
+
+fn pausing_with_callers_of_hosts(
+    inputs: &HostDecisionInputs,
+    base: &HashSet<String>,
+    hosts: &HashSet<String>,
+) -> HashSet<String> {
+    let mut pausing = base.clone();
+    pausing.extend(crate::may_block::suspends_with_extra_seeds(
+        inputs.module,
+        inputs.imported_fn_names,
+        inputs.imported_suspending_names,
+        hosts,
+    ));
+    pausing
 }
 
 fn hosts_admitted_by_emit_view(
@@ -213,8 +227,7 @@ fn hosts_admitted_by_emit_view(
     base: &HashSet<String>,
     hosts: HashSet<String>,
 ) -> HashSet<String> {
-    let mut pausing = base.clone();
-    pausing.extend(hosts.iter().cloned());
+    let pausing = pausing_with_callers_of_hosts(inputs, base, &hosts);
     declarations
         .iter()
         .filter(|function| hosts.contains(&function.name))
@@ -268,7 +281,7 @@ fn hosts_failing_a_guard(
         hosts,
     );
     let mut pausing = base.clone();
-    pausing.extend(hosts.iter().cloned());
+    pausing.extend(closure.iter().cloned());
     let callees =
         crate::may_block::direct_callee_adjacency(inputs.module, inputs.imported_fn_names);
     let newly_pausing =
@@ -421,4 +434,181 @@ fn candidates_reachable_from(
         }
     }
     reachable
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use ynz_parser::{BuildModeFlags, CompilerDb, SourceFile};
+
+    use super::may_pause_after_promotion;
+    use crate::queries::{cpu_promotion_query, module_signatures_query};
+
+    macro_rules! proof_fixture {
+        ($name:literal) => {
+            (
+                $name,
+                include_str!(concat!(
+                    "../../ynz-driver/tests/fixtures/v0_3_c1_host_decision_",
+                    $name,
+                    ".ynz"
+                )),
+            )
+        };
+    }
+
+    const DECLINING_PROGRAMS: [(&str, &str); 14] = [
+        proof_fixture!("union_slot_value_union"),
+        proof_fixture!("union_slot_mixed"),
+        proof_fixture!("union_return_mixed"),
+        proof_fixture!("union_member_inside_host"),
+        proof_fixture!("range_across_host_call"),
+        proof_fixture!("print_host_call_in_pausing_caller"),
+        proof_fixture!("host_call_in_binop_in_pausing_caller"),
+        proof_fixture!("print_host_call_in_new_pauser"),
+        proof_fixture!("host_returns_shape"),
+        proof_fixture!("new_pauser_returns_shape"),
+        proof_fixture!("stored_range_across_join"),
+        proof_fixture!("shadow_in_host"),
+        proof_fixture!("parameter_shadow_in_host"),
+        proof_fixture!("map_entry_field_after_host_call"),
+    ];
+
+    const HOSTING_PROGRAMS: [(&str, &str); 4] = [
+        proof_fixture!("control_host_spawns_in_pausing_caller"),
+        proof_fixture!("control_host_spawns_in_new_pauser"),
+        proof_fixture!("host_calls_host"),
+        proof_fixture!("fused_group_beside_crossing_local"),
+    ];
+
+    fn database_with(source: &str) -> (CompilerDb, SourceFile) {
+        let mut db = CompilerDb::default();
+        let file = SourceFile::new(&db, "proof.ynz".to_string(), source.to_string());
+        db.register_source(file);
+        (db, file)
+    }
+
+    fn all_proof_programs() -> impl Iterator<Item = (&'static str, &'static str)> {
+        DECLINING_PROGRAMS.into_iter().chain(HOSTING_PROGRAMS)
+    }
+
+    fn what_check_assumes_may_pause(db: &CompilerDb, file: SourceFile) -> HashSet<String> {
+        let parse = ynz_parser::parse_query(db, file);
+        let sig_output = module_signatures_query(db, file);
+        let imported_fn_names: HashSet<String> = sig_output.imported_fns.keys().cloned().collect();
+        let check_output = crate::queries::check_query(db, file);
+        let merged_sig_table =
+            crate::queries::merged_sig_table_with_analysis(&sig_output, &check_output);
+        may_pause_after_promotion(&parse.module, &merged_sig_table, &imported_fn_names)
+    }
+
+    #[test]
+    fn high_tier_the_pausing_set_never_exceeds_what_check_assumes_may_pause() {
+        for (name, source) in all_proof_programs() {
+            let (db, file) = database_with(source);
+            let decision = cpu_promotion_query(&db, file);
+            let upper_bound = what_check_assumes_may_pause(&db, file);
+            let promoted_beyond_the_bound: Vec<&String> = decision
+                .pausing
+                .iter()
+                .filter(|function| !upper_bound.contains(*function))
+                .collect();
+            assert!(
+                promoted_beyond_the_bound.is_empty(),
+                "{name}: pausing holds {promoted_beyond_the_bound:?}, which check's ownership facts do not treat as possibly pausing"
+            );
+            for host in decision.hosts.iter() {
+                assert!(
+                    decision.pausing.contains(host),
+                    "{name}: host {host} must pause"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn high_tier_a_declining_program_publishes_no_host() {
+        for (name, source) in DECLINING_PROGRAMS {
+            let (db, file) = database_with(source);
+            let decision = cpu_promotion_query(&db, file);
+            assert!(
+                !decision.hosts.contains("host") && !decision.hosts.contains("build"),
+                "{name}: the host must decline; hosts: {:?}",
+                decision.hosts
+            );
+        }
+    }
+
+    #[test]
+    fn high_tier_a_hosting_program_publishes_its_host() {
+        for (name, source, expected_hosts) in [
+            (
+                "control in a pausing caller",
+                HOSTING_PROGRAMS[0].1,
+                vec!["host"],
+            ),
+            (
+                "control in a new pauser",
+                HOSTING_PROGRAMS[1].1,
+                vec!["host"],
+            ),
+            ("host calls host", HOSTING_PROGRAMS[2].1, vec!["inner"]),
+        ] {
+            let (db, file) = database_with(source);
+            let decision = cpu_promotion_query(&db, file);
+            let mut hosts: Vec<&str> = decision.hosts.iter().map(String::as_str).collect();
+            hosts.sort_unstable();
+            assert_eq!(hosts, expected_hosts, "{name}");
+        }
+    }
+
+    #[test]
+    fn high_tier_a_caller_of_a_host_pauses_without_hosting() {
+        let (db, file) = database_with(HOSTING_PROGRAMS[2].1);
+        let decision = cpu_promotion_query(&db, file);
+        assert!(!decision.hosts.contains("outer"));
+        for caller in ["outer", "entrypoint", "inner"] {
+            assert!(
+                decision.pausing.contains(caller),
+                "{caller} calls or is a host, so codegen must lower it as a state machine; pausing: {:?}",
+                decision.pausing
+            );
+        }
+    }
+
+    #[test]
+    fn high_tier_a_fused_group_function_is_not_a_host() {
+        let (db, file) = database_with(HOSTING_PROGRAMS[3].1);
+        let decision = cpu_promotion_query(&db, file);
+        assert!(
+            !decision.hosts.contains("fused"),
+            "a mixed CPU+I/O group is decided by admitted_fused_group; hosts: {:?}",
+            decision.hosts
+        );
+        assert!(decision.pausing.contains("fused"));
+    }
+
+    #[test]
+    fn high_tier_a_build_mode_switch_empties_the_hosts_but_keeps_what_already_paused() {
+        let (mut db, file) = database_with(HOSTING_PROGRAMS[0].1);
+        let default_decision = cpu_promotion_query(&db, file).as_ref().clone();
+        assert!(default_decision.hosts.contains("host"));
+        for mode in [
+            BuildModeFlags {
+                no_auto_parallel: true,
+                kernel: false,
+            },
+            BuildModeFlags {
+                no_auto_parallel: false,
+                kernel: true,
+            },
+        ] {
+            db.set_build_mode(mode);
+            let switched = cpu_promotion_query(&db, file);
+            assert!(switched.hosts.is_empty(), "{mode:?}");
+            assert!(!switched.pausing.contains("host"), "{mode:?}");
+            assert!(switched.pausing.contains("entrypoint"), "{mode:?}");
+        }
+    }
 }

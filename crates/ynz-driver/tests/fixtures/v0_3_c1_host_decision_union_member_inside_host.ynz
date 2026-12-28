@@ -1,0 +1,38 @@
+shape Circle {
+  name: String
+}
+shape Mixed = Circle | Int
+
+function show(share m: Mixed) -> String {
+  if (m) {
+    is Circle => {
+      return `circle`
+    }
+    else => {
+      return `int`
+    }
+  }
+}
+
+function leaf(n: Int) -> Int {
+  let total = 0
+  let i = 0
+  while (i < n) {
+    total = total + i
+    i = i + 1
+  }
+  return total
+}
+
+function host() -> Int {
+  let a: Mixed = leaf(10)
+  let b = leaf(11)
+  print(show(a))
+  return b
+}
+
+function entrypoint() -> Nothing {
+  wait sleep(1)
+  let h = host()
+  print(h)
+}

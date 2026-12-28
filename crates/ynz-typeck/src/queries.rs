@@ -720,7 +720,7 @@ pub fn soa_force_env() -> Option<crate::soa::SoaForce> {
     }
 }
 
-fn merged_sig_table_with_analysis(
+pub(crate) fn merged_sig_table_with_analysis(
     sig_output: &SignatureOutput,
     check_out: &CheckOutput,
 ) -> SignatureTable {

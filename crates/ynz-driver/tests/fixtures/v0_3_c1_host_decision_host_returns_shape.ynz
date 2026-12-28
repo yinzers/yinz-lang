@@ -1,0 +1,23 @@
+shape Pair {
+  first: Int
+  second: Int
+}
+
+function fib(n: Int) -> Int {
+  if (n < 2) {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+function host() -> Pair {
+  let a = fib(15)
+  let b = fib(16)
+  return { first: a, second: b }
+}
+
+function entrypoint() -> Nothing {
+  wait sleep(1)
+  let pair = host()
+  print(pair.first + pair.second)
+}
