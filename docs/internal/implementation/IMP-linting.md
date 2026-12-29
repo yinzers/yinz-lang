@@ -227,13 +227,11 @@ Rows marked *pending Chief* are proposals that wait for Chief's confirmation; th
 | `assignment-in-condition` | `Assign` is a statement, so `if (x = 5)` already stops the parser at "Expected `)`" | not a lint: becomes a better parse error (WHAT: `=` assigns, WHAT INSTEAD: `==`) (pending Chief) |
 | `empty-error-handling`, `identical-branches`, `constant-condition` | missing | ship; `constant-condition` skips `while (true)` |
 | `unnecessary-wait` | warnings when the awaited call cannot suspend (`check.rs`) | ships with that meaning (the doc's old meaning, a `wait` whose result feeds the next step, is the normal use); codegen already ignores such a `wait` (pending Chief) |
-| `large-background-copy` | `background fn(largeData)` where the data is reused after — `.give` or restructure. Ships as a warning, as in the code |
 | `string-concat-in-loop` | missing | not in v0.4: no `strings.builder` exists in the language, so there is no copyable fix, and no codegen promotion exists; needs both (pending Chief) |
 | `use-int-for-whole-numbers` | missing | not in v0.4 unless range facts exist: `Number` to `Int` changes overflow behavior, so only a proof of range allows the promotion, and without one the lint is banned (pending Chief) |
 | `avoid-float-for-finance` | missing | ships once its trigger is fixed (a `Float` annotated or named for money); no promotion is possible because the values differ |
 | `use-shape-for-static-keys` | missing | not in v0.4: needs a codegen promotion for a never-grown `Map` read only by literal keys; none exists (pending Chief) |
 | `prefer-fixed-when-immutable` | muted Replacement hint plus codegen promotion | ships; the lint reads the hint's analysis |
-| `mutable-when-const-suffices` | `let x = ...` where `x` is never reassigned, mutated or lent — the compiler already treats the binding as read-only; the lint suggests writing `const` for source clarity. Same hybrid model as `prefer-fixed-when-immutable` |
 | `max-function-length`, `max-nesting-depth` | missing | ship; the fix names the specific block to extract or the condition to invert, never just "split"; `max-nesting-depth` stays below the parser's hard nesting error |
 | `long-parameter-list` | missing | ships; the fix is a `shape` holding the parameters (not an "options object") |
 | `single-letter-variables` | missing | ships; fires only when a name can be taken from the initializer |
