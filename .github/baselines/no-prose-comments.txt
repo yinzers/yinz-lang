@@ -30,7 +30,6 @@
 5 crates/ynz-driver/benches/rust-equivalents/src/bin/cpu_loop.rs
 4 crates/ynz-driver/benches/rust-equivalents/src/bin/nested_cell.rs
 5 crates/ynz-driver/benches/rust-equivalents/src/bin/shape_alloc.rs
-8 crates/ynz-driver/benches/rust-equivalents/src/bin/soa_physics.rs
 5 crates/ynz-driver/benches/rust-equivalents/src/bin/spawn_probe.rs
 3 crates/ynz-driver/benches/rust-equivalents/src/bin/string_cycle.rs
 63 crates/ynz-driver/benches/soa_calibration.rs

@@ -1,0 +1,11 @@
+function entrypoint() -> Nothing {
+  let reps: Int = 4194304
+  let i: Int = 1
+  let acc: Int = 0
+  while (i <= reps) {
+    let text: String = i.toString()
+    acc = acc + text.count()
+    i = i + 1
+  }
+  print(acc.toString())
+}

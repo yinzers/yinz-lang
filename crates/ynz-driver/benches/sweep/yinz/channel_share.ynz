@@ -1,0 +1,16 @@
+function passOn(share ch: Channel<Int>) -> Channel<Int> {
+  return ch
+}
+
+function entrypoint() -> Nothing {
+  let reps: Int = 4194304
+  let ch: Channel<Int> = Channel<Int>()
+  let i: Int = 1
+  let acc: Int = 0
+  while (i <= reps) {
+    let held: Channel<Int> = passOn(ch)
+    acc = acc + 1
+    i = i + 1
+  }
+  print(acc.toString())
+}
