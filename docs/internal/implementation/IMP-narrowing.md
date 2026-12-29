@@ -45,7 +45,7 @@ Full rules table — every form the compiler tracks in M6.
 | `if (!(x is Foo)) { ... } else { x.bar }` | **Not writable** — Yinz has no `else` block | `if (!(x is Foo)) { x.bar }` on a two-variant union narrows `x` to the other variant (built). The early-return form is the next row. |
 | `if (!(x is Foo)) { return } x.bar` (x: `Foo \| Bar`) | YES — early-return narrows `x` to `Foo` for the rest of the enclosing block (built) | Combines the exit rule (recognized-exit set) with union narrowing: `facts_after_if` returns the condition's `when_false` facts. Same analysis as the row above. |
 | `if (m.exists()) { m = newMaybe(); m.value }` | **NO** — reassignment invalidates the narrowing flag | Any assignment to `m` clears the fact. |
-| `if (x is Foo) { x = other; x.bar }` (x: `Foo \| Bar`) | **NO** — reassignment invalidates | Same rule for union narrowing. **Not built for the `is Foo =>` arm either:** the arm keeps `x` typed `Foo` after the assignment and reads the payload slot, so `x.bar` returns wrong data. |
+| `if (x is Foo) { x = other; x.bar }` (x: `Foo \| Bar`) | **Compile error** — an assignment to a variant-narrowed binding is refused wherever the narrowing holds (an `is Foo =>` arm, an `if (x is Foo)` body, the rest of the block after an early return) | Not "invalidate and carry on": clearing the fact at the assignment is unsound in a loop (the next pass runs the earlier statements with the new value) and needs a fix at every place codegen restores its locals. The error names what to do instead (a new variable, or change `x` outside the check). Before this rule the arm form kept `x` typed `Foo` after the assignment and read the payload slot, so `x.bar` returned wrong data. |
 | `if (m.exists()) { mutatingFn(m.lend); m.value }` | **NO** — `lend` call invalidates | Passing `m` as `lend self` may invalidate the field backing the exists check. Conservative: the compiler always invalidates on `lend`. |
 | `if (m.exists()) { immutableFn(m.share); m.value }` | YES — `share` does NOT invalidate | Read-only access cannot change whether `m` has a value. |
 | `if (m.exists()) { () => m.value }` | **NO** — closures don't carry narrowing flags | Forward-defensive. Closures ship v0.3+; this rule is documented here to prevent drift when closures land. |
@@ -243,7 +243,7 @@ impl Known {
 - **Conditions.** `x is V`: true gives `OneOf({V})`, false gives `NoneOf({V})`. `!c` swaps the two sides. `a && b`: true is both sides' facts combined; false keeps only what both sides' false facts agree on. `a || b`: the mirror image. Any other condition proves nothing.
 - **After an `if`.** `facts_after_if` returns `when_false` when the body always exits (the recognized-exit set, `return_paths.rs`), and nothing otherwise, because a body that can fall through leaves the condition undecided.
 - **For the lint rules.** `remaining` resolves a fact against the union's variants: a condition whose `remaining` set is empty or one variant is decided (always false, always true), which is the always-false-condition rule. The dead-code and code-after-`return` rules read `facts_after_if` plus the exit check; none of them needs more than the table above.
-- **Reassignment and shadowing.** An assignment to the binding drops its fact for the rest of the region. A `let` that reuses the name is a different binding and never inherits it, the identity check `active_union_narrowing` already makes.
+- **Reassignment and shadowing.** An assignment to a binding while a variant narrowing of it holds is a compile error (`check_assign`, through `active_union_narrowing`), for the arm, the `if` body and the early-return tail alike. A `let` that reuses the name is a different binding and never inherits the narrowing (the identity check `active_union_narrowing` makes), so assigning to it is fine, and so is assigning to the original after the narrowed region ends.
 
 ### Consumers
 
@@ -264,7 +264,7 @@ impl Known {
 - **Stricter or faster form the compiler can prove fits:** no. The condition form is another way to write the proof the arm form already expresses; both produce the same code.
 - **Surfaces:** none. There is no promotion, so no IDE hint or Tier 3 lint applies.
 - **Teaching error when the proof fails:** the existing "`Circle | Square` values do not have fields" error, and the `is` errors `check_is_expr` already gives (a name that is not a variant, `is` on a non-union).
-- **Overrides:** force the narrowing off: not offered, because reading the whole union is the un-narrowed code. Force it on where the compiler declines (an `||`, a reassignment, a non-identifier scrutinee): not possible, since the compiler cannot manufacture the proof; the user writes an `is` arm or re-checks.
+- **Overrides:** force the narrowing off: not offered, because reading the whole union is the un-narrowed code. Force it on where the compiler declines (an `||` that proves nothing, a non-identifier scrutinee): not possible, since the compiler cannot manufacture the proof; the user writes an `is` arm or re-checks.
 
 ### Not covered
 

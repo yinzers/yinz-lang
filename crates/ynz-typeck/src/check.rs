@@ -4735,6 +4735,17 @@ impl<'b> Checker<'b> {
                     "The loop variable steps through values automatically each iteration. Changing it inside the body would cause confusing behavior.",
                 ));
             }
+            Some(_) if self.active_union_narrowing(target).is_some() => {
+                let narrowed_name = self
+                    .active_union_narrowing(target)
+                    .map_or_else(String::new, |ty| type_name(&ty));
+                self.diags.push(Diagnostic::error(
+                    target_span.clone(),
+                    format!("`{target}` cannot be changed here: the code above checked that it is a `{narrowed_name}`."),
+                    format!("Put the new value in a new variable (`let next = ...`), or change `{target}` outside this check."),
+                    format!("Inside this check the compiler reads `{target}` as a `{narrowed_name}`. A new value could be another type in the union, and reading it as a `{narrowed_name}` would give garbage."),
+                ));
+            }
             Some(entry) if entry.is_const => {
                 self.diags.push(Diagnostic::error(
                     target_span.clone(),
