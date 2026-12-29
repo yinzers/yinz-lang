@@ -560,6 +560,18 @@ fn binop_str(op: &BinOpKind) -> &'static str {
     }
 }
 
+fn emit_postfix_receiver(receiver: &Expr) -> String {
+    match receiver {
+        Expr::Wait(inner, _) if receiver.is_implicit_wait() => emit_postfix_receiver(inner),
+        Expr::BinOp { .. }
+        | Expr::UnaryOp { .. }
+        | Expr::Wait(..)
+        | Expr::Background(..)
+        | Expr::Is { .. } => format!("({})", emit_expr(receiver, 0)),
+        _ => emit_expr(receiver, 0),
+    }
+}
+
 /// Emit an expression. `min_bp` is the minimum binding power needed to avoid adding
 /// parentheses — pass `0` at the call site. Internal recursive calls pass the parent's
 /// binding power to correctly add parentheses only where semantics require them.
@@ -600,7 +612,7 @@ pub fn emit_expr(e: &Expr, min_bp: u8) -> String {
 
         Expr::Call(c) => {
             let args: Vec<String> = c.args.iter().map(|a| emit_expr(a, 0)).collect();
-            let callee = emit_expr(&c.callee, 0);
+            let callee = emit_postfix_receiver(&c.callee);
             let type_args = if let Some(ta) = &c.type_args {
                 let ts = ta.iter().map(emit_type).collect::<Vec<_>>().join(", ");
                 format!("<{ts}>")
@@ -617,7 +629,7 @@ pub fn emit_expr(e: &Expr, min_bp: u8) -> String {
             args,
             ..
         } => {
-            let recv = emit_expr(receiver, 0);
+            let recv = emit_postfix_receiver(receiver);
             let a: Vec<String> = args.iter().map(|a| emit_expr(a, 0)).collect();
             format!("{recv}.{method}({})", a.join(", "))
         }
@@ -625,7 +637,7 @@ pub fn emit_expr(e: &Expr, min_bp: u8) -> String {
         Expr::FieldAccess {
             receiver, field, ..
         } => {
-            format!("{}.{field}", emit_expr(receiver, 0))
+            format!("{}.{field}", emit_postfix_receiver(receiver))
         }
 
         Expr::PostfixOp { receiver, op, .. } => {
@@ -633,13 +645,17 @@ pub fn emit_expr(e: &Expr, min_bp: u8) -> String {
                 PostfixOpKind::Copy => "copy",
                 PostfixOpKind::Freeze => "freeze",
             };
-            format!("{}.{op_s}()", emit_expr(receiver, 0))
+            format!("{}.{op_s}()", emit_postfix_receiver(receiver))
         }
 
         Expr::IndexAccess {
             receiver, index, ..
         } => {
-            format!("{}[{}]", emit_expr(receiver, 0), emit_expr(index, 0))
+            format!(
+                "{}[{}]",
+                emit_postfix_receiver(receiver),
+                emit_expr(index, 0)
+            )
         }
 
         Expr::ArrayLit { elements, .. } => {
