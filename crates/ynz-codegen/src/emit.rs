@@ -3942,7 +3942,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             Some(info) => self.i64().const_int(info.cap, false),
             None => self.inline_array_count(arr, &format!("{site}_bound"))?,
         };
-        self.raise_unless_position_below_count(idx, count, source_offset, site)
+        self.raise_unless_position_below_count(idx, count, source_offset, raise_with, site)
     }
 
     fn raise_unless_fixed_position_exists(
@@ -3959,7 +3959,8 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         {
             return Ok(());
         }
-        self.raise_unless_position_below_count(idx, count, source_offset, site)
+        let raise_with = self.rt.panic_array_write_out_of_range;
+        self.raise_unless_position_below_count(idx, count, source_offset, raise_with, site)
     }
 
     fn raise_unless_position_below_count(
@@ -3967,6 +3968,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         idx: inkwell::values::IntValue<'ctx>,
         count: inkwell::values::IntValue<'ctx>,
         source_offset: usize,
+        raise_with: FunctionValue<'ctx>,
         site: &str,
     ) -> Result<(), String> {
         let position_exists = self
