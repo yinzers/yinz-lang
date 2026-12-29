@@ -1,4 +1,4 @@
-// #4213: loops that allocate per turn (a for-loop's variable slot) keep their stack save/restore, so millions of turns do not grow the stack.
+// #4213, #4244: a loop whose body allocates per turn (a range value and a string parse) keeps its stack save/restore, so millions of turns do not grow the stack.
 function entrypoint() -> Nothing {
   let numbers = [1, 2, 3, 4, 5, 6, 7, 8]
   let reps = 400000
@@ -6,7 +6,12 @@ function entrypoint() -> Nothing {
   let acc = 0
   while (r < reps) {
     for (n in numbers) {
-      acc = acc + n * (r % 3 + 1)
+      let window = range(0, n)
+      let parsed = `12`.toInt().or(0)
+      acc = acc + parsed + n
+      for (w in window) {
+        acc = acc + w
+      }
     }
     r = r + 1
   }
