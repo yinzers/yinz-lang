@@ -128,4 +128,27 @@ union_condition_narrowing_high_case! {
             );
         });
     }
+    high_the_right_side_of_an_and_or_or_reads_the_envelope_tag_instead_of_the_variant_field => {
+        at_both_optimization_levels(|no_optimize| {
+            assert_fixture_prints(
+                "v0_3_m9_union_condition_and_rhs.ynz",
+                no_optimize,
+                "true\nfalse\ntrue\ntrue\n5.0\nboth\nend\n",
+                CONDITION_READS_THE_PAYLOAD,
+            );
+        });
+    }
+    high_a_narrowed_right_side_passed_to_calls_or_resumed_after_a_wait_reads_the_envelope => {
+        assert_prints_and_asan_clean_at_both_levels(
+            "v0_3_m9_union_condition_and_rhs_flows.ynz",
+            "true\nfalse\ntrue\nfalse\nend\n",
+            CONDITION_READS_THE_PAYLOAD,
+        );
+    }
+    high_a_union_field_read_names_the_check_that_would_allow_it => {
+        assert_refused_with(
+            "v0_3_m9_union_if_narrow_or_refused.ynz",
+            &["until you know which type they hold", "if (value is Circle)"],
+        );
+    }
 }

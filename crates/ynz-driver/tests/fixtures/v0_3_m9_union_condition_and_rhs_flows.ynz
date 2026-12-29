@@ -1,0 +1,45 @@
+shape Circle {
+  radius: Number
+  label: String
+}
+
+shape Square {
+  side: Number
+}
+
+shape Figure = Circle | Square
+
+function roundLabel(share circle: Circle) -> Boolean {
+  return circle.label == `round`
+}
+
+function isCircle(share fig: Figure) -> Boolean {
+  return fig is Circle
+}
+
+function check(share fig: Figure) -> Boolean {
+  return fig is Circle && roundLabel(fig) && isCircle(fig)
+}
+
+function checkLater(share fig: Figure) -> Boolean {
+  wait sleep(1)
+  let before = fig is Circle && fig.label == `round`
+  wait sleep(1)
+  let after = fig is Circle && fig.label == `round` && fig.radius > 4.0
+  return before && after
+}
+
+function entrypoint() -> Nothing {
+  wait sleep(1)
+  let c: Circle = { radius: 5.0, label: `round` }
+  let s: Square = { side: 3.0 }
+  let fig: Figure = c
+  let other: Figure = s
+  print(check(fig))
+  print(check(other))
+  let later = wait checkLater(fig)
+  print(later)
+  let laterOther = wait checkLater(other)
+  print(laterOther)
+  print(`end`)
+}

@@ -5712,7 +5712,20 @@ impl<'b> Checker<'b> {
 
             Expr::BinOp { op, lhs, rhs, span } => {
                 let lhs_ty = self.infer_expr(lhs, None);
+                let known_for_rhs = match op {
+                    BinOpKind::And => crate::narrow::facts_of_condition(lhs).when_true,
+                    BinOpKind::Or => crate::narrow::facts_of_condition(lhs).when_false,
+                    _ => crate::narrow::Known::default(),
+                };
+                let rhs_narrowings: Vec<Option<UnionNarrowing>> = self
+                    .union_variants_proved_by(&known_for_rhs)
+                    .iter()
+                    .map(|(name, variant)| self.push_union_narrowing(name, variant))
+                    .collect();
                 let rhs_ty = self.infer_expr(rhs, None);
+                for narrowing in rhs_narrowings.into_iter().rev() {
+                    self.pop_union_narrowing(narrowing);
+                }
                 self.check_binop(op, &lhs_ty, &rhs_ty, span)
             }
 
@@ -11267,6 +11280,30 @@ impl<'b> Checker<'b> {
             Type::Shape { name } => name.clone(),
             Type::Dynamic { contract } => contract.clone(),
             Type::Error => return Type::Error,
+            Type::Union { variants } => {
+                let holder = variants.iter().find_map(|variant| match variant {
+                    Type::Shape { name }
+                        if self
+                            .shape_table
+                            .get(name)
+                            .is_some_and(|shape_def| shape_def.field(field).is_some()) =>
+                    {
+                        Some(name.clone())
+                    }
+                    _ => None,
+                });
+                let check_to_write = holder.as_deref().unwrap_or("OneOfTheTypes");
+                self.diags.push(Diagnostic::error(
+                    field_span.clone(),
+                    format!(
+                        "`{}` values do not have fields until you know which type they hold.",
+                        type_name(&receiver_ty)
+                    ),
+                    format!("Check the type first, for example `if (value is {check_to_write}) {{ ... }}`, and read `.{field}` inside it."),
+                    "A union holds one of several types, and only some of them have this field, so the compiler allows a field read only where it knows the type.",
+                ));
+                return Type::Error;
+            }
             other => {
                 self.diags.push(Diagnostic::error(
                     field_span.clone(),

@@ -153,6 +153,16 @@ function radiusOf(share figure: Figure) -> Number {
 
 The type is known only until the end of the block that holds the `if`. After that block closes, `figure` is the whole union again.
 
+The right side of `&&` knows the type too, so you can check and use a field in one condition:
+
+```ynz
+if (figure is Circle && figure.radius > 4.0) {
+  print(figure.radius)
+}
+```
+
+The right side of `||` knows the opposite: in `!(figure is Square) || figure.side > 2.0`, the `figure.side` part runs only when `figure` is a `Square`.
+
 `is` narrows only when the check alone decides the type. `figure is Circle || other is Circle` does not, because either side could be the one that is true, so `figure.radius` is still refused inside it.
 
 ---

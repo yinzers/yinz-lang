@@ -222,7 +222,7 @@ M7 extends the narrowing table with `errors`-capable values (parallel to `Maybe<
 
 ## Shared Flow Analysis — "What Is Known After This Condition" (union facts)
 
-**Status: the `if` body form and narrowing after an early return are built (`crates/ynz-typeck/src/narrow.rs`); the right operand of `&&` is designed, not built.** One pure analysis in `crates/ynz-typeck/src/narrow.rs` answers what a condition proves, and what an `if` proves for the code after it. Union narrowing consumes it; the flow lint rules (dead code, code after `return`, always-false condition, ignored `.failed()`) read the same answers. `.exists()` and `.failed()` keep their own paths today and are not moved onto it. It replaces nothing built: the `is Foo =>` arm keeps its own overlay, and the new forms install that same overlay.
+**Status: the `if` body form, narrowing after an early return, and the right operand of `&&` and `||` are built (`crates/ynz-typeck/src/narrow.rs`).** One pure analysis in `crates/ynz-typeck/src/narrow.rs` answers what a condition proves, and what an `if` proves for the code after it. Union narrowing consumes it; the flow lint rules (dead code, code after `return`, always-false condition, ignored `.failed()`) read the same answers. `.exists()` and `.failed()` keep their own paths today and are not moved onto it. It replaces nothing built: the `is Foo =>` arm keeps its own overlay, and the new forms install that same overlay.
 
 ### Interface
 
@@ -249,12 +249,12 @@ impl Known {
 
 - **Typeck (`check_stmt_if`, `check_stmts`).** `narrowed_variants` over `when_true` gives the `(binding, variant)` pairs; each installs the `union_narrowed` overlay (`push_union_narrowing`, the same helper the `is` arm uses) for the `if` body and removes it after. `check_stmts` does the same with `facts_after_if` right after an `if` statement: the overlay stays for the rest of the enclosing block and is popped when that block ends, the pattern `early_return_narrowed` uses for `Maybe`. A variant name that is not in the union is rejected by `check_is_expr` before any fact applies.
 - **Codegen.** `x is V` lowers to the tag compare the arms use (`union_tag_is_variant`, shared with both arm lowerings). `lower_stmt_if` and the state-machine `Stmt::If` call `narrow_union_local_to_variant` for each pair on entry to the body and `restore_narrowed_local` after it. Typeck and codegen call the same `narrowed_variants` over the same condition, so they cannot disagree. A suspending function re-derives the payload after a `wait` through `renarrow_union_locals`, which already walks every active narrowing. After the `if` statement, both `if` handlers call `narrow_after_if` with `facts_after_if`. That narrowing has no close site of its own: the enclosing statement's locals restore puts the binding back on its envelope slot, and `live_narrowings` skips an entry whose binding no longer points at its narrowed slot (every reader of `narrowed_unions` goes through it; `restore_narrowed_local` removes by slot identity). A plain `match` arm and `else` take a locals snapshot, so a narrowing made in one arm never reaches the next.
-- **Condition forms narrowed.** `x is V`, `!(x is V)`, and any `&&` of them (the body sees every fact). `!(x is V)` narrows to the one variant left when the union has two shape variants and no other kind of variant; `||` narrows only when both sides prove the same variant. A read of `x` on the right of the `&&` that proves it is not narrowed and is refused as today.
+- **Condition forms narrowed.** `x is V`, `!(x is V)`, and any `&&` of them (the body sees every fact). `!(x is V)` narrows to the one variant left when the union has two shape variants and no other kind of variant; `||` narrows only when both sides prove the same variant. The right operand of `a && b` is checked with `a`'s `when_true` facts and the right operand of `a || b` with `a`'s `when_false` facts, in typeck (`infer_expr`, `BinOp`) and in codegen (`lower_short_circuit`, around the right operand's block only), so `x is V && x.field > 0` reads `V`'s field.
 - **Parser.** `is` is a binary operator at equality precedence (`IS_CHECK_BP`, shared with the formatter), so `!(x is V)` and `a && x is V` parse.
 
 ### Cost
 
-- **Compile time:** O(size of the condition) per `if`, run inside the existing per-module typeck pass: no new pass, nothing runs for a function whose `if` conditions hold no `is`, and an unchanged module is not re-checked (the typeck query is already incremental). `facts_of_condition` allocates at most one small entry per binding named in the condition.
+- **Compile time:** O(size of the condition) per `if`, run inside the existing per-module typeck pass: no new pass, nothing runs for a function whose `if` conditions hold no `is`, and an unchanged module is not re-checked (the typeck query is already incremental). `facts_of_condition` allocates at most one small entry per binding named in the condition. The right-operand narrowing runs it on the left operand of every `&&` and `||`, so a chain of n operands costs O(n²) node visits in the worst case (the left operand of the outermost `&&` holds the other n-1); a realistic condition has a handful of operands.
 - **Run time:** a tag load and compare (the same two instructions an `is` arm emits) plus, inside the narrowed region, the payload-pointer load an arm emits. The generated code for `if (x is V) { body }` equals the arm form `if (x) { is V => { body } else => {} }`.
 - **`--kernel`:** needs no runtime; the tag compare and the payload load are plain loads, as for the arm.
 - **Registry:** no new keyword (`is` exists), no feature-registry entry.
@@ -268,7 +268,6 @@ impl Known {
 
 ### Not covered
 
-- An `is` read on the right of `&&` (`x is V && x.field > 0`).
 - `NoneOf` narrowing in a union of three or more shape variants, and in a union that holds a variant that is not a shape.
 
 ---

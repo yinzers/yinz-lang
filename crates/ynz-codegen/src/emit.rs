@@ -28099,7 +28099,16 @@ fn lower_short_circuit<'ctx>(
     .map_err(|e| format!("{e}"))?;
 
     cg.builder.position_at_end(rhs_bb);
-    let rhs = lower_expr(cg, rhs_e)?.into_int_value();
+    let lhs_facts = ynz_typeck::narrow::facts_of_condition(lhs_e);
+    let known_for_rhs = if is_and {
+        lhs_facts.when_true
+    } else {
+        lhs_facts.when_false
+    };
+    let narrowed = cg.narrow_locals_to_known(lhs_e, &known_for_rhs, "is_short_circuit")?;
+    let rhs = lower_expr(cg, rhs_e);
+    cg.restore_narrowed_locals(narrowed);
+    let rhs = rhs?.into_int_value();
     let rhs_bb_end = cg.builder.get_insert_block().ok_or("no rhs end block")?;
     cg.builder
         .build_unconditional_branch(merge_bb)
