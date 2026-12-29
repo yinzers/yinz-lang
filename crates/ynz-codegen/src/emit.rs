@@ -926,6 +926,8 @@ pub fn emit_artifact(
         effective_ownership,
     )?;
 
+    crate::budget_local::localize_preempt_budget(&context, &module)?;
+
     module
         .verify()
         .map_err(|e| format!("LLVM module verify failed: {}", e.to_string()))?;
@@ -13382,6 +13384,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
 
             // Header: evaluate condition; branch to body or exit.
             cg.builder.position_at_end(while_header_bb);
+            emit_loop_preempt(cg)?;
             let cond_val = lower_expr(cg, cond)?.into_int_value();
             cg.builder
                 .build_conditional_branch(cond_val, while_body_bb, while_exit_bb)
@@ -13407,7 +13410,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
                 // Body didn't contain a return: release this iteration's allocas (leaf
                 // wait-free bodies only), then the back edge — a poll-yield suspension
                 // point when this function is admitted (Phase 6), else the legacy
-                // budget-tick + branch.
+                // branch.
                 if let Some(sp) = loop_sp {
                     cg.loop_stack_end(&sp)?;
                 }
@@ -13749,6 +13752,7 @@ fn lower_sm_for<'ctx, 'g>(
         // expressions (literals or reads of frame-backed crossing locals) — same value
         // on every iteration.
         cg.builder.position_at_end(header_bb);
+        emit_loop_preempt(cg)?;
         let idx_cur =
             state_machine::load_local_slot(cg.ctx, &cg.builder, frame_ptr, slot_idx, "sm_r_idx")?;
         cg.builder
@@ -13886,6 +13890,7 @@ fn lower_sm_for<'ctx, 'g>(
             .map_err(|e| format!("{e}"))?;
 
         cg.builder.position_at_end(header_bb);
+        emit_loop_preempt(cg)?;
         let idx_cur =
             state_machine::load_local_slot(cg.ctx, &cg.builder, frame_ptr, slot_idx, "sm_a_idx")?;
         cg.builder
@@ -14090,6 +14095,7 @@ fn lower_sm_for<'ctx, 'g>(
             .map_err(|e| format!("{e}"))?;
 
         cg.builder.position_at_end(header_bb);
+        emit_loop_preempt(cg)?;
         let idx_cur =
             state_machine::load_local_slot(cg.ctx, &cg.builder, frame_ptr, slot_idx, "sm_ff_idx")?;
         cg.builder
@@ -14167,7 +14173,6 @@ fn lower_sm_for<'ctx, 'g>(
                 .map_err(|e| format!("{e}"))?;
             state_machine::store_local_slot(cg.ctx, &cg.builder, frame_ptr, slot_idx, idx_next)
                 .map_err(|e| format!("sm fixed flush next: {e}"))?;
-            emit_loop_preempt(cg)?;
             cg.builder
                 .build_unconditional_branch(header_bb)
                 .map_err(|e| format!("{e}"))?;
@@ -14213,6 +14218,7 @@ fn lower_sm_for<'ctx, 'g>(
             .map_err(|e| format!("{e}"))?;
 
         cg.builder.position_at_end(header_bb);
+        emit_loop_preempt(cg)?;
         let idx_cur =
             state_machine::load_local_slot(cg.ctx, &cg.builder, frame_ptr, slot_idx, "sm_mf_idx")?;
         cg.builder
@@ -20573,9 +20579,7 @@ fn callsite_preempt_checks_enabled() -> bool {
 }
 
 #[inline]
-fn emit_preempt_tick<'ctx>(
-    cg: &mut Cg<'ctx, '_>,
-) -> Result<inkwell::values::IntValue<'ctx>, String> {
+fn emit_loop_preempt<'ctx>(cg: &mut Cg<'ctx, '_>) -> Result<(), String> {
     let budget_type = cg.ctx.i64_type();
     let budget_slot = cg.rt.ynz_preempt_budget.as_pointer_value();
     let budget_before = cg
@@ -20594,24 +20598,19 @@ fn emit_preempt_tick<'ctx>(
     cg.builder
         .build_store(budget_slot, budget_after)
         .map_err(|e| format!("preempt tick store: {e}"))?;
-    Ok(budget_after)
-}
-
-#[inline]
-fn emit_loop_preempt<'ctx>(cg: &mut Cg<'ctx, '_>) -> Result<(), String> {
-    emit_preempt_tick(cg).map(|_| ())
+    Ok(())
 }
 
 /// v0.3-M7 Phase 6: emit a state-machine loop's back edge — a conditional POLL-YIELD
 /// suspension point when the enclosing function is admitted (`cg.back_edge_yield`),
-/// or the legacy budget-tick + unconditional branch when not.
+/// or the legacy unconditional branch when not.
 ///
 /// The yield reuses ONLY the existing authoritative suspension machinery
 /// (R8 / authoritative-derivation.md — no new frame-touching path):
 ///
 /// ```llvm
 /// back_edge:
-///   %n = sub i64 (load @ynz_preempt_budget), 1           ; inline tick, stored back
+///   %n = load i64, @ynz_preempt_budget                   ; the header already ticked and stored
 ///   %expired = icmp sle i64 %n, 0
 ///   br i1 %expired, label %preempt_expired, label %header
 /// preempt_expired:
@@ -20634,7 +20633,7 @@ fn emit_loop_preempt<'ctx>(cg: &mut Cg<'ctx, '_>) -> Result<(), String> {
 /// (count-vs-claim drift is the M3d/M3e envelope-narrowing family).
 ///
 /// Callers: the SM while / for-range / for-array / for-map arms — the four forms THE
-/// qualifying predicate admits. The fixed arm and the fallback keep `emit_loop_preempt`.
+/// qualifying predicate admits. Every loop ticks the budget at its header with `emit_loop_preempt`; this back edge only compares.
 /// v0.3-M7 Phase 6 — R2/row-439 parity for MIGRATED wait-free loops: when an admitted
 /// function routes a LEAF wait-free loop (no suspension of any kind inside the body —
 /// no wait, no suspending call, no conduit, no nested qualifying loop) through an SM
@@ -20679,8 +20678,6 @@ fn emit_sm_loop_back_edge<'ctx, 'g>(
     current_state: &mut usize,
 ) -> Result<(), String> {
     if !cg.back_edge_yield {
-        // Not admitted: byte-identical legacy back edge (budget tick + branch).
-        emit_loop_preempt(cg)?;
         cg.builder
             .build_unconditional_branch(header_bb)
             .map_err(|e| format!("{err_label}: {e}"))?;
@@ -20698,7 +20695,15 @@ fn emit_sm_loop_back_edge<'ctx, 'g>(
         })?;
     let yield_bb = cg.append_block("sm_backedge_yield");
 
-    let budget_remaining = emit_preempt_tick(cg)?;
+    let budget_remaining = cg
+        .builder
+        .build_load(
+            cg.ctx.i64_type(),
+            cg.rt.ynz_preempt_budget.as_pointer_value(),
+            "preempt_budget_now",
+        )
+        .map_err(|e| format!("{err_label} preempt load: {e}"))?
+        .into_int_value();
     let budget_expired = cg
         .builder
         .build_int_compare(
@@ -21496,6 +21501,7 @@ fn lower_stmt_while<'ctx>(
         .map_err(|e| format!("{e}"))?;
 
     cg.builder.position_at_end(header_bb);
+    emit_loop_preempt(cg)?;
     let cond_span = cond.span();
     let opened = cg.open_temporaries((cond_span.start, cond_span.end))?;
     let cond_val = lower_expr(cg, cond)?.into_int_value();
@@ -21507,7 +21513,6 @@ fn lower_stmt_while<'ctx>(
     cg.builder.position_at_end(body_bb);
     lower_block_stmts(cg, body)?;
     if !is_block_terminated(cg) {
-        emit_loop_preempt(cg)?;
         cg.loop_stack_restore(&loop_sp)?;
         cg.builder
             .build_unconditional_branch(header_bb)
@@ -21558,6 +21563,7 @@ fn lower_stmt_for<'ctx>(
             .build_unconditional_branch(cond_bb)
             .map_err(|e| format!("{e}"))?;
         cg.builder.position_at_end(cond_bb);
+        emit_loop_preempt(cg)?;
         let i = cg
             .builder
             .build_load(cg.i64(), i_slot, "si_i_v")
@@ -21608,7 +21614,6 @@ fn lower_stmt_for<'ctx>(
             cg.builder
                 .build_store(i_slot, next_i)
                 .map_err(|e| format!("{e}"))?;
-            emit_loop_preempt(cg)?;
             cg.loop_stack_restore(&loop_sp)?;
             cg.builder
                 .build_unconditional_branch(cond_bb)
@@ -21642,6 +21647,7 @@ fn lower_stmt_for<'ctx>(
             .build_unconditional_branch(cond_bb)
             .map_err(|e| format!("{e}"))?;
         cg.builder.position_at_end(cond_bb);
+        emit_loop_preempt(cg)?;
 
         // Call next(&obj) → maybe<T>. v0.3-M7 R9: `next` returns the {i64, i64}
         // envelope BY VALUE (never a pointer into its own dead frame — the exact
@@ -21690,7 +21696,6 @@ fn lower_stmt_for<'ctx>(
 
         cg.locals.remove(var);
         if !is_block_terminated(cg) {
-            emit_loop_preempt(cg)?;
             cg.loop_stack_restore(&loop_sp)?;
             cg.builder
                 .build_unconditional_branch(cond_bb)
@@ -21738,6 +21743,7 @@ fn lower_stmt_for<'ctx>(
             .map_err(|e| format!("{e}"))?;
 
         cg.builder.position_at_end(cond_bb);
+        emit_loop_preempt(cg)?;
         let i = cg
             .builder
             .build_load(cg.i64(), i_slot, "i")
@@ -21805,7 +21811,6 @@ fn lower_stmt_for<'ctx>(
             cg.builder
                 .build_store(i_slot, next_i)
                 .map_err(|e| format!("{e}"))?;
-            emit_loop_preempt(cg)?;
             cg.loop_stack_restore(&loop_sp)?;
             cg.builder
                 .build_unconditional_branch(cond_bb)
@@ -21852,6 +21857,7 @@ fn lower_stmt_for<'ctx>(
             .map_err(|e| format!("{e}"))?;
 
         cg.builder.position_at_end(cond_bb);
+        emit_loop_preempt(cg)?;
         let i = cg
             .builder
             .build_load(cg.i64(), i_slot, "ff_i_v")
@@ -21902,7 +21908,6 @@ fn lower_stmt_for<'ctx>(
             cg.builder
                 .build_store(i_slot, next_i)
                 .map_err(|e| format!("{e}"))?;
-            emit_loop_preempt(cg)?;
             cg.loop_stack_restore(&loop_sp)?;
             cg.builder
                 .build_unconditional_branch(cond_bb)
@@ -21973,6 +21978,7 @@ fn lower_stmt_for<'ctx>(
             .map_err(|e| format!("{e}"))?;
 
         cg.builder.position_at_end(cond_bb);
+        emit_loop_preempt(cg)?;
         let i = cg
             .builder
             .build_load(cg.i64(), i_slot, "mf_i_v")
@@ -22030,7 +22036,6 @@ fn lower_stmt_for<'ctx>(
             cg.builder
                 .build_store(i_slot, next_i)
                 .map_err(|e| format!("{e}"))?;
-            emit_loop_preempt(cg)?;
             cg.loop_stack_restore(&loop_sp)?;
             cg.builder
                 .build_unconditional_branch(cond_bb)
@@ -22110,6 +22115,7 @@ fn lower_stmt_for<'ctx>(
 
     // Header: check counter < end.
     cg.builder.position_at_end(header_bb);
+    emit_loop_preempt(cg)?;
     let ctr = cg
         .builder
         .build_load(cg.i64(), counter_slot, "ctr")
@@ -22153,7 +22159,6 @@ fn lower_stmt_for<'ctx>(
         cg.builder
             .build_store(counter_slot, ctr_next)
             .map_err(|e| format!("{e}"))?;
-        emit_loop_preempt(cg)?;
         cg.loop_stack_restore(&loop_sp)?;
         cg.builder
             .build_unconditional_branch(header_bb)

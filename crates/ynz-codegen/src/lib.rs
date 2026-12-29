@@ -26,6 +26,7 @@
 //! - `artifact` — [`CompiledArtifact`] type + the hand-rolled SHA-256 implementation.
 
 pub mod artifact;
+pub mod budget_local;
 pub mod emit;
 mod io_group_slots;
 pub mod queries;

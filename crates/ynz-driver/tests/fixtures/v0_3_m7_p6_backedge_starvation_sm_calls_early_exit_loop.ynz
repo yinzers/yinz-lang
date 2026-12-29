@@ -1,0 +1,37 @@
+function earlyExitSpin(limit: Int) -> Int {
+  let sum = 0
+  let i = 0
+  while (i < 1000000000) {
+    sum = sum + i % 7
+    if (i == limit) {
+      return sum
+    }
+    i = i + 1
+  }
+  return sum
+}
+
+function hogCaller() -> Nothing {
+  let total = 0
+  let round = 0
+  while (round < 400) {
+    total = total + earlyExitSpin(600000 + round % 2)
+    round = round + 1
+  }
+  print(total.toString())
+  print(`hog done`)
+  wait sleep(0)
+}
+
+function victimPing() -> Nothing {
+  wait sleep(0)
+  print(`victim ran`)
+}
+
+function entrypoint() -> Nothing {
+  let hog = background hogCaller()
+  wait sleep(50)
+  background victimPing()
+  hog.receive()
+  print(`main done`)
+}
