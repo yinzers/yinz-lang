@@ -19,6 +19,12 @@ fn run(source: &str) -> CheckOutput {
     (*check_query(&db, sf)).clone()
 }
 
+fn with_speaker_prelude(rest: &str) -> String {
+    format!(
+        "shape Speaker {{\n  speak(share self) -> Int\n}}\n\nshape Cat follows Speaker {{\n  lives: Int\n}}\n\nfunction speak(share self: Cat) -> Int {{\n  return self.lives\n}}\n{rest}"
+    )
+}
+
 fn run_kernel(source: &str) -> CheckOutput {
     let db = CompilerDb::default();
     let source_file = SourceFile::new(&db, FILE.to_string(), source.to_string());
@@ -1256,6 +1262,173 @@ function relay(w: dynamic Worker) -> Nothing {
 function entrypoint() -> Nothing {
     let fw: FastWorker = { speed: 10 }
     relay(fw)
+}
+"#) => clean;
+    a_shape_widened_to_a_dynamic_local_and_array_item_is_clean: run(&with_speaker_prelude(r#"
+function entrypoint() -> Nothing {
+  let tom: Cat = { lives: 9 }
+  let heard: dynamic Speaker = tom
+  print(`${heard.speak()}`)
+  let crowd: Array<dynamic Speaker> = []
+  let kit: Cat = { lives: 3 }
+  crowd.add(kit)
+  print(`${crowd.count()}`)
+  for (speaker in crowd) {
+    print(`${speaker.speak()}`)
+  }
+}
+"#)) => clean;
+    a_dynamic_value_stored_under_another_name_is_one_error: run(&with_speaker_prelude(r#"
+function keep(item: dynamic Speaker) -> Nothing {
+  let again = item
+  print(`${again.speak()}`)
+}
+
+function entrypoint() -> Nothing {
+  print(`x`)
+}
+"#)) => (errors 1);
+    a_give_parameter_of_a_dynamic_type_is_one_error: run(&with_speaker_prelude(r#"
+function take(give item: dynamic Speaker) -> Nothing {
+  print(`x`)
+}
+
+function entrypoint() -> Nothing {
+  print(`x`)
+}
+"#)) => (errors 1);
+    an_array_of_dynamic_items_read_by_position_is_one_error: run(&with_speaker_prelude(r#"
+function read(crowd: Array<dynamic Speaker>) -> Nothing {
+  print(`${crowd[0].speak()}`)
+}
+
+function entrypoint() -> Nothing {
+  print(`x`)
+}
+"#)) => (errors 1);
+    an_array_of_dynamic_items_given_another_function_is_one_error: run(&with_speaker_prelude(r#"
+function read(crowd: Array<dynamic Speaker>) -> Nothing {
+  let found = crowd.first()
+  print(`x`)
+}
+
+function entrypoint() -> Nothing {
+  print(`x`)
+}
+"#)) => (errors 1);
+    a_shape_that_does_not_follow_the_contract_widened_to_dynamic_is_one_error: run(&with_speaker_prelude(r#"
+shape Rock {
+  weight: Int
+}
+
+function entrypoint() -> Nothing {
+  let rock: Rock = { weight: 5 }
+  let heard: dynamic Speaker = rock
+  print(`${heard.speak()}`)
+}
+"#)) => (errors 1);
+    a_dynamic_return_type_is_one_error: run(&with_speaker_prelude(r#"
+function pick(cat: Cat) -> dynamic Speaker {
+  return cat
+}
+
+function entrypoint() -> Nothing {
+  print(`x`)
+}
+"#)) => (errors 1);
+    a_dynamic_shape_field_is_one_error: run(&with_speaker_prelude(r#"
+shape Kennel {
+  resident: dynamic Speaker
+}
+
+function entrypoint() -> Nothing {
+  print(`x`)
+}
+"#)) => (errors 1);
+    a_dynamic_inside_a_maybe_map_union_or_channel_is_four_errors: run(&with_speaker_prelude(r#"
+function inMaybe(held: Maybe<dynamic Speaker>) -> Nothing {
+  print(`x`)
+}
+
+function inMap(held: Map<String, dynamic Speaker>) -> Nothing {
+  print(`x`)
+}
+
+function inUnion(held: dynamic Speaker | Int) -> Nothing {
+  print(`x`)
+}
+
+function inChannel(held: Channel<dynamic Speaker>) -> Nothing {
+  print(`x`)
+}
+
+function entrypoint() -> Nothing {
+  print(`x`)
+}
+"#)) => (errors 4);
+    a_contract_that_writes_self_after_the_receiver_cannot_be_dynamic: run(r#"
+shape Ranked {
+  beats(share self, share other: Self) -> Boolean
+}
+
+shape Medal follows Ranked {
+  rank: Int
+}
+
+function beats(share self: Medal, share other: Medal) -> Boolean {
+  return self.rank > other.rank
+}
+
+function compare(first: dynamic Ranked) -> Nothing {
+  print(`x`)
+}
+
+function entrypoint() -> Nothing {
+  print(`x`)
+}
+"#) => (errors 1);
+    a_contract_with_a_give_receiver_cannot_be_dynamic: run(r#"
+shape Closer {
+  close(give self) -> Nothing
+}
+
+shape Door follows Closer {
+  width: Int
+}
+
+function close(give self: Door) -> Nothing {
+  print(`closed`)
+}
+
+function shut(item: dynamic Closer) -> Nothing {
+  print(`x`)
+}
+
+function entrypoint() -> Nothing {
+  print(`x`)
+}
+"#) => (errors 1);
+    a_generic_over_a_self_contract_stays_clean: run(r#"
+shape Ranked {
+  beats(share self, share other: Self) -> Boolean
+}
+
+shape Medal follows Ranked {
+  rank: Int
+}
+
+function beats(share self: Medal, share other: Medal) -> Boolean {
+  return self.rank > other.rank
+}
+
+function best<T follows Ranked>(share first: T, share second: T) -> Int {
+  return 1
+}
+
+function entrypoint() -> Nothing {
+  let gold: Medal = { rank: 1 }
+  let silver: Medal = { rank: 2 }
+  print(`${best(gold, silver)}`)
 }
 "#) => clean;
     failed_and_or_on_an_errors_value_are_clean: run(r#"

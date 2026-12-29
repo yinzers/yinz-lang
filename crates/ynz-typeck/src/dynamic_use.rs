@@ -33,9 +33,6 @@ enum ContractRefusal {
     GiveReceiver {
         method: String,
     },
-    CanFail {
-        method: String,
-    },
 }
 
 pub fn shape_follows_contract(shape_table: &ShapeTable, shape: &str, contract: &str) -> bool {
@@ -168,10 +165,6 @@ fn contract_refusal(shape_table: &ShapeTable, contract: &str) -> Option<Contract
             Some(ContractRefusal::GiveReceiver {
                 method: sig.name.clone(),
             })
-        } else if matches!(sig.ret_ty, Type::ErrorsCapable { .. }) {
-            Some(ContractRefusal::CanFail {
-                method: sig.name.clone(),
-            })
         } else {
             None
         }
@@ -233,9 +226,9 @@ fn contract_refusal_diagnostic(
                 ),
                 format!(
                     "Values behind `dynamic {contract}` can be different kinds, such as `{first}` \
-                     and `{second}`, and `{method}` has no way to match a `{first}` with a \
-                     `{second}`. A function written like `findMax` is made again for each kind, \
-                     so both values are always the same kind."
+                     and `{second}`, and `{method}` has no way to match a value of one kind with \
+                     a value of the other. A function written like `findMax` is made again for \
+                     each kind, so both values are always the same kind."
                 ),
             )
         }
@@ -251,20 +244,6 @@ fn contract_refusal_diagnostic(
             ),
             "`give self` uses the value up, and Yinz can't yet keep track of a `dynamic` value \
              that has been used up, so it stops you here instead of risking a crash.",
-        ),
-        ContractRefusal::CanFail { method } => Diagnostic::error(
-            span.clone(),
-            format!(
-                "`dynamic {contract}` can't be used yet, because `{method}` can fail (it is \
-                 written with `errors`)."
-            ),
-            format!(
-                "Return a `Maybe` when having no answer is normal, or call `{method}` on the \
-                 kind itself. A function that can fail, called through `dynamic`, ships in a \
-                 later version."
-            ),
-            "Yinz can't yet pass a failure back through a call on a `dynamic` value, so it \
-             stops you here instead of losing the failure.",
         ),
     }
 }

@@ -2353,12 +2353,12 @@ fn v03_m2_cant_infer_dynamic_dispatch_exits_nonzero_with_teaching_error() {
         "no output on compile error; stdout:\n{stdout}"
     );
     assert!(
-        stderr.contains("Can't determine"),
+        stderr.contains("inside a function that can pause"),
         "error must contain the can't-infer WHAT text; stderr:\n{stderr}"
     );
     assert!(
-        stderr.contains("dynamic-dispatch"),
-        "error must mention dynamic-dispatch; stderr:\n{stderr}"
+        stderr.contains("`doWork` is called through a `dynamic Worker`"),
+        "error must name the call through the dynamic value; stderr:\n{stderr}"
     );
     assert!(
         !stderr.contains("Machine-code generation failed"),

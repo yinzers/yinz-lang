@@ -1,0 +1,30 @@
+shape Speaker {
+  speak(share self) -> Int
+  label(share self, prefix: String) -> String
+}
+
+shape Cat follows Speaker {
+  lives: Int
+  name: String
+}
+
+function speak(share self: Cat) -> Int {
+  return self.lives
+}
+
+function label(share self: Cat, prefix: String) -> String {
+  return `${prefix}${self.name}`
+}
+
+function entrypoint() -> Nothing {
+  let crowd: Array<dynamic Speaker> = []
+  let tom: Cat = { lives: 9, name: `tom` }
+  let kit: Cat = { lives: 3, name: `kit` }
+  crowd.add(tom)
+  crowd.add(kit)
+  print(`${crowd.count()}`)
+  for (speaker in crowd) {
+    print(`${speaker.speak()}`)
+    print(speaker.label(`cat:`))
+  }
+}

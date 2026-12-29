@@ -5626,6 +5626,7 @@ impl<'b> Checker<'b> {
                             &format!("this function must return a `{}`", type_name(ret)),
                         ));
                     } else if !compatible
+                        && !matches!(declared_variant, Type::Dynamic { .. })
                         && !differs_only_in_fixed_length(declared_variant, peel_errors(&val_ty))
                     {
                         self.diags.push(Diagnostic::error(
@@ -12090,10 +12091,14 @@ impl<'b> Checker<'b> {
             }
             if i == 0 && elem_ty == Type::Error {
                 elem_ty = ty.clone();
-            } else if self.accept_dynamic_widening(elem, &elem_ty, &ty) {
-            } else if self.report_shape_not_dynamic(elem.span(), &elem_ty, &ty, "put in this array")
+                continue;
+            }
+            if self.accept_dynamic_widening(elem, &elem_ty, &ty)
+                || self.report_shape_not_dynamic(elem.span(), &elem_ty, &ty, "put in this array")
             {
-            } else if ty != Type::Error && elem_ty != Type::Error && ty != elem_ty {
+                continue;
+            }
+            if ty != Type::Error && elem_ty != Type::Error && ty != elem_ty {
                 self.diags.push(Diagnostic::error(
                     elem.span().clone(),
                     format!(

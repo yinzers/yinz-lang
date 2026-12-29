@@ -527,3 +527,89 @@ fn low_v0_3_m9_gallery_loses_union_store_or_map_key_refusal() {
         );
     }
 }
+
+#[test]
+fn low_v0_3_m10_gallery_loses_a_dynamic_contract_refusal() {
+    let (stderr, code) = compile_gallery(&gallery("v0_3_m10_dynamic_errors.ynz"));
+    assert_ne!(code, 0, "v0_3_m10 gallery must exit non-zero");
+
+    let error_count = count_errors(&stderr);
+    assert_eq!(
+        error_count, 14,
+        "v0_3_m10 gallery must produce exactly 14 errors, one per trigger; got \
+         {error_count}.\nstderr:\n{stderr}"
+    );
+
+    for (label, phrase) in [
+        (
+            "dynamic value in a shape field",
+            "A `dynamic Speaker` can't be stored in a field of a shape yet",
+        ),
+        (
+            "contract that writes `Self` after the receiver",
+            "`dynamic Ranked` can't be used, because `beats` takes `other: Self`",
+        ),
+        (
+            "Self refusal names the generic to write instead",
+            "function findMax<T follows Ranked>(share items: Array<T>) -> Maybe<T>",
+        ),
+        (
+            "contract with a `give self` receiver",
+            "`dynamic Closer` can't be used yet, because `close` is written with `give self`",
+        ),
+        (
+            "dynamic value handed back from a function",
+            "A `dynamic Speaker` can't be handed back from a function yet",
+        ),
+        (
+            "dynamic value inside a `Maybe`",
+            "A `dynamic Speaker` can't be stored inside a `Maybe` yet",
+        ),
+        (
+            "dynamic value as a `Map` key or value",
+            "A `dynamic Speaker` can't be used as a `Map` key or value yet",
+        ),
+        (
+            "dynamic value as one choice of a union",
+            "A `dynamic Speaker` can't be used as one choice of a union",
+        ),
+        (
+            "dynamic value sent through a channel",
+            "A `dynamic Speaker` can't be sent through a channel yet",
+        ),
+        (
+            "`give` parameter of a dynamic type",
+            "`item` can't be written as `give item: dynamic Speaker` yet",
+        ),
+        (
+            "dynamic value stored under another name",
+            "A `dynamic Speaker` value can't be stored under another name or in a list yet",
+        ),
+        (
+            "shape that does not follow the contract",
+            "`Rock` can't be stored in `heard` as a `dynamic Speaker`, because it doesn't follow `Speaker`",
+        ),
+        (
+            "array item read by position",
+            "Reading an item by its position on an `Array<dynamic Speaker>` isn't available yet",
+        ),
+        (
+            "array function other than add, count and a loop",
+            "`first` on an `Array<dynamic Speaker>` isn't available yet",
+        ),
+        (
+            "call through a dynamic value in a function that can pause",
+            "`speak` is called through a `dynamic Speaker` inside a function that can pause",
+        ),
+    ] {
+        assert!(
+            stderr.contains(phrase),
+            "v0_3_m10 gallery must include the {label} diagnostic (`{phrase}`); got:\n{stderr}"
+        );
+    }
+
+    assert!(
+        stderr.contains("ships in a later version"),
+        "a dynamic refusal that is a first-build cut must say when it ships; got:\n{stderr}"
+    );
+}

@@ -37,19 +37,15 @@ pub struct ContractSigDef {
     /// receiver is bare (the parser folds a bare `self` and "no self" into the same value).
     pub receiver: Option<ynz_ast::nodes::ReceiverKind>,
     pub ret_ty: Type,
-    /// Where the signature writes `Self` after the receiver (`Self` resolves to an error type
-    /// in a contract, so this is read from the written types); `None` when it never does.
     pub self_use: Option<SelfUse>,
 }
 
-/// A place a contract signature writes `Self` after its receiver.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SelfUse {
     Parameter { name: String },
     ReturnValue,
 }
 
-/// True when the written type mentions `Self` anywhere inside it.
 pub fn ast_type_mentions_self(ty: &AstType) -> bool {
     match ty {
         AstType::SelfType { .. } => true,
