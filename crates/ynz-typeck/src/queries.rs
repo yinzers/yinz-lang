@@ -270,6 +270,7 @@ fn check_query_cycle_initial(
             background_arg_sole_holder: std::collections::HashMap::new(),
             stores_handed_over: std::collections::HashMap::new(),
             union_coercions: std::collections::HashMap::new(),
+            dynamic_widenings: std::collections::HashMap::new(),
             cross_thread_padded_shapes: std::collections::HashSet::new(),
             binding_names: crate::binding_names::BindingNames::default(),
             transfers: Default::default(),

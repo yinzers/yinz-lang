@@ -44,6 +44,7 @@ pub mod builtins;
 pub mod check;
 pub mod cpu_admission;
 pub mod cpu_hosts;
+pub mod dynamic_use;
 pub mod effective_ownership;
 pub mod errors_fields;
 pub mod exports;
