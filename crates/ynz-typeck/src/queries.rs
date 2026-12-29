@@ -699,7 +699,6 @@ pub fn no_auto_parallel_input(db: &dyn SourceFileRegistry) -> bool {
     ynz_parser::BuildMode::get(db).no_auto_parallel(db)
 }
 
-/// The `--keep-all-overflow-checks` oracle, read from the tracked [`ynz_parser::BuildMode`] input.
 pub fn keep_all_overflow_checks_input(db: &dyn SourceFileRegistry) -> bool {
     ynz_parser::BuildMode::get(db).keep_all_overflow_checks(db)
 }
