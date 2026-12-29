@@ -64,6 +64,26 @@ function removeAt(position: Int) -> Int {
 ",
 };
 
+const WALKED_LIST_REMOVAL: RuntimeError = RuntimeError {
+    name: "removal from a walked list",
+    raising_expression: "removeWhileWalking(seed)",
+    seed: "9",
+    message_start: "an item was removed from the list a `for` loop is walking at ",
+    helper_functions: "
+function dropFirst(lend names: Array<String>) -> Nothing {
+  names.remove(0)
+}
+
+function removeWhileWalking(position: Int) -> Int {
+  let names: Array<String> = [`a`, `b`, `c`]
+  for (name in names) {
+    dropFirst(names)
+  }
+  return position + names.count()
+}
+",
+};
+
 const STRING_ARRAY_WRITE_OUT_OF_RANGE: RuntimeError = RuntimeError {
     name: "string array write out of range",
     raising_expression: "overwriteAt(seed)",
@@ -351,6 +371,7 @@ fn task_fails_alone_cases(
         &OVERFLOW,
         &ARRAY_WRITE_OUT_OF_RANGE,
         &ARRAY_REMOVE_OUT_OF_RANGE,
+        &WALKED_LIST_REMOVAL,
     ]
     .into_iter()
     .map(|error| {
@@ -367,6 +388,7 @@ fn program_stops_cases(program_for: fn(&RuntimeError) -> String, path: &'static 
         &OVERFLOW,
         &ARRAY_WRITE_OUT_OF_RANGE,
         &ARRAY_REMOVE_OUT_OF_RANGE,
+        &WALKED_LIST_REMOVAL,
     ]
     .into_iter()
     .map(|error| {

@@ -207,6 +207,28 @@ pub extern "C-unwind" fn ynz_panic_array_remove_out_of_range(
 }
 
 #[no_mangle]
+pub extern "C-unwind" fn ynz_panic_walked_collection_removed(
+    walks_a_map: i32,
+    file: *const u8,
+    line: u32,
+    col: u32,
+) -> ! {
+    let src = source_file_name(file);
+    let kind = if walks_a_map != 0 { "map" } else { "list" };
+    let what = format!("an item was removed from the {kind} a `for` loop is walking");
+    eprintln!(
+        "RUNTIME ERROR: {what} at {src}:{line}:{col}\n\n  \
+         Walk a copy and remove from the original:\n    \
+         let itemsCopy = items.copy()\n    \
+         for (item in itemsCopy) {{ items.remove(position) }}\n\n  \
+         Why: Removing an item moves the items after it up one place, but the loop keeps counting \
+         positions, so the item right after each removed one would be skipped. Yinz stops here \
+         instead of skipping it without telling you."
+    );
+    task_failure::raise(format!("{what} at {src}:{line}:{col}"));
+}
+
+#[no_mangle]
 pub extern "C-unwind" fn ynz_panic_array_write_out_of_range(
     index: i64,
     count: i64,
@@ -1196,6 +1218,7 @@ pub struct YnzMap {
     /// [`DECIMAL_KEY_SIZE`] (a decimal128 held inline). It sizes `keys` and `insert_order`.
     key_size: i64,
     deleted_slots: i64,
+    removals: i64,
 }
 
 /// Bytes of an i64 map key (an int, bool or float by value, a string by pointer).
@@ -1249,6 +1272,7 @@ unsafe fn map_alloc(capacity: i64, elem_size: i64, key_size: i64) -> *mut YnzMap
         elem_size,
         key_size,
         deleted_slots: 0,
+        removals: 0,
     };
     hdr
 }
@@ -1857,6 +1881,7 @@ unsafe fn map_unlink_slot(
         (*map).deleted_slots += 1;
     }
     (*map).count -= 1;
+    (*map).removals += 1;
 }
 
 unsafe fn stored_keys_are_equal(left: *const u8, right: *const u8) -> bool {
@@ -1943,6 +1968,11 @@ unsafe extern "C" fn ynz_map_remove_decimal(map: *mut YnzMap, key: *const u8, ou
 #[no_mangle]
 pub unsafe extern "C" fn ynz_map_count(map: *const YnzMap) -> i64 {
     (*map).count
+}
+
+#[no_mangle]
+unsafe extern "C" fn ynz_map_removals(map: *const YnzMap) -> i64 {
+    (*map).removals
 }
 
 /// Check if an i64 key exists. Returns 1 if found, 0 otherwise.
@@ -2121,6 +2151,7 @@ pub unsafe extern "C" fn ynz_map_clone(src: *mut YnzMap) -> *mut YnzMap {
         elem_size: s.elem_size,
         key_size: s.key_size,
         deleted_slots: s.deleted_slots,
+        removals: 0,
     };
     hdr
 }
@@ -2198,10 +2229,13 @@ pub struct YnzArray {
     len: i64,
     cap: i64,
     elem_size: i64,
+    removals: i64,
 }
 
 const _: () = assert!(std::mem::offset_of!(YnzArray, data) == 0);
 const _: () = assert!(std::mem::offset_of!(YnzArray, len) == 8);
+const _: () =
+    assert!(std::mem::offset_of!(YnzArray, removals) == ynz_abi::ARRAY_REMOVALS_OFFSET as usize);
 
 /// Allocate a new empty array of `elem_size`-byte elements with an initial capacity
 /// of [`INITIAL_ARRAY_CAPACITY`] elements.
@@ -2232,6 +2266,7 @@ pub unsafe extern "C" fn ynz_array_new(elem_size: i64) -> *mut YnzArray {
         len: 0,
         cap,
         elem_size,
+        removals: 0,
     };
     hdr
 }
@@ -2273,6 +2308,7 @@ pub unsafe extern "C" fn ynz_array_new_sized(elem_size: i64, cap: i64) -> *mut Y
         len: cap,
         cap,
         elem_size,
+        removals: 0,
     };
     hdr
 }
@@ -2372,6 +2408,7 @@ unsafe extern "C" fn ynz_array_remove(arr: *mut YnzArray, idx: i64, out: *mut u8
     let later_elements = ((*arr).len - idx - 1) as usize;
     std::ptr::copy(slot.add(elem_size), slot, later_elements * elem_size);
     (*arr).len -= 1;
+    (*arr).removals += 1;
 }
 
 /// Blank the cell at `idx`: zero all `elem_size` bytes of it, owning nothing afterwards.
@@ -2595,6 +2632,7 @@ pub unsafe extern "C" fn ynz_array_clone_primitive(src: *mut YnzArray) -> *mut Y
         len: src_ref.len,
         cap,
         elem_size,
+        removals: 0,
     };
     hdr
 }

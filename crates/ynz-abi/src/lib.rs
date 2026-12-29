@@ -213,8 +213,9 @@ pub const STRING_COUNT_BACK_OFFSET: u64 = 8;
 const _: () = assert!(STRING_HEADER_BYTES == STRING_CAPACITY_BACK_OFFSET);
 const _: () = assert!(STRING_COUNT_BACK_OFFSET < STRING_CAPACITY_BACK_OFFSET);
 
-pub const ARRAY_HEADER_BYTES: u64 = 32;
-pub const MAP_HEADER_BYTES: u64 = 80;
+pub const ARRAY_HEADER_BYTES: u64 = 40;
+pub const ARRAY_REMOVALS_OFFSET: u64 = 32;
+pub const MAP_HEADER_BYTES: u64 = 88;
 
 /// Header value of static bytes (a literal, `true`/`false`, a display name, `[REDACTED]`):
 /// never freed. Any other value is the byte capacity (length + NUL, so always at least 1) of a

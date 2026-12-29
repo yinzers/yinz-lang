@@ -50,6 +50,7 @@ pub struct RuntimeDecls<'ctx> {
     pub panic_div_by_zero: FunctionValue<'ctx>,
     pub panic_array_write_out_of_range: FunctionValue<'ctx>,
     pub panic_array_remove_out_of_range: FunctionValue<'ctx>,
+    pub panic_walked_collection_removed: FunctionValue<'ctx>,
 
     // LLVM overflow intrinsics: (i64, i64) → {i64, i1}
     pub sadd_overflow: FunctionValue<'ctx>,
@@ -131,6 +132,7 @@ pub struct RuntimeDecls<'ctx> {
     // ynz_map_set_str(ptr map, ptr key, ptr src) -> void — same copy contract
     pub ynz_map_set_str: FunctionValue<'ctx>,
     pub ynz_map_count: FunctionValue<'ctx>,
+    pub ynz_map_removals: FunctionValue<'ctx>,
     pub ynz_map_has: FunctionValue<'ctx>,
     // ynz_map_iter_get(ptr map, i64 pos, ptr key_out, ptr val_out) -> i64 has-flag;
     // writes the key into key_out and elem_size value bytes into val_out
@@ -487,6 +489,11 @@ impl<'ctx> RuntimeDecls<'ctx> {
                     false,
                 ),
             ),
+            panic_walked_collection_removed: declare_fn(
+                module,
+                "ynz_panic_walked_collection_removed",
+                void.fn_type(&[i32.into(), ptr.into(), i32.into(), i32.into()], false),
+            ),
             sadd_overflow: declare_fn(
                 module,
                 "llvm.sadd.with.overflow.i64",
@@ -664,6 +671,11 @@ impl<'ctx> RuntimeDecls<'ctx> {
                 ),
             ),
             ynz_map_count: declare_fn(module, "ynz_map_count", i64.fn_type(&[ptr.into()], false)),
+            ynz_map_removals: declare_fn(
+                module,
+                "ynz_map_removals",
+                i64.fn_type(&[ptr.into()], false),
+            ),
             ynz_map_has: declare_fn(
                 module,
                 "ynz_map_has",

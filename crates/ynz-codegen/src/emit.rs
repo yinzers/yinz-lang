@@ -3975,6 +3975,82 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(())
     }
 
+    fn walked_collection_removals(
+        &self,
+        collection: PointerValue<'ctx>,
+        walks_a_map: bool,
+        site: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        if walks_a_map {
+            return self.call_int(
+                self.rt.ynz_map_removals,
+                &[collection.into()],
+                &format!("{site}_removals"),
+            );
+        }
+        let removals_ptr = unsafe {
+            self.builder
+                .build_gep(
+                    self.ctx.i8_type(),
+                    collection,
+                    &[self.i64().const_int(ynz_abi::ARRAY_REMOVALS_OFFSET, false)],
+                    &format!("{site}_removals_ptr"),
+                )
+                .map_err(|e| format!("array removals gep: {e}"))?
+        };
+        Ok(self
+            .builder
+            .build_load(self.i64(), removals_ptr, &format!("{site}_removals"))
+            .map_err(|e| format!("array removals load: {e}"))?
+            .into_int_value())
+    }
+
+    fn raise_if_walked_collection_lost_an_item(
+        &mut self,
+        collection: PointerValue<'ctx>,
+        removals_at_loop_start: inkwell::values::IntValue<'ctx>,
+        walks_a_map: bool,
+        source_offset: usize,
+        site: &str,
+    ) -> Result<(), String> {
+        let removals_now = self.walked_collection_removals(collection, walks_a_map, site)?;
+        let unchanged = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                removals_now,
+                removals_at_loop_start,
+                &format!("{site}_unchanged"),
+            )
+            .map_err(|e| format!("walked removals compare: {e}"))?;
+        let walk_bb = self.append_block(&format!("{site}_walk"));
+        let raise_bb = self.append_block(&format!("{site}_removed"));
+        self.builder
+            .build_conditional_branch(unchanged, walk_bb, raise_bb)
+            .map_err(|e| format!("walked removals branch: {e}"))?;
+
+        self.builder.position_at_end(raise_bb);
+        let (line, column) = line_and_column(&self.globals.source_text, source_offset);
+        let raise_arguments: [BasicValueEnum<'ctx>; 4] = [
+            self.i32().const_int(u64::from(walks_a_map), false).into(),
+            self.globals.source_file.as_pointer_value().into(),
+            self.i32().const_int(line, false).into(),
+            self.i32().const_int(column, false).into(),
+        ];
+        self.call_that_may_raise(
+            self.rt.panic_walked_collection_removed,
+            &raise_arguments,
+            &Vec::new(),
+            &format!("{site}_raise"),
+        )?;
+        self.builder
+            .build_unreachable()
+            .map_err(|e| format!("walked removals raise unreachable: {e}"))?;
+
+        self.builder.position_at_end(walk_bb);
+        Ok(())
+    }
+
     /// Set one element (the ONLY ynz_array_set call site in codegen).
     /// SoA receivers scatter all fields at the segment slots instead (same
     /// staging semantics: for shape values `array_elem_src_ptr` IS the value
@@ -13746,7 +13822,7 @@ fn sm_synthetic_slot(cg: &Cg<'_, '_>, name: &str) -> Result<usize, String> {
 
 struct SuspendingLoopSlots {
     collection: usize,
-    count: usize,
+    removals: usize,
     taken: Option<usize>,
     cell: Option<usize>,
 }
@@ -13759,7 +13835,7 @@ fn suspending_loop_slots(
 ) -> Result<SuspendingLoopSlots, String> {
     use ynz_typeck::frame_home::{
         assigned_walked_place, WalkedPlace, FOR_CELL_SLOT_PREFIX, FOR_COLLECTION_SLOT_PREFIX,
-        FOR_COUNT_SLOT_PREFIX, FOR_TAKEN_SLOT_PREFIX,
+        FOR_REMOVALS_SLOT_PREFIX, FOR_TAKEN_SLOT_PREFIX,
     };
     let walked = assigned_walked_place(iter, body);
     let taken = walked
@@ -13775,7 +13851,7 @@ fn suspending_loop_slots(
     };
     Ok(SuspendingLoopSlots {
         collection: sm_synthetic_slot(cg, &format!("{FOR_COLLECTION_SLOT_PREFIX}{loop_idx}"))?,
-        count: sm_synthetic_slot(cg, &format!("{FOR_COUNT_SLOT_PREFIX}{loop_idx}"))?,
+        removals: sm_synthetic_slot(cg, &format!("{FOR_REMOVALS_SLOT_PREFIX}{loop_idx}"))?,
         taken,
         cell,
     })
@@ -13787,7 +13863,6 @@ fn begin_suspending_collection_loop<'ctx>(
     iter: &Expr,
     body: &ynz_ast::nodes::Block,
     collection: PointerValue<'ctx>,
-    count: inkwell::values::IntValue<'ctx>,
     iter_ty: &Type,
 ) -> Result<usize, String> {
     let frame_ptr = cg
@@ -13804,7 +13879,12 @@ fn begin_suspending_collection_loop<'ctx>(
         slots.collection,
         collection_bits,
     )?;
-    state_machine::store_local_slot(cg.ctx, &cg.builder, frame_ptr, slots.count, count)?;
+    let removals = cg.walked_collection_removals(
+        collection,
+        matches!(iter_ty, Type::BuiltinMap { .. }),
+        "sm_for_start",
+    )?;
+    state_machine::store_local_slot(cg.ctx, &cg.builder, frame_ptr, slots.removals, removals)?;
     let held_before = cg.loop_held.len();
     cg.begin_suspending_loop_held(iter, body, slots, iter_ty)?;
     Ok(held_before)
@@ -13825,6 +13905,30 @@ fn suspending_loop_collection<'ctx>(
     cg.builder
         .build_int_to_ptr(bits, cg.ptr(), "sm_for_coll_ptr")
         .map_err(|e| format!("sm for collection pointer: {e}"))
+}
+
+fn raise_if_suspending_loop_lost_an_item<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    slots: &SuspendingLoopSlots,
+    frame_ptr: PointerValue<'ctx>,
+    collection: PointerValue<'ctx>,
+    walks_a_map: bool,
+    loop_offset: usize,
+) -> Result<(), String> {
+    let removals_at_loop_start = state_machine::load_local_slot(
+        cg.ctx,
+        &cg.builder,
+        frame_ptr,
+        slots.removals,
+        "sm_for_removals_at_start",
+    )?;
+    cg.raise_if_walked_collection_lost_an_item(
+        collection,
+        removals_at_loop_start,
+        walks_a_map,
+        loop_offset,
+        "sm_for_walk",
+    )
 }
 
 /// Emit state-machine codegen for `for (var in iter) { ...body with waits... }`.
@@ -14010,16 +14114,8 @@ fn lower_sm_for<'ctx, 'g>(
         let held_iter = hold_loop_iterable(cg, iter)?;
         let loop_slots = suspending_loop_slots(cg, loop_idx, iter, body)?;
         let walked_array = loop_iterable_pointer(cg, iter, held_iter)?;
-        let walked_count = cg.inline_array_count(walked_array, "sm_a_cnt")?;
-        let held_before = begin_suspending_collection_loop(
-            cg,
-            &loop_slots,
-            iter,
-            body,
-            walked_array,
-            walked_count,
-            &iter_ty,
-        )?;
+        let held_before =
+            begin_suspending_collection_loop(cg, &loop_slots, iter, body, walked_array, &iter_ty)?;
 
         // Init index to 0 and flush to frame slot.
         let zero = cg.i64().const_zero();
@@ -14044,6 +14140,14 @@ fn lower_sm_for<'ctx, 'g>(
             .build_store(idx_alloca, idx_cur)
             .map_err(|e| format!("{e}"))?;
         let walked_now = suspending_loop_collection(cg, &loop_slots, frame_ptr)?;
+        raise_if_suspending_loop_lost_an_item(
+            cg,
+            &loop_slots,
+            frame_ptr,
+            walked_now,
+            false,
+            iter.span().start,
+        )?;
         let cnt_cur = cg.inline_array_count(walked_now, "sm_a_cnt")?;
         let in_range = cg
             .builder
@@ -14359,16 +14463,8 @@ fn lower_sm_for<'ctx, 'g>(
         let held_iter = hold_loop_iterable(cg, iter)?;
         let loop_slots = suspending_loop_slots(cg, loop_idx, iter, body)?;
         let walked_map = loop_iterable_pointer(cg, iter, held_iter)?;
-        let walked_count = cg.map_count_val(walked_map, "sm_mf_cnt")?;
-        let held_before = begin_suspending_collection_loop(
-            cg,
-            &loop_slots,
-            iter,
-            body,
-            walked_map,
-            walked_count,
-            &iter_ty,
-        )?;
+        let held_before =
+            begin_suspending_collection_loop(cg, &loop_slots, iter, body, walked_map, &iter_ty)?;
 
         let zero = cg.i64().const_zero();
         cg.builder
@@ -14392,6 +14488,14 @@ fn lower_sm_for<'ctx, 'g>(
             .build_store(idx_alloca, idx_cur)
             .map_err(|e| format!("{e}"))?;
         let walked_now = suspending_loop_collection(cg, &loop_slots, frame_ptr)?;
+        raise_if_suspending_loop_lost_an_item(
+            cg,
+            &loop_slots,
+            frame_ptr,
+            walked_now,
+            true,
+            iter.span().start,
+        )?;
         let cnt_cur = cg.map_count_val(walked_now, "sm_mf_cnt")?;
         let lt = cg
             .builder
@@ -21906,6 +22010,7 @@ fn lower_stmt_for<'ctx>(
         // recorded as a hand-over of such a loop fails loudly in `take_handover_row`.
         let hands_rows_over = hands_rows_over && soa_info.is_none();
         let arr_ptr = lower_expr(cg, iter)?.into_pointer_value();
+        let removals_at_loop_start = cg.walked_collection_removals(arr_ptr, false, "for_start")?;
 
         let i_slot = cg.alloca_in_entry_llvm(cg.i64(), "for_i")?;
         cg.builder
@@ -21926,6 +22031,13 @@ fn lower_stmt_for<'ctx>(
 
         cg.builder.position_at_end(cond_bb);
         emit_loop_preempt(cg)?;
+        cg.raise_if_walked_collection_lost_an_item(
+            arr_ptr,
+            removals_at_loop_start,
+            false,
+            iter.span().start,
+            "for_walk",
+        )?;
         let i = cg
             .builder
             .build_load(cg.i64(), i_slot, "i")
@@ -22107,6 +22219,7 @@ fn lower_stmt_for<'ctx>(
         let key_ty = key.as_ref().clone();
         let val_ty = val.as_ref().clone();
         let map_ptr = lower_expr(cg, iter)?.into_pointer_value();
+        let removals_at_loop_start = cg.walked_collection_removals(map_ptr, true, "mf_start")?;
 
         let i_slot = cg.alloca_in_entry_llvm(cg.i64(), "mf_i")?;
         cg.builder
@@ -22148,6 +22261,13 @@ fn lower_stmt_for<'ctx>(
 
         cg.builder.position_at_end(cond_bb);
         emit_loop_preempt(cg)?;
+        cg.raise_if_walked_collection_lost_an_item(
+            map_ptr,
+            removals_at_loop_start,
+            true,
+            iter.span().start,
+            "mf_walk",
+        )?;
         let i = cg
             .builder
             .build_load(cg.i64(), i_slot, "mf_i_v")

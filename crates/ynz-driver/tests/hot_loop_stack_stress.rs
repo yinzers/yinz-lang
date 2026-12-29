@@ -35,6 +35,8 @@ use std::{
 /// regression, never a slow test — fix the codegen, don't widen this.
 const RUN_WATCHDOG: Duration = Duration::from_secs(120);
 
+const EXPECTED_REPS: u64 = 8_388_608;
+
 /// reps * 3 * N(N+1)/2 = 8_388_608 * 3 * 36.
 const EXPECTED_CHECKSUM: &str = "905969664";
 
@@ -45,6 +47,41 @@ fn ynz_binary() -> PathBuf {
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/v0_3_m7_p4_hot_loop_stack_stress.ynz")
+}
+
+fn loop_over_rep_bound_keeps_its_back_edge(ir: &str) -> bool {
+    let mut defined_labels: Vec<&str> = Vec::new();
+    let mut rep_bound_flags: Vec<&str> = Vec::new();
+    for line in ir.lines() {
+        let trimmed = line.trim();
+        if let Some((label, _)) = trimmed.split_once(':') {
+            if !label.contains(' ') && !trimmed.starts_with('%') {
+                defined_labels.push(label);
+            }
+        }
+        if trimmed.contains("icmp") && trimmed.contains(&EXPECTED_REPS.to_string()) {
+            if let Some((flag, _)) = trimmed.split_once(" = ") {
+                rep_bound_flags.push(flag);
+            }
+        }
+        let Some(branch) = trimmed.strip_prefix("br i1 ") else {
+            continue;
+        };
+        let Some((flag, targets)) = branch.split_once(',') else {
+            continue;
+        };
+        if !rep_bound_flags.contains(&flag) {
+            continue;
+        }
+        let jumps_back = targets
+            .split(',')
+            .filter_map(|target| target.trim().strip_prefix("label %"))
+            .any(|target| defined_labels.contains(&target));
+        if jumps_back {
+            return true;
+        }
+    }
+    false
 }
 
 fn run_with_watchdog(mut cmd: Command) -> Output {
@@ -83,7 +120,7 @@ fn run_with_watchdog(mut cmd: Command) -> Output {
 ///
 /// When `lock_ir_backedge` is true, the build also emits post-pipeline IR (`--emit-ir`
 /// prints the IR the object was actually lowered from — see emit.rs `emit_artifact`)
-/// and asserts a retained conditional back-edge into the `while_body` loop header.
+/// and asserts the 8,388,608-rep loop keeps a conditional back-edge to a block defined above it.
 fn assert_stress_green(tier_args: &[&str], tier_label: &str, lock_ir_backedge: bool) {
     let tmp = tempfile::TempDir::new().expect("failed to create tmpdir");
     let src = fixture();
@@ -111,21 +148,17 @@ fn assert_stress_green(tier_args: &[&str], tier_label: &str, lock_ir_backedge: b
     let binary = isolated_src.with_extension("");
 
     if lock_ir_backedge {
-        // IR-level lock (evidence run 2026-07-17): under the default pipeline the
-        // loop is RETAINED — `for_after` ends in a conditional branch back into
-        // `while_body` (opaque runtime calls prevent closed-form folding). If this
-        // assertion ever fires, the pipeline changed shape (folded the loop or
-        // renamed the emitted header block) — re-run the IR evidence and re-lock
-        // what is actually true; do not just delete the assertion.
+        // IR-level lock: the default pipeline RETAINS the loop (opaque runtime calls prevent
+        // closed-form folding). The loop is found by its rep bound, not by a block name: the
+        // optimizer merges and renames the blocks around a loop. If this fires, the loop was
+        // folded; re-run the IR evidence and re-lock what is actually true.
         let ir_path = binary.with_extension("ll");
         let ir = std::fs::read_to_string(&ir_path)
             .unwrap_or_else(|e| panic!("failed to read emitted IR at {}: {e}", ir_path.display()));
-        let has_backedge = ir
-            .lines()
-            .any(|line| line.contains("br i1 ") && line.contains("label %while_body"));
+        let has_backedge = loop_over_rep_bound_keeps_its_back_edge(&ir);
         assert!(
             has_backedge,
-            "optimized IR has no conditional back-edge into `while_body` — the default \
+            "optimized IR has no conditional back-edge for the 8,388,608-rep loop — the default \
              pipeline no longer retains the stress loop (folded closed-form or reshaped); \
              this leg's run-level checksum would silently stop exercising the \
              stacksave/stackrestore release path. Re-verify the IR and re-lock."

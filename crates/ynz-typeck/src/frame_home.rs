@@ -119,7 +119,7 @@ impl FrameHome {
 
 pub const FOR_INDEX_SLOT_PREFIX: &str = "__ynz_for_idx_";
 pub const FOR_COLLECTION_SLOT_PREFIX: &str = "__ynz_for_coll_";
-pub const FOR_COUNT_SLOT_PREFIX: &str = "__ynz_for_cnt_";
+pub const FOR_REMOVALS_SLOT_PREFIX: &str = "__ynz_for_removals_";
 pub const FOR_TAKEN_SLOT_PREFIX: &str = "__ynz_for_taken_";
 pub const FOR_CELL_SLOT_PREFIX: &str = "__ynz_for_cell_";
 pub const ARC_TRANSIENT_SLOT_PREFIX: &str = "__ynz_arc_";
@@ -166,7 +166,7 @@ pub fn suspending_for_slot_names(
         return names;
     }
     names.push(format!("{FOR_COLLECTION_SLOT_PREFIX}{loop_number}"));
-    names.push(format!("{FOR_COUNT_SLOT_PREFIX}{loop_number}"));
+    names.push(format!("{FOR_REMOVALS_SLOT_PREFIX}{loop_number}"));
     match assigned_walked_place(iter, body) {
         None => {}
         Some(WalkedPlace::Binding(_)) => {
