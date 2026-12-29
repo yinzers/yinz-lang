@@ -1029,6 +1029,7 @@ pub fn run_mid_end_pipeline(
     let Some(passes) = config.mid_end_pipeline() else {
         return Ok(());
     };
+    crate::loop_peeling::disable_loop_peeling();
     module
         .run_passes(
             passes,
