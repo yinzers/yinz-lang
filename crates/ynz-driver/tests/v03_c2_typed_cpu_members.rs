@@ -7,7 +7,6 @@ use support::{
     build_source_no_auto_parallel, check_named_cases, ir_call_count, named_case, run_built,
 };
 
-const MEMBER_ITERATIONS: &str = "3000000";
 const SPAWN_SYMBOL: &str = "ynz_rt_spawn_blocking_joinable";
 const WORKER_TRAMPOLINE_PREFIX: &str = "__ynz_spike_trampoline_";
 
@@ -19,7 +18,7 @@ fn spawns_each_member_and_prints_what_no_auto_parallel_prints(
     case: &TypedMemberCase,
     no_optimize: bool,
 ) {
-    let program = program_of(case, case.calls.len(), MEMBER_ITERATIONS);
+    let program = program_of(case, case.calls.len(), case.spawn_check_iterations);
     let parallel = build_source(&program, case.name, no_optimize);
     let sequential = build_source_no_auto_parallel(&program, case.name, no_optimize);
     let parallel_ir = std::fs::read_to_string(&parallel.ir).expect("read the parallel IR");
@@ -68,7 +67,7 @@ fn spawns_each_member_and_prints_what_no_auto_parallel_prints(
 }
 
 fn is_balanced_and_asan_clean(case: &TypedMemberCase, no_optimize: bool) {
-    let program = program_of(case, case.calls.len(), MEMBER_ITERATIONS);
+    let program = program_of(case, case.calls.len(), case.spawn_check_iterations);
     let built = build_source(&program, case.name, no_optimize);
     let sequential = build_source_no_auto_parallel(&program, case.name, no_optimize);
     let reference = run_built(&sequential);

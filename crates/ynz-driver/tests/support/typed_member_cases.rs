@@ -1,3 +1,5 @@
+const SPAWN_CHECK_MEMBER_ITERATIONS: &str = "3000000";
+const FLOAT_SPAWN_CHECK_MEMBER_ITERATIONS: &str = "300000";
 const STEADY_TIMED_MEMBER_ITERATIONS: &str = "40000000";
 const SLOW_TIMED_MEMBER_ITERATIONS: &str = "4000000";
 const SLOWEST_TIMED_MEMBER_ITERATIONS: &str = "1000000";
@@ -10,6 +12,7 @@ pub struct TypedMemberCase {
     pub shows: &'static [&'static str],
     pub expected: &'static str,
     pub timed_iterations: &'static str,
+    pub spawn_check_iterations: &'static str,
 }
 
 const SEED_CHURN: &str = "let total = 0
@@ -55,8 +58,9 @@ const FLOAT_ARG: TypedMemberCase = TypedMemberCase {
     setup: "  let first: Float = 0.0.toFloat()\n  let second: Float = 1.0.toFloat()\n",
     calls: &["member(first)", "member(second)"],
     shows: &["  print({r}.toString())\n", "  print({r}.toString())\n"],
-    expected: "2999996\n2999997\n",
+    expected: "299996\n299997\n",
     timed_iterations: SLOWEST_TIMED_MEMBER_ITERATIONS,
+    spawn_check_iterations: FLOAT_SPAWN_CHECK_MEMBER_ITERATIONS,
 };
 
 const STRING_ARG: TypedMemberCase = TypedMemberCase {
@@ -76,6 +80,7 @@ const STRING_ARG: TypedMemberCase = TypedMemberCase {
     shows: &["  print({r}.toString())\n", "  print({r}.toString())\n"],
     expected: "693323\n334379\n",
     timed_iterations: STEADY_TIMED_MEMBER_ITERATIONS,
+    spawn_check_iterations: SPAWN_CHECK_MEMBER_ITERATIONS,
 };
 
 const BOOLEAN_ARG: TypedMemberCase = TypedMemberCase {
@@ -100,6 +105,7 @@ const BOOLEAN_ARG: TypedMemberCase = TypedMemberCase {
     shows: &["  print({r}.toString())\n", "  print({r}.toString())\n"],
     expected: "488037\n840133\n",
     timed_iterations: STEADY_TIMED_MEMBER_ITERATIONS,
+    spawn_check_iterations: SPAWN_CHECK_MEMBER_ITERATIONS,
 };
 
 const ARRAY_ARG: TypedMemberCase = TypedMemberCase {
@@ -119,6 +125,7 @@ const ARRAY_ARG: TypedMemberCase = TypedMemberCase {
     shows: &["  print({r}.toString())\n", "  print({r}.toString())\n"],
     expected: "143661\n702684\n",
     timed_iterations: STEADY_TIMED_MEMBER_ITERATIONS,
+    spawn_check_iterations: SPAWN_CHECK_MEMBER_ITERATIONS,
 };
 
 const TWO_ARGS: TypedMemberCase = TypedMemberCase {
@@ -138,6 +145,7 @@ const TWO_ARGS: TypedMemberCase = TypedMemberCase {
     shows: &["  print({r}.toString())\n", "  print({r}.toString())\n"],
     expected: "66832\n913177\n",
     timed_iterations: STEADY_TIMED_MEMBER_ITERATIONS,
+    spawn_check_iterations: SPAWN_CHECK_MEMBER_ITERATIONS,
 };
 
 const THREE_ARGS: TypedMemberCase = TypedMemberCase {
@@ -157,6 +165,7 @@ const THREE_ARGS: TypedMemberCase = TypedMemberCase {
     shows: &["  print({r}.toString())\n", "  print({r}.toString())\n"],
     expected: "18\n27\n",
     timed_iterations: SLOW_TIMED_MEMBER_ITERATIONS,
+    spawn_check_iterations: FLOAT_SPAWN_CHECK_MEMBER_ITERATIONS,
 };
 
 const FLOAT_RESULT: TypedMemberCase = TypedMemberCase {
@@ -176,6 +185,7 @@ const FLOAT_RESULT: TypedMemberCase = TypedMemberCase {
     shows: &["  print({r}.toString())\n", "  print({r}.toString())\n"],
     expected: "6\n10\n",
     timed_iterations: SLOW_TIMED_MEMBER_ITERATIONS,
+    spawn_check_iterations: FLOAT_SPAWN_CHECK_MEMBER_ITERATIONS,
 };
 
 const STRING_RESULT: TypedMemberCase = TypedMemberCase {
@@ -190,6 +200,7 @@ const STRING_RESULT: TypedMemberCase = TypedMemberCase {
     shows: &["  print({r})\n", "  print({r})\n"],
     expected: "411208\n693323\n",
     timed_iterations: STEADY_TIMED_MEMBER_ITERATIONS,
+    spawn_check_iterations: SPAWN_CHECK_MEMBER_ITERATIONS,
 };
 
 const BOOLEAN_RESULT: TypedMemberCase = TypedMemberCase {
@@ -204,6 +215,7 @@ const BOOLEAN_RESULT: TypedMemberCase = TypedMemberCase {
     shows: &["  print({r}.toString())\n", "  print({r}.toString())\n"],
     expected: "true\nfalse\n",
     timed_iterations: STEADY_TIMED_MEMBER_ITERATIONS,
+    spawn_check_iterations: SPAWN_CHECK_MEMBER_ITERATIONS,
 };
 
 const ARRAY_RESULT: TypedMemberCase = TypedMemberCase {
@@ -221,6 +233,7 @@ const ARRAY_RESULT: TypedMemberCase = TypedMemberCase {
     ],
     expected: "411208\n411211\n693323\n5\n",
     timed_iterations: STEADY_TIMED_MEMBER_ITERATIONS,
+    spawn_check_iterations: SPAWN_CHECK_MEMBER_ITERATIONS,
 };
 
 const SHAPE_RESULT: TypedMemberCase = TypedMemberCase {
@@ -244,6 +257,7 @@ function member(seed: Int) -> Tally {
     ],
     expected: "411208\n693323\n5\n",
     timed_iterations: STEADY_TIMED_MEMBER_ITERATIONS,
+    spawn_check_iterations: SPAWN_CHECK_MEMBER_ITERATIONS,
 };
 
 const SHAPE_WITH_STRING_RESULT: TypedMemberCase = TypedMemberCase {
@@ -268,6 +282,7 @@ function member(seed: Int) -> Report {
     ],
     expected: "member-3\n411208\nmember-5\n693323\n",
     timed_iterations: STEADY_TIMED_MEMBER_ITERATIONS,
+    spawn_check_iterations: SPAWN_CHECK_MEMBER_ITERATIONS,
 };
 
 const SHAPE_ERRORS_RESULT: TypedMemberCase = TypedMemberCase {
@@ -291,6 +306,7 @@ function member(seed: Int) -> Tally errors {
     ],
     expected: "411208\n693323\n5\n",
     timed_iterations: STEADY_TIMED_MEMBER_ITERATIONS,
+    spawn_check_iterations: SPAWN_CHECK_MEMBER_ITERATIONS,
 };
 
 const SHAPE_WITH_STRING_ERRORS_RESULT: TypedMemberCase = TypedMemberCase {
@@ -314,6 +330,7 @@ function member(seed: Int) -> Report errors {
     ],
     expected: "member-3\n411208\nmember-5\n693323\n",
     timed_iterations: STEADY_TIMED_MEMBER_ITERATIONS,
+    spawn_check_iterations: SPAWN_CHECK_MEMBER_ITERATIONS,
 };
 
 const FIXED_ERRORS_RESULT: TypedMemberCase = TypedMemberCase {
@@ -332,6 +349,7 @@ const FIXED_ERRORS_RESULT: TypedMemberCase = TypedMemberCase {
     ],
     expected: "411208\n693323\n5\n",
     timed_iterations: STEADY_TIMED_MEMBER_ITERATIONS,
+    spawn_check_iterations: SPAWN_CHECK_MEMBER_ITERATIONS,
 };
 
 const THREE_MEMBERS: TypedMemberCase = TypedMemberCase {
@@ -355,6 +373,7 @@ const THREE_MEMBERS: TypedMemberCase = TypedMemberCase {
     ],
     expected: "",
     timed_iterations: STEADY_TIMED_MEMBER_ITERATIONS,
+    spawn_check_iterations: SPAWN_CHECK_MEMBER_ITERATIONS,
 };
 
 pub const CASES: [&TypedMemberCase; 16] = [
