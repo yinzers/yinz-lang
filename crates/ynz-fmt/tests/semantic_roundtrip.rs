@@ -105,3 +105,50 @@ fn nested_generic_keeps_lexer_required_space() {
         "formatter is not idempotent on nested generics"
     );
 }
+
+fn parse_module(text: &str) -> ynz_ast::Module {
+    let db = ynz_parser::CompilerDb::default();
+    let file = ynz_parser::SourceFile::new(&db, "<receiver>".into(), text.to_string());
+    let parsed = ynz_parser::parse_query(&db, file);
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "parse errors in:\n{text}\n{:?}",
+        parsed.diagnostics
+    );
+    parsed.module.clone()
+}
+
+fn assert_expression_survives_formatting(expression: &str) {
+    let source = format!("function f() -> Nothing {{\n  let value = {expression}\n}}\n");
+    let formatted = ynz_fmt::format(&source).expect("format failed");
+    assert!(
+        ynz_ast::ast_eq_modulo_trivia(&parse_module(&source), &parse_module(&formatted)),
+        "formatting changed the program:\n--- before\n{source}--- after\n{formatted}"
+    );
+}
+
+macro_rules! postfix_receiver_cases {
+    ($($case:ident: $expression:expr;)+) => {$(
+        #[test]
+        fn $case() {
+            assert_expression_survives_formatting($expression);
+        }
+    )+};
+}
+
+mod high_format_drops_receiver_parentheses_and_changes_meaning {
+    use super::assert_expression_survives_formatting;
+
+    postfix_receiver_cases! {
+    binary_method_receiver_keeps_parentheses: "(a + b).toString()";
+    subtraction_method_receiver_keeps_parentheses: "(0 - seed).toFloat()";
+    unary_method_receiver_keeps_parentheses: "(-seed).toFloat()";
+    binary_field_receiver_keeps_parentheses: "(a + b).length";
+    binary_index_receiver_keeps_parentheses: "(a + b)[0]";
+    binary_copy_receiver_keeps_parentheses: "(a + b).copy()";
+    binary_callee_keeps_parentheses: "(a + b)(c)";
+    wait_method_receiver_keeps_parentheses: "(wait task).toString()";
+    nested_binary_receiver_keeps_parentheses: "(a * (b + c)).toString().length";
+    plain_receiver_chain_stays_bare: "a.b.c(d + e)";
+    }
+}
