@@ -18,7 +18,7 @@ function entrypoint() -> Nothing {
   while (outer < 1000) {
     let inner = 0
     while (inner < 3000) {
-      total = total + (inner % 7) * (outer % 5 + 1)
+      total = total + inner % 7 * (outer % 5 + 1)
       inner = inner + 1
     }
     outer = outer + 1
@@ -29,5 +29,6 @@ function entrypoint() -> Nothing {
   let second = `omega!`
   let a = member(values, first, 3000000)
   let b = member(values, second, 3000000)
-  print((a + b).toString())
+  let both = a + b
+  print(both.toString())
 }
