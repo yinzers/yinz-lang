@@ -102,6 +102,8 @@ struct GeneratedProgram {
     loop_bound_is_parameter: bool,
     loop_bound_literal: u8,
     loop_step: u8,
+    condition_expression: Generated,
+    condition_literal: i64,
     accumulator_terms: Vec<(bool, Generated)>,
     range_start: u8,
     range_end_is_parameter: bool,
@@ -123,6 +125,10 @@ fn program_strategy() -> impl Strategy<Value = GeneratedProgram> {
             0u8..30,
             1u8..4,
         ),
+        (
+            expression_strategy(),
+            proptest::sample::select(vec![0i64, -1, 5, 1 << 62, -(1 << 62)]),
+        ),
         proptest::collection::vec((any::<bool>(), expression_strategy()), 1..3),
         (0u8..10, any::<bool>(), 0u8..30, expression_strategy()),
         (small_literal.clone(), small_literal, expression_strategy()),
@@ -137,6 +143,7 @@ fn program_strategy() -> impl Strategy<Value = GeneratedProgram> {
                     loop_bound_literal,
                     loop_step,
                 ),
+                (condition_expression, condition_literal),
                 accumulator_terms,
                 (range_start, range_end_is_parameter, range_end_literal, range_term),
                 (guard_low, guard_high, guarded_term),
@@ -148,6 +155,8 @@ fn program_strategy() -> impl Strategy<Value = GeneratedProgram> {
                 loop_bound_is_parameter,
                 loop_bound_literal,
                 loop_step,
+                condition_expression,
+                condition_literal,
                 accumulator_terms,
                 range_start,
                 range_end_is_parameter,
@@ -166,6 +175,7 @@ fn program_text(program: &GeneratedProgram) -> String {
     let loop_names = ["i", "m", "first", "second"];
     let range_names = ["k", "m", "first", "second"];
     let guarded_names = ["m", "first", "second", "acc"];
+    let condition_names = ["acc", "i", "m", "first", "second"];
     let bound = if program.loop_bound_is_parameter {
         "n".to_string()
     } else {
@@ -187,7 +197,7 @@ fn program_text(program: &GeneratedProgram) -> String {
   let second: Int = {}
   let acc: Int = {}
   let i: Int = {}
-  while (i < {bound}) {{
+  while (({}) > {} && i < {bound}) {{
     acc = {accumulate}
     i = i + {}
   }}
@@ -210,6 +220,8 @@ function entrypoint() -> Nothing {{
         render(&program.second_let, &lets_two),
         render(&Generated::Literal(program.accumulator_start), &lets_one),
         program.counter_start,
+        render(&program.condition_expression, &condition_names),
+        render(&Generated::Literal(program.condition_literal), &lets_one),
         program.loop_step,
         program.range_start,
         render(&program.range_term, &range_names),
@@ -473,6 +485,7 @@ struct BoundaryProgram {
     step: u8,
     uses_for_loop: bool,
     subtracts: bool,
+    condition_guard: &'static str,
 }
 
 fn boundary_strategy() -> impl Strategy<Value = BoundaryProgram> {
@@ -500,15 +513,26 @@ fn boundary_strategy() -> impl Strategy<Value = BoundaryProgram> {
         1u8..4,
         any::<bool>(),
         any::<bool>(),
+        proptest::sample::select(vec![
+            "",
+            "acc + 2 > 0 && ",
+            "acc + 1 > (-5) && ",
+            "acc - 2 < 100 && ",
+            "acc * 2 > (-3) && ",
+            "2 + acc > 0 && ",
+        ]),
     )
         .prop_map(
-            |(increment, start, trips, step, uses_for_loop, subtracts)| BoundaryProgram {
-                increment,
-                start,
-                trips,
-                step,
-                uses_for_loop,
-                subtracts,
+            |(increment, start, trips, step, uses_for_loop, subtracts, condition_guard)| {
+                BoundaryProgram {
+                    increment,
+                    start,
+                    trips,
+                    step,
+                    uses_for_loop,
+                    subtracts,
+                    condition_guard,
+                }
             },
         )
 }
@@ -530,11 +554,11 @@ fn boundary_text(program: &BoundaryProgram) -> String {
     } else {
         format!(
             "  let i: Int = 0
-  while (i < {}) {{
+  while ({}i < {}) {{
     acc = acc {operator} {}
     i = i + {}
   }}",
-            program.trips, program.increment, program.step
+            program.condition_guard, program.trips, program.increment, program.step
         )
     };
     format!(

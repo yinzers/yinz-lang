@@ -217,11 +217,16 @@ fn analyze_function(
         bound_mode,
         recording: true,
         proven: HashSet::new(),
+        refuted: HashSet::new(),
         collecting: None,
         loop_depth: 0,
     };
     analysis.block(&function.body, State::new());
-    analysis.proven
+    analysis
+        .proven
+        .difference(&analysis.refuted)
+        .copied()
+        .collect()
 }
 
 enum LoopKind<'tree> {
@@ -256,6 +261,7 @@ struct FunctionAnalysis<'tree> {
     bound_mode: BoundMode,
     recording: bool,
     proven: HashSet<SpanKey>,
+    refuted: HashSet<SpanKey>,
     collecting: Option<IncrementCollection>,
     loop_depth: usize,
 }
@@ -760,6 +766,9 @@ impl FunctionAnalysis<'_> {
         };
         let recorded_body = self.body_result(kind, body, &body_head);
         drop(recorded_body);
+        if let LoopKind::While { condition } = kind {
+            self.eval(condition, &exit_head);
+        }
         self.loop_depth = depth_at_entry;
         self.exit_loop(kind, &exit_head)
     }
@@ -1047,6 +1056,9 @@ impl FunctionAnalysis<'_> {
             }
             exact
         } else {
+            if self.recording {
+                self.refuted.insert(span_key(span));
+            }
             exact.clamped_to_int()
         }
     }

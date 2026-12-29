@@ -45,6 +45,18 @@ function entrypoint() -> Nothing {
 }
 ";
 
+const OVERFLOW_ON_THE_FINAL_CONDITION_CHECK: &str = "
+function entrypoint() -> Nothing {
+  let i: Int = 0
+  let acc: Int = 0
+  while (acc + 2 > 0 && i < 2) {
+    acc = acc + 4611686018427387903
+    i = i + 1
+  }
+  print(acc.toString())
+}
+";
+
 fn overflow_check_calls(built: &Built) -> usize {
     std::fs::read_to_string(&built.ir)
         .expect("read emitted IR")
@@ -144,6 +156,15 @@ fn high_tier_a_runtime_trip_count_keeps_the_accumulator_checks_and_loses_only_th
 #[test]
 fn high_tier_an_add_on_a_call_result_that_can_reach_int_max_still_fails_loudly() {
     check_program_fails_loudly("call result plus one", CALL_RESULT_PLUS_ONE, 1);
+}
+
+#[test]
+fn high_tier_an_add_in_a_while_condition_that_overflows_on_the_final_check_still_fails_loudly() {
+    check_program_fails_loudly(
+        "overflow on the final condition check",
+        OVERFLOW_ON_THE_FINAL_CONDITION_CHECK,
+        1,
+    );
 }
 
 #[test]
