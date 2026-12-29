@@ -1223,6 +1223,23 @@ pub fn ir_call_count(ir: &str, symbol: &str) -> usize {
         .count()
 }
 
+pub fn ir_allocas_outside_entry(ir: &str) -> Vec<String> {
+    let mut stray = Vec::new();
+    let mut in_entry_block = false;
+    for line in ir.lines() {
+        if line.starts_with("define ") {
+            in_entry_block = true;
+        } else if line.starts_with("entry:") {
+            in_entry_block = true;
+        } else if !line.starts_with(' ') && line.contains(':') && !line.starts_with(';') {
+            in_entry_block = false;
+        } else if line.contains("= alloca ") && !in_entry_block {
+            stray.push(line.trim().to_string());
+        }
+    }
+    stray
+}
+
 pub fn unoptimized_ir(fixture: &str) -> String {
     let built = build(fixture, true);
     std::fs::read_to_string(&built.ir).expect("the emitted .ll is readable")

@@ -21538,10 +21538,7 @@ fn lower_stmt_for<'ctx>(
         let s_ptr = lower_expr(cg, iter)?.into_pointer_value();
         let cnt = load_string_count(cg, s_ptr, "si_cnt")?;
 
-        let i_slot = cg
-            .builder
-            .build_alloca(cg.i64(), "si_i")
-            .map_err(|e| format!("{e}"))?;
+        let i_slot = cg.alloca_in_entry_llvm(cg.i64(), "si_i")?;
         cg.builder
             .build_store(i_slot, cg.i64().const_zero())
             .map_err(|e| format!("{e}"))?;
@@ -21583,7 +21580,7 @@ fn lower_stmt_for<'ctx>(
             .try_as_basic_value()
             .basic()
             .ok_or("codepoint_at void")?;
-        let var_slot = cg.alloca(&Type::String, var)?;
+        let var_slot = cg.alloca_in_entry(&Type::String, var)?;
         cg.builder
             .build_store(var_slot, ch_ptr)
             .map_err(|e| format!("{e}"))?;
@@ -21680,7 +21677,7 @@ fn lower_stmt_for<'ctx>(
             .into_int_value();
         // The element type is Int (as the most common case in our fixtures).
         // For P4c we emit the loop var as an Int slot; the compiler already typechecked the type.
-        let var_slot = cg.alloca(&Type::Int, var)?;
+        let var_slot = cg.alloca_in_entry(&Type::Int, var)?;
         cg.builder
             .build_store(var_slot, bits)
             .map_err(|e| format!("{e}"))?;
@@ -21717,10 +21714,7 @@ fn lower_stmt_for<'ctx>(
         let arr_ptr = lower_expr(cg, iter)?.into_pointer_value();
         let cnt = cg.call_int(cg.rt.ynz_array_count, &[arr_ptr.into()], "for_cnt")?;
 
-        let i_slot = cg
-            .builder
-            .build_alloca(cg.i64(), "for_i")
-            .map_err(|e| format!("{e}"))?;
+        let i_slot = cg.alloca_in_entry_llvm(cg.i64(), "for_i")?;
         cg.builder
             .build_store(i_slot, cg.i64().const_zero())
             .map_err(|e| format!("{e}"))?;
@@ -21776,7 +21770,7 @@ fn lower_stmt_for<'ctx>(
         };
         let elem_val = owned_elem.value;
 
-        let var_slot = cg.alloca(&elem, var)?;
+        let var_slot = cg.alloca_in_entry(&elem, var)?;
         store(cg, elem_val, &elem, var_slot)?;
         cg.locals.insert(var.to_string(), var_slot);
         let outer_row = hands_rows_over.then(|| {
@@ -21833,10 +21827,7 @@ fn lower_stmt_for<'ctx>(
         let size_val = cg.i64().const_int(item_count, false);
         let arr_ptr = lower_expr(cg, iter)?.into_pointer_value();
 
-        let i_slot = cg
-            .builder
-            .build_alloca(cg.i64(), "ff_i")
-            .map_err(|e| format!("{e}"))?;
+        let i_slot = cg.alloca_in_entry_llvm(cg.i64(), "ff_i")?;
         cg.builder
             .build_store(i_slot, cg.i64().const_zero())
             .map_err(|e| format!("{e}"))?;
@@ -21873,7 +21864,7 @@ fn lower_stmt_for<'ctx>(
             own_loop_element(cg, iter, elem_val, &elem, "ff_elem")?
         };
         let elem_val = owned_elem.value;
-        let var_slot = cg.alloca(&elem, var)?;
+        let var_slot = cg.alloca_in_entry(&elem, var)?;
         store(cg, elem_val, &elem, var_slot)?;
         cg.locals.insert(var.to_string(), var_slot);
         let outer_row = if hands_rows_over {
@@ -21925,10 +21916,7 @@ fn lower_stmt_for<'ctx>(
 
         let cnt = cg.map_count_val(map_ptr, "mf_cnt")?;
 
-        let i_slot = cg
-            .builder
-            .build_alloca(cg.i64(), "mf_i")
-            .map_err(|e| format!("{e}"))?;
+        let i_slot = cg.alloca_in_entry_llvm(cg.i64(), "mf_i")?;
         cg.builder
             .build_store(i_slot, cg.i64().const_zero())
             .map_err(|e| format!("{e}"))?;
@@ -21937,20 +21925,14 @@ fn lower_stmt_for<'ctx>(
         let entry_ty = cg
             .ctx
             .struct_type(&[cg.i64().into(), cg.i64().into()], false);
-        let entry_slot = cg
-            .builder
-            .build_alloca(entry_ty, var)
-            .map_err(|e| format!("{e}"))?;
+        let entry_slot = cg.alloca_in_entry_llvm(entry_ty, var)?;
         // Locals contract (`load`/`store`/`materialize_param`): a MapEntry LOCAL
         // SLOT holds a POINTER to the {i64,i64} entry struct — never the struct
         // alloca itself. Registering `entry_slot` directly made `load`'s
         // `build_load(ptr, slot)` reinterpret key_bits as the struct pointer
         // (the `entry.value` garbage/SIGSEGV miscompile the m5_p3_mapshape
         // matrix locked RED). Pointer-indirect slot, stored once pre-loop.
-        let entry_var_slot = cg
-            .builder
-            .build_alloca(cg.ptr(), &format!("{var}_slot"))
-            .map_err(|e| format!("{e}"))?;
+        let entry_var_slot = cg.alloca_in_entry_llvm(cg.ptr(), &format!("{var}_slot"))?;
         cg.builder
             .build_store(entry_var_slot, entry_slot)
             .map_err(|e| format!("{e}"))?;
@@ -22076,14 +22058,8 @@ fn lower_stmt_for<'ctx>(
             extract_range_bounds(cg, iter)?
         };
 
-    let counter_slot = cg
-        .builder
-        .build_alloca(cg.i64(), "for_ctr")
-        .map_err(|e| format!("{e}"))?;
-    let end_slot = cg
-        .builder
-        .build_alloca(cg.i64(), "for_end")
-        .map_err(|e| format!("{e}"))?;
+    let counter_slot = cg.alloca_in_entry_llvm(cg.i64(), "for_ctr")?;
+    let end_slot = cg.alloca_in_entry_llvm(cg.i64(), "for_end")?;
     cg.builder
         .build_store(counter_slot, start_val)
         .map_err(|e| format!("{e}"))?;
@@ -22092,10 +22068,7 @@ fn lower_stmt_for<'ctx>(
         .map_err(|e| format!("{e}"))?;
 
     // Loop variable alloca — loop var is typed as int.
-    let var_slot = cg
-        .builder
-        .build_alloca(cg.i64(), var)
-        .map_err(|e| format!("{e}"))?;
+    let var_slot = cg.alloca_in_entry_llvm(cg.i64(), var)?;
     cg.locals.insert(var.to_string(), var_slot);
 
     let header_bb = cg.append_block("for_header");

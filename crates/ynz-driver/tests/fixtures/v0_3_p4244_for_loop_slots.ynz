@@ -1,0 +1,65 @@
+function sumArray(values: Array<Int>) -> Int {
+  let total = 0
+  for (value in values) {
+    total = total + value
+  }
+  return total
+}
+
+function sumFixed() -> Int {
+  let cells: Fixed<Int> = [10, 20, 30]
+  let total = 0
+  for (cell in cells) {
+    total = total + cell
+  }
+  return total
+}
+
+function sumRange(count: Int) -> Int {
+  let total = 0
+  for (step in range(count)) {
+    total = total + step
+  }
+  return total
+}
+
+function countLetters(text: String) -> Int {
+  let total = 0
+  for (letter in text) {
+    total = total + 1
+  }
+  return total
+}
+
+function sumMap(scores: Map<Int, Int>) -> Int {
+  let total = 0
+  for ((key, score) in scores) {
+    total = total + key * score
+  }
+  return total
+}
+
+function sumNested(values: Array<Int>, reps: Int) -> Int {
+  let total = 0
+  let turn = 0
+  while (turn < reps) {
+    if (turn % 2 == 0) {
+      for (value in values) {
+        total = total + value
+      }
+    }
+    turn = turn + 1
+  }
+  return total
+}
+
+function entrypoint() -> Nothing {
+  let values = [3, 1, 4, 1, 5, 9, 2, 6]
+  let scores: Map<Int, Int> = { 1: 10, 2: 20, 3: 30 }
+  print(sumArray(values).toString())
+  print(sumFixed().toString())
+  print(sumRange(10).toString())
+  print(countLetters(`alpha`).toString())
+  print(sumMap(scores).toString())
+  print(sumNested(values, 10).toString())
+}
