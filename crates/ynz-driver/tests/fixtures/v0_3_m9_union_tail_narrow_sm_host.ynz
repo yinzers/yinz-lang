@@ -1,0 +1,43 @@
+shape Circle {
+  radius: Number
+  label: String
+}
+shape Square {
+  side: Number
+}
+shape Figure = Circle | Square
+
+function describe(share c: Circle) -> String {
+  return c.label
+}
+
+function area(share self: Circle) -> Number {
+  return self.radius
+}
+
+function showSuspending(share fig: Figure) -> Nothing {
+  if (!(fig is Circle)) {
+    return
+  }
+  print(describe(fig))
+  print(fig.area())
+  let inner: Circle = fig.copy()
+  print(inner.label)
+  wait sleep(1)
+  print(`resumed`)
+  print(fig.radius)
+  print(fig.label)
+  let after: Circle = fig.copy()
+  print(after.label)
+}
+
+function entrypoint() -> Nothing {
+  wait sleep(5)
+  let c: Circle = { radius: 5.0, label: `round` }
+  let fig: Figure = c
+  let s: Square = { side: 2.0 }
+  let other: Figure = s
+  showSuspending(other)
+  showSuspending(fig)
+  print(`end`)
+}
