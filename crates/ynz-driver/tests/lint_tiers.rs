@@ -16,9 +16,8 @@ fn run_ynz(extra_arguments: &[&str]) -> Output {
     command.output().expect("failed to spawn ynz binary")
 }
 
-// bug: `ynz build` drops the warning or the suggestion tier from its output, or fails the build on either, so a user sees fewer than three tiers | tier: Medium
 #[test]
-fn build_prints_warnings_and_suggestions_and_still_succeeds() {
+fn medium_build_prints_the_warning_and_suggestion_tiers_and_still_succeeds() {
     let output = run_ynz(&[]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -38,9 +37,8 @@ fn build_prints_warnings_and_suggestions_and_still_succeeds() {
     );
 }
 
-// bug: `ynz build --json` miscounts the suggestion tier or reports it under another severity, so tooling cannot tell the three tiers apart | tier: Medium
 #[test]
-fn json_summary_counts_each_tier_separately() {
+fn medium_json_summary_counts_each_tier_separately() {
     let output = run_ynz(&["--json"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let events: Vec<serde_json::Value> = stdout

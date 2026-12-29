@@ -3,9 +3,8 @@ use harness::InProcessHarness;
 
 const HINT_SEVERITY: u64 = 4;
 
-// bug: a lint suggestion reaches the editor as a warning or error squiggle, or without its rule name as the code, so it cannot be told apart from a real problem | tier: Medium
 #[test]
-fn lint_suggestion_is_published_as_a_hint_with_the_rule_name() {
+fn medium_lint_suggestion_is_published_as_a_hint_with_the_rule_name() {
     let client = InProcessHarness::new().start_server();
     client.initialize();
     client.did_open(

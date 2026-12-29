@@ -29,7 +29,6 @@ fn program_with_parameters(parameter_count: usize) -> String {
 
 macro_rules! long_parameter_list_case {
     ($name:ident, $parameter_count:expr, $expected_lints:expr) => {
-        // bug: the long-parameter-list suggestion fires one parameter too early or too late, or on a clean function, so the sample rule teaches at the wrong time | tier: Medium
         #[test]
         fn $name() {
             let lints = lints_for(&program_with_parameters($parameter_count));
@@ -50,20 +49,22 @@ macro_rules! long_parameter_list_case {
     };
 }
 
-long_parameter_list_case!(four_parameters_fire_no_lint, 4, 0);
-long_parameter_list_case!(five_parameters_fire_one_lint, 5, 1);
-long_parameter_list_case!(seven_parameters_fire_one_lint, 7, 1);
+long_parameter_list_case!(medium_four_parameters_stay_below_the_threshold, 4, 0);
+long_parameter_list_case!(medium_five_parameters_reach_the_threshold, 5, 1);
+long_parameter_list_case!(
+    medium_seven_parameters_fire_one_lint_not_one_per_parameter,
+    7,
+    1
+);
 
-// bug: lint passes run on a file with type errors, so one mistake also prints suggestions about a half-checked program | tier: Medium
 #[test]
-fn lint_query_stays_silent_when_the_file_has_errors() {
+fn medium_lint_query_is_silent_when_the_file_has_errors() {
     let broken = program_with_parameters(5).replace("return value0", "return `text`");
     assert!(lints_for(&broken).is_empty());
 }
 
 macro_rules! effective_severity_case {
     ($name:ident, $registry_severity:expr, $expected:expr) => {
-        // bug: severity_for_registry_value drops a registry severity (an error rule shows as a suggestion), so a Tier 1 rule would not stop the build | tier: Medium
         #[test]
         fn $name() {
             assert_eq!(severity_for_registry_value($registry_severity), $expected);
@@ -71,21 +72,24 @@ macro_rules! effective_severity_case {
     };
 }
 
-effective_severity_case!(error_registry_value_is_an_error, "error", Severity::Error);
 effective_severity_case!(
-    warning_registry_value_is_a_warning,
+    medium_error_registry_value_stops_the_build_as_an_error,
+    "error",
+    Severity::Error
+);
+effective_severity_case!(
+    medium_warning_registry_value_stays_a_warning,
     "warning",
     Severity::Warning
 );
 effective_severity_case!(
-    suggestion_registry_value_is_a_suggestion,
+    medium_suggestion_registry_value_stays_a_suggestion,
     "suggestion",
     Severity::Suggestion
 );
 
-// bug: a registry rule has neither a pass nor a firing site, or a pass names a rule the registry lacks, so a rule is declared but never fires or fires with no teaching text | tier: Medium
 #[test]
-fn every_registry_rule_and_every_pass_are_paired() {
+fn medium_every_registry_rule_and_every_pass_are_paired() {
     let pass_rules: HashSet<&str> = builtin_dispatch()
         .passes()
         .iter()
