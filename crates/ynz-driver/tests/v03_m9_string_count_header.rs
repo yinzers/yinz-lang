@@ -61,6 +61,31 @@ function entrypoint() -> Nothing {{
     )
 }
 
+const FAILED_TASK_MESSAGE_PROGRAM: &str = "
+function failingTask(seed: Int) -> Int errors {
+  wait sleep(10)
+  let total = 4950
+  let broken = total / seed
+  return broken
+}
+
+function entrypoint() -> Nothing {
+  let failing = background failingTask(0)
+  let outcome = failing.receive()
+  if (outcome.failed()) {
+    let message = outcome.message
+    let kept = message
+    let interpolated = `${message}!`
+    if (message.count() > 100) {
+      print(`long`)
+    }
+    print(message.byteCount() - message.count())
+    print(interpolated.count() - message.count())
+    print(kept.count() - message.count())
+  }
+}
+";
+
 fn expected_counts(text: &str) -> String {
     let count = text.chars().count();
     let upper_count = text
@@ -86,12 +111,16 @@ fn expected_counts(text: &str) -> String {
 
 #[test]
 fn high_count_of_every_kind_of_string_matches_its_code_points() {
-    check_every_case(
-        TEXTS
-            .iter()
-            .map(|(name, text)| case(name, count_program(text), &expected_counts(text)))
-            .collect(),
-    );
+    let mut cases: Vec<_> = TEXTS
+        .iter()
+        .map(|(name, text)| case(name, count_program(text), &expected_counts(text)))
+        .collect();
+    cases.push(case(
+        "task failure message",
+        FAILED_TASK_MESSAGE_PROGRAM,
+        "long\n0\n1\n0\n",
+    ));
+    check_every_case(cases);
 }
 
 #[test]

@@ -671,6 +671,37 @@ const _: () = assert!(
         == std::mem::offset_of!(StaticString<1>, bytes)
 );
 
+static LEAKED_STRINGS: std::sync::Mutex<Vec<std::sync::atomic::AtomicPtr<u8>>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[doc(hidden)]
+pub fn leaked_static_string(text: &[u8]) -> *const u8 {
+    let header_bytes = ynz_abi::STRING_HEADER_BYTES as usize;
+    let words = (header_bytes + text.len() + 1).div_ceil(std::mem::size_of::<u128>());
+    let storage: &'static mut [u128] = Box::leak(vec![0u128; words].into_boxed_slice());
+    let whole = storage.as_mut_ptr().cast::<u8>();
+    // SAFETY: `storage` holds `words * 16 >= header_bytes + text.len() + 1` zeroed bytes, so the
+    // copy and both header words lie inside it and the byte after the text is the NUL.
+    let first_byte = unsafe {
+        let first_byte = whole.add(header_bytes);
+        std::ptr::copy_nonoverlapping(text.as_ptr(), first_byte, text.len());
+        first_byte
+            .sub(ynz_abi::STRING_CAPACITY_BACK_OFFSET as usize)
+            .cast::<u64>()
+            .write(ynz_abi::STATIC_STRING_HEADER);
+        first_byte
+            .sub(ynz_abi::STRING_COUNT_BACK_OFFSET as usize)
+            .cast::<u64>()
+            .write(code_point_count_of(text));
+        first_byte
+    };
+    LEAKED_STRINGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(std::sync::atomic::AtomicPtr::new(whole));
+    first_byte
+}
+
 fn code_point_count_of(bytes: &[u8]) -> u64 {
     const LOW_BIT_OF_EACH_BYTE: u64 = 0x0101_0101_0101_0101;
     let mut chunks = bytes.chunks_exact(8);
@@ -3412,17 +3443,11 @@ mod m7_string_runtime {
     use super::*;
 
     unsafe fn c(bytes_with_nul: &'static [u8]) -> *const u8 {
-        let header_words = ynz_abi::STRING_HEADER_BYTES as usize / std::mem::size_of::<u128>();
-        let byte_words = bytes_with_nul.len().div_ceil(std::mem::size_of::<u128>());
-        let storage: &'static mut [u128] =
-            Box::leak(vec![0u128; header_words + byte_words].into_boxed_slice());
-        let first_byte = storage.as_mut_ptr().add(header_words).cast::<u8>();
-        std::ptr::copy_nonoverlapping(bytes_with_nul.as_ptr(), first_byte, bytes_with_nul.len());
-        first_byte
-            .sub(ynz_abi::STRING_COUNT_BACK_OFFSET as usize)
-            .cast::<u64>()
-            .write(code_point_count_before_nul(bytes_with_nul));
-        first_byte
+        let text_length = bytes_with_nul
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(bytes_with_nul.len());
+        leaked_static_string(&bytes_with_nul[..text_length])
     }
     unsafe fn str_from_ptr(p: *const u8) -> &'static str {
         std::ffi::CStr::from_ptr(p as *const i8).to_str().unwrap()

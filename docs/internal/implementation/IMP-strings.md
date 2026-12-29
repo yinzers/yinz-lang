@@ -126,8 +126,8 @@ Current layout (the 24-byte layout above is not built): a `String` value is one 
 
 Rules:
 
-- Every string source that can reach Yinz code carries the header: codegen emits static strings as `{ i64 0, i64 count, [N x i8] }` (`build_static_string`, `crates/ynz-codegen/src/emit.rs:38140`), and `heap_string_buffer` (`crates/ynz-runtime/src/lib.rs:681`, the one string allocator, counted by `YNZ_ALLOC_COUNTER`) writes the capacity and the count. Compiler-internal C strings (panic text, file names, debug-print fragments) are not `String` values and have no header.
-- `ynz_string_release(ptr)` (`crates/ynz-runtime/src/lib.rs:720`) is the one release entry point: null and static bytes are no-ops; heap bytes are freed and counted. It accepts any string, so a caller never needs to know where one came from. Codegen calls it from the one release helper (`Cg::release_fn`, `emit.rs:29334-29345`; the string arm of `release_step`, `emit.rs:28990-29053`) at every scope exit that releases a string (`IMP-ownership.md` "The one release helper").
+- Every string source that can reach Yinz code carries the header: codegen emits static strings as `{ i64 0, i64 count, [N x i8] }` (`build_static_string` in `crates/ynz-codegen/src/emit.rs`), and `heap_string_buffer` (`crates/ynz-runtime/src/lib.rs`, the one string allocator, counted by `YNZ_ALLOC_COUNTER`) writes the capacity and the count. Compiler-internal C strings (panic text, file names, debug-print fragments) are not `String` values and have no header. Every header producer takes its offsets from `ynz_abi`: codegen's `build_static_string`, the runtime's `heap_string_buffer` (heap), `StaticString` (a Rust `static`), and `leaked_static_string` (static bytes built at run time: the task-failure message `interned_static_string` hands to `ynz_error_new`, and the runtime tests' string helper). A new producer goes through one of these, never a hand-laid header.
+- `ynz_string_release(ptr)` (`crates/ynz-runtime/src/lib.rs`) is the one release entry point: null and static bytes are no-ops; heap bytes are freed and counted. It accepts any string, so a caller never needs to know where one came from. Codegen calls it from the one release helper (`Cg::release_fn`, `emit.rs:29334-29345`; the string arm of `release_step`, `emit.rs:28990-29053`) at every scope exit that releases a string (`IMP-ownership.md` "The one release helper").
 - A heap string has exactly one owner when it is released. A store guarantees that with the rule in "Storing a string" below.
 - A conversion result is never shared: two `.toString()` results alive together are two strings.
 - `print(n)` and `${n}` of an `Int`, `Float` or `Number` build no string: the text is read once and dropped, so codegen calls a runtime entry that formats and writes (`ynz_{int,float,decimal}_print`) or appends to the string builder (`ynz_{int,float,decimal}_append`; `crates/ynz-runtime/src/lib.rs:288-360`), with nothing to release. `Int` formats into a stack buffer owned by that call (never shared across calls or threads); `Float` prints from one and appends by formatting straight into the builder; `Number` keeps the one `String` the numerics crate returns (the only allocation left). Only `.toString()` returns an owned heap string. Test: `v03_m9_string_ownership` counts heap strings for each case.
@@ -205,12 +205,12 @@ A lazy cache would write into the string from `.count()`. That contradicts the `
 
 ### What `.count()` compiles to
 
-Codegen emits a load of the count word, `load i64, ptr (first byte - 8)`, in place of the call (`load_string_count`, `crates/ynz-codegen/src/emit.rs:38192`, used by the `.count()` arm and the `for (c in s)` count). `ynz_string_count` stays an exported runtime function that reads the same word. `ynz_string_byte_count` is unchanged.
+Codegen emits a load of the count word, `load i64, ptr (first byte - 8)`, in place of the call (`load_string_count` in `crates/ynz-codegen/src/emit.rs`, used by the `.count()` arm and the `for (c in s)` count). `ynz_string_count` stays an exported runtime function that reads the same word. `ynz_string_byte_count` is unchanged.
 
 ### Contract
 
 - Every `String` that reaches Yinz code is valid UTF-8 (the compiler's source read rejects invalid UTF-8, and every runtime producer builds from a Rust `&str`, a `char` or ASCII digits; no entry turns outside bytes into a `String`), so the count equals the old `chars().count()`. The old `unwrap_or("")` branch (count 0 for invalid bytes) was unreachable and is gone; card #4211 lists every producer.
-- The runtime functions that take a string (`ynz_string_count`, `ynz_string_concat`, `ynz_string_clone`) read its header, so they take only strings with one, as `ynz_string_release` already does. Runtime tests build their inputs with `StaticString` or the test helper that lays out a header, never a bare C string.
+- The runtime functions that take a string (`ynz_string_count`, `ynz_string_concat`, `ynz_string_clone`) read its header, so they take only strings with one, as `ynz_string_release` already does. Runtime tests build their inputs with `StaticString` or `leaked_static_string`, never a bare C string.
 
 ### Cost
 

@@ -24,7 +24,7 @@ use ynz_runtime::{
 };
 
 fn static_text<const BYTE_COUNT: usize>(bytes_with_nul: [u8; BYTE_COUNT]) -> *const u8 {
-    Box::leak(Box::new(StaticString::new(bytes_with_nul))).string_pointer()
+    ynz_runtime::leaked_static_string(&bytes_with_nul[..BYTE_COUNT - 1])
 }
 
 static FIRST_LITERAL: StaticString<6> = StaticString::new(*b"first\0");

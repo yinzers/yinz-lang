@@ -21,11 +21,11 @@ use ynz_runtime::{
     ynz_string_alloc_count, ynz_string_builder_append_text, ynz_string_builder_finalize,
     ynz_string_builder_new, ynz_string_clone, ynz_string_codepoint_at, ynz_string_concat,
     ynz_string_free_bytes, ynz_string_free_count, ynz_string_from_static, ynz_string_release,
-    ynz_string_to_upper, StaticString,
+    ynz_string_to_upper,
 };
 
 fn static_text<const BYTE_COUNT: usize>(bytes_with_nul: [u8; BYTE_COUNT]) -> *const u8 {
-    Box::leak(Box::new(StaticString::new(bytes_with_nul))).string_pointer()
+    ynz_runtime::leaked_static_string(&bytes_with_nul[..BYTE_COUNT - 1])
 }
 
 /// Run one allocator, check it moved the alloc counters by exactly (1, expected_bytes) and
