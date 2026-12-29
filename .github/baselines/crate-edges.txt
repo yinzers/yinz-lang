@@ -7,7 +7,6 @@
 1 ynz-codegen->ynz-registry
 1 ynz-codegen->ynz-typeck
 1 ynz-diagnostics->ynz-registry
-1 ynz-driver->ynz-abi
 1 ynz-driver->ynz-ast
 1 ynz-driver->ynz-codegen
 1 ynz-driver->ynz-diagnostics
@@ -39,7 +38,6 @@
 1 ynz-typeck->ynz-diagnostics
 1 ynz-typeck->ynz-parser
 1 ynz-typeck->ynz-registry
-1 ynz-watch->ynz-abi
 1 ynz-watch->ynz-ast
 1 ynz-watch->ynz-codegen
 1 ynz-watch->ynz-diagnostics

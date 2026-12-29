@@ -7,6 +7,7 @@ use std::{
 const STAMP_PREFIX: &str = "ynz-runtime-source-stamp:";
 const STAMP_SUFFIX: char = ';';
 const FINGERPRINT_HEX_DIGITS: usize = 16;
+const RUNTIME_CRATE_NAME: &str = "ynz-runtime";
 const RUNTIME_ARCHIVE_FILE_NAME: &str = "libynz_runtime.a";
 const FINGERPRINTED_CRATES: [&str; 3] = [
     "crates/ynz-runtime",
@@ -17,8 +18,7 @@ const FINGERPRINTED_ENTRIES: [&str; 2] = ["src", "Cargo.toml"];
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum RuntimeArchiveError {
+enum RuntimeArchiveError {
     FileUnreadable {
         path: PathBuf,
         reason: String,
@@ -67,13 +67,11 @@ impl fmt::Display for RuntimeArchiveError {
     }
 }
 
-impl std::error::Error for RuntimeArchiveError {}
-
-pub fn stamp_text(fingerprint: &str) -> String {
+fn stamp_text(fingerprint: &str) -> String {
     format!("{STAMP_PREFIX}{fingerprint}{STAMP_SUFFIX}")
 }
 
-pub fn runtime_rebuild_command(profile: &str) -> String {
+fn runtime_rebuild_command(profile: &str) -> String {
     if profile == "release" {
         "cargo build -p ynz-runtime --release".to_string()
     } else {
@@ -81,7 +79,7 @@ pub fn runtime_rebuild_command(profile: &str) -> String {
     }
 }
 
-pub fn source_fingerprint(workspace_root: &Path) -> Result<String, RuntimeArchiveError> {
+fn source_fingerprint(workspace_root: &Path) -> Result<String, RuntimeArchiveError> {
     let mut files = Vec::new();
     for crate_dir in FINGERPRINTED_CRATES {
         for entry in FINGERPRINTED_ENTRIES {
@@ -107,7 +105,7 @@ pub fn source_fingerprint(workspace_root: &Path) -> Result<String, RuntimeArchiv
     Ok(format!("{hash:0width$x}", width = FINGERPRINT_HEX_DIGITS))
 }
 
-pub fn find_stamped_fingerprint(archive_bytes: &[u8]) -> Option<String> {
+fn find_stamped_fingerprint(archive_bytes: &[u8]) -> Option<String> {
     let prefix = STAMP_PREFIX.as_bytes();
     let stamp_length = prefix.len() + FINGERPRINT_HEX_DIGITS + 1;
     archive_bytes
@@ -123,7 +121,7 @@ pub fn find_stamped_fingerprint(archive_bytes: &[u8]) -> Option<String> {
         })
 }
 
-pub fn verify_runtime_archive(
+fn verify_runtime_archive(
     workspace_root: &Path,
     profile: &str,
 ) -> Result<PathBuf, RuntimeArchiveError> {
@@ -159,7 +157,7 @@ pub fn verify_runtime_archive(
     }
 }
 
-pub fn emit_runtime_stamp_for_runtime_build() {
+fn emit_runtime_stamp() {
     let workspace_root = workspace_root_of_build_script();
     let fingerprint =
         source_fingerprint(&workspace_root).unwrap_or_else(|error| fail_build(&error));
@@ -170,7 +168,7 @@ pub fn emit_runtime_stamp_for_runtime_build() {
     emit_rerun_if_sources_change(&workspace_root);
 }
 
-pub fn emit_verified_runtime_archive_for_embedding() {
+fn emit_verified_runtime_archive() {
     let workspace_root = workspace_root_of_build_script();
     let profile = std::env::var("PROFILE").unwrap_or_else(|_| "debug".to_string());
     let archive_path = verify_runtime_archive(&workspace_root, &profile)
@@ -241,4 +239,13 @@ fn feed(mut hash: u64, bytes: &[u8]) -> u64 {
         hash = hash.wrapping_mul(FNV_PRIME);
     }
     hash
+}
+
+pub fn emit_runtime_stamp_directives() {
+    let building_the_runtime = std::env::var("CARGO_PKG_NAME").as_deref() == Ok(RUNTIME_CRATE_NAME);
+    if building_the_runtime {
+        emit_runtime_stamp();
+    } else {
+        emit_verified_runtime_archive();
+    }
 }

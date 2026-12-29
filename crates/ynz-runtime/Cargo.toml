@@ -22,9 +22,6 @@ unicode-segmentation = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 num_cpus = "1"
 
-[build-dependencies]
-ynz-abi = { workspace = true }
-
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 

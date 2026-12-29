@@ -1,3 +1,6 @@
+#[path = "../ynz-runtime/build_support/runtime_stamp.rs"]
+mod runtime_stamp;
+
 fn main() {
-    ynz_abi::runtime_stamp::emit_verified_runtime_archive_for_embedding();
+    runtime_stamp::emit_runtime_stamp_directives();
 }
