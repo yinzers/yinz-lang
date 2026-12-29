@@ -1,0 +1,41 @@
+shape Circle {
+  radius: Float
+  label: String
+}
+
+shape Square {
+  side: Float
+}
+
+shape Figure = Circle | Square
+
+function buildFigures() -> Map<Int, Figure> {
+  let circle: Circle = { radius: 3.0, label: `round` }
+  let square: Square = { side: 4.0 }
+  let circleFigure: Figure = circle
+  let squareFigure: Figure = square
+  let figures: Map<Int, Figure> = {}
+  figures.set(1, circleFigure)
+  figures.set(2, squareFigure)
+  return figures
+}
+
+function overwriteStack() -> Int {
+  let first = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+  let second = [9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9]
+  return first.count() + second.count()
+}
+
+function entrypoint() -> Nothing {
+  let figures = buildFigures()
+  let overwritten = overwriteStack()
+  let found = figures.get(1)
+  if (found.exists()) {
+    let figure: Figure = found.value
+    if (figure) {
+      is Circle => print(`circle ${figure.radius} ${figure.label}`)
+      is Square => print(`square ${figure.side}`)
+    }
+  }
+  print(`${overwritten}`)
+}
