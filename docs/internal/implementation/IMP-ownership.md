@@ -103,6 +103,8 @@ Decided: `.copy()` is deep, and refuses what it cannot copy deeply. Golden Rule 
 | `number` wider than 34 digits (a bignum) | A fresh copy of its decimal text, as a `string` (`StringClone`): a bignum is owned text, released like a string (`owned_copy.rs:264-266`) |
 | `Channel<T>`, a task handle, a union, `dynamic C`, a loop's `MapEntry`, an unchecked `errors` value, `Nothing`, a type placeholder, a generic shape | **Compile error**, with WHAT / WHAT-INSTEAD / WHY naming what to do instead |
 
+A `return` of a loop's `MapEntry` is refused the same way (`refuse_returned_map_entry`, `check_stmt_return_value`): a `return` copies a non-owned place, and this one has no copy. The error says to return `entry.key` or `entry.value`. Pinned by `v03_m9_mapentry_return`.
+
 A refusal is a real answer and it is loud: a user who can see the refusal is better off than a user handed an alias they cannot see. The refusal text lives with the plan (`CopyRefusal`, three slots) and renders through the `CopyNotIndependent` diagnostic template; the `background` face of the same ruling renders through `SpawnArgNotIndependent`. Under a `Give` label the refusal is skipped except for a named `fixed` whose items cannot be copied (its cells are kept with the spawner's frame): that case fires too, with the `SpawnArgNotIndependentHandedOver` text (decided: plan-caused hole, `git log --grep=HandedOver`).
 
 ### `.freeze()` — lock a binding from further mutation
