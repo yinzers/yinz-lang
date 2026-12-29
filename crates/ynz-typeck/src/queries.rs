@@ -708,6 +708,10 @@ pub fn kernel_mode_input(db: &dyn SourceFileRegistry) -> bool {
     ynz_parser::BuildMode::get(db).kernel(db)
 }
 
+pub fn release_mode_input(db: &dyn SourceFileRegistry) -> bool {
+    ynz_parser::BuildMode::get(db).release(db)
+}
+
 /// Read the harness-only `YNZ_SOA_FORCE` layout override (recorded decision D8).
 ///
 /// `"soa"` / `"aos"` parse to the matching [`crate::soa::SoaForce`]; any other value
@@ -844,7 +848,11 @@ pub fn soa_candidate_query(
         &sig_output.shape_table,
         kernel_mode,
         no_auto_parallel,
-        soa_force_env(),
+        if release_mode_input(db) {
+            None
+        } else {
+            soa_force_env()
+        },
     ))
 }
 
@@ -1185,7 +1193,7 @@ function tick() -> Int {
                 BuildModeFlags {
                     no_auto_parallel: true,
                     kernel: false,
-                    ..BuildModeFlags::default()
+                    ..Default::default()
                 },
             ),
             (
@@ -1193,7 +1201,7 @@ function tick() -> Int {
                 BuildModeFlags {
                     no_auto_parallel: false,
                     kernel: true,
-                    ..BuildModeFlags::default()
+                    ..Default::default()
                 },
             ),
         ] {

@@ -2,6 +2,7 @@ mod build;
 mod fmt;
 mod json_diagnostic;
 mod load;
+mod release;
 mod run;
 mod watch;
 
@@ -97,6 +98,11 @@ enum Command {
         /// program behavior is identical in both modes.
         #[arg(long)]
         no_optimize: bool,
+        #[arg(
+            long,
+            help = "Build the program you give to other people: dev-only switches left out, debug information and unused parts stripped, and a stop with a message if the computer gives no random number. Cannot be combined with --reveal-sensitive, --emit-ir, --no-optimize or --no-auto-parallel"
+        )]
+        release: bool,
     },
     /// Compile and immediately run a Yinz source file or project.
     ///
@@ -106,8 +112,8 @@ enum Command {
     /// Pass `--emit-ir` to write LLVM IR alongside the binary (as `<binary>.ll`).
     ///
     /// Pass `--reveal-sensitive` to print sensitive values in plain text instead of
-    /// `[REDACTED]`. Dev only — this flag will be stripped from release builds
-    /// (`--release`, when it ships) to prevent accidental production leaks.
+    /// `[REDACTED]`. Dev only — `--release` refuses it, and a release program never
+    /// prints sensitive values.
     ///
     /// The compiled program's exit code is returned to your shell.
     /// Exit code 2 from ynz itself means an infrastructure problem
@@ -122,13 +128,18 @@ enum Command {
         #[arg(long)]
         emit_ir: bool,
         /// Dev only: print sensitive values in plain text instead of [REDACTED].
-        /// Will be stripped from release builds (`--release`) when it ships.
+        /// Refused together with `--release`.
         #[arg(long)]
         reveal_sensitive: bool,
         #[arg(long, hide = true)]
         no_auto_parallel: bool,
         #[arg(long, hide = true)]
         keep_all_overflow_checks: bool,
+        #[arg(
+            long,
+            help = "Build and run the release program (see `ynz build --help`)"
+        )]
+        release: bool,
     },
     /// Format a Yinz source file or project in canonical style.
     ///
@@ -203,6 +214,17 @@ enum Command {
     },
 }
 
+fn refuse_dev_only_flags_in_release(flags: &release::DevOnlyFlags) {
+    let refusals = release::refusals_for_release(flags);
+    if refusals.is_empty() {
+        return;
+    }
+    for refusal in refusals {
+        eprint!("{refusal}");
+    }
+    process::exit(EXIT_INFRA_ERROR);
+}
+
 fn main() {
     std::panic::set_hook(Box::new(|info| {
         let msg = match info.payload().downcast_ref::<&str>() {
@@ -233,11 +255,21 @@ fn main() {
             keep_all_overflow_checks,
             kernel,
             no_optimize,
+            release,
         } => {
+            if release {
+                refuse_dev_only_flags_in_release(&release::DevOnlyFlags {
+                    reveal_sensitive: false,
+                    emit_ir,
+                    no_optimize,
+                    no_auto_parallel,
+                });
+            }
             let build_mode = ynz_parser::BuildModeFlags {
                 no_auto_parallel,
                 kernel,
                 keep_all_overflow_checks,
+                release,
             };
             if json {
                 // --json mode: run check_query only (no codegen/link); emit NDJSON to stdout.
@@ -293,11 +325,21 @@ fn main() {
             reveal_sensitive,
             no_auto_parallel,
             keep_all_overflow_checks,
+            release,
         } => {
+            if release {
+                refuse_dev_only_flags_in_release(&release::DevOnlyFlags {
+                    reveal_sensitive,
+                    emit_ir,
+                    no_optimize: false,
+                    no_auto_parallel,
+                });
+            }
             let build_mode = ynz_parser::BuildModeFlags {
                 no_auto_parallel,
                 kernel: false,
                 keep_all_overflow_checks,
+                release,
             };
             let code = run::run(&file, keep, emit_ir, reveal_sensitive, build_mode);
             process::exit(code);

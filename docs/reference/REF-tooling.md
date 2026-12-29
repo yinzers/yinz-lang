@@ -4,7 +4,7 @@ description: "The ynz CLI builds, runs, formats and watches your code."
 tags:
   - "yinz-compiler"
 created_at: "2026-05-12"
-updated_at: "2026-11-20"
+updated_at: "2026-12-29"
 status: "active"
 author: "patrick"
 metadata:
@@ -32,6 +32,7 @@ The compiled program lands next to the source file (one file) or in the project 
 |------|--------------|
 | `--no-optimize` | Skips the optimizer for a faster build. The program behaves the same, but runs slower. |
 | `--emit-ir` | Also writes the generated LLVM code next to the program, as `<program>.ll`. |
+| `--release` | Builds the program you give to other people. See [Release builds](#release-builds). |
 | `--json` | Checks your code and prints each compiler message as one JSON object per line, for editors and other tools. It does not produce a program. |
 
 `ynz build` exits with `0` on success, `1` when your code has an error, and `2` when something outside your code fails, such as a missing linker.
@@ -51,9 +52,32 @@ ynz run .                 // the same for a project
 |------|--------------|
 | `--keep` | Keeps the compiled program after it exits. |
 | `--emit-ir` | Writes the generated LLVM code, as in `ynz build`. |
+| `--release` | Builds the release program and runs it. See [Release builds](#release-builds). |
 | `--reveal-sensitive` | Prints `sensitive` values in plain text instead of `[REDACTED]`. See [Sensitive Values](REF-sensitive.md). |
 
 `ynz run` returns your program's exit code to your shell.
+
+---
+
+## Release builds
+
+`--release` builds the program you give to other people. It works with `ynz build` and `ynz run`.
+
+```text
+ynz build entrypoint.ynz --release    // make the release program
+ynz run entrypoint.ynz --release      // make it and run it
+```
+
+A release program differs from a normal one in four ways:
+
+- It is much smaller, because debug information and unused parts are left out.
+- It never prints `sensitive` values in plain text. Setting `YNZ_REVEAL_SENSITIVE` does nothing to it.
+- It ignores the settings that exist only for testing Yinz itself: `YNZ_ALLOC_COUNTER`, `YNZ_ALLOC_COUNTER_OUTPUT`, `YNZ_SKIP_RECURSION_DROP`, `YNZ_WORKER_THREADS` and `YNZ_SHUTDOWN_TIMEOUT_MS`.
+- When the computer gives it no random number at the start, it stops and says why. A normal program carries on.
+
+A release program runs at the same speed as a normal one. A normal build is already fast, so `--release` adds no extra speed-ups.
+
+Four flags are only for working on your program, so `--release` refuses them: `--reveal-sensitive`, `--emit-ir`, `--no-optimize` and `--no-auto-parallel`. Each one gets a message that says what to do instead. The command exits with `2` and builds nothing.
 
 ---
 

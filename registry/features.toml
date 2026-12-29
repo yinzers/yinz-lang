@@ -1357,14 +1357,14 @@ ships_in = "v0.2"
 design_doc = "docs/internal/scratchpad/SCRATCH-future-packages.md"
 triggers = "No user-facing trigger — binary format is a compiler-internal concern"
 
-# --- `--release` flag (docs/internal/scratchpad/SCRATCH-future-release-mode.md) ---
+# --- `--clean` flag (docs/internal/scratchpad/SCRATCH-future-release-mode.md) ---
 [[deferred_tooling_feature]]
-name = "--release"
-substitute = "All builds are currently debug builds (unoptimized, full debug info). Release builds ship in v0.4 (or a later perf-focused slot)."
-why = "The `--release` flag enables LLVM optimization passes, strips debug info, and hardens panic/overflow behavior. Dev builds are the default; release builds are opt-in for production deployments."
-ships_in = "v0.4"
+name = "--clean"
+substitute = "Delete the compiled program next to your source file and run `ynz build` again. `ynz watch` already rebuilds on every save."
+why = "`--clean` would clear the compiler's saved work (type analysis, ownership proofs and the compiled output of unchanged files) before a full rebuild. The compiler does not keep that saved work between separate `ynz build` runs yet, so there is nothing for the flag to clear."
+ships_in = "v0.4+"
 design_doc = "docs/internal/scratchpad/SCRATCH-future-release-mode.md"
-triggers = "Passing `--release` to `ynz build` (flag not yet recognized)"
+triggers = "Passing `--clean` to `ynz build` (flag not yet recognized)"
 
 # --- v0.2-M4 watch daemon deferred features ---
 

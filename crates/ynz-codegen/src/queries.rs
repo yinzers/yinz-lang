@@ -428,6 +428,7 @@ pub fn codegen_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Cod
         &int_ranges,
         &check.effective_ownership,
         auto_parallel_disabled(db),
+        ynz_typeck::release_mode_input(db),
     ) {
         Ok(artifact) => Arc::new(CodegenOutput {
             artifact,
