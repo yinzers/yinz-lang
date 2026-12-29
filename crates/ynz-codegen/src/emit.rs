@@ -834,6 +834,7 @@ pub fn module_identifier(source_path: &str) -> String {
 #[allow(clippy::too_many_arguments)]
 pub fn emit_artifact(
     source_path: &str,
+    source_text: &str,
     typed_module: &TypedModule,
     shape_table: &ShapeTable,
     sig_table: &SignatureTable,
@@ -909,6 +910,7 @@ pub fn emit_artifact(
         &context,
         &module,
         source_path,
+        source_text,
         typed_module,
         shape_table,
         sig_table,
@@ -954,6 +956,7 @@ pub fn emit_artifact(
 }
 
 struct ModuleGlobals<'ctx> {
+    source_text: String,
     str_true: StaticString<'ctx>,
     str_false: StaticString<'ctx>,
     dec_zero: GlobalValue<'ctx>,
@@ -991,6 +994,7 @@ fn build_module<'ctx, 'g>(
     ctx: &'ctx Context,
     module: &'g Module<'ctx>,
     source_path: &str,
+    source_text: &str,
     typed: &'g TypedModule,
     shape_table: &'g ShapeTable,
     sig_table: &'g SignatureTable,
@@ -1046,6 +1050,7 @@ fn build_module<'ctx, 'g>(
 
     let zero_bits = ynz_numerics::parse("0").expect("decimal zero parse");
     let globals = ModuleGlobals {
+        source_text: source_text.to_owned(),
         str_true: build_string_global(ctx, module, "true", ".str.true"),
         str_false: build_string_global(ctx, module, "false", ".str.false"),
         dec_zero: build_decimal_global(ctx, module, zero_bits, ".dec.zero"),
@@ -3914,6 +3919,52 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         self.builder
             .build_call(self.rt.ynz_array_push, &[arr.into(), src.into()], site)
             .map_err(|e| format!("array_push: {e}"))?;
+        Ok(())
+    }
+
+    fn raise_unless_array_position_exists(
+        &mut self,
+        arr: PointerValue<'ctx>,
+        idx: inkwell::values::IntValue<'ctx>,
+        soa: Option<&SoaArrayInfo<'ctx>>,
+        source_offset: usize,
+        raise_with: FunctionValue<'ctx>,
+        site: &str,
+    ) -> Result<(), String> {
+        let count = match soa {
+            Some(info) => self.i64().const_int(info.cap, false),
+            None => self.inline_array_count(arr, &format!("{site}_bound"))?,
+        };
+        let position_exists = self
+            .builder
+            .build_int_compare(IntPredicate::ULT, idx, count, &format!("{site}_exists"))
+            .map_err(|e| format!("array write bound compare: {e}"))?;
+        let write_bb = self.append_block(&format!("{site}_write"));
+        let raise_bb = self.append_block(&format!("{site}_out_of_range"));
+        self.builder
+            .build_conditional_branch(position_exists, write_bb, raise_bb)
+            .map_err(|e| format!("array write bound branch: {e}"))?;
+
+        self.builder.position_at_end(raise_bb);
+        let (line, column) = line_and_column(&self.globals.source_text, source_offset);
+        let raise_arguments: [BasicValueEnum<'ctx>; 5] = [
+            idx.into(),
+            count.into(),
+            self.globals.source_file.as_pointer_value().into(),
+            self.i32().const_int(line, false).into(),
+            self.i32().const_int(column, false).into(),
+        ];
+        self.call_that_may_raise(
+            raise_with,
+            &raise_arguments,
+            &Vec::new(),
+            &format!("{site}_raise"),
+        )?;
+        self.builder
+            .build_unreachable()
+            .map_err(|e| format!("array write raise unreachable: {e}"))?;
+
+        self.builder.position_at_end(write_bb);
         Ok(())
     }
 
@@ -14205,15 +14256,40 @@ fn lower_sm_for<'ctx, 'g>(
             s
         };
         let body_suspends = body.stmts.iter().any(|stmt| stmt_needs_sm_walker(cg, stmt));
-        let owned_elem = own_loop_element(cg, iter, elem_val, &elem, "sm_ff_elem")?;
-        let held_copy =
-            body_suspends && owned_elem.copied && hold_loop_copy(cg, owned_elem.value, &elem)?;
-        store(cg, owned_elem.value, &elem, var_slot)?;
-        flush_for_loop_var(cg, var, var_slot, frame_ptr)?;
+        let mut owned_elem: Option<OwnedRead<'ctx>> = None;
+        let mut embed_copy = false;
+        let mut held_copy = false;
+        if cg.sm_crossing_shape_embed_set.contains(var) {
+            let Type::Shape { name: shape_name } = cg.resolve_type(&elem) else {
+                return Err(format!(
+                    "codegen: crossing loop variable `{var}` is embedded in the frame as a \
+                     shape, but its fixed list holds `{elem:?}`; the classification of crossing \
+                     locals and the lowering disagree, a compiler bug"
+                ));
+            };
+            let size = cg.shape_abi_size_const(&shape_name, "sm_ff_embed")?;
+            let dest_ptr = cg.embed_dest(var, var_slot)?;
+            cg.builder
+                .build_memcpy(dest_ptr, 1, elem_val.into_pointer_value(), 1, size)
+                .map_err(|err| format!("sm fixed loop shape memcpy {var}: {err}"))?;
+            if !read_may_point_at_place(cg, iter, None) && cg.shape_needs_deepen(&shape_name) {
+                cg.deepen_shape_fields(dest_ptr, &shape_name)?;
+                embed_copy = true;
+            }
+        } else {
+            let owned = own_loop_element(cg, iter, elem_val, &elem, "sm_ff_elem")?;
+            held_copy = body_suspends && owned.copied && hold_loop_copy(cg, owned.value, &elem)?;
+            store(cg, owned.value, &elem, var_slot)?;
+            flush_for_loop_var(cg, var, var_slot, frame_ptr)?;
+            owned_elem = Some(owned);
+        }
 
         let open_copies = cg.open_loop_copies.len();
-        if !body_suspends {
-            cg.open_loop_copy(&owned_elem, &elem);
+        if embed_copy {
+            cg.open_embed_region_copy(var_slot, &elem);
+        }
+        if let Some(owned) = owned_elem.as_ref().filter(|_| !body_suspends) {
+            cg.open_loop_copy(owned, &elem);
         }
         lower_sm_block(
             cg,
@@ -14236,9 +14312,9 @@ fn lower_sm_for<'ctx, 'g>(
                 var,
                 var_slot,
                 &elem,
-                Some(&owned_elem),
+                owned_elem.as_ref(),
                 SmLoopCopy {
-                    embed_copy: false,
+                    embed_copy,
                     body_suspends,
                     held: held_copy,
                 },
@@ -21229,10 +21305,25 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
             receiver,
             index,
             value,
-            ..
+            span,
         } => {
             let recv_ty = cg.expr_type(receiver);
             let recv_val = lower_expr(cg, receiver)?;
+            let checked_array_write = if matches!(recv_ty, Type::BuiltinArray { .. }) {
+                let idx_val = lower_expr(cg, index)?.into_int_value();
+                let soa_info = cg.soa_expr_info(receiver);
+                cg.raise_unless_array_position_exists(
+                    recv_val.into_pointer_value(),
+                    idx_val,
+                    soa_info.as_ref(),
+                    span.start,
+                    cg.rt.panic_array_write_out_of_range,
+                    "arr_set",
+                )?;
+                Some((idx_val, soa_info))
+            } else {
+                None
+            };
             let elem_val = lower_expr(cg, value)?;
             let elem_ty = cg.expr_type(value);
 
@@ -21256,22 +21347,18 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                     &val_ty,
                     "mia",
                 )?;
+            } else if let Some((idx_val, soa_info)) = checked_array_write {
+                cg.array_elem_set(
+                    recv_val.into_pointer_value(),
+                    idx_val,
+                    elem_val,
+                    &elem_ty,
+                    "arr_set",
+                    soa_info.as_ref(),
+                )?;
             } else {
                 let idx_val = lower_expr(cg, index)?.into_int_value();
                 match &recv_ty {
-                    Type::BuiltinArray { .. } => {
-                        // v0.3-M5 P5: owned SoA lookup AFTER lowering receiver +
-                        // index (borrow hygiene) — SoA receivers scatter.
-                        let soa_info = cg.soa_expr_info(receiver);
-                        cg.array_elem_set(
-                            recv_val.into_pointer_value(),
-                            idx_val,
-                            elem_val,
-                            &elem_ty,
-                            "arr_set",
-                            soa_info.as_ref(),
-                        )?;
-                    }
                     Type::BuiltinFixed { .. } if cg.is_inline_decimal(&elem_ty) => {
                         // A `fixed<number>` cell is the 16-byte decimal itself: copy it in, so
                         // the slot the value came from can be reused by the next statement.
@@ -24929,6 +25016,24 @@ fn lower_expr_node<'ctx>(
                     // dispatch point — threaded into every method lowering.
                     let soa_info = cg.soa_expr_info(receiver);
                     let takes_out = cg.moves_element_out(expr);
+                    if method == "remove" {
+                        return lower_array_remove(
+                            cg,
+                            recv_val.into_pointer_value(),
+                            &elem,
+                            args,
+                            expr.span().start,
+                        );
+                    }
+                    if method == "set" {
+                        return lower_array_set(
+                            cg,
+                            recv_val.into_pointer_value(),
+                            args,
+                            soa_info,
+                            expr.span().start,
+                        );
+                    }
                     lower_array_method(
                         cg,
                         recv_val.into_pointer_value(),
@@ -36331,6 +36436,42 @@ mod recorded_generic_instance_tests {
 
 // ── BuiltinArray method dispatch ─────────────────────────────────────────────
 
+fn lower_array_set<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    arr: PointerValue<'ctx>,
+    args: &[Expr],
+    soa: Option<SoaArrayInfo<'ctx>>,
+    call_offset: usize,
+) -> Result<BasicValueEnum<'ctx>, String> {
+    let idx = lower_expr(cg, &args[0])?.into_int_value();
+    let raise_with = cg.rt.panic_array_write_out_of_range;
+    cg.raise_unless_array_position_exists(
+        arr,
+        idx,
+        soa.as_ref(),
+        call_offset,
+        raise_with,
+        "arr_set_m",
+    )?;
+    let val = lower_expr(cg, &args[1])?;
+    let elem_ty = cg.expr_type(&args[1]);
+    cg.array_elem_set(arr, idx, val, &elem_ty, "arr_set_m", soa.as_ref())?;
+    Ok(cg.i64().const_zero().into())
+}
+
+fn lower_array_remove<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    arr: PointerValue<'ctx>,
+    elem: &Type,
+    args: &[Expr],
+    call_offset: usize,
+) -> Result<BasicValueEnum<'ctx>, String> {
+    let idx = lower_expr(cg, &args[0])?.into_int_value();
+    let raise_with = cg.rt.panic_array_remove_out_of_range;
+    cg.raise_unless_array_position_exists(arr, idx, None, call_offset, raise_with, "arr_remove")?;
+    cg.array_elem_remove(arr, idx, elem, "arr_remove")
+}
+
 fn lower_array_method<'ctx>(
     cg: &mut Cg<'ctx, '_>,
     arr: PointerValue<'ctx>,
@@ -36397,17 +36538,6 @@ fn lower_array_method<'ctx>(
                 )?;
             }
             Ok(out.into())
-        }
-        "set" => {
-            let idx = lower_expr(cg, &args[0])?.into_int_value();
-            let val = lower_expr(cg, &args[1])?;
-            let elem_ty = cg.expr_type(&args[1]);
-            cg.array_elem_set(arr, idx, val, &elem_ty, "arr_set_m", soa.as_ref())?;
-            Ok(cg.i64().const_zero().into())
-        }
-        "remove" => {
-            let idx = lower_expr(cg, &args[0])?.into_int_value();
-            cg.array_elem_remove(arr, idx, elem, "arr_remove")
         }
         "contains" => {
             // Linear scan: bool result.
@@ -38498,6 +38628,14 @@ fn build_string_global<'ctx>(
     let mut bytes: Vec<u8> = text.bytes().collect();
     bytes.push(0);
     build_static_string(ctx, module, &bytes, name)
+}
+
+fn line_and_column(source_text: &str, offset: usize) -> (u64, u64) {
+    let before = &source_text[..offset.min(source_text.len())];
+    let line = before.matches('\n').count() + 1;
+    let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
+    let column = before[line_start..].chars().count() + 1;
+    (line as u64, column as u64)
 }
 
 /// A static C string the compiler uses internally (a panic message, a source file name, a

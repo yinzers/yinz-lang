@@ -168,6 +168,39 @@ pub unsafe extern "C-unwind" fn ynz_panic_div_by_zero(
     task_failure::raise(format!("{msg} at {src}:{line}:{col}"));
 }
 
+fn source_file_name(file: *const u8) -> &'static str {
+    // SAFETY: compiled code passes the module's null-terminated source path global, or null.
+    unsafe { cstr_to_str(file) }
+}
+
+#[no_mangle]
+pub extern "C-unwind" fn ynz_panic_array_write_out_of_range(
+    index: i64,
+    count: i64,
+    file: *const u8,
+    line: u32,
+    col: u32,
+) -> ! {
+    let src = source_file_name(file);
+    let what = format!("array write out of range (index {index}, count {count})");
+    let held = match count {
+        0 => "the array is empty".to_owned(),
+        1 => "the array holds 1 item (position 0)".to_owned(),
+        _ => format!(
+            "the array holds {count} items (positions 0 to {})",
+            count - 1
+        ),
+    };
+    eprintln!(
+        "RUNTIME ERROR: {what} at {src}:{line}:{col}\n\n  \
+         To add an item at the end, use .add(value). To replace an item, check the position first:\n    \
+         if (position < items.count()) {{ items[position] = value }}\n\n  \
+         Why: Writing by position replaces an item that is already there. Position {index} has no item, \
+         because {held}. Yinz stops here instead of guessing where the value should go."
+    );
+    task_failure::raise(format!("{what} at {src}:{line}:{col}"));
+}
+
 /// Write `x`'s decimal digits at the end of `buffer`, with a NUL after them, and return the
 /// index of the first digit (a `-` counts as one). O(1) time, no allocation.
 fn write_int_digits(x: i64, buffer: &mut [u8; I64_DECIMAL_MAX_BYTES + 1]) -> usize {

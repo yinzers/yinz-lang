@@ -1,0 +1,27 @@
+// card #4338: a `for` over an unsized `Fixed<Part>` parameter of shapes that own a string, called
+// with lists of two lengths. Expected output: each list's names, then its weight sum.
+
+shape Part {
+  name: String
+  weight: Int
+}
+
+function weigh(share parts: Fixed<Part>) -> Int {
+  let sum: Int = 0
+  for (part in parts) {
+    print(part.name)
+    sum = sum + part.weight
+  }
+  return sum
+}
+
+function entrypoint() -> Nothing {
+  let pair: Fixed<Part> = [{ name: `a`.toUpperCase(), weight: 1 }, { name: `bb`, weight: 2 }]
+  let triple: Fixed<Part> = [
+    { name: `c`.toUpperCase(), weight: 4 },
+    { name: `dd`, weight: 8 },
+    { name: `e`, weight: 16 }
+  ]
+  print(weigh(pair))
+  print(weigh(triple))
+}

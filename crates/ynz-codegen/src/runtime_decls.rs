@@ -47,6 +47,7 @@ pub struct RuntimeDecls<'ctx> {
     // Panic stubs — noreturn, write to stderr then abort
     pub panic_overflow: FunctionValue<'ctx>,
     pub panic_div_by_zero: FunctionValue<'ctx>,
+    pub panic_array_write_out_of_range: FunctionValue<'ctx>,
 
     // LLVM overflow intrinsics: (i64, i64) → {i64, i1}
     pub sadd_overflow: FunctionValue<'ctx>,
@@ -455,6 +456,14 @@ impl<'ctx> RuntimeDecls<'ctx> {
                 module,
                 "ynz_panic_div_by_zero",
                 void.fn_type(&[ptr.into(), ptr.into(), i32.into(), i32.into()], false),
+            ),
+            panic_array_write_out_of_range: declare_fn(
+                module,
+                "ynz_panic_array_write_out_of_range",
+                void.fn_type(
+                    &[i64.into(), i64.into(), ptr.into(), i32.into(), i32.into()],
+                    false,
+                ),
             ),
             sadd_overflow: declare_fn(
                 module,
