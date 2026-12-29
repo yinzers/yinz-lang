@@ -10,6 +10,14 @@ struct RuntimeError {
     raising_expression: &'static str,
     seed: &'static str,
     message_start: &'static str,
+    helper_functions: &'static str,
+}
+
+fn finish_program(program: &str, error: &RuntimeError) -> String {
+    let program = program
+        .replace("RAISING_EXPRESSION", error.raising_expression)
+        .replace("SEED", error.seed);
+    format!("{program}{}", error.helper_functions)
 }
 
 const DIVISION_BY_ZERO: RuntimeError = RuntimeError {
@@ -17,6 +25,7 @@ const DIVISION_BY_ZERO: RuntimeError = RuntimeError {
     raising_expression: "total / seed",
     seed: "0",
     message_start: "division by zero (Int) at ",
+    helper_functions: "",
 };
 
 const OVERFLOW: RuntimeError = RuntimeError {
@@ -24,7 +33,142 @@ const OVERFLOW: RuntimeError = RuntimeError {
     raising_expression: "total + seed",
     seed: "9223372036854775807",
     message_start: "Int overflow in '+' at ",
+    helper_functions: "",
 };
+
+const ARRAY_WRITE_OUT_OF_RANGE: RuntimeError = RuntimeError {
+    name: "array write out of range",
+    raising_expression: "overwriteAt(seed)",
+    seed: "9",
+    message_start: "array write out of range (index 9, count 5) at ",
+    helper_functions: "
+function overwriteAt(position: Int) -> Int {
+  let scores: Array<Int> = [1, 2, 3, 4, 5]
+  scores[position] = 7
+  return position
+}
+",
+};
+
+const STRING_ARRAY_WRITE_OUT_OF_RANGE: RuntimeError = RuntimeError {
+    name: "string array write out of range",
+    raising_expression: "overwriteAt(seed)",
+    seed: "9",
+    message_start: "array write out of range (index 9, count 2) at ",
+    helper_functions: "
+function overwriteAt(position: Int) -> Int {
+  let names: Array<String> = [`a`, `b`]
+  let label = `row ${position}`
+  names[position] = label
+  return position
+}
+",
+};
+
+const SHAPE_ARRAY_WRITE_OUT_OF_RANGE: RuntimeError = RuntimeError {
+    name: "shape array write out of range",
+    raising_expression: "overwriteAt(seed)",
+    seed: "9",
+    message_start: "array write out of range (index 9, count 2) at ",
+    helper_functions: "
+shape Player {
+  name: String
+  health: Int
+}
+
+function overwriteAt(position: Int) -> Int {
+  let roster: Array<Player> = [{ name: `a`, health: 1 }, { name: `b`, health: 2 }]
+  roster.set(position, { name: `row ${position}`, health: 3 })
+  return position
+}
+",
+};
+
+const FIXED_INT_OVERWRITE: &str = "
+function overwriteAt(position: Int) -> Int {
+  let scores: Fixed<Int> = [1, 2, 3, 4, 5]
+  scores[position] = 7
+  return position
+}
+";
+
+const FIXED_WRITE_OUT_OF_RANGE: RuntimeError = RuntimeError {
+    name: "fixed write out of range",
+    raising_expression: "overwriteAt(seed)",
+    seed: "9",
+    message_start: "array write out of range (index 9, count 5) at ",
+    helper_functions: FIXED_INT_OVERWRITE,
+};
+
+const FIXED_NEGATIVE_WRITE_OUT_OF_RANGE: RuntimeError = RuntimeError {
+    name: "fixed write at a negative position",
+    raising_expression: "overwriteAt(seed)",
+    seed: "0 - 1",
+    message_start: "array write out of range (index -1, count 5) at ",
+    helper_functions: FIXED_INT_OVERWRITE,
+};
+
+const FIXED_STRING_WRITE_OUT_OF_RANGE: RuntimeError = RuntimeError {
+    name: "fixed string write out of range",
+    raising_expression: "overwriteAt(seed)",
+    seed: "9",
+    message_start: "array write out of range (index 9, count 2) at ",
+    helper_functions: "
+function overwriteAt(position: Int) -> Int {
+  let names: Fixed<String> = [`a`, `b`]
+  let label = `row ${position}`
+  names[position] = label
+  return position
+}
+",
+};
+
+const FIXED_SHAPE_SET_OUT_OF_RANGE: RuntimeError = RuntimeError {
+    name: "fixed shape set out of range",
+    raising_expression: "overwriteAt(seed)",
+    seed: "9",
+    message_start: "array write out of range (index 9, count 2) at ",
+    helper_functions: "
+shape Player {
+  name: String
+  health: Int
+}
+
+function overwriteAt(position: Int) -> Int {
+  let roster: Fixed<Player> = [{ name: `a`, health: 1 }, { name: `b`, health: 2 }]
+  roster.set(position, { name: `row ${position}`, health: 3 })
+  return position
+}
+",
+};
+
+const FIXED_WRITE_ERRORS: [&RuntimeError; 4] = [
+    &FIXED_WRITE_OUT_OF_RANGE,
+    &FIXED_NEGATIVE_WRITE_OUT_OF_RANGE,
+    &FIXED_STRING_WRITE_OUT_OF_RANGE,
+    &FIXED_SHAPE_SET_OUT_OF_RANGE,
+];
+
+const SOA_ARRAY_WRITE_OUT_OF_RANGE: RuntimeError = RuntimeError {
+    name: "split-layout array write out of range",
+    raising_expression: "",
+    seed: "",
+    message_start: "array write out of range (index 75, count 72) at ",
+    helper_functions: "",
+};
+
+fn split_layout_array_program() -> String {
+    let points: String = (1..=72)
+        .map(|n| format!("    {{ x: {n}, y: {} }},\n", n * 2))
+        .collect();
+    format!(
+        "shape Point {{\n  x: Int\n  y: Int\n}}\n\n\
+         function entrypoint() -> Nothing {{\n  let pts: Array<Point> = [\n{points}  ]\n  \
+         let total = 0\n  for (p in pts) {{\n    total = total + p.x + p.y\n  }}\n  \
+         print(`before`)\n  let spot = 70 + total - total + 5\n  \
+         pts[spot] = {{ x: 1, y: 1 }}\n  print(total)\n}}\n"
+    )
+}
 
 const CRUNCH: &str = "
 function crunch(seed: Int) -> Int {
@@ -77,9 +221,7 @@ function failingTask(seed: Int) -> Int errors {
   return broken
 }
 ";
-    format!("{failing_task}{SIBLING_AND_WAITER}")
-        .replace("RAISING_EXPRESSION", error.raising_expression)
-        .replace("SEED", error.seed)
+    finish_program(&format!("{failing_task}{SIBLING_AND_WAITER}"), error)
 }
 
 fn cpu_group_member_program(error: &RuntimeError) -> String {
@@ -90,9 +232,10 @@ function failingTask(seed: Int) -> Int errors {
   return result
 }
 ";
-    format!("{CRUNCH}{failing_task}{SIBLING_AND_WAITER}")
-        .replace("RAISING_EXPRESSION", error.raising_expression)
-        .replace("SEED", error.seed)
+    finish_program(
+        &format!("{CRUNCH}{failing_task}{SIBLING_AND_WAITER}"),
+        error,
+    )
 }
 
 fn main_chain_program(error: &RuntimeError) -> String {
@@ -109,9 +252,7 @@ function entrypoint() -> Nothing {
   print(result)
 }
 ";
-    program
-        .replace("RAISING_EXPRESSION", error.raising_expression)
-        .replace("SEED", error.seed)
+    finish_program(program, error)
 }
 
 fn main_cpu_group_program(error: &RuntimeError) -> String {
@@ -122,9 +263,7 @@ function entrypoint() -> Nothing {
   print(result)
 }
 ";
-    format!("{CRUNCH}{entry}")
-        .replace("RAISING_EXPRESSION", error.raising_expression)
-        .replace("SEED", error.seed)
+    finish_program(&format!("{CRUNCH}{entry}"), error)
 }
 
 fn fire_and_forget_state_machine_program(error: &RuntimeError) -> String {
@@ -144,9 +283,7 @@ function entrypoint() -> Nothing {
   print(`still running`)
 }
 ";
-    program
-        .replace("RAISING_EXPRESSION", error.raising_expression)
-        .replace("SEED", error.seed)
+    finish_program(program, error)
 }
 
 fn fire_and_forget_cpu_program(error: &RuntimeError) -> String {
@@ -163,9 +300,7 @@ function entrypoint() -> Nothing {
   print(`still running`)
 }
 ";
-    program
-        .replace("RAISING_EXPRESSION", error.raising_expression)
-        .replace("SEED", error.seed)
+    finish_program(program, error)
 }
 
 fn for_each_plain_and_asan_run(
@@ -262,8 +397,9 @@ fn task_fails_alone_cases(
     program_for: fn(&RuntimeError) -> String,
     path: &'static str,
 ) -> Vec<Case> {
-    [&DIVISION_BY_ZERO, &OVERFLOW]
+    [&DIVISION_BY_ZERO, &OVERFLOW, &ARRAY_WRITE_OUT_OF_RANGE]
         .into_iter()
+        .chain(FIXED_WRITE_ERRORS)
         .map(|error| {
             case(&format!("{path}, {}", error.name), move || {
                 assert_task_fails_alone(error.name, &program_for(error), error);
@@ -273,8 +409,9 @@ fn task_fails_alone_cases(
 }
 
 fn program_stops_cases(program_for: fn(&RuntimeError) -> String, path: &'static str) -> Vec<Case> {
-    [&DIVISION_BY_ZERO, &OVERFLOW]
+    [&DIVISION_BY_ZERO, &OVERFLOW, &ARRAY_WRITE_OUT_OF_RANGE]
         .into_iter()
+        .chain(FIXED_WRITE_ERRORS)
         .map(|error| {
             case(&format!("{path}, {}", error.name), move || {
                 assert_program_stops(error.name, &program_for(error), error);
@@ -303,6 +440,37 @@ fn high_runtime_error_in_fire_and_forget_task_kills_whole_program_instead_of_onl
                 &DIVISION_BY_ZERO,
             );
         }),
+        case("state machine task, array write out of range", || {
+            assert_fire_and_forget_task_fails_alone(
+                ARRAY_WRITE_OUT_OF_RANGE.name,
+                &fire_and_forget_state_machine_program(&ARRAY_WRITE_OUT_OF_RANGE),
+                &ARRAY_WRITE_OUT_OF_RANGE,
+            );
+        }),
+        case("cpu task, array write out of range", || {
+            assert_fire_and_forget_task_fails_alone(
+                ARRAY_WRITE_OUT_OF_RANGE.name,
+                &fire_and_forget_cpu_program(&ARRAY_WRITE_OUT_OF_RANGE),
+                &ARRAY_WRITE_OUT_OF_RANGE,
+            );
+        }),
+        case(
+            "state machine task, string array write out of range",
+            || {
+                assert_fire_and_forget_task_fails_alone(
+                    STRING_ARRAY_WRITE_OUT_OF_RANGE.name,
+                    &fire_and_forget_state_machine_program(&STRING_ARRAY_WRITE_OUT_OF_RANGE),
+                    &STRING_ARRAY_WRITE_OUT_OF_RANGE,
+                );
+            },
+        ),
+        case("cpu task, shape array write out of range", || {
+            assert_fire_and_forget_task_fails_alone(
+                SHAPE_ARRAY_WRITE_OUT_OF_RANGE.name,
+                &fire_and_forget_cpu_program(&SHAPE_ARRAY_WRITE_OUT_OF_RANGE),
+                &SHAPE_ARRAY_WRITE_OUT_OF_RANGE,
+            );
+        }),
         case("cpu task, overflow", || {
             assert_fire_and_forget_task_fails_alone(
                 OVERFLOW.name,
@@ -321,4 +489,38 @@ fn high_runtime_error_on_main_path_drops_buffered_stdout_or_keeps_program_runnin
         "main cpu group",
     ));
     check_every_case(cases);
+}
+
+#[test]
+fn high_runtime_error_on_write_past_end_of_split_layout_array_aborts_without_message() {
+    assert_program_stops(
+        SOA_ARRAY_WRITE_OUT_OF_RANGE.name,
+        &split_layout_array_program(),
+        &SOA_ARRAY_WRITE_OUT_OF_RANGE,
+    );
+}
+
+#[test]
+fn high_fixed_write_in_range_runs_without_a_bounds_check_and_stays_asan_clean() {
+    let program = "
+function entrypoint() -> Nothing {
+  let scores: Fixed<Int> = [1, 2, 3]
+  scores[0] = 10
+  scores.set(2, 30)
+  print(scores[0].or(0))
+  print(scores[1].or(0))
+  print(scores[2].or(0))
+}
+";
+    at_both_optimization_levels(|no_optimize| {
+        let built = build_source(program, "fixed write in range", no_optimize);
+        let ir = std::fs::read_to_string(&built.ir).expect("read emitted IR");
+        assert!(
+            !ir.contains("fixed_ia_out_of_range") && !ir.contains("fs_out_of_range"),
+            "no_optimize={no_optimize}: a constant position inside the list needs no check"
+        );
+        let run = run_asan_binary_detecting_leaks(&build_asan(&built));
+        assert_eq!(run.exit_code, 0, "stderr:\n{}", run.stderr);
+        assert_eq!(run.stdout, "10\n2\n30\n", "no_optimize={no_optimize}");
+    });
 }

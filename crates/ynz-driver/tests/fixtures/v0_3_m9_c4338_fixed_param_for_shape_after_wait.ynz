@@ -1,0 +1,24 @@
+// card #4338: a function that waits inside a `for` over its `Fixed<Part, 2>` parameter reads the
+// loop variable (a shape that owns a string) after the `wait`.
+// Expected output: each name, then the weight sum. Every allocation is freed.
+
+shape Part {
+  name: String
+  weight: Int
+}
+
+function weigh(share parts: Fixed<Part, 2>) -> Int {
+  let sum: Int = 0
+  for (part in parts) {
+    wait sleep(1)
+    print(part.name)
+    sum = sum + part.weight
+  }
+  return sum
+}
+
+function entrypoint() -> Nothing {
+  let pair: Fixed<Part> = [{ name: `a`.toUpperCase(), weight: 1 }, { name: `bb`, weight: 2 }]
+  let result = weigh(pair)
+  print(result)
+}
