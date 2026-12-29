@@ -276,6 +276,12 @@ fn is_number_errors_return(f: &FunctionDecl) -> bool {
     }
 }
 
+struct LoopStackGuard<'ctx> {
+    stack_pointer: PointerValue<'ctx>,
+    save_instruction: inkwell::values::InstructionValue<'ctx>,
+    restore_instructions: std::cell::RefCell<Vec<inkwell::values::InstructionValue<'ctx>>>,
+}
+
 struct LayoutSubject<'a> {
     key: &'a str,
     declaration: &'a FunctionDecl,
@@ -3021,34 +3027,92 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// The save must be emitted AFTER the loop's own machinery allocas and iterator
     /// evaluation (e.g. a `fixed_arr` literal buffer the loop reads every iteration) —
     /// restore only releases allocas created after the save point.
-    fn loop_stack_save(&self) -> Result<PointerValue<'ctx>, String> {
+    fn loop_stack_save(&self) -> Result<LoopStackGuard<'ctx>, String> {
         let f = crate::runtime_decls::declare_fn(
             self.module,
             "llvm.stacksave.p0",
             self.ptr().fn_type(&[], false),
         );
-        self.builder
+        let save_call = self
+            .builder
             .build_call(f, &[], "loop_sp")
-            .map_err(|e| format!("loop stacksave: {e}"))?
+            .map_err(|e| format!("loop stacksave: {e}"))?;
+        let stack_pointer = save_call
             .try_as_basic_value()
             .basic()
-            .ok_or_else(|| "llvm.stacksave returned void".to_string())
-            .map(|v| v.into_pointer_value())
+            .ok_or_else(|| "llvm.stacksave returned void".to_string())?
+            .into_pointer_value();
+        let save_instruction = stack_pointer
+            .as_instruction()
+            .ok_or_else(|| "llvm.stacksave result is not an instruction".to_string())?;
+        Ok(LoopStackGuard {
+            stack_pointer,
+            save_instruction,
+            restore_instructions: std::cell::RefCell::new(Vec::new()),
+        })
     }
 
     /// Release the current iteration's allocas by restoring the stack pointer captured
     /// by `loop_stack_save` — emitted at every loop back-edge and at loop exit. See
     /// `loop_stack_save` for the full rationale and safety argument.
-    fn loop_stack_restore(&self, sp: PointerValue<'ctx>) -> Result<(), String> {
+    fn loop_stack_restore(&self, guard: &LoopStackGuard<'ctx>) -> Result<(), String> {
         let f = crate::runtime_decls::declare_fn(
             self.module,
             "llvm.stackrestore.p0",
             self.ctx.void_type().fn_type(&[self.ptr().into()], false),
         );
-        self.builder
-            .build_call(f, &[sp.into()], "")
+        let restore_call = self
+            .builder
+            .build_call(f, &[guard.stack_pointer.into()], "")
             .map_err(|e| format!("loop stackrestore: {e}"))?;
+        guard.restore_instructions.borrow_mut().push(
+            restore_call
+                .try_as_basic_value()
+                .instruction()
+                .ok_or_else(|| "loop stackrestore: call is not an instruction".to_string())?,
+        );
         Ok(())
+    }
+
+    fn loop_stack_end(&self, guard: &LoopStackGuard<'ctx>) -> Result<(), String> {
+        self.loop_stack_restore(guard)?;
+        if self.loop_allocates_after_save(guard)? {
+            return Ok(());
+        }
+        for restore in guard.restore_instructions.borrow().iter() {
+            restore.erase_from_basic_block();
+        }
+        guard.save_instruction.erase_from_basic_block();
+        Ok(())
+    }
+
+    fn loop_allocates_after_save(&self, guard: &LoopStackGuard<'ctx>) -> Result<bool, String> {
+        let save_block = guard
+            .save_instruction
+            .get_parent()
+            .ok_or_else(|| "loop stacksave is not in a block".to_string())?;
+        let is_alloca = |instruction: &inkwell::values::InstructionValue<'ctx>| {
+            instruction.get_opcode() == inkwell::values::InstructionOpcode::Alloca
+        };
+        let mut instruction = guard.save_instruction.get_next_instruction();
+        while let Some(current) = instruction {
+            if is_alloca(&current) {
+                return Ok(true);
+            }
+            instruction = current.get_next_instruction();
+        }
+        let mut block = save_block.get_next_basic_block();
+        while let Some(current_block) = block {
+            let mut instruction = current_block.get_first_instruction();
+            while let Some(current) = instruction {
+                if is_alloca(&current) {
+                    return Ok(true);
+                }
+                instruction = current.get_next_instruction();
+            }
+            block = current_block.get_next_basic_block();
+        }
+        Ok(false)
     }
 
     fn get_or_define_internal_fn(
@@ -13348,7 +13412,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
                 // point when this function is admitted (Phase 6), else the legacy
                 // budget-tick + branch.
                 if let Some(sp) = loop_sp {
-                    cg.loop_stack_restore(sp)?;
+                    cg.loop_stack_end(&sp)?;
                 }
                 emit_sm_loop_back_edge(
                     cg,
@@ -13739,7 +13803,7 @@ fn lower_sm_for<'ctx, 'g>(
         if !is_block_terminated(cg) {
             // Release this iteration's allocas before the back edge (leaf bodies only).
             if let Some(sp) = loop_sp {
-                cg.loop_stack_restore(sp)?;
+                cg.loop_stack_end(&sp)?;
             }
             let idx_after = state_machine::load_local_slot(
                 cg.ctx,
@@ -13950,7 +14014,7 @@ fn lower_sm_for<'ctx, 'g>(
         if !is_block_terminated(cg) {
             // Release this iteration's allocas before the back edge (leaf bodies only).
             if let Some(sp) = loop_sp {
-                cg.loop_stack_restore(sp)?;
+                cg.loop_stack_end(&sp)?;
             }
             release_sm_loop_copy(
                 cg,
@@ -14261,7 +14325,7 @@ fn lower_sm_for<'ctx, 'g>(
         if !is_block_terminated(cg) {
             // Release this iteration's allocas before the back edge (leaf bodies only).
             if let Some(sp) = loop_sp {
-                cg.loop_stack_restore(sp)?;
+                cg.loop_stack_end(&sp)?;
             }
             // A body that suspends released the copies it held at the iteration's end
             // (`close_temporaries`); the entry is not read after a `wait` (Check 2c).
@@ -20585,7 +20649,7 @@ fn emit_loop_preempt<'ctx>(cg: &mut Cg<'ctx, '_>) -> Result<(), String> {
 fn sm_leaf_loop_stack_save<'ctx>(
     cg: &Cg<'ctx, '_>,
     body: &ynz_ast::nodes::Block,
-) -> Result<Option<PointerValue<'ctx>>, String> {
+) -> Result<Option<LoopStackGuard<'ctx>>, String> {
     let body_suspends = body.stmts.iter().any(|s| stmt_needs_sm_walker(cg, s));
     if cg.back_edge_yield && !body_suspends {
         Ok(Some(cg.loop_stack_save()?))
@@ -21420,14 +21484,14 @@ fn lower_stmt_while<'ctx>(
     lower_block_stmts(cg, body)?;
     if !is_block_terminated(cg) {
         emit_loop_preempt(cg)?;
-        cg.loop_stack_restore(loop_sp)?;
+        cg.loop_stack_restore(&loop_sp)?;
         cg.builder
             .build_unconditional_branch(header_bb)
             .map_err(|e| format!("{e}"))?;
     }
 
     cg.builder.position_at_end(exit_bb);
-    cg.loop_stack_restore(loop_sp)?;
+    cg.loop_stack_end(&loop_sp)?;
     Ok(())
 }
 
@@ -21521,7 +21585,7 @@ fn lower_stmt_for<'ctx>(
                 .build_store(i_slot, next_i)
                 .map_err(|e| format!("{e}"))?;
             emit_loop_preempt(cg)?;
-            cg.loop_stack_restore(loop_sp)?;
+            cg.loop_stack_restore(&loop_sp)?;
             cg.builder
                 .build_unconditional_branch(cond_bb)
                 .map_err(|e| format!("{e}"))?;
@@ -21530,7 +21594,7 @@ fn lower_stmt_for<'ctx>(
         cg.locals.remove(var);
         cg.builder.position_at_end(after_bb);
         cg.end_loop_held(held_before)?;
-        cg.loop_stack_restore(loop_sp)?;
+        cg.loop_stack_end(&loop_sp)?;
         return Ok(());
     }
 
@@ -21603,14 +21667,14 @@ fn lower_stmt_for<'ctx>(
         cg.locals.remove(var);
         if !is_block_terminated(cg) {
             emit_loop_preempt(cg)?;
-            cg.loop_stack_restore(loop_sp)?;
+            cg.loop_stack_restore(&loop_sp)?;
             cg.builder
                 .build_unconditional_branch(cond_bb)
                 .map_err(|e| format!("{e}"))?;
         }
 
         cg.builder.position_at_end(after_bb);
-        cg.loop_stack_restore(loop_sp)?;
+        cg.loop_stack_end(&loop_sp)?;
         return Ok(());
     }
 
@@ -21718,7 +21782,7 @@ fn lower_stmt_for<'ctx>(
                 .build_store(i_slot, next_i)
                 .map_err(|e| format!("{e}"))?;
             emit_loop_preempt(cg)?;
-            cg.loop_stack_restore(loop_sp)?;
+            cg.loop_stack_restore(&loop_sp)?;
             cg.builder
                 .build_unconditional_branch(cond_bb)
                 .map_err(|e| format!("{e}"))?;
@@ -21728,7 +21792,7 @@ fn lower_stmt_for<'ctx>(
         end_handover_row(cg, var, outer_row);
         cg.builder.position_at_end(after_bb);
         cg.end_loop_held(held_before)?;
-        cg.loop_stack_restore(loop_sp)?;
+        cg.loop_stack_end(&loop_sp)?;
         return Ok(());
     }
 
@@ -21815,7 +21879,7 @@ fn lower_stmt_for<'ctx>(
                 .build_store(i_slot, next_i)
                 .map_err(|e| format!("{e}"))?;
             emit_loop_preempt(cg)?;
-            cg.loop_stack_restore(loop_sp)?;
+            cg.loop_stack_restore(&loop_sp)?;
             cg.builder
                 .build_unconditional_branch(cond_bb)
                 .map_err(|e| format!("{e}"))?;
@@ -21824,7 +21888,7 @@ fn lower_stmt_for<'ctx>(
         cg.locals.remove(var);
         end_handover_row(cg, var, outer_row);
         cg.builder.position_at_end(after_bb);
-        cg.loop_stack_restore(loop_sp)?;
+        cg.loop_stack_end(&loop_sp)?;
         return Ok(());
     }
 
@@ -21943,7 +22007,7 @@ fn lower_stmt_for<'ctx>(
                 .build_store(i_slot, next_i)
                 .map_err(|e| format!("{e}"))?;
             emit_loop_preempt(cg)?;
-            cg.loop_stack_restore(loop_sp)?;
+            cg.loop_stack_restore(&loop_sp)?;
             cg.builder
                 .build_unconditional_branch(cond_bb)
                 .map_err(|e| format!("{e}"))?;
@@ -21951,7 +22015,7 @@ fn lower_stmt_for<'ctx>(
 
         cg.builder.position_at_end(after_bb);
         cg.end_loop_held(held_before)?;
-        cg.loop_stack_restore(loop_sp)?;
+        cg.loop_stack_end(&loop_sp)?;
         return Ok(());
     }
 
@@ -22066,14 +22130,14 @@ fn lower_stmt_for<'ctx>(
             .build_store(counter_slot, ctr_next)
             .map_err(|e| format!("{e}"))?;
         emit_loop_preempt(cg)?;
-        cg.loop_stack_restore(loop_sp)?;
+        cg.loop_stack_restore(&loop_sp)?;
         cg.builder
             .build_unconditional_branch(header_bb)
             .map_err(|e| format!("{e}"))?;
     }
 
     cg.builder.position_at_end(exit_bb);
-    cg.loop_stack_restore(loop_sp)?;
+    cg.loop_stack_end(&loop_sp)?;
     cg.locals.remove(var);
     Ok(())
 }
