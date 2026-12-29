@@ -50,3 +50,11 @@ slow-timeout = { period = "1800s", terminate-after = 8 }
 
 [profile.nightly.junit]
 path = "junit.xml"
+
+# Wall-clock ratio tests need free cores: this one runs two members side by side and compares
+# against one alone, so a sweep sharing the CPU turns the ratio into a load reading (nightly run
+# 52508944059: 1.48 beside the ASan and leak sweeps). `num-test-threads` makes nextest start
+# nothing else while it runs.
+[[profile.nightly.overrides]]
+filter = "test(=nightly_high_a_group_of_typed_members_takes_under_1_3_times_its_slowest_member)"
+threads-required = "num-test-threads"
