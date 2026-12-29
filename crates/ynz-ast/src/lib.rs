@@ -1,3 +1,4 @@
+mod children;
 pub mod equality;
 pub mod nodes;
 

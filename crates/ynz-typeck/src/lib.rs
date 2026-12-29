@@ -56,6 +56,7 @@ pub mod heap_moves;
 pub mod independence;
 pub mod inlay_hint_passes;
 pub mod intrinsics;
+pub mod lint;
 pub mod lints;
 pub mod loop_row_handover;
 pub mod may_block;
@@ -108,7 +109,8 @@ pub use inlay_hint_passes::{
     PromotionHint, PromotionKind, TypeHint, WaitPointHint,
 };
 pub use intrinsics::PrimitiveIntrinsicTable;
-pub use lints::lint_diagnostic;
+pub use lint::{builtin_dispatch, lint_query};
+pub use lints::{effective_severity, lint_diagnostic, severity_for_registry_value};
 pub use may_block::suspends_set_for_test as may_block_suspends_set;
 pub use queries::{
     check_query, cpu_promotion_query, exports_query, kernel_mode_input, layout_decisions_query,
