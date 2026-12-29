@@ -84,7 +84,6 @@ fn expected_counts(text: &str) -> String {
     counts.iter().map(|value| format!("{value}\n")).collect()
 }
 
-// bug: `.count()` of a string built by one producer (a literal, interpolation, concatenation, slice, case change, trim, replace, `.get`, `toString`) or read by `for (c in s)` differs from its code points, or its string leaks or is freed twice | tier: High
 #[test]
 fn high_count_of_every_kind_of_string_matches_its_code_points() {
     check_every_case(
@@ -95,7 +94,6 @@ fn high_count_of_every_kind_of_string_matches_its_code_points() {
     );
 }
 
-// bug: `.count()` in a loop compiles to a runtime call that rescans the string on every pass (9.8 ns per pass on a 5-byte string, spike #4206), not a read of the count the string already holds | tier: Medium
 #[test]
 fn count_in_a_loop_reads_the_header_instead_of_calling_the_runtime() {
     let built = build_source(&count_program("alpha"), "count in a loop", false);
