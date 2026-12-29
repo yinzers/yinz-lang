@@ -1,7 +1,3 @@
-//! Card #4338: a `for` over a `Fixed<T>` function parameter, for each element kind, is clean under
-//! AddressSanitizer, prints the right values and (where the elements own heap) frees every
-//! allocation, at both optimization levels.
-
 mod support;
 
 use support::{
