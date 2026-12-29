@@ -1,0 +1,20 @@
+shape Part {
+  qty: Int
+  price: Int
+}
+
+function firstEntry(stock: Map<Int, Part>) -> MapEntry<Int, Part> {
+  for (entry in stock) {
+    return entry
+  }
+  return firstEntry(stock)
+}
+
+function entrypoint() -> Nothing {
+  let stock: Map<Int, Part> = {}
+  let part: Part = { qty: 10, price: 100 }
+  stock.set(1, part)
+  let got = firstEntry(stock)
+  print(got.key)
+  print(got.value.qty)
+}

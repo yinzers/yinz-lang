@@ -113,8 +113,8 @@ pub use lints::lint_diagnostic;
 pub use may_block::suspends_set_for_test as may_block_suspends_set;
 pub use queries::{
     check_query, cpu_promotion_query, exports_query, kernel_mode_input, layout_decisions_query,
-    module_signatures_query, no_auto_parallel_input, soa_candidate_query, soa_force_env,
-    soa_layout_lints, CheckOutput, SignatureOutput,
+    module_signatures_query, no_auto_parallel_input, release_mode_input, soa_candidate_query,
+    soa_force_env, soa_layout_lints, CheckOutput, SignatureOutput,
 };
 pub use shapes::{ShapeDef, ShapeTable};
 pub use signatures::{build_effective_suspend_set, SignatureTable};

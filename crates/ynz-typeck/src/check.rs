@@ -5593,6 +5593,7 @@ impl<'b> Checker<'b> {
             (Some(expr), ret) => {
                 let val_ty = self.infer_expr(expr, Some(ret));
                 self.record_return(expr);
+                self.refuse_returned_map_entry(expr, &val_ty);
                 // A `-> T errors` function returns its success value `T`: its length is the one
                 // checked and inferred (an `errors` wrapper on either side is peeled).
                 self.record_returned_length(peel_errors(ret), peel_errors(&val_ty), expr.span());
@@ -5655,6 +5656,21 @@ impl<'b> Checker<'b> {
                 }
             }
         }
+    }
+
+    fn refuse_returned_map_entry(&mut self, returned: &Expr, returned_ty: &Type) {
+        let Type::MapEntry { .. } = peel_errors(returned_ty) else {
+            return;
+        };
+        self.diags.push(Diagnostic::error(
+            returned.span().clone(),
+            format!(
+                "`return` cannot hand back a `{}` — an entry is the loop's view of one slot, not a value of its own.",
+                type_name(peel_errors(returned_ty))
+            ),
+            "Return the piece you want: `return entry.key`, or `return entry.value` for the value.",
+            "The loop rewrites that view on its next turn, and the view ends with the function that holds the loop, so the caller would be left reading a slot that has moved on. Returning `entry.key` or `entry.value` hands the caller the part you actually wanted.",
+        ));
     }
 
     /// Heuristic estimate of conceptual copy cost when the user writes `.copy()`:
