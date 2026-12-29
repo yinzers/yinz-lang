@@ -1,45 +1,52 @@
 use std::collections::HashMap;
 
-use ynz_diagnostics::{Diagnostic, SourceSpan};
+use ynz_diagnostics::SourceSpan;
 
-use crate::int_ranges::{FunctionProofs, IntRangeFacts};
+use crate::{
+    int_ranges::FunctionProofs,
+    lint::{LintContext, LintNode, LintPass, NodeKind},
+};
 
-pub const INT_OVERFLOW_CHECKS_REMOVED: &str = "int-overflow-checks-removed";
-
+const INT_OVERFLOW_CHECKS_REMOVED: &str = "int-overflow-checks-removed";
 const LONGEST_QUOTED_CALCULATION: usize = 60;
 const CALCULATION_WHEN_NOT_QUOTABLE: &str = "a calculation";
 
-pub fn removed_check_lints(
-    facts: &IntRangeFacts,
-    file_path: &str,
-    source_text: &str,
-) -> Vec<Diagnostic> {
-    facts
-        .functions_taught_by_loop_limit
-        .iter()
-        .map(|function| removed_check_lint(function, file_path, source_text))
-        .collect()
-}
+pub(super) struct IntOverflowChecksRemoved;
 
-fn removed_check_lint(function: &FunctionProofs, file_path: &str, source_text: &str) -> Diagnostic {
-    let first_removed = SourceSpan::new(
-        file_path,
-        function.first_removed_start,
-        function.first_removed_end,
-    );
-    let described = describe_removed_checks(function, source_text);
-    let vars: HashMap<&str, &str> = HashMap::from([
-        ("described", described.as_str()),
-        ("function", function.function_name.as_str()),
-    ]);
-    crate::lints::lint_diagnostic(INT_OVERFLOW_CHECKS_REMOVED, first_removed, &vars).unwrap_or_else(
-        || {
-            panic!(
-                "[[lint_rule]] `{INT_OVERFLOW_CHECKS_REMOVED}` missing from \
-                 registry/features.toml: the firing site and the registry drifted"
-            )
-        },
-    )
+impl LintPass for IntOverflowChecksRemoved {
+    fn rule(&self) -> &'static str {
+        INT_OVERFLOW_CHECKS_REMOVED
+    }
+
+    fn interested_in(&self) -> &'static [NodeKind] {
+        &[NodeKind::FunctionDef]
+    }
+
+    fn visit(&self, ctx: &LintContext, node: &LintNode) {
+        let LintNode::FunctionDef(function) = node else {
+            return;
+        };
+        let Some(proofs) = ctx
+            .analyses()
+            .int_ranges
+            .functions_taught_by_loop_limit
+            .iter()
+            .find(|proofs| proofs.name_start == function.name_span.start)
+        else {
+            return;
+        };
+        let described = describe_removed_checks(proofs, ctx.full_source_text());
+        let first_removed = SourceSpan::new(
+            function.name_span.file.clone(),
+            proofs.first_removed_start,
+            proofs.first_removed_end,
+        );
+        let vars: HashMap<&str, &str> = HashMap::from([
+            ("described", described.as_str()),
+            ("function", function.name),
+        ]);
+        ctx.report(INT_OVERFLOW_CHECKS_REMOVED, &first_removed, &vars);
+    }
 }
 
 fn describe_removed_checks(function: &FunctionProofs, source_text: &str) -> String {

@@ -274,7 +274,7 @@ The compiler warns each time the word appears, then reads it as an ordinary name
 
 ## Suggestions — informational, the build still succeeds
 
-Suggestions are informational. The IDE shows all of them. `ynz build` prints the ones that come from a lint rule as `SUGGESTION:` lines, and the build still succeeds. The hint about an `Array` that could be `Fixed`, or a `let` that could be `const`, shows in the IDE only.
+Suggestions are informational. The IDE shows all of them as hints. `ynz build` prints the ones that come from a lint rule as `SUGGESTION:` lines, and the build still succeeds. The hint about an `Array` that could be `Fixed`, or a `let` that could be `const`, shows in the IDE only.
 
 **An array that never grows, and a variable that never changes.** When nothing grows an `Array<T>` after it is created, the compiler stores it as `Fixed<T>`. When nothing reassigns a `let`, the compiler treats it as `const`. The IDE underlines the `Array` or the `let` you wrote with a dotted line. Hover for the explanation. The lightbulb action rewrites the word for you. See [REF-ide-hints.md](REF-ide-hints.md).
 
@@ -318,5 +318,23 @@ Fields of `Counters` are used by different background tasks, but the compiler co
 Keep hot cross-task state in a shape declared in the same file and not exported. The compiler pads that kind of shape automatically.
 
 **Arrays stored as separate per-field arrays.** The rule `array-using-soa-layout` tells you when the compiler stores a large, never-grown `Array` of shape values as one block of memory per field because your loops read at most two fields. There is nothing to change. The program behaves the same either way.
+
+**A function with many parameters.** The rule `long-parameter-list` fires on a function with five or more parameters:
+
+```ynz
+function describe(name: String, health: Int, mana: Int, level: Int, gold: Int) -> Int {
+  return health + mana + level + gold
+}
+
+function entrypoint() -> Nothing {
+  print(describe(`Ana`, 1, 2, 3, 4))
+}
+```
+
+```
+`describe` takes 5 parameters, so every call has to line up 5 values in the right order.
+```
+
+Group the parameters into a shape and take one value of it instead. The message writes the shape out for you, using your parameter names and types.
 
 **Overflow checks the compiler left out.** The rule `int-overflow-checks-removed` fires once for each function where the compiler proved from a loop's fixed limit that some `Int` additions, subtractions or multiplications in the loop can never overflow, so it left out their overflow check. There is nothing to change. To keep the speed when you change the loop, write its limit as a number or as a `let` you never change; a limit only known while the program runs gives its calculations their check back.

@@ -1,7 +1,8 @@
 use ynz_diagnostics::{DiagnosticKind, Severity};
 use ynz_parser::{CompilerDb, SourceFile};
-use ynz_typeck::int_overflow_lints;
-use ynz_typeck::int_range_lints::INT_OVERFLOW_CHECKS_REMOVED;
+use ynz_typeck::lint_query;
+
+const INT_OVERFLOW_CHECKS_REMOVED: &str = "int-overflow-checks-removed";
 
 const COUNTED_LOOP: &str = "
 function entrypoint() -> Nothing {
@@ -51,7 +52,13 @@ fn lints_for(program: &str) -> Vec<ynz_diagnostics::Diagnostic> {
     let mut db = CompilerDb::default();
     let source = SourceFile::new(&db, "program.ynz".to_string(), program.to_string());
     db.register_source(source);
-    int_overflow_lints(&db, source)
+    lint_query(&db, source)
+        .iter()
+        .filter(|lint| {
+            matches!(&lint.kind, Some(DiagnosticKind::LintRule { rule }) if *rule == INT_OVERFLOW_CHECKS_REMOVED)
+        })
+        .cloned()
+        .collect()
 }
 
 #[test]

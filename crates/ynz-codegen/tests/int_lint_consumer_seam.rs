@@ -1,7 +1,8 @@
 use ynz_codegen::codegen_query;
 use ynz_diagnostics::DiagnosticKind;
 use ynz_parser::{CompilerDb, SourceFile};
-use ynz_typeck::int_range_lints::INT_OVERFLOW_CHECKS_REMOVED;
+
+const INT_OVERFLOW_CHECKS_REMOVED: &str = "int-overflow-checks-removed";
 
 const COUNTED_LOOP: &str =
     include_str!("../../ynz-driver/tests/int_range_programs/counted_loop.ynz");

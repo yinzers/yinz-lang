@@ -1,0 +1,79 @@
+use std::{cell::Cell, cell::RefCell, collections::HashMap, collections::HashSet};
+
+use ynz_diagnostics::{Diagnostic, SourceSpan};
+
+use crate::{
+    effective_ownership::EffectiveOwnershipReport, int_ranges::IntRangeFacts, soa::LayoutDecisions,
+};
+
+pub struct LintAnalyses<'a> {
+    pub effective_ownership: &'a EffectiveOwnershipReport,
+    pub suspends_set: &'a HashSet<String>,
+    pub layout: &'a LayoutDecisions,
+    pub int_ranges: &'a IntRangeFacts,
+}
+
+pub struct LintContext<'a> {
+    analyses: LintAnalyses<'a>,
+    source_text: &'a str,
+    reported: RefCell<Vec<Diagnostic>>,
+    current_function: Cell<Option<&'a str>>,
+    block_depth: Cell<u32>,
+}
+
+impl<'a> LintContext<'a> {
+    pub(super) fn new(analyses: LintAnalyses<'a>, source_text: &'a str) -> Self {
+        Self {
+            analyses,
+            source_text,
+            reported: RefCell::new(Vec::new()),
+            current_function: Cell::new(None),
+            block_depth: Cell::new(0),
+        }
+    }
+
+    pub fn analyses(&self) -> &LintAnalyses<'a> {
+        &self.analyses
+    }
+
+    pub fn source_text(&self, span: &SourceSpan) -> Option<&'a str> {
+        self.source_text.get(span.start..span.end)
+    }
+
+    pub fn full_source_text(&self) -> &'a str {
+        self.source_text
+    }
+
+    pub fn current_function(&self) -> Option<&'a str> {
+        self.current_function.get()
+    }
+
+    pub fn block_depth(&self) -> u32 {
+        self.block_depth.get()
+    }
+
+    pub fn report(&self, rule: &str, span: &SourceSpan, vars: &HashMap<&str, &str>) {
+        let diagnostic = super::report::rule_diagnostic(rule, span, vars);
+        self.reported.borrow_mut().push(diagnostic);
+    }
+
+    pub(super) fn enter_function(&self, name: &'a str) {
+        self.current_function.set(Some(name));
+    }
+
+    pub(super) fn leave_function(&self) {
+        self.current_function.set(None);
+    }
+
+    pub(super) fn enter_block(&self) {
+        self.block_depth.set(self.block_depth.get() + 1);
+    }
+
+    pub(super) fn leave_block(&self) {
+        self.block_depth.set(self.block_depth.get() - 1);
+    }
+
+    pub(super) fn into_diagnostics(self) -> Vec<Diagnostic> {
+        self.reported.into_inner()
+    }
+}
