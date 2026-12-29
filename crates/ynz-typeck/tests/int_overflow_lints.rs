@@ -26,21 +26,8 @@ function entrypoint() -> Nothing {
 }
 ";
 
-const RUNTIME_LIMIT: &str = "
-function total(reps: Int) -> Int {
-  let i: Int = 0
-  let acc: Int = 0
-  while (i < reps) {
-    acc = acc + (i % 7) + 1
-    i = i + 1
-  }
-  return acc
-}
-
-function entrypoint() -> Nothing {
-  print(total(1000).toString())
-}
-";
+const RUNTIME_LIMIT: &str =
+    include_str!("../../ynz-driver/tests/int_range_programs/runtime_trip_count.ynz");
 
 const COUNT_LIMITED_ACCUMULATOR: &str = "
 function countBigNames(names: Array<String>) -> Int {

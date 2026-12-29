@@ -3,18 +3,8 @@ use ynz_diagnostics::DiagnosticKind;
 use ynz_parser::{CompilerDb, SourceFile};
 use ynz_typeck::int_range_lints::INT_OVERFLOW_CHECKS_REMOVED;
 
-const COUNTED_LOOP: &str = "
-function entrypoint() -> Nothing {
-  let reps: Int = 1000
-  let i: Int = 0
-  let acc: Int = 0
-  while (i < reps) {
-    acc = acc + (i % 7) + 1
-    i = i + 1
-  }
-  print(acc.toString())
-}
-";
+const COUNTED_LOOP: &str =
+    include_str!("../../ynz-driver/tests/int_range_programs/counted_loop.ynz");
 
 #[test]
 fn medium_tier_the_overflow_check_lint_reaches_the_codegen_query_diagnostic_bucket() {

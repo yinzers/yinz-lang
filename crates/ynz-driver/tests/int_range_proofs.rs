@@ -5,34 +5,9 @@ use support::{
     check_named_cases, named_case, run_built, Built, RunOutput,
 };
 
-const COUNTED_LOOP_ACCUMULATOR: &str = "
-function entrypoint() -> Nothing {
-  let reps: Int = 1000
-  let i: Int = 0
-  let acc: Int = 0
-  while (i < reps) {
-    acc = acc + (i % 7) + 1
-    i = i + 1
-  }
-  print(acc.toString())
-}
-";
+const COUNTED_LOOP_ACCUMULATOR: &str = include_str!("int_range_programs/counted_loop.ynz");
 
-const RUNTIME_TRIP_COUNT: &str = "
-function total(reps: Int) -> Int {
-  let i: Int = 0
-  let acc: Int = 0
-  while (i < reps) {
-    acc = acc + (i % 7) + 1
-    i = i + 1
-  }
-  return acc
-}
-
-function entrypoint() -> Nothing {
-  print(total(1000).toString())
-}
-";
+const RUNTIME_TRIP_COUNT: &str = include_str!("int_range_programs/runtime_trip_count.ynz");
 
 const CALL_RESULT_PLUS_ONE: &str = "
 function biggest() -> Int {
@@ -88,13 +63,23 @@ fn assert_same_run(label: &str, pruned: &RunOutput, kept: &RunOutput) {
     );
 }
 
+fn build_and_run_both(
+    label: &str,
+    program: &str,
+    no_optimize: bool,
+) -> (Built, Built, RunOutput, RunOutput) {
+    let pruned_build = build_source(program, label, no_optimize);
+    let kept_build = build_source_keeping_all_overflow_checks(program, label, no_optimize);
+    let pruned = run_built(&pruned_build);
+    let kept = run_built(&kept_build);
+    assert_same_run(label, &pruned, &kept);
+    (pruned_build, kept_build, pruned, kept)
+}
+
 fn check_program(label: &str, program: &str, expected_stdout: &str, removed_checks: usize) {
     at_both_optimization_levels(|no_optimize| {
-        let pruned_build = build_source(program, label, no_optimize);
-        let kept_build = build_source_keeping_all_overflow_checks(program, label, no_optimize);
-        let pruned = run_built(&pruned_build);
-        let kept = run_built(&kept_build);
-        assert_same_run(label, &pruned, &kept);
+        let (pruned_build, kept_build, pruned, kept) =
+            build_and_run_both(label, program, no_optimize);
         assert_eq!(
             pruned.stdout, expected_stdout,
             "{label} (no_optimize={no_optimize}): stderr:\n{}",
@@ -114,11 +99,8 @@ fn check_program(label: &str, program: &str, expected_stdout: &str, removed_chec
 
 fn check_program_fails_loudly(label: &str, program: &str, remaining_checks: usize) {
     at_both_optimization_levels(|no_optimize| {
-        let pruned_build = build_source(program, label, no_optimize);
-        let kept_build = build_source_keeping_all_overflow_checks(program, label, no_optimize);
-        let pruned = run_built(&pruned_build);
-        let kept = run_built(&kept_build);
-        assert_same_run(label, &pruned, &kept);
+        let (pruned_build, kept_build, pruned, kept) =
+            build_and_run_both(label, program, no_optimize);
         assert_ne!(
             pruned.exit_code, 0,
             "{label}: must fail, printed {}",
