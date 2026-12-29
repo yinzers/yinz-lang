@@ -343,7 +343,27 @@ Dana
 75
 ```
 
-`.set()` replaces an element that already exists. Writing past the end of an `Array<T>` stops the program when it runs; use `.add()` to put an item at the end.
+`.set()` replaces an element that already exists; use `.add()` to put an item at the end.
+
+Writing to a position the `Array<T>` does not hold (past the end, or below 0) is a runtime error. The program stops with a message that names the position, how many items the array holds, and the line of the write:
+
+```ynz
+function entrypoint() -> Nothing {
+  let scores: Array<Int> = [10, 20, 30]
+  scores[5] = 99
+}
+```
+
+```text
+RUNTIME ERROR: array write out of range (index 5, count 3) at main.ynz:3:3
+
+  To add an item at the end, use .add(value). To replace an item, check the position first:
+    if (position < items.count()) { items[position] = value }
+
+  Why: Writing by position replaces an item that is already there. Position 5 has no item, because the array holds 3 items (positions 0 to 2). Yinz stops here instead of guessing where the value should go.
+```
+
+Inside a `background` task, only that task stops (see "When the task fails" in the concurrency reference).
 
 ---
 
