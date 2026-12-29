@@ -32,9 +32,9 @@ impl LintPass for LongParameterList {
             let Some(parameter_type) = ctx.source_text(parameter.type_span) else {
                 return;
             };
-            shape_fields.push(format!("{}: {}", parameter.name, parameter_type));
+            shape_fields.push(format!("  {}: {}", parameter.name, parameter_type));
         }
-        let shape_fields = shape_fields.join(", ");
+        let shape_fields = shape_fields.join("\n");
         let parameter_count = function.parameters.len().to_string();
         let shape_name = parameters_shape_name(function.name);
         let vars = HashMap::from([

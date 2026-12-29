@@ -40,7 +40,7 @@ macro_rules! long_parameter_list_case {
                     Some(DiagnosticKind::LintRule { rule }) if *rule == "long-parameter-list"
                 ));
                 assert!(
-                    lint.what_instead.contains("value0: Int, value1: Int"),
+                    lint.what_instead.contains("  value0: Int\n  value1: Int"),
                     "the fix must name the real parameters; got: {}",
                     lint.what_instead
                 );
@@ -109,4 +109,28 @@ fn medium_every_registry_rule_and_every_pass_are_paired() {
             "[[lint_rule]] `{registry_rule}` has no pass: add a LintPass for it in lint/passes"
         );
     }
+}
+
+fn suggested_shape_text(what_instead: &str) -> &str {
+    let (_, shape_text) = what_instead
+        .split_once(":\n")
+        .expect("the suggestion shows the shape after a colon and a line break");
+    shape_text
+}
+
+#[test]
+fn medium_suggested_shape_text_builds_instead_of_failing_on_commas() {
+    let lints = lints_for(&program_with_parameters(5));
+    let suggested_shape = suggested_shape_text(&lints[0].what_instead);
+    let program =
+        format!("{suggested_shape}\n\nfunction entrypoint() -> Nothing {{\n  print(`ok`)\n}}\n");
+    let mut db = CompilerDb::default();
+    let sf = SourceFile::new(&db, "suggested_shape.ynz".to_string(), program.clone());
+    db.register_source(sf);
+    let check = ynz_typeck::check_query(&db, sf);
+    assert!(
+        !check.diagnostics.has_errors(),
+        "the suggested text must build; program:\n{program}\ndiagnostics: {:#?}",
+        check.diagnostics
+    );
 }
