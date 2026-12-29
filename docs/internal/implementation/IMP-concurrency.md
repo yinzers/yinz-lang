@@ -1065,13 +1065,23 @@ The scheduler model (what yields, which loops qualify, admission) stays in [`IMP
 
 The budget is a per-worker signed 64-bit counter that compiled code decrements inline. No back edge calls the runtime unless the budget has expired and the loop is about to yield.
 
-- **Plain (non-yielding) back edge**: `load; sub 1; store` on the counter. No branch, no call. A plain loop cannot yield (no frame, no Pending); its only job is to spend budget that the next yielding back edge on the same worker collects.
-- **Yielding (state-machine) back edge**: the same decrement, then `br (new <= 0), preempt_expired, header`. `preempt_expired` calls `ynz_rt_preempt_wake(waker_ctx)`, stores the interval back into the counter, and falls into the existing `sm_backedge_yield` block (store resume point, return Pending). The yield mechanism, the qualifying-loop predicate and the admission verdict do not change.
+- **Plain (non-yielding) loop**: `load; sub 1; store` on the counter at the loop header, before the loop condition (see "Where the tick sits"). No branch, no call. A plain loop cannot yield (no frame, no Pending); its only job is to spend budget that the next yielding back edge on the same worker collects.
+- **Yielding (state-machine) loop**: the same decrement at the loop header; the back edge then loads the counter and branches `br (counter <= 0), preempt_expired, header`. `preempt_expired` calls `ynz_rt_preempt_wake(waker_ctx)`, stores the interval back into the counter, and falls into the existing `sm_backedge_yield` block (store resume point, return Pending). The yield mechanism, the qualifying-loop predicate and the admission verdict do not change.
 - **The counter**: `@ynz_preempt_budget`, an `i64` thread-local, `weak` linkage, initial value `PREEMPT_YIELD_INTERVAL` = `1 << 20`. Each source file compiles to its own object, so every module defines it and the linker merges the copies. The interval constant moves from the runtime into codegen (one home).
 - **The runtime**: `ynz_rt_check_preempt` and its thread-local countdown are removed. `ynz_rt_preempt_wake(waker_ctx)` keeps only the off-thread wake (blocking-pool `wake`, the tokio#5115 reason in the current code) and returns nothing. The decision to yield is now made in IR, from the counter alone.
 - **What a plain loop did before this change, and does now**: nothing that lets a sibling run. The call-based check (`emit_loop_preempt` passing a null waker to `ynz_rt_check_preempt`, discarding the result) took the null-waker branch: it set the countdown to 0 and returned true. It scheduled no wake and set no flag other than that latched 0, so no task was requeued by a plain loop. The latched 0 is what the inline counter keeps: a plain tick past expiry leaves the counter at or below 0, and the next yielding back edge on the worker yields. Plain loops lose nothing, and a plain loop alone still cannot yield (the residual in `IMP-no-function-coloring.md`).
 
 Why inline and not a call: a call into the runtime costs about 1.0 ns per iteration (spike #4206: `cpu_loop` 42.2 ms shipped against 22.3 ms with the call removed, `shape_alloc` 17.5 against 8.9, `typed_members_hoisted` 165 against 108), and being opaque it blocks unrolling and closed-form folding. A load/sub/store on a global the optimizer can see does not: in a loop with no other call LLVM keeps the count in a register and writes it once after the loop.
+
+### Where the tick sits
+
+The tick is the first thing in the loop header, before the loop condition, and the back edge of a yielding loop only loads the counter and compares. It does not sit on the back edge.
+
+- **Why not the back edge**: a loop body has exits that read memory (the overflow, bounds and divide panics are calls to a runtime function, and a `return` or error leaves the loop). With the store at the bottom of the turn, those exits can be reached before this turn's store, so LLVM cannot prove the store runs on every path out. It promotes the load to a register and keeps the store in the loop (shipped `cpu_loop` IR at -O2: a `store ... @ynz_preempt_budget` per unrolled turn beside `ynz_panic_overflow`). The store costs soa_physics 21.6 to 15.6 ms and typed_members 111.7 to 101.6 ms (#4214).
+- **Why the header**: the header runs on every path, so the tick dominates every exit of the loop. LLVM then keeps the count in a register for the whole run and writes it once on each exit edge: the normal exit, each panic exit (before the panic call) and the yield exit (before `ynz_rt_preempt_wake`). A panic or early `return` therefore still leaves the exact count in memory.
+- **Why not the body top after the condition** (tested): for a plain loop it is promoted too, but with the yielding back edge's load-compare-exit shape the store stays in the loop. The header position is promoted for both shapes.
+- **A yielding loop whose body suspends** keeps the store in the loop, because its suspending calls read memory. That is the existing cost and does not change; the header tick plus the back-edge load is the same work as before there.
+- **Callsite toggle**: `YNZ_PREEMPT_CALLSITE_CHECKS` ticks before a user call, not in a loop; it keeps `emit_loop_preempt` and its position.
 
 ### One count per worker, not per loop
 
@@ -1079,19 +1089,21 @@ The counter is shared by every loop that runs on the worker thread. A per-loop c
 
 ### Fairness bound
 
-- Let `B` = `1 << 20`. Each back edge executed on a worker, plain or yielding, spends 1 from that worker's counter.
-- A yielding back edge yields when the counter after its own decrement is `<= 0`, then resets to `B`. So between two yields on one worker at most `B` back edges run, plus the plain-loop iterations spent between the expiry and the next yielding back edge.
+- Let `B` = `1 << 20`. Each loop-header execution on a worker, plain or yielding (every turn, plus the one failing condition test that ends a loop run), spends 1 from that worker's counter.
+- A yielding back edge yields when the counter it loads there is `<= 0` (every tick of that turn, the header's and any inner loop's or callee's, already spent), then resets to `B`. So between two yields on one worker at most `B` header executions run, plus the plain-loop iterations spent between the expiry and the next yielding back edge.
 - A single long yielding loop yields every `B` iterations.
 - A task of many short inner loops yields at the first yielding back edge after expiry. If the inner loops are plain loops in a callee, they spend budget and the caller's next yielding back edge collects it, so the caller yields after at most one outer iteration past expiry.
 - A task with no yielding back edge cannot yield. This is the named residual in `IMP-no-function-coloring.md` and does not change.
 
 ### Determinism
 
-Whether a back edge yields is a pure function of how many back edges ran on that worker since its last yield. There is no clock. The sequence is the one the call-based check produced: the old countdown yielded on the `B`-th tick after a reset (or at once when a plain tick had latched expiry at 0), the new counter yields when `B - ticks <= 0`, which is the same tick, and a plain tick past expiry leaves the counter at or below 0 exactly as the latch did. Output of a program matches the build before this change at `-O0` and `-O2`.
+Whether a back edge yields is a pure function of how many loop-header executions ran on that worker since its last yield. There is no clock. Moving the tick from the back edge to the header adds one tick per loop run (the failing condition test), so yield positions shift by that count against the build before this change; the shifted sequence is still a fixed function of the ticks, so a run is repeatable, and a program whose output does not depend on how tasks interleave prints what it printed before. A plain tick past expiry still leaves the counter at or below 0, so the next yielding back edge on the worker yields. Output of a program matches the build before this change at `-O0` and `-O2`.
 
 ### Foundation and proof
 
 The new thing everything stands on is a thread-local global written by generated code in several objects. Proven on the target before design (run, not reading): two LLVM modules each defining `@budget = weak thread_local global i64 1048576`, linked with `clang-18 -no-pie` (the driver's link line), give one symbol; a spawned pthread starts from `1048576` and its own decrements do not show on the main thread, and the main thread sees both modules' decrements. The cost claim is proven by the first measurement of the build: `cpu_loop`, `shape_alloc` and `typed_members_hoisted` measured the way spike #4206 measured them (post-pipeline IR, `taskset -c 0`, one process at a time, medians), against the spike's no-preempt and register-countdown figures.
+
+The tick position is proven by an `opt-18 -passes='default<O2>'` run of a hand-written loop (a `while` with a checked add that calls a noreturn panic, one counter tick, the yielding shape adding a back-edge load-compare to an exit that calls an opaque wake): with the tick at the back edge the loop keeps a `store` to the counter; with it at the header the loop has no store and the stores sit on the exit edges (before the panic call and before the wake call); with it at the body top the plain loop has none but the yielding shape keeps its store. The build's first run repeats that proof on the real `-O2` IR of `cpu_loop`, `soa_physics` and `typed_members`.
 
 ### Tests
 
@@ -1101,7 +1113,10 @@ High tier (scheduling, yield correctness), in `crates/ynz-driver/tests/v03_m7_ba
 - `sm_nested_short_loops_yield_worker_to_sibling_task`: 900000 outer iterations of a 200-iteration inner loop, each below the interval on its own.
 - `sm_loop_calling_plain_loop_yields_worker_to_sibling_task`: a yielding outer loop whose body calls a plain function holding a loop.
 - Six `high_budget_tick_keeps_*_output_at_o0/o2` cases: stdout equals what the build before this change printed, at `YNZ_NO_OPTIMIZE=1` and at the default pipeline.
+- `high_budget_survives_loop_exits` (new): a plain callee loop leaves by an early `return` after 600000 turns, and a yielding outer loop calls it until the interval is spent; the sibling task still progresses, so the budget spent on that exit path was not lost.
 - With the expiry branch replaced by an unconditional branch to the header, nine of these ten tests fail (the tenth, `non_sm_hot_loop_relies_on_blocking_pool_routing_not_preemption`, covers the plain-loop residual and does not depend on the yield).
+
+High tier, in `crates/ynz-driver/tests/` (built with `--emit-ir`, the post-pipeline IR): `high_budget_store_leaves_the_plain_loop_at_o2` (new). A hot plain loop with a checked add has no `store` to `@ynz_preempt_budget` in its loop blocks, and its panic exit stores the counter before the `ynz_panic_overflow` call. It guards the bug where the per-turn store comes back (the 6 to 10 ms loss on `soa_physics` and `typed_members`) or a panic exit drops the spent budget. With the tick moved back to the back edge it fails.
 
 Medium tier, in `crates/ynz-codegen/tests/golden.rs`: a plain back edge spends the budget with no runtime call, and the one call a yielding back edge makes sits in `sm_backedge_preempt_expired`. This replaced the assertion that the IR contains `ynz_rt_check_preempt`; the nightly per-call-cost test of that function is deleted with it, and these two cases guard the same bug (a runtime call back at every back edge).
 
@@ -1109,8 +1124,8 @@ Fixtures that must stay hogs hold work LLVM cannot fold: with no opaque call in 
 
 ### When it runs, and what it costs
 
-- **Time**: codegen emits the tick at the existing `emit_loop_preempt` sites and in `emit_sm_loop_back_edge`; no new analysis, no new query.
-- **Cost**: a plain back edge pays one decrement (folded to one subtract per loop where the loop has no call); a yielding back edge pays the decrement and one predictable compare-and-branch. Expected result: `cpu_loop` near the spike's register-countdown 22.7 ms or better, not the 16.1 ms of careful Rust; the remaining gap there is the stack save and overflow checks, which other cards own. If the plain tick is not promoted out of the loop in the measurement (`cpu_loop` stays near 40 ms), the design is wrong and returns to review before more code.
+- **Time**: codegen emits the tick at the existing `emit_loop_preempt` sites moved to the top of each loop header, and in `emit_sm_loop_back_edge` (which now only loads and compares); no new analysis, no new query, no compile-time cost beyond one load, sub and store per loop.
+- **Cost**: a plain loop pays one decrement per header execution, which LLVM keeps in a register and stores once per exit edge (the loop has no per-turn store, as on the shipped build); a yielding loop pays the decrement and one predictable compare-and-branch. Expected result (#4214, tick moved to the top): `soa_physics` 21.6 to 15.6 ms (with #4244), `typed_members` 111.7 to 101.6 ms (min), `cpu_loop` about 1 ms (1.0 ms with the tick at the top against 1.5 ms with the store removed outright). If the real IR still keeps a per-turn store in the loop, the design returns to review before more code.
 - **`YNZ_PREEMPT_CALLSITE_CHECKS`**: the call-site toggle emits the same tick, so it is now cheap, but the deferral `preempt-callsite-checks` stands until someone re-measures the fib microbenchmark with the tick.
 - **`--kernel`**: unchanged; the current call already needs the runtime and the tick needs only target thread-local support.
 
