@@ -575,7 +575,7 @@ Add a `Channel<T>` parameter to the task's function and pass a channel when you 
 
 **Receiving FROM the task:** `scout.receive()` gives you the next thing the task delivers. For a function like `gradeProspect` that returns a value, that's its final result. It comes with `errors`, because the task might have failed. Handle it like any other `errors` value (here, `graded.or(0)` falls back to 0).
 
-**When the task fails.** A runtime error inside a task (dividing by zero, an overflow) ends only that task. Every other task keeps running, and the waiter gets the failure through `.receive()`, as an error:
+**When the task fails.** A runtime error inside a task (dividing by zero, an overflow, writing to an array position that does not exist) ends only that task. Every other task keeps running, and the waiter gets the failure through `.receive()`, as an error:
 
 ```ynz
 function divide(top: Int, bottom: Int) -> Int errors {

@@ -610,12 +610,20 @@ impl Walk<'_> {
                 .is_some_and(|ty| matches!(ty, Type::Number { precision } if *precision <= DECIMAL128_MAX_PRECISION))
     }
 
+    fn envelope_owns_argument(&self, arg: &Expr) -> bool {
+        match self.type_of(arg) {
+            Some(ty) if is_owned_text(ty) => true,
+            Some(Type::Shape { .. }) => self.builds_a_value(arg),
+            _ => false,
+        }
+    }
+
     /// An argument of a Yinz function that typeck coerces into a union parameter (`kind(`text`)`) is
     /// copied into an envelope the call mints; when the callee only reads it (anything but `give`) the
     /// envelope is a temporary of the statement: it owns the text it wrapped (a copy, or the fresh
     /// string moved in) and nothing else releases it. Recorded under the argument's span, and codegen
-    /// reads the union slot from `union_coercions` for the temporary's type. Only owned text enters
-    /// an envelope by copy: a shape variant is viewed, an `int` owns nothing.
+    /// reads the union slot from `union_coercions` for the temporary's type. Owned text enters an
+    /// envelope by copy, a fresh shape (a call result) is viewed and owned by it alone, an `int` owns nothing.
     ///
     /// O(1) time.
     fn envelope_argument(&mut self, arg: &Expr, usage: Use, key: Span, suppress: bool) {
@@ -623,7 +631,7 @@ impl Walk<'_> {
         if usage != Use::Borrowed
             || suppress
             || !self.facts.union_coercions.contains_key(&span)
-            || !self.type_of(arg).is_some_and(is_owned_text)
+            || !self.envelope_owns_argument(arg)
         {
             return;
         }
