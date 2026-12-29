@@ -61,7 +61,7 @@
 26 crates/ynz-driver/tests/post_suspension_local_not_crossing.rs
 17 crates/ynz-driver/tests/run_cli.rs
 153 crates/ynz-driver/tests/support/mod.rs
-57 crates/ynz-driver/tests/v03_m6_number_spawn_boundary.rs
+56 crates/ynz-driver/tests/v03_m6_number_spawn_boundary.rs
 30 crates/ynz-driver/tests/v03_m6_recursive_spike_cancel.rs
 23 crates/ynz-driver/tests/v03_m6_shape_arg_frame_backing.rs
 19 crates/ynz-driver/tests/v03_m6_ufcs_suspension.rs

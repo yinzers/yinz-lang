@@ -4,7 +4,7 @@ description: "Three ways to hold multiple values."
 tags:
   - "yinz-compiler"
 created_at: "2026-05-12"
-updated_at: "2026-11-20"
+updated_at: "2026-12-29"
 status: "active"
 author: "patrick"
 metadata:
@@ -522,9 +522,36 @@ true
 
 ## Functions you call with a dot — array only
 
-This one changes the array itself, so it only works on a list that can change size:
+These change the array itself, so they only work on a list that can change size:
 
 - `.add(item)` — add an item at the end.
+- `.remove(index)` — take the item at that position out of the array and give it to you. The items after it move up one place.
+
+### Taking an item out — `.remove(index)`
+
+`.remove(index)` gives you the item itself, not a `Maybe<T>`, and the array no longer holds it:
+
+```ynz
+function entrypoint() -> Nothing {
+  let names: Array<String> = [`Alice`, `Bob`, `Carol`]
+  let removed = names.remove(1)
+  print(removed)
+  print(names.count())
+  print(names.get(1).or(`none`))
+}
+```
+
+Output:
+
+```text
+Bob
+2
+Carol
+```
+
+The position must exist. A position past the end, or below 0, stops your task with an error that names the position and how many items the array holds. Check `.count()` first when you are not sure.
+
+If a `for` loop is walking the array while you remove from it, the loop carries on with the items that are left, so it skips the item after each one you removed. Remove after the loop when every item must be visited.
 
 ---
 
@@ -557,7 +584,33 @@ Functions you call on a map:
 - `.get(key)` — gives a `Maybe<V>` (might not exist — see [Maybe Types](REF-maybe.md)).
 - `.set(key, value)` — add or update one key.
 - `.has(key)` — does the key exist? Gives a `Boolean`.
+- `.remove(key)` — take one entry out and give you its value as a `Maybe<V>`. Gives nothing when the key is not there.
 - `.count()` — number of entries. Gives an `Int`.
+
+### Taking an entry out — `.remove(key)`
+
+`.remove(key)` deletes the entry and gives you its value. A key that is not in the map is not an error: you get nothing back and the map stays as it was.
+
+```ynz
+function entrypoint() -> Nothing {
+  let scores: Map<String, Int> = { `alice`: 50, `bob`: 70 }
+  let removed = scores.remove(`bob`)
+  let missing = scores.remove(`zed`)
+  print(removed.or(0))
+  print(missing.exists())
+  print(scores.count())
+}
+```
+
+Output:
+
+```text
+70
+false
+1
+```
+
+The entries that are left keep the order they were added in. If a `for` loop is walking the map while you remove from it, the loop carries on with the entries that are left, so it skips the entry after each one you removed.
 
 **Brackets work on maps too:**
 

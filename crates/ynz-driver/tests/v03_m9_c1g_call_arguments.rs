@@ -72,7 +72,7 @@ call_argument_type_refusal_high_case! {
         "This argument is `String`, but `set` expects `Int` here.",
         "This argument is `String`, but `get` expects `Int` here.",
         "This argument is `Tiny`, but `contains` expects `Big` here.",
-        "This argument is `Tiny`, but `remove` expects `Big` here.",
+        "This argument is `String`, but `remove` expects `Int` here.",
         "This argument is `Int`, but `has` expects `String` here.",
         "This argument is `Int`, but `remove` expects `String` here.",
         "This argument is `Int`, but `replace` expects `String` here.",

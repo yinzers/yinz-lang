@@ -21,7 +21,7 @@ function entrypoint() -> Nothing {
   let fixedGot = fs.get(`zero`)
   let fixedHas = fs.contains(tiny)
   let xs: Array<Big> = [big]
-  xs.remove(tiny)
+  xs.remove(`first`)
   let m: Map<String, Big> = {}
   let mapHas = m.has(7)
   m.remove(8)
