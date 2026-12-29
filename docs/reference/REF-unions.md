@@ -106,6 +106,42 @@ After `is Circle`, the compiler knows `figure` is a `Circle`. Use `.radius` dire
 
 A function that returns a value needs a `return` after the `if`, even when every variant has its own arm. The compiler does not count the arms as a return on every path.
 
+### Checking one type with `is` in the condition
+
+When you only care about one type, ask with `is` right in the `if` condition. Inside the body, the value is that type:
+
+```ynz
+shape Circle {
+  radius: Number
+}
+
+shape Square {
+  side: Number
+}
+
+shape Figure = Circle | Square
+
+function entrypoint() -> Nothing {
+  let circle: Circle = { radius: 2.0 }
+  let figure: Figure = circle
+  if (figure is Circle) {
+    print(figure.radius)
+  }
+}
+```
+
+Output:
+
+```text
+2.0
+```
+
+`figure is Circle` is `true` when the value is a `Circle`. This is the same check an `is Circle =>` arm makes, and it runs just as fast.
+
+When a union has two types, "not a `Square`" means "a `Circle`", so the body of `if (!(figure is Square))` can use `figure.radius` too. A union of three types needs an arm or a check for each type you want to read.
+
+`is` narrows only when the check alone decides the type. `figure is Circle || other is Circle` does not, because either side could be the one that is true, so `figure.radius` is still refused inside it.
+
 ---
 
 ## `is` checks the exact type in a union

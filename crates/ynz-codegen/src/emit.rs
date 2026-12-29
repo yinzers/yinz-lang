@@ -5100,6 +5100,35 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(Some((name.to_string(), outer_slot)))
     }
 
+    fn narrow_locals_to_known(
+        &mut self,
+        cond: &Expr,
+        known: &ynz_typeck::narrow::Known,
+        site: &str,
+    ) -> Result<Vec<(String, PointerValue<'ctx>)>, String> {
+        let pairs = known.narrowed_variants(|name| {
+            let scrutinee = ynz_typeck::narrow::scrutinee_of(cond, name)?;
+            ynz_typeck::narrow::UnionView::of(&self.resolve_type(&self.expr_type(scrutinee)))
+        });
+        let mut narrowed = Vec::new();
+        for (name, _variant) in pairs {
+            let Some(scrutinee) = ynz_typeck::narrow::scrutinee_of(cond, &name) else {
+                continue;
+            };
+            let envelope = lower_expr(self, scrutinee)?.into_pointer_value();
+            if let Some(handle) = self.narrow_union_local_to_variant(scrutinee, envelope, site)? {
+                narrowed.push(handle);
+            }
+        }
+        Ok(narrowed)
+    }
+
+    fn restore_narrowed_locals(&mut self, narrowed: Vec<(String, PointerValue<'ctx>)>) {
+        for handle in narrowed.into_iter().rev() {
+            self.restore_narrowed_local(Some(handle));
+        }
+    }
+
     /// Undo `narrow_union_local_to_variant` at the end of the arm (typeck removes its
     /// overlay at the same point).
     fn restore_narrowed_local(&mut self, narrowed: Option<(String, PointerValue<'ctx>)>) {
@@ -7592,6 +7621,28 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .build_load(self.i64(), tag_gep, &format!("{site}_tag"))
             .map_err(|err| format!("union tag load {site}: {err}"))?
             .into_int_value())
+    }
+
+    fn union_tag_is_variant(
+        &self,
+        envelope: PointerValue<'ctx>,
+        variants: &[Type],
+        variant: &str,
+        site: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        let tag = variants
+            .iter()
+            .position(|candidate| matches!(candidate, Type::Shape { name } if name == variant))
+            .ok_or_else(|| format!("{site}: union variant `{variant}` not found"))?;
+        let loaded = self.union_tag_bits(envelope, site)?;
+        self.builder
+            .build_int_compare(
+                inkwell::IntPredicate::EQ,
+                loaded,
+                self.i64().const_int(tag as u64, false),
+                &format!("{site}_is_variant"),
+            )
+            .map_err(|err| format!("union tag compare {site}: {err}"))
     }
 
     /// The variants of `ty` when it is an envelope union (a union with a shape variant), the
@@ -13253,6 +13304,8 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
             // This mirrors the same guard in lower_stmt's Stmt::If arm.
             let locals_snapshot = cg.locals.clone();
             cg.sm_scope_depth += 1;
+            let proved = ynz_typeck::narrow::facts_of_condition(cond).when_true;
+            let narrowed = cg.narrow_locals_to_known(cond, &proved, "sm_is_if")?;
             lower_sm_block(
                 cg,
                 body,
@@ -13265,6 +13318,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
                 shape_table,
                 current_state,
             )?;
+            cg.restore_narrowed_locals(narrowed);
             cg.sm_scope_depth -= 1;
             // Restore ALL snapshot entries — same lexical-scoping rationale as lower_stmt's
             // Stmt::If arm. Crossing sm_entry allocas stay active; shadow bindings are unwound.
@@ -14461,43 +14515,12 @@ fn lower_sm_match<'ctx, 'g>(
             }
             MatchPatternKind::Is(type_path) => {
                 if let Type::Union { variants } = &scrutinee_ty {
-                    let tag = variants
-                        .iter()
-                        .position(|v| {
-                            if let Type::Shape { name } = v {
-                                name == &type_path.name
-                            } else {
-                                false
-                            }
-                        })
-                        .ok_or_else(|| {
-                            format!("SM match: union variant `{}` not found", type_path.name)
-                        })? as u64;
-                    let tag_const = cg.i64().const_int(tag, false);
-                    let union_st = cg
-                        .ctx
-                        .struct_type(&[cg.i64().into(), cg.i64().into()], false);
-                    let tag_gep = cg
-                        .builder
-                        .build_struct_gep(
-                            union_st,
-                            scrutinee_val.into_pointer_value(),
-                            0,
-                            "sm_union_tag_gep",
-                        )
-                        .map_err(|e| format!("SM match union tag gep: {e}"))?;
-                    let tag_loaded = cg
-                        .builder
-                        .build_load(cg.i64(), tag_gep, "sm_union_tag")
-                        .map_err(|e| format!("{e}"))?;
-                    cg.builder
-                        .build_int_compare(
-                            inkwell::IntPredicate::EQ,
-                            tag_loaded.into_int_value(),
-                            tag_const,
-                            "sm_union_arm_cmp",
-                        )
-                        .map_err(|e| format!("{e}"))?
+                    cg.union_tag_is_variant(
+                        scrutinee_val.into_pointer_value(),
+                        variants,
+                        &type_path.name,
+                        "sm_union_arm",
+                    )?
                 } else {
                     return Err(format!(
                         "SM match: Is arm on non-union type {:?}",
@@ -21253,7 +21276,10 @@ fn lower_stmt_if<'ctx>(
         .map_err(|e| format!("if branch: {e}"))?;
 
     cg.builder.position_at_end(then_bb);
+    let proved = ynz_typeck::narrow::facts_of_condition(cond).when_true;
+    let narrowed = cg.narrow_locals_to_known(cond, &proved, "is_if")?;
     lower_block_stmts(cg, body)?;
+    cg.restore_narrowed_locals(narrowed);
     if !is_block_terminated(cg) {
         cg.builder
             .build_unconditional_branch(merge_bb)
@@ -21321,45 +21347,12 @@ fn lower_stmt_match<'ctx>(
             // M6: union type-narrowing arm — compare tag in { i64 tag, i64 data } struct
             MatchPatternKind::Is(type_path) => {
                 if let Type::Union { variants } = &scrutinee_ty {
-                    let tag = variants
-                        .iter()
-                        .position(|v| {
-                            if let Type::Shape { name } = v {
-                                name == &type_path.name
-                            } else {
-                                false
-                            }
-                        })
-                        .ok_or_else(|| {
-                            format!("codegen: union variant `{}` not found", type_path.name)
-                        })? as u64;
-                    let tag_const = cg.i64().const_int(tag, false);
-                    // Union layout: { i64 tag, i64 data }. scrutinee_val is ptr-to-struct.
-                    // (It was loaded from the slot by lower_expr, giving us the struct ptr directly.)
-                    let union_st = cg
-                        .ctx
-                        .struct_type(&[cg.i64().into(), cg.i64().into()], false);
-                    let tag_gep = cg
-                        .builder
-                        .build_struct_gep(
-                            union_st,
-                            scrutinee_val.into_pointer_value(),
-                            0,
-                            "union_tag_gep",
-                        )
-                        .map_err(|e| format!("union tag gep: {e}"))?;
-                    let tag_loaded = cg
-                        .builder
-                        .build_load(cg.i64(), tag_gep, "union_tag")
-                        .map_err(|e| format!("{e}"))?;
-                    cg.builder
-                        .build_int_compare(
-                            inkwell::IntPredicate::EQ,
-                            tag_loaded.into_int_value(),
-                            tag_const,
-                            "union_arm_cmp",
-                        )
-                        .map_err(|e| format!("{e}"))?
+                    cg.union_tag_is_variant(
+                        scrutinee_val.into_pointer_value(),
+                        variants,
+                        &type_path.name,
+                        "union_arm",
+                    )?
                 } else {
                     return Err(format!(
                         "codegen: Is arm on non-union type {:?}",
@@ -25277,8 +25270,20 @@ fn lower_expr_node<'ctx>(
 
         Expr::Error(_) => Err("codegen: error node".to_string()),
 
-        // M6: `x is Foo` — P4 implements; typeck would have rejected programs with unimplemented forms.
-        Expr::Is { .. } => Err("codegen: Expr::Is not yet lowered (P4 work)".to_string()),
+        Expr::Is {
+            expr: inner, ty, ..
+        } => {
+            let Type::Union { variants } = cg.resolve_type(&cg.expr_type(inner)) else {
+                return Err(format!(
+                    "codegen: `is {}` on a value that is not a union",
+                    ty.name
+                ));
+            };
+            let envelope = lower_expr(cg, inner)?.into_pointer_value();
+            Ok(cg
+                .union_tag_is_variant(envelope, &variants, &ty.name, "is_check")?
+                .into())
+        }
 
         // M7 P4b: interpolated string codegen.
         //

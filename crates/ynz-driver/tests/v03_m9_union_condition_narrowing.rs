@@ -1,0 +1,80 @@
+mod support;
+
+use support::{
+    assert_asan_clean_and_prints_at_both_levels, assert_fixture_prints,
+    assert_prints_and_asan_clean_at_both_levels, assert_refused_with, assert_strings_balanced,
+    at_both_optimization_levels, build, run_counted,
+};
+
+const CONDITION_READS_THE_PAYLOAD: &str = "the narrowed `if` body must read the variant payload";
+
+macro_rules! union_condition_narrowing_high_case {
+    ($($case_name:ident => $case_body:block)+) => { $(
+        #[test]
+        fn $case_name() $case_body
+    )+ };
+}
+
+union_condition_narrowing_high_case! {
+    high_an_is_condition_body_reads_the_envelope_tag_instead_of_the_variant_field => {
+        at_both_optimization_levels(|no_optimize| {
+            assert_fixture_prints(
+                "v0_3_m9_union_if_narrow_field_read.ynz",
+                no_optimize,
+                "5.0\n3.0\nend\n",
+                CONDITION_READS_THE_PAYLOAD,
+            );
+        });
+    }
+    high_a_negated_or_joined_is_condition_narrows_the_wrong_binding_or_variant => {
+        at_both_optimization_levels(|no_optimize| {
+            assert_fixture_prints(
+                "v0_3_m9_union_if_narrow_forms.ynz",
+                no_optimize,
+                "5.0\n3.0\n5.0\n3.0\n5.0\n3.0\n4.0\nnot a triangle\nend\n",
+                CONDITION_READS_THE_PAYLOAD,
+            );
+        });
+    }
+    high_a_binding_copied_out_of_an_is_condition_body_reads_past_the_envelope => {
+        assert_prints_and_asan_clean_at_both_levels(
+            "v0_3_m9_union_if_narrow_payload_copy.ynz",
+            "round\n5.0\n78.5\nt\n",
+            CONDITION_READS_THE_PAYLOAD,
+        );
+    }
+    high_an_is_condition_body_in_a_suspending_function_reads_the_envelope_after_the_resume => {
+        assert_prints_and_asan_clean_at_both_levels(
+            "v0_3_m9_union_if_narrow_sm_host.ynz",
+            "round\n5.0\nround\nround\n5.0\nround\nresumed\n5.0\nround\nround\nend\n",
+            CONDITION_READS_THE_PAYLOAD,
+        );
+    }
+    high_a_narrowed_binding_passed_where_the_union_is_expected_gets_the_payload_not_the_envelope => {
+        assert_asan_clean_and_prints_at_both_levels(
+            "v0_3_m9_union_if_narrow_union_slot.ynz",
+            "tiny\ntrue\ntiny\ntiny\ntiny\ntiny\ntrue\nend\n",
+        );
+    }
+    high_an_or_condition_narrows_and_lets_a_read_of_the_wrong_variant_compile => {
+        assert_refused_with(
+            "v0_3_m9_union_if_narrow_or_refused.ynz",
+            &["values do not have fields"],
+        );
+    }
+    high_the_condition_form_allocates_and_frees_differently_from_the_arm_form => {
+        at_both_optimization_levels(|no_optimize| {
+            let condition_form = build("v0_3_m9_union_if_narrow_payload_copy.ynz", no_optimize);
+            let arm_form = build("v0_3_m9_union_if_narrow_payload_copy_arm_form.ynz", no_optimize);
+            let (condition_run, condition_counters) = run_counted(&condition_form);
+            let (arm_run, arm_counters) = run_counted(&arm_form);
+            assert_eq!(condition_run.stdout, arm_run.stdout);
+            assert_strings_balanced("condition form", &condition_counters, no_optimize);
+            assert_eq!(
+                format!("{condition_counters:?}"),
+                format!("{arm_counters:?}"),
+                "no_optimize={no_optimize}: the `if (x is Foo)` form must allocate and free exactly what the `is Foo =>` arm does"
+            );
+        });
+    }
+}

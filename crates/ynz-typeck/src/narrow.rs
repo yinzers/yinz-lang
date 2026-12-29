@@ -1,0 +1,487 @@
+use std::collections::BTreeSet;
+
+use ynz_ast::nodes::{BinOpKind, Block, Expr, UnaryOpKind};
+
+use crate::return_paths::analyze_return_paths;
+use crate::types::Type;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VariantFact {
+    OneOf(BTreeSet<String>),
+    NoneOf(BTreeSet<String>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Remaining {
+    Empty,
+    One(String),
+    Many(Vec<String>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnionView {
+    pub shape_variants: Vec<String>,
+    pub has_non_shape_variant: bool,
+}
+
+impl UnionView {
+    pub fn of(ty: &Type) -> Option<Self> {
+        let Type::Union { variants } = ty else {
+            return None;
+        };
+        let shape_variants: Vec<String> = variants
+            .iter()
+            .filter_map(|variant| match variant {
+                Type::Shape { name } => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        Some(Self {
+            has_non_shape_variant: shape_variants.len() != variants.len(),
+            shape_variants,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Known {
+    facts: Vec<(String, VariantFact)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConditionFacts {
+    pub when_true: Known,
+    pub when_false: Known,
+}
+
+impl VariantFact {
+    fn is_variant(variant: &str) -> Self {
+        Self::OneOf(BTreeSet::from([variant.to_string()]))
+    }
+
+    fn is_not_variant(variant: &str) -> Self {
+        Self::NoneOf(BTreeSet::from([variant.to_string()]))
+    }
+
+    fn both(&self, other: &Self) -> Self {
+        match (self, other) {
+            (Self::OneOf(left), Self::OneOf(right)) => {
+                Self::OneOf(left.intersection(right).cloned().collect())
+            }
+            (Self::OneOf(allowed), Self::NoneOf(excluded))
+            | (Self::NoneOf(excluded), Self::OneOf(allowed)) => {
+                Self::OneOf(allowed.difference(excluded).cloned().collect())
+            }
+            (Self::NoneOf(left), Self::NoneOf(right)) => {
+                Self::NoneOf(left.union(right).cloned().collect())
+            }
+        }
+    }
+
+    fn either(&self, other: &Self) -> Self {
+        match (self, other) {
+            (Self::OneOf(left), Self::OneOf(right)) => {
+                Self::OneOf(left.union(right).cloned().collect())
+            }
+            (Self::OneOf(allowed), Self::NoneOf(excluded))
+            | (Self::NoneOf(excluded), Self::OneOf(allowed)) => {
+                Self::NoneOf(excluded.difference(allowed).cloned().collect())
+            }
+            (Self::NoneOf(left), Self::NoneOf(right)) => {
+                Self::NoneOf(left.intersection(right).cloned().collect())
+            }
+        }
+    }
+
+    pub fn holds_for(&self, variant: &str) -> bool {
+        match self {
+            Self::OneOf(allowed) => allowed.contains(variant),
+            Self::NoneOf(excluded) => !excluded.contains(variant),
+        }
+    }
+}
+
+impl Known {
+    pub fn is_empty(&self) -> bool {
+        self.facts.is_empty()
+    }
+
+    pub fn get(&self, binding: &str) -> Option<&VariantFact> {
+        self.facts
+            .iter()
+            .find(|(name, _)| name == binding)
+            .map(|(_, fact)| fact)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &VariantFact)> {
+        self.facts.iter().map(|(name, fact)| (name.as_str(), fact))
+    }
+
+    pub fn single_variant(&self, binding: &str) -> Option<&str> {
+        match self.get(binding)? {
+            VariantFact::OneOf(allowed) if allowed.len() == 1 => {
+                allowed.iter().next().map(String::as_str)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn remaining(&self, binding: &str, variants: &[String]) -> Remaining {
+        let kept: Vec<String> = variants
+            .iter()
+            .filter(|variant| match self.get(binding) {
+                Some(fact) => fact.holds_for(variant),
+                None => true,
+            })
+            .cloned()
+            .collect();
+        match kept.as_slice() {
+            [] => Remaining::Empty,
+            [only] => Remaining::One(only.clone()),
+            _ => Remaining::Many(kept),
+        }
+    }
+
+    pub fn narrowed_variants(
+        &self,
+        mut union_of: impl FnMut(&str) -> Option<UnionView>,
+    ) -> Vec<(String, String)> {
+        self.iter()
+            .filter_map(|(binding, fact)| {
+                let view = union_of(binding)?;
+                let variant = match (fact, self.remaining(binding, &view.shape_variants)) {
+                    (VariantFact::OneOf(_), Remaining::One(variant)) => variant,
+                    (VariantFact::NoneOf(_), Remaining::One(variant))
+                        if !view.has_non_shape_variant =>
+                    {
+                        variant
+                    }
+                    _ => return None,
+                };
+                Some((binding.to_string(), variant))
+            })
+            .collect()
+    }
+
+    fn both(&self, other: &Self) -> Self {
+        let mut facts = self.facts.clone();
+        for (name, fact) in &other.facts {
+            match facts.iter_mut().find(|(existing, _)| existing == name) {
+                Some((_, existing_fact)) => *existing_fact = existing_fact.both(fact),
+                None => facts.push((name.clone(), fact.clone())),
+            }
+        }
+        Self { facts }
+    }
+
+    fn either(&self, other: &Self) -> Self {
+        let facts = self
+            .facts
+            .iter()
+            .filter_map(|(name, fact)| {
+                let other_fact = other.get(name)?;
+                Some((name.clone(), fact.either(other_fact)))
+            })
+            .collect();
+        Self { facts }
+    }
+
+    fn about(binding: &str, fact: VariantFact) -> Self {
+        Self {
+            facts: vec![(binding.to_string(), fact)],
+        }
+    }
+}
+
+pub fn facts_of_condition(cond: &Expr) -> ConditionFacts {
+    match cond {
+        Expr::Is { expr, ty, .. } => match expr.as_ref() {
+            Expr::Ident(binding, _) if !ty.name.is_empty() => ConditionFacts {
+                when_true: Known::about(binding, VariantFact::is_variant(&ty.name)),
+                when_false: Known::about(binding, VariantFact::is_not_variant(&ty.name)),
+            },
+            _ => ConditionFacts::default(),
+        },
+        Expr::UnaryOp {
+            op: UnaryOpKind::Not,
+            operand,
+            ..
+        } => {
+            let inner = facts_of_condition(operand);
+            ConditionFacts {
+                when_true: inner.when_false,
+                when_false: inner.when_true,
+            }
+        }
+        Expr::BinOp {
+            op: BinOpKind::And,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let (left, right) = (facts_of_condition(lhs), facts_of_condition(rhs));
+            ConditionFacts {
+                when_true: left.when_true.both(&right.when_true),
+                when_false: left.when_false.either(&right.when_false),
+            }
+        }
+        Expr::BinOp {
+            op: BinOpKind::Or,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let (left, right) = (facts_of_condition(lhs), facts_of_condition(rhs));
+            ConditionFacts {
+                when_true: left.when_true.either(&right.when_true),
+                when_false: left.when_false.both(&right.when_false),
+            }
+        }
+        _ => ConditionFacts::default(),
+    }
+}
+
+pub fn scrutinee_of<'cond>(cond: &'cond Expr, binding: &str) -> Option<&'cond Expr> {
+    match cond {
+        Expr::Is { expr, .. } => match expr.as_ref() {
+            Expr::Ident(name, _) if name == binding => Some(expr.as_ref()),
+            _ => None,
+        },
+        Expr::UnaryOp { operand, .. } => scrutinee_of(operand, binding),
+        Expr::BinOp { lhs, rhs, .. } => {
+            scrutinee_of(lhs, binding).or_else(|| scrutinee_of(rhs, binding))
+        }
+        _ => None,
+    }
+}
+
+pub fn facts_after_if(cond: &Expr, body: &Block) -> Known {
+    if analyze_return_paths(body).all_paths_return {
+        facts_of_condition(cond).when_false
+    } else {
+        Known::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use ynz_ast::nodes::TypePath;
+    use ynz_diagnostics::SourceSpan;
+
+    const BINDINGS: [&str; 2] = ["a", "b"];
+    const VARIANTS: [&str; 3] = ["Circle", "Square", "Triangle"];
+
+    fn span() -> SourceSpan {
+        SourceSpan::new("narrow-test", 0, 0)
+    }
+
+    fn is_check(binding: &str, variant: &str) -> Expr {
+        Expr::Is {
+            expr: Box::new(Expr::Ident(binding.to_string(), span())),
+            ty: TypePath {
+                name: variant.to_string(),
+                span: span(),
+            },
+            span: span(),
+        }
+    }
+
+    fn not(operand: Expr) -> Expr {
+        Expr::UnaryOp {
+            op: UnaryOpKind::Not,
+            operand: Box::new(operand),
+            span: span(),
+        }
+    }
+
+    fn binary(op: BinOpKind, lhs: Expr, rhs: Expr) -> Expr {
+        Expr::BinOp {
+            op,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+            span: span(),
+        }
+    }
+
+    fn evaluate(cond: &Expr, held: &[&str; 2]) -> bool {
+        match cond {
+            Expr::Is { expr, ty, .. } => match expr.as_ref() {
+                Expr::Ident(binding, _) => {
+                    let index = BINDINGS.iter().position(|name| name == binding).unwrap();
+                    held[index] == ty.name
+                }
+                other => panic!("test conditions only test identifiers, got {other:?}"),
+            },
+            Expr::UnaryOp { operand, .. } => !evaluate(operand, held),
+            Expr::BinOp {
+                op: BinOpKind::And,
+                lhs,
+                rhs,
+                ..
+            } => evaluate(lhs, held) && evaluate(rhs, held),
+            Expr::BinOp {
+                op: BinOpKind::Or,
+                lhs,
+                rhs,
+                ..
+            } => evaluate(lhs, held) || evaluate(rhs, held),
+            other => panic!("test conditions are built from is/!/&&/||, got {other:?}"),
+        }
+    }
+
+    fn condition_strategy() -> impl Strategy<Value = Expr> {
+        let leaf = (0..BINDINGS.len(), 0..VARIANTS.len())
+            .prop_map(|(binding, variant)| is_check(BINDINGS[binding], VARIANTS[variant]));
+        leaf.prop_recursive(4, 24, 2, |inner| {
+            prop_oneof![
+                inner.clone().prop_map(not),
+                (inner.clone(), inner.clone()).prop_map(|(lhs, rhs)| binary(
+                    BinOpKind::And,
+                    lhs,
+                    rhs
+                )),
+                (inner.clone(), inner).prop_map(|(lhs, rhs)| binary(BinOpKind::Or, lhs, rhs)),
+            ]
+        })
+    }
+
+    fn assert_facts_hold(known: &Known, held: &[&str; 2]) -> Result<(), TestCaseError> {
+        for (binding, fact) in known.iter() {
+            let index = BINDINGS.iter().position(|name| *name == binding).unwrap();
+            prop_assert!(
+                fact.holds_for(held[index]),
+                "{binding} holds {} but the fact {fact:?} rules it out",
+                held[index]
+            );
+        }
+        Ok(())
+    }
+
+    proptest! {
+        #[test]
+        fn high_a_fact_the_condition_does_not_prove_would_narrow_to_the_wrong_variant_layout(
+            cond in condition_strategy(),
+            first in 0..VARIANTS.len(),
+            second in 0..VARIANTS.len(),
+        ) {
+            let held = [VARIANTS[first], VARIANTS[second]];
+            let facts = facts_of_condition(&cond);
+            let known = if evaluate(&cond, &held) { facts.when_true } else { facts.when_false };
+            assert_facts_hold(&known, &held)?;
+        }
+    }
+
+    fn variants() -> Vec<String> {
+        VARIANTS.iter().map(|variant| variant.to_string()).collect()
+    }
+
+    #[test]
+    fn high_negated_is_read_as_plain_is_narrows_the_tail_to_the_wrong_variant() {
+        let facts = facts_of_condition(&not(is_check("a", "Circle")));
+        assert_eq!(facts.when_false.single_variant("a"), Some("Circle"));
+        assert_eq!(facts.when_true.single_variant("a"), None);
+        assert_eq!(
+            facts.when_true.remaining("a", &variants()),
+            Remaining::Many(vec!["Square".into(), "Triangle".into()])
+        );
+    }
+
+    #[test]
+    fn high_or_narrowed_to_one_side_lets_the_other_sides_variant_read_through() {
+        let cond = binary(
+            BinOpKind::Or,
+            is_check("a", "Circle"),
+            is_check("a", "Square"),
+        );
+        let facts = facts_of_condition(&cond);
+        assert_eq!(facts.when_true.single_variant("a"), None);
+        assert_eq!(
+            facts.when_true.remaining("a", &variants()),
+            Remaining::Many(vec!["Circle".into(), "Square".into()])
+        );
+        assert_eq!(
+            facts.when_false.remaining("a", &variants()),
+            Remaining::One("Triangle".into())
+        );
+    }
+
+    #[test]
+    fn high_and_loses_one_bindings_fact_so_the_body_cannot_read_it() {
+        let cond = binary(
+            BinOpKind::And,
+            is_check("a", "Circle"),
+            is_check("b", "Square"),
+        );
+        let facts = facts_of_condition(&cond);
+        assert_eq!(facts.when_true.single_variant("a"), Some("Circle"));
+        assert_eq!(facts.when_true.single_variant("b"), Some("Square"));
+        assert!(facts.when_false.is_empty());
+    }
+
+    #[test]
+    fn high_contradicting_checks_stay_satisfiable_so_always_false_never_fires() {
+        let cond = binary(
+            BinOpKind::And,
+            is_check("a", "Circle"),
+            is_check("a", "Square"),
+        );
+        let facts = facts_of_condition(&cond);
+        assert_eq!(
+            facts.when_true.remaining("a", &variants()),
+            Remaining::Empty
+        );
+    }
+
+    #[test]
+    fn high_an_if_that_can_fall_through_narrows_the_code_after_it() {
+        let returns = ynz_parser_block("return");
+        let falls_through = ynz_parser_block("print(1)");
+        let cond = not(is_check("a", "Circle"));
+        assert_eq!(
+            facts_after_if(&cond, &returns).single_variant("a"),
+            Some("Circle")
+        );
+        assert!(facts_after_if(&cond, &falls_through).is_empty());
+    }
+
+    fn view(shapes: &[&str], has_non_shape_variant: bool) -> UnionView {
+        UnionView {
+            shape_variants: shapes.iter().map(|shape| shape.to_string()).collect(),
+            has_non_shape_variant,
+        }
+    }
+
+    #[test]
+    fn high_not_this_variant_narrows_to_a_shape_the_value_may_not_be_when_the_union_has_a_non_shape_variant(
+    ) {
+        let negated = facts_of_condition(&not(is_check("a", "Circle"))).when_true;
+        let pairs = |union: UnionView| negated.narrowed_variants(|_| Some(union.clone()));
+        assert_eq!(
+            pairs(view(&["Circle", "Square"], false)),
+            vec![("a".to_string(), "Square".to_string())]
+        );
+        assert!(pairs(view(&["Circle", "Square", "Triangle"], false)).is_empty());
+        assert!(pairs(view(&["Circle", "Square"], true)).is_empty());
+        let positive = facts_of_condition(&is_check("a", "Circle")).when_true;
+        assert_eq!(
+            positive.narrowed_variants(|_| Some(view(&["Circle", "Square"], true))),
+            vec![("a".to_string(), "Circle".to_string())]
+        );
+        assert!(positive
+            .narrowed_variants(|_| Some(view(&["Square", "Triangle"], false)))
+            .is_empty());
+    }
+
+    fn ynz_parser_block(statement: &str) -> Block {
+        let source = format!("function f() -> Nothing {{\n  {statement}\n}}\n");
+        let db = ynz_parser::CompilerDb::default();
+        let file = ynz_parser::SourceFile::new(&db, "narrow-test".into(), source);
+        let output = ynz_parser::parse_query(&db, file);
+        let Some(ynz_ast::nodes::Item::Function(function)) = output.module.items.first() else {
+            panic!("the test source declares one function");
+        };
+        function.body.clone()
+    }
+}

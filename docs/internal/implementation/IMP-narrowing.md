@@ -41,8 +41,8 @@ Full rules table — every form the compiler tracks in M6.
 | `if (m.exists()) { panic("...") } m.value` | **Designed, not built** — only `return` is a recognized exit today | `panic` has no registry entry and the exit check (`return_paths.rs`) counts only `return`. Designed to behave like `return`. |
 | `if (m.exists()) { loop { ... } } m.value` | **Designed, not built** — only `return` is a recognized exit today | Designed: only `loop { }` with no `break` counts, because the compiler proves no exit from the body. |
 | `if (m.exists()) { someFn() } m.value` | **NO** — non-recognized exit | `someFn()` returning `Nothing` does NOT prove exit. See "recognized-exit set" below. |
-| `if (x is Foo) { x.bar }` (x: `Foo \| Bar`) | **Designed, not built** — `x` is narrowed to `Foo` inside then-block | Parses today; typeck types it `Boolean` and records no narrowing, so `x.bar` is refused; codegen has no lowering for `x is Foo` yet. Built by the shared analysis below. Only the `is Foo =>` arm form narrows today. |
-| `if (!(x is Foo)) { ... } else { x.bar }` | **Not writable** — Yinz has no `else` block | `!(x is Foo)` is the early-return form on the next row; the parser does not accept `!(x is Foo)` in a condition today. |
+| `if (x is Foo) { x.bar }` (x: `Foo \| Bar`) | YES — `x` is narrowed to `Foo` inside then-block | Built by the shared analysis below. Also `&&` of such checks. |
+| `if (!(x is Foo)) { ... } else { x.bar }` | **Not writable** — Yinz has no `else` block | `if (!(x is Foo)) { x.bar }` on a two-variant union narrows `x` to the other variant (built). The early-return form is the next row. |
 | `if (!(x is Foo)) { return } x.bar` (x: `Foo \| Bar`) | **Designed, not built** — early-return narrows `x` to `Foo` for the rest of the enclosing block | Combines the exit rule (recognized-exit set) with union narrowing. Same analysis as the row above. |
 | `if (m.exists()) { m = newMaybe(); m.value }` | **NO** — reassignment invalidates the narrowing flag | Any assignment to `m` clears the fact. |
 | `if (x is Foo) { x = other; x.bar }` (x: `Foo \| Bar`) | **NO** — reassignment invalidates | Same rule for union narrowing. **Not built for the `is Foo =>` arm either:** the arm keeps `x` typed `Foo` after the assignment and reads the payload slot, so `x.bar` returns wrong data. |
@@ -222,32 +222,35 @@ M7 extends the narrowing table with `errors`-capable values (parallel to `Maybe<
 
 ## Shared Flow Analysis — "What Is Known After This Condition" (union facts)
 
-**Status: designed, not built.** One pure analysis in `crates/ynz-typeck/src/narrow.rs` answers what a condition proves, and what an `if` proves for the code after it. Union narrowing consumes it; the flow lint rules (dead code, code after `return`, always-false condition, ignored `.failed()`) read the same answers. `.exists()` and `.failed()` keep their own paths today and are not moved onto it. It replaces nothing built: the `is Foo =>` arm keeps its own overlay, and the new forms install that same overlay.
+**Status: the `if` body form is built (`crates/ynz-typeck/src/narrow.rs`); narrowing after an early return and the right operand of `&&` are designed, not built.** One pure analysis in `crates/ynz-typeck/src/narrow.rs` answers what a condition proves, and what an `if` proves for the code after it. Union narrowing consumes it; the flow lint rules (dead code, code after `return`, always-false condition, ignored `.failed()`) read the same answers. `.exists()` and `.failed()` keep their own paths today and are not moved onto it. It replaces nothing built: the `is Foo =>` arm keeps its own overlay, and the new forms install that same overlay.
 
 ### Interface
 
 ```rust
-pub enum VariantFact { Is(String), IsNot(Vec<String>) }   // what is known about one binding
+pub enum VariantFact { OneOf(BTreeSet<String>), NoneOf(BTreeSet<String>) }   // what is known about one binding
 pub struct Known { /* binding name -> VariantFact, at most one entry per binding */ }
 pub struct ConditionFacts { pub when_true: Known, pub when_false: Known }
 
 pub fn facts_of_condition(cond: &Expr) -> ConditionFacts;
 pub fn facts_after_if(cond: &Expr, body: &Block) -> Known;          // facts for the code after the `if`
-impl Known { pub fn remaining(&self, name: &str, variants: &[String]) -> Remaining; }  // None | One(v) | Many
+impl Known {
+    pub fn remaining(&self, name: &str, variants: &[String]) -> Remaining;      // Empty | One(v) | Many(vs)
+    pub fn narrowed_variants(&self, union_of: impl FnMut(&str) -> Option<UnionView>) -> Vec<(String, String)>;
+}
 ```
 
-- **The facts, per binding.** `Is(V)` means the binding holds variant `V`; `IsNot(set)` means it holds none of `set`. Only a plain identifier scrutinee gets a fact, the same limit `is` arms have (`simple_ident_name`).
-- **Conditions.** `x is V`: true gives `Is(V)`, false gives `IsNot({V})`. `!c` swaps the two sides. `a && b`: true is both sides' facts combined; false keeps only what both sides' false facts agree on. `a || b`: the mirror image. Any other condition proves nothing.
+- **The facts, per binding.** `OneOf(set)` means the binding holds one of `set`; `NoneOf(set)` means it holds none of `set`. `x is V` gives `OneOf({V})`, so a contradiction is `OneOf({})`. Only a plain identifier scrutinee gets a fact, the same limit `is` arms have (`simple_ident_name`).
+- **Conditions.** `x is V`: true gives `OneOf({V})`, false gives `NoneOf({V})`. `!c` swaps the two sides. `a && b`: true is both sides' facts combined; false keeps only what both sides' false facts agree on. `a || b`: the mirror image. Any other condition proves nothing.
 - **After an `if`.** `facts_after_if` returns `when_false` when the body always exits (the recognized-exit set, `return_paths.rs`), and nothing otherwise, because a body that can fall through leaves the condition undecided.
 - **For the lint rules.** `remaining` resolves a fact against the union's variants: a condition whose `remaining` set is empty or one variant is decided (always false, always true), which is the always-false-condition rule. The dead-code and code-after-`return` rules read `facts_after_if` plus the exit check; none of them needs more than the table above.
 - **Reassignment and shadowing.** An assignment to the binding drops its fact for the rest of the region. A `let` that reuses the name is a different binding and never inherits it, the identity check `active_union_narrowing` already makes.
 
 ### Consumers
 
-- **Typeck (`check_stmt_if`, `check_stmts`).** `when_true` entries of the form `Is(V)` install the `union_narrowed` overlay for the `if` body. `facts_after_if` entries of the form `Is(V)` install it for the rest of the enclosing block and drop it at the block's end, the pattern `early_return_narrowed` uses for `Maybe`. A variant name that is not in the union is rejected by `check_is_expr` before any fact applies.
-- **Codegen.** `x is V` lowers to the tag compare the arms use, through one shared helper. A `Stmt::If` calls `narrow_union_local_to_variant` for each `Is(V)` fact on entry to the body (and after the `if` for `facts_after_if`), and `restore_narrowed_local` where typeck drops it. The same facts come from the same function over the same condition, so typeck and codegen cannot disagree. A suspending function re-derives the payload after a `wait` through `renarrow_union_locals`, which already walks every active narrowing.
-- **Condition forms narrowed.** The condition is `x is V`, `!(x is V)`, or either joined by `&&` (the body sees every fact). A read of `x` on the right of the `&&` that proves it is not narrowed and is refused as today.
-- **Parser.** `is` becomes a binary operator at comparison precedence, so `!(x is V)` and `a && x is V` parse. `if (x is V)` keeps parsing as it does today.
+- **Typeck (`check_stmt_if`, `check_stmts`).** `narrowed_variants` over `when_true` gives the `(binding, variant)` pairs; each installs the `union_narrowed` overlay (`push_union_narrowing`, the same helper the `is` arm uses) for the `if` body and removes it after. *Designed, not built:* `facts_after_if` does the same for the rest of the enclosing block, dropped at the block's end, the pattern `early_return_narrowed` uses for `Maybe`. A variant name that is not in the union is rejected by `check_is_expr` before any fact applies.
+- **Codegen.** `x is V` lowers to the tag compare the arms use (`union_tag_is_variant`, shared with both arm lowerings). `lower_stmt_if` and the state-machine `Stmt::If` call `narrow_union_local_to_variant` for each pair on entry to the body and `restore_narrowed_local` after it. Typeck and codegen call the same `narrowed_variants` over the same condition, so they cannot disagree. A suspending function re-derives the payload after a `wait` through `renarrow_union_locals`, which already walks every active narrowing. *Designed, not built:* the same after the `if` for `facts_after_if`.
+- **Condition forms narrowed.** `x is V`, `!(x is V)`, and any `&&` of them (the body sees every fact). `!(x is V)` narrows to the one variant left when the union has two shape variants and no other kind of variant; `||` narrows only when both sides prove the same variant. A read of `x` on the right of the `&&` that proves it is not narrowed and is refused as today.
+- **Parser.** `is` is a binary operator at equality precedence (`IS_CHECK_BP`, shared with the formatter), so `!(x is V)` and `a && x is V` parse.
 
 ### Cost
 
@@ -265,8 +268,8 @@ impl Known { pub fn remaining(&self, name: &str, variants: &[String]) -> Remaini
 
 ### Not covered
 
-- `IsNot` narrowing, such as `if (x is Circle) { return } x.side` on a two-variant union, is representable in `Known` and read by `remaining`, but no consumer narrows with it; `x.side` stays refused as today.
-- An `is` read on the right of `&&` (`x is V && x.field > 0`), and narrowing through `||`.
+- An `is` read on the right of `&&` (`x is V && x.field > 0`).
+- `NoneOf` narrowing in a union of three or more shape variants, and in a union that holds a variant that is not a shape.
 
 ---
 

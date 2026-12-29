@@ -923,6 +923,11 @@ pub struct ArcLoopHoist {
     pub move_in: bool,
 }
 
+struct UnionNarrowing {
+    name: String,
+    enclosing: Option<(Type, SourceSpan)>,
+}
+
 /// The type-annotated view of a module.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TypedModule {
@@ -4780,6 +4785,44 @@ impl<'b> Checker<'b> {
         }
     }
 
+    fn push_union_narrowing(&mut self, name: &str, variant: &str) -> Option<UnionNarrowing> {
+        let defined_at = self.scope.lookup(name)?.defined_at.clone();
+        let enclosing = self.union_narrowed.insert(
+            name.to_string(),
+            (
+                Type::Shape {
+                    name: variant.to_string(),
+                },
+                defined_at,
+            ),
+        );
+        Some(UnionNarrowing {
+            name: name.to_string(),
+            enclosing,
+        })
+    }
+
+    fn pop_union_narrowing(&mut self, narrowing: Option<UnionNarrowing>) {
+        let Some(UnionNarrowing { name, enclosing }) = narrowing else {
+            return;
+        };
+        match enclosing {
+            Some(enclosing) => {
+                self.union_narrowed.insert(name, enclosing);
+            }
+            None => {
+                self.union_narrowed.remove(&name);
+            }
+        }
+    }
+
+    fn union_variants_proved_by(&self, known: &crate::narrow::Known) -> Vec<(String, String)> {
+        known.narrowed_variants(|name| {
+            let entry = self.scope.lookup(name)?;
+            crate::narrow::UnionView::of(&entry.ty)
+        })
+    }
+
     fn check_stmt_if(&mut self, cond: &Expr, body: &Block) {
         let cond_ty = self.infer_expr(cond, None);
         if cond_ty != Type::Error && cond_ty != Type::Bool {
@@ -4825,10 +4868,21 @@ impl<'b> Checker<'b> {
             self.errors_failed_true_branch.push(*class);
         }
 
+        let proved_in_body =
+            self.union_variants_proved_by(&crate::narrow::facts_of_condition(cond).when_true);
+        let union_narrowings: Vec<Option<UnionNarrowing>> = proved_in_body
+            .iter()
+            .map(|(name, variant)| self.push_union_narrowing(name, variant))
+            .collect();
+
         // The body runs on one path; the other path (condition false) enters no arm.
         self.scope.begin_branches(BranchKind::If);
         self.check_branch_body(body);
         self.scope.end_branches(true);
+
+        for narrowing in union_narrowings.into_iter().rev() {
+            self.pop_union_narrowing(narrowing);
+        }
 
         for class in &failed_binding_classes {
             debug_assert_eq!(
@@ -4957,35 +5011,10 @@ impl<'b> Checker<'b> {
                     // Narrowing: inside this arm's body, the scrutinee binding is narrowed.
                     // We push a scope with the narrowed type for the binding if we can identify it.
                     // (Full binding-name extraction is P3b — basic case: scrutinee is a direct Ident)
-                    let narrowed_name = simple_ident_name(scrutinee).map(|s| s.to_string());
-                    // The overlay the arm replaces, put back at the arm's end: a nested arm on a
-                    // same-named shadowing binding must not drop the outer binding's narrowing.
-                    let mut enclosing_narrowing = None;
-                    if let Some(ref name) = narrowed_name {
-                        if let Some(narrowed_binding) = self.scope.lookup(name) {
-                            let defined_at = narrowed_binding.defined_at.clone();
-                            enclosing_narrowing = self.union_narrowed.insert(
-                                name.clone(),
-                                (
-                                    Type::Shape {
-                                        name: type_path.name.clone(),
-                                    },
-                                    defined_at,
-                                ),
-                            );
-                        }
-                    }
+                    let narrowing = simple_ident_name(scrutinee)
+                        .and_then(|name| self.push_union_narrowing(name, &type_path.name));
                     self.check_branch_body(&arm.body);
-                    if let Some(ref name) = narrowed_name {
-                        match enclosing_narrowing {
-                            Some(enclosing) => {
-                                self.union_narrowed.insert(name.clone(), enclosing);
-                            }
-                            None => {
-                                self.union_narrowed.remove(name);
-                            }
-                        }
-                    }
+                    self.pop_union_narrowing(narrowing);
                     continue; // skip the standard scope push/pop below
                 }
                 // OptionName: M6 options multi-case arm.

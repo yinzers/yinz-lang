@@ -1,0 +1,55 @@
+shape Circle {
+  radius: Number
+}
+
+shape Square {
+  side: Number
+}
+
+shape Triangle {
+  width: Number
+}
+
+shape Figure = Circle | Square
+
+shape Solid = Circle | Square | Triangle
+
+function entrypoint() -> Nothing {
+  let c: Circle = { radius: 5.0 }
+  let s: Square = { side: 3.0 }
+  let fig: Figure = c
+  let other: Figure = s
+  let ready = true
+  let skipped = false
+  if (fig is Circle && ready) {
+    print(fig.radius)
+  }
+  if (ready && other is Square) {
+    print(other.side)
+  }
+  if (fig is Circle && other is Square) {
+    print(fig.radius)
+    print(other.side)
+  }
+  if (fig is Circle && skipped) {
+    print(`never`)
+  }
+  if (!(fig is Square)) {
+    print(fig.radius)
+  }
+  if (!(other is Circle)) {
+    print(other.side)
+  }
+  if (fig is Square || other is Circle) {
+    print(`never`)
+  }
+  let wide: Square = { side: 4.0 }
+  let solid: Solid = wide
+  if (solid is Square) {
+    print(solid.side)
+  }
+  if (!(solid is Triangle)) {
+    print(`not a triangle`)
+  }
+  print(`end`)
+}

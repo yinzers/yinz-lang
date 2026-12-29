@@ -1750,37 +1750,7 @@ impl<'a> Parser<'a> {
             ));
         }
 
-        let mut cond = self.parse_expr(0);
-
-        // M6: `if (x is TypeName)` condition form — wrap as Expr::Is after condition parse.
-        if matches!(self.peek(), Token::Is) {
-            let is_start = cond.span().start;
-            self.advance(); // consume `is`
-            let ty_span = self.current_span();
-            let ty_name = if let Token::Identifier(n) = self.peek().clone() {
-                self.record_type_name(&ty_span);
-                let n2 = n.clone();
-                self.advance();
-                n2
-            } else {
-                self.diags.push(Diagnostic::error(
-                    self.current_span(),
-                    "Expected a type name after `is`.",
-                    "Write `if (x is Circle)` where `Circle` is a union variant type.",
-                    "`is` checks which variant of a union type a value is at runtime.",
-                ));
-                String::new()
-            };
-            let is_end = self.current_span().start;
-            cond = Expr::Is {
-                expr: Box::new(cond),
-                ty: TypePath {
-                    name: ty_name,
-                    span: ty_span,
-                },
-                span: SourceSpan::new(self.file, is_start, is_end),
-            };
-        }
+        let cond = self.parse_expr(0);
 
         if self.expect(&Token::RParen).is_none() {
             self.diags.push(Diagnostic::error(
@@ -2678,6 +2648,14 @@ impl<'a> Parser<'a> {
                 _ => {}
             }
 
+            if matches!(self.peek(), Token::Is) && !self.peek_is_arm_pattern() {
+                if IS_CHECK_BP <= min_bp {
+                    break;
+                }
+                lhs = self.parse_is_check(lhs);
+                continue;
+            }
+
             // Binary infix
             let Some((lbp, rbp)) = infix_bp(self.peek()) else {
                 break;
@@ -2700,6 +2678,44 @@ impl<'a> Parser<'a> {
 
         self.expr_depth -= 1;
         lhs
+    }
+
+    fn peek_is_arm_pattern(&self) -> bool {
+        matches!(self.peek(), Token::Is)
+            && matches!(self.peek_ahead(1), Token::Identifier(_))
+            && *self.peek_ahead(2) == Token::FatArrow
+    }
+
+    fn parse_is_check(&mut self, lhs: Expr) -> Expr {
+        let is_start = lhs.span().start;
+        self.advance(); // consume `is`
+        let ty_span = self.current_span();
+        let ty_name = if let Token::Identifier(name) = self.peek().clone() {
+            self.record_type_name(&ty_span);
+            self.advance();
+            name
+        } else {
+            self.diags.push(Diagnostic::error(
+                self.current_span(),
+                "Expected a type name after `is`.",
+                "Write `if (x is Circle)` where `Circle` is a union variant type.",
+                "`is` checks which variant of a union type a value is at runtime.",
+            ));
+            String::new()
+        };
+        let is_end = if ty_name.is_empty() {
+            ty_span.start
+        } else {
+            ty_span.end
+        };
+        Expr::Is {
+            expr: Box::new(lhs),
+            ty: TypePath {
+                name: ty_name,
+                span: ty_span,
+            },
+            span: SourceSpan::new(self.file, is_start, is_end),
+        }
     }
 
     fn parse_prefix(&mut self) -> Expr {
@@ -4369,6 +4385,8 @@ impl<'a> Parser<'a> {
 ///   level  5 `<<` `>>`    → lbp=16, rbp=17
 ///   level  4 `+` `-`      → lbp=18, rbp=19
 ///   level  3 `*` `/` `%`  → lbp=20, rbp=21
+pub const IS_CHECK_BP: u8 = 12;
+
 pub fn infix_bp(tok: &Token) -> Option<(u8, u8)> {
     match tok {
         Token::PipePipe => Some((2, 3)),
