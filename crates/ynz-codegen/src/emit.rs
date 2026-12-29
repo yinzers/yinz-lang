@@ -14432,6 +14432,7 @@ fn lower_sm_match<'ctx, 'g>(
     } else {
         merge_bb
     };
+    enter_fallthrough_when_no_arm_checks(cg, arms, final_fallthrough_bb)?;
 
     for (i, arm) in arms.iter().enumerate() {
         let arm_body_bb = cg.append_block(&format!("sm_match_arm{i}"));
@@ -21272,6 +21273,7 @@ fn lower_stmt_match<'ctx>(
     } else {
         merge_bb
     };
+    enter_fallthrough_when_no_arm_checks(cg, arms, final_fallthrough_bb)?;
 
     for (i, arm) in arms.iter().enumerate() {
         let arm_body_bb = cg.append_block(&format!("match_arm{i}"));
@@ -21401,6 +21403,20 @@ fn lower_stmt_match<'ctx>(
     }
     // If no else_arm: current position is already merge_bb (final_fallthrough_bb == merge_bb).
 
+    Ok(())
+}
+
+fn enter_fallthrough_when_no_arm_checks<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    arms: &[ynz_ast::nodes::MatchArm],
+    fallthrough_bb: inkwell::basic_block::BasicBlock<'ctx>,
+) -> Result<(), String> {
+    if arms.is_empty() {
+        cg.builder
+            .build_unconditional_branch(fallthrough_bb)
+            .map_err(|e| format!("match without arms to its fallthrough: {e}"))?;
+        cg.builder.position_at_end(fallthrough_bb);
+    }
     Ok(())
 }
 
