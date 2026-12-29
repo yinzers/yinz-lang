@@ -82,6 +82,7 @@ const BORROWING_METHODS: &[&str] = &[
     "split",
     "add",
     "set",
+    "remove",
 ];
 
 /// The temporaries of a module, by expression span.
