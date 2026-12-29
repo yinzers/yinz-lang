@@ -1,0 +1,7 @@
+import { speak as speakFromA } from `a`
+import { speak as speakFromB } from `b`
+
+function entrypoint() -> Nothing {
+  print(speakFromA())
+  print(speakFromB())
+}

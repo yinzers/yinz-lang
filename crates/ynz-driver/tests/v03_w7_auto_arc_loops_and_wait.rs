@@ -16,7 +16,7 @@ shared_block_high_cases! {
 }
 
 fn frame_offsets_of(ir: &str, function: &str) -> Vec<u64> {
-    let header = format!("define i32 @{function}(");
+    let header = format!("define i32 @\"{function}@");
     let body: Vec<&str> = ir
         .lines()
         .skip_while(|line| !line.starts_with(&header))
