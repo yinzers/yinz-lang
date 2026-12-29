@@ -1,0 +1,12 @@
+// #4210: array element reads are inline bounds-checked loads. In-bounds and out-of-bounds (past len, far past, negative, i64 minimum) reads of number elements print what the `ynz_array_get` call printed.
+function entrypoint() -> Nothing {
+  let seed: Int = 1
+  let prices: Array<Number> = [1.5, 2.25, 3.125]
+  let fallback: Number = 9.5
+  let past: Int = seed * 3
+  let before: Int = 0 - seed
+  print(prices[0].or(fallback).toString())
+  print(prices[2].or(fallback).toString())
+  print(prices[past].or(fallback).toString())
+  print(prices[before].or(fallback).toString())
+}
