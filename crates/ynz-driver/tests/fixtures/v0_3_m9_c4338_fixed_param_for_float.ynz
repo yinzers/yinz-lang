@@ -1,0 +1,17 @@
+// card #4338: a `for` over an unsized `Fixed<Float>` parameter, called with lists of two lengths.
+// Expected output: the sum of each list.
+
+function total(share values: Fixed<Float>) -> Float {
+  let sum: Float = 0.0
+  for (value in values) {
+    sum = sum + value
+  }
+  return sum
+}
+
+function entrypoint() -> Nothing {
+  let pair: Fixed<Float> = [1.5, 2.25]
+  let triple: Fixed<Float> = [10.5, 20.5, 30.0]
+  print(total(pair))
+  print(total(triple))
+}
