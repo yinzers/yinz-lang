@@ -427,43 +427,39 @@ fn assert_program_stops(label: &str, program: &str, error: &RuntimeError) {
     });
 }
 
+fn every_runtime_error() -> impl Iterator<Item = &'static RuntimeError> {
+    [
+        &DIVISION_BY_ZERO,
+        &OVERFLOW,
+        &ARRAY_WRITE_OUT_OF_RANGE,
+        &ARRAY_REMOVE_OUT_OF_RANGE,
+        &WALKED_LIST_REMOVAL,
+    ]
+    .into_iter()
+    .chain(FIXED_WRITE_ERRORS)
+}
+
 fn task_fails_alone_cases(
     program_for: fn(&RuntimeError) -> String,
     path: &'static str,
 ) -> Vec<Case> {
-    [
-        &DIVISION_BY_ZERO,
-        &OVERFLOW,
-        &ARRAY_WRITE_OUT_OF_RANGE,
-        &ARRAY_REMOVE_OUT_OF_RANGE,
-        &WALKED_LIST_REMOVAL,
-    ]
-    .into_iter()
-    .chain(FIXED_WRITE_ERRORS)
-    .map(|error| {
-        case(&format!("{path}, {}", error.name), move || {
-            assert_task_fails_alone(error.name, &program_for(error), error);
+    every_runtime_error()
+        .map(|error| {
+            case(&format!("{path}, {}", error.name), move || {
+                assert_task_fails_alone(error.name, &program_for(error), error);
+            })
         })
-    })
-    .collect()
+        .collect()
 }
 
 fn program_stops_cases(program_for: fn(&RuntimeError) -> String, path: &'static str) -> Vec<Case> {
-    [
-        &DIVISION_BY_ZERO,
-        &OVERFLOW,
-        &ARRAY_WRITE_OUT_OF_RANGE,
-        &ARRAY_REMOVE_OUT_OF_RANGE,
-        &WALKED_LIST_REMOVAL,
-    ]
-    .into_iter()
-    .chain(FIXED_WRITE_ERRORS)
-    .map(|error| {
-        case(&format!("{path}, {}", error.name), move || {
-            assert_program_stops(error.name, &program_for(error), error);
+    every_runtime_error()
+        .map(|error| {
+            case(&format!("{path}, {}", error.name), move || {
+                assert_program_stops(error.name, &program_for(error), error);
+            })
         })
-    })
-    .collect()
+        .collect()
 }
 
 #[test]
