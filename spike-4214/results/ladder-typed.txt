@@ -1,0 +1,14 @@
+## typed_members
+shipped          wall med   162.58 min   112.02 | cpu med   161.00 min   111.00
+nobud            wall med   134.24 min   101.62 | cpu med   133.00 min   101.00
+noovf            wall med   133.36 min   110.07 | cpu med   132.00 min   109.00
+nobud_noovf      wall med   121.59 min    98.21 | cpu med   120.00 min    97.00
+rust             wall med   113.57 min    87.21 | cpu med   112.00 min    86.00
+rustchk          wall med   134.80 min   103.58 | cpu med   133.00 min   103.00
+## typed_members_hoisted
+shipped          wall med   106.80 min   104.30 | cpu med   106.00 min   103.00
+nobud            wall med   104.38 min   101.56 | cpu med   103.00 min   101.00
+noovf            wall med    80.00 min    78.39 | cpu med    79.00 min    77.00
+nobud_noovf      wall med    85.41 min    82.80 | cpu med    84.00 min    82.00
+rust             wall med    76.02 min    73.59 | cpu med    75.00 min    73.00
+rustchk          wall med   103.31 min   100.42 | cpu med   102.00 min   100.00

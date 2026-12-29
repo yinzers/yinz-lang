@@ -1,0 +1,18 @@
+function entrypoint() -> Nothing {
+  let nums: Array<Int> = []
+  let k: Int = 0
+  while (k < 1024) {
+    nums.add(k)
+    k = k + 1
+  }
+  let reps: Int = 16384
+  let r: Int = 0
+  let acc: Int = 0
+  while (r < reps) {
+    for (n in nums) {
+      acc = acc + n
+    }
+    r = r + 1
+  }
+  print(acc.toString())
+}

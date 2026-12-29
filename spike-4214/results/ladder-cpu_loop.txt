@@ -1,0 +1,15 @@
+shipped          wall med    22.59 min    22.48 | cpu med    22.00 min    22.00
+tickfirst        wall med    21.65 min    21.50 | cpu med    21.00 min    21.00
+nobud            wall med    21.09 min    20.86 | cpu med    20.00 min    20.00
+noovf            wall med    19.01 min    18.94 | cpu med    18.00 min    18.00
+nobud_noovf      wall med    19.04 min    18.93 | cpu med    18.00 min    18.00
+u2               wall med    22.87 min    22.75 | cpu med    22.00 min    22.00
+o3               wall med    24.02 min    23.85 | cpu med    23.00 min    23.00
+noovf_u2         wall med    16.50 min    16.31 | cpu med    16.00 min    16.00
+nobud_noovf_u2   wall med    16.42 min    16.30 | cpu med    16.00 min    15.00
+paren            wall med    18.73 min    18.59 | cpu med    18.00 min    18.00
+paren_nobud      wall med    19.72 min    19.51 | cpu med    19.00 min    19.00
+rust             wall med    16.37 min    16.25 | cpu med    16.00 min    15.00
+rustchk          wall med    17.22 min    17.11 | cpu med    16.00 min    16.00
+same_rel         wall med    14.54 min    14.46 | cpu med    14.00 min    14.00
+same_chk         wall med    20.72 min    20.60 | cpu med    20.00 min    20.00

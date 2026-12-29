@@ -1,0 +1,28 @@
+## string_cycle
+shipped          wall med    77.81 min    74.24 | cpu med    77.00 min    73.00
+u2               wall med    78.04 min    71.69 | cpu med    77.00 min    71.00
+u4               wall med    78.24 min    71.72 | cpu med    77.00 min    71.00
+o3               wall med    78.36 min    72.41 | cpu med    77.00 min    71.00
+rust             wall med    74.88 min    67.67 | cpu med    73.00 min    67.00
+rustchk          wall med    75.85 min    71.64 | cpu med    74.00 min    70.00
+## channel_share
+shipped          wall med    50.49 min    48.67 | cpu med    49.00 min    47.00
+u2               wall med    50.66 min    48.72 | cpu med    49.00 min    48.00
+u4               wall med    50.45 min    47.97 | cpu med    49.00 min    47.00
+o3               wall med    51.10 min    47.62 | cpu med    50.00 min    46.00
+rust             wall med    49.47 min    48.40 | cpu med    48.00 min    47.00
+rustchk          wall med    48.98 min    46.28 | cpu med    48.00 min    45.00
+## typed_members
+shipped          wall med   134.56 min   116.38 | cpu med   132.00 min   115.00
+u2               wall med   152.59 min   135.75 | cpu med   151.00 min   135.00
+u4               wall med   143.44 min   127.85 | cpu med   142.00 min   127.00
+o3               wall med   145.71 min   131.99 | cpu med   144.00 min   131.00
+rust             wall med   100.16 min    92.91 | cpu med    99.00 min    92.00
+rustchk          wall med   119.30 min   105.35 | cpu med   118.00 min   104.00
+## typed_members_hoisted
+shipped          wall med   118.74 min   111.70 | cpu med   118.00 min   111.00
+u2               wall med   129.92 min   125.41 | cpu med   129.00 min   124.00
+u4               wall med   133.87 min   128.23 | cpu med   133.00 min   127.00
+o3               wall med   128.57 min   124.20 | cpu med   127.00 min   123.00
+rust             wall med    85.48 min    81.58 | cpu med    84.00 min    80.00
+rustchk          wall med   115.28 min   109.32 | cpu med   114.00 min   108.00

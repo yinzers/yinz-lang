@@ -1,0 +1,28 @@
+## cpu_loop
+shipped          wall med    30.83 min    28.65 | cpu med    29.00 min    27.00
+u2               wall med    32.29 min    28.47 | cpu med    30.00 min    27.00
+u4               wall med    32.67 min    30.70 | cpu med    30.00 min    29.00
+o3               wall med    33.24 min    30.26 | cpu med    31.00 min    29.00
+rust             wall med    22.51 min    20.93 | cpu med    21.00 min    19.00
+rustchk          wall med    23.61 min    22.08 | cpu med    22.00 min    21.00
+## shape_alloc
+shipped          wall med    13.16 min    12.11 | cpu med    11.00 min    10.00
+u2               wall med    13.49 min    12.53 | cpu med    11.00 min    11.00
+u4               wall med    13.59 min    12.64 | cpu med    11.00 min    11.00
+o3               wall med    12.85 min    11.77 | cpu med    11.00 min    10.00
+rust             wall med    13.22 min    11.94 | cpu med    11.00 min    10.00
+rustchk          wall med    15.15 min    13.88 | cpu med    13.00 min    12.00
+## soa_physics
+shipped          wall med    34.19 min    33.08 | cpu med    33.00 min    32.00
+u2               wall med    28.36 min    26.75 | cpu med    27.00 min    26.00
+u4               wall med    38.73 min    35.73 | cpu med    37.00 min    34.00
+o3               wall med    29.47 min    27.30 | cpu med    28.00 min    26.00
+rust             wall med    13.17 min    12.09 | cpu med    11.00 min    11.00
+rustchk          wall med    12.61 min    11.96 | cpu med    11.00 min    11.00
+## nested_cell
+shipped          wall med    38.92 min    37.41 | cpu med    38.00 min    36.00
+u2               wall med    39.00 min    37.01 | cpu med    38.00 min    36.00
+u4               wall med    39.36 min    38.43 | cpu med    38.00 min    37.00
+o3               wall med    40.23 min    38.20 | cpu med    39.00 min    37.00
+rust             wall med    43.05 min    41.28 | cpu med    41.00 min    40.00
+rustchk          wall med    41.80 min    40.08 | cpu med    40.00 min    39.00

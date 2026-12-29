@@ -1,0 +1,14 @@
+shipped          wall med    35.20 min    27.46 | cpu med    34.00 min    27.00
+ic               wall med    30.46 min    23.19 | cpu med    29.00 min    22.00
+nb               wall med    24.26 min    18.71 | cpu med    23.00 min    18.00
+ic_nb            wall med    25.55 min    19.53 | cpu med    23.00 min    19.00
+noovf            wall med    28.52 min    20.82 | cpu med    26.00 min    20.00
+nostack          wall med    27.79 min    21.55 | cpu med    26.00 min    21.00
+nostack_ic       wall med    28.16 min    20.89 | cpu med    26.00 min    20.00
+nostack_nb       wall med    20.49 min    15.57 | cpu med    19.00 min    15.00
+nostack_ic_nb    wall med    16.66 min    12.99 | cpu med    15.00 min    12.00
+nostack_ic_nb_noovf wall med    13.71 min    10.46 | cpu med    13.00 min    10.00
+nostack_ic_noovf wall med    33.23 min    21.11 | cpu med    32.00 min    20.00
+u2               wall med    30.23 min    22.77 | cpu med    29.00 min    22.00
+rust             wall med    13.58 min     9.90 | cpu med    12.00 min     9.00
+rustchk          wall med    13.68 min     9.95 | cpu med    12.00 min     9.00
