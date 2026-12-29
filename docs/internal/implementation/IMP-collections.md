@@ -121,13 +121,12 @@ Brackets work on all four collection types for read, and on Map/Array/Fixed for 
 ```ynz
 let arr: Array<Number> = [1, 2, 3]
 arr[10] = 99
-// RUNTIME ERROR: index 10 out of bounds (arr.count() == 3).
-//   .set() replaces existing elements only.
-//   To append: use .add(99).
+// RUNTIME ERROR: array write out of range (index 10, count 3) at main.ynz:2:1
+//   To add an item at the end, use .add(value). To replace an item, check the position first.
 //   To grow with defaults: use .resize(newSize, defaultValue).
 ```
 
-Writing past the end never grows the array (no sparse growth); out-of-bounds `.set()` is a runtime error.
+Writing past the end never grows the array (no sparse growth); out-of-bounds `.set()` is a runtime error. Codegen checks the position before every user-written `Array` write (`arr[i] = v` and `.set(i, v)`) and calls `ynz_panic_array_write_out_of_range`, which raises a task failure like the overflow and divide-by-zero panics (`crates/ynz-runtime/src/lib.rs`). The check runs before the value is built, so a failed write leaves no half-built value to free. The runtime's own `ynz_array_set` and `ynz_array_blank_cell` still abort on a bad index; compiled code only reaches them with a position it has already checked or read from the same list.
 
 ---
 
