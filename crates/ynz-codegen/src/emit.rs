@@ -2365,6 +2365,8 @@ struct Cg<'ctx, 'g> {
     /// The collections the plain `for` loops around the code being lowered walk while their own body
     /// reassigns the iterated binding, outermost first (`Cg::begin_loop_held`).
     loop_held: Vec<LoopHeld<'ctx>>,
+    deferred_overflow: Option<PointerValue<'ctx>>,
+    spike_bound: Option<(PointerValue<'ctx>, PointerValue<'ctx>)>,
     unwind_statements: Vec<StatementUnwind<'g>>,
     unwind_pads: HashMap<UnwindPadKey, BasicBlock<'ctx>>,
     unwinds_enabled: bool,
@@ -3548,6 +3550,34 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 info.shape_name
             )
         })?;
+        let data = self.soa_data_ptr(arr, site)?;
+        if std::env::var("YNZ_SPIKE_SOA").as_deref() == Ok("trusted")
+            || SPIKE_TRUSTED_GATHER.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            self.builder
+                .build_memset(
+                    out,
+                    1,
+                    self.ctx.i8_type().const_zero(),
+                    self.i64().const_int(info.elem_size, false),
+                )
+                .map_err(|e| format!("soa gather hit memset: {e}"))?;
+            for (i, seg) in info.segments.iter().enumerate() {
+                let addr = self.soa_field_addr(data, seg, idx, site)?;
+                let v = self
+                    .builder
+                    .build_load(seg.llvm_ty, addr, &format!("{site}_soa_f{i}"))
+                    .map_err(|e| format!("soa gather load: {e}"))?;
+                let dst = self
+                    .builder
+                    .build_struct_gep(struct_ty, out, i as u32, &format!("{site}_soa_d{i}"))
+                    .map_err(|e| format!("soa gather gep: {e}"))?;
+                self.builder
+                    .build_store(dst, v)
+                    .map_err(|e| format!("soa gather store: {e}"))?;
+            }
+            return Ok(self.i64().const_int(1, false));
+        }
         let data = self.soa_data_ptr(arr, site)?;
         let cap_c = self.i64().const_int(info.cap, false);
         let in_bounds = self
@@ -9164,6 +9194,8 @@ fn plain_cg<'ctx, 'g>(
         temporary_frames: Vec::new(),
         open_loop_copies: Vec::new(),
         loop_held: Vec::new(),
+        deferred_overflow: None,
+        spike_bound: None,
         unwind_statements: Vec::new(),
         unwind_pads: HashMap::new(),
         unwind_items: std::cell::RefCell::new(None),
@@ -9664,6 +9696,8 @@ fn lower_function_with_waits<'ctx, 'g>(
         temporary_frames: Vec::new(),
         open_loop_copies: Vec::new(),
         loop_held: Vec::new(),
+        deferred_overflow: None,
+        spike_bound: None,
         unwind_statements: Vec::new(),
         unwind_pads: HashMap::new(),
         unwind_items: std::cell::RefCell::new(None),
@@ -20981,6 +21015,9 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
             span,
             ..
         } => {
+            if cg.deferred_overflow.is_some() && spike_lower_chain_assign(cg, target, value)? {
+                return Ok(());
+            }
             // An `is` arm re-points a narrowed union binding at its variant payload; an assignment
             // replaces the whole union, so it writes (and releases) the binding's OUTER slot and
             // the binding is the whole union again for the rest of the arm (typeck clears the
@@ -21491,6 +21528,601 @@ fn match_cmp<'ctx>(
     }
 }
 
+fn spike_chain_terms<'a>(value: &'a Expr, target: &str) -> Option<Vec<(bool, &'a Expr)>> {
+    match value {
+        Expr::BinOp { op, lhs, rhs, .. } if matches!(op, BinOpKind::Add | BinOpKind::Sub) => {
+            let mut terms = match lhs.as_ref() {
+                Expr::Ident(name, _) if name == target => Vec::new(),
+                other => spike_chain_terms(other, target)?,
+            };
+            terms.push((matches!(op, BinOpKind::Add), rhs.as_ref()));
+            Some(terms)
+        }
+        _ => None,
+    }
+}
+
+fn spike_refs_any(expr: &Expr, names: &[String]) -> bool {
+    match expr {
+        Expr::Ident(name, _) => names.contains(name),
+        Expr::BinOp { lhs, rhs, .. } => spike_refs_any(lhs, names) || spike_refs_any(rhs, names),
+        _ => false,
+    }
+}
+
+fn spike_lower_chain_assign<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    target: &str,
+    value: &Expr,
+) -> Result<bool, String> {
+    let Some((maxabs_slot, terms_slot)) = cg.spike_bound else {
+        return Ok(false);
+    };
+    let Some(terms) = spike_chain_terms(value, target) else {
+        return Ok(false);
+    };
+    let slot = cg.locals[target];
+    let mut acc = cg
+        .builder
+        .build_load(cg.i64(), slot, "chain_acc")
+        .map_err(|e| format!("{e}"))?
+        .into_int_value();
+    let zero = cg.i64().const_zero();
+    for (is_add, term) in &terms {
+        let term_value = lower_expr(cg, term)?.into_int_value();
+        if spike_ovf_mode().as_deref() == Some("bound_off") {
+            let offset = cg
+                .builder
+                .build_load(cg.i64(), terms_slot, "chain_offset")
+                .map_err(|e| format!("{e}"))?
+                .into_int_value();
+            let shifted = cg
+                .builder
+                .build_int_add(term_value, offset, "chain_shifted")
+                .map_err(|e| format!("{e}"))?;
+            let previous_or = cg
+                .builder
+                .build_load(cg.i64(), maxabs_slot, "chain_or")
+                .map_err(|e| format!("{e}"))?
+                .into_int_value();
+            let new_or = cg
+                .builder
+                .build_or(previous_or, shifted, "chain_newor")
+                .map_err(|e| format!("{e}"))?;
+            cg.builder
+                .build_store(maxabs_slot, new_or)
+                .map_err(|e| format!("{e}"))?;
+            acc = if *is_add {
+                cg.builder.build_int_add(acc, term_value, "chain_sum")
+            } else {
+                cg.builder.build_int_sub(acc, term_value, "chain_sum")
+            }
+            .map_err(|e| format!("{e}"))?;
+            continue;
+        }
+        let sign = cg
+            .builder
+            .build_right_shift(
+                term_value,
+                cg.i64().const_int(63, false),
+                true,
+                "chain_sign",
+            )
+            .map_err(|e| format!("{e}"))?;
+        let folded = cg
+            .builder
+            .build_xor(term_value, sign, "chain_fold")
+            .map_err(|e| format!("{e}"))?;
+        let previous_or = cg
+            .builder
+            .build_load(cg.i64(), maxabs_slot, "chain_or")
+            .map_err(|e| format!("{e}"))?
+            .into_int_value();
+        let new_or = cg
+            .builder
+            .build_or(previous_or, folded, "chain_newor")
+            .map_err(|e| format!("{e}"))?;
+        cg.builder
+            .build_store(maxabs_slot, new_or)
+            .map_err(|e| format!("{e}"))?;
+        acc = if *is_add {
+            cg.builder.build_int_add(acc, term_value, "chain_sum")
+        } else {
+            cg.builder.build_int_sub(acc, term_value, "chain_sum")
+        }
+        .map_err(|e| format!("{e}"))?;
+    }
+    cg.builder
+        .build_store(slot, acc)
+        .map_err(|e| format!("{e}"))?;
+    if spike_ovf_mode().as_deref() == Some("bound_off") {
+        return Ok(true);
+    }
+    let count = cg
+        .builder
+        .build_load(cg.i64(), terms_slot, "chain_terms")
+        .map_err(|e| format!("{e}"))?
+        .into_int_value();
+    let more = cg
+        .builder
+        .build_int_add(
+            count,
+            cg.i64().const_int(terms.len() as u64, false),
+            "chain_terms_n",
+        )
+        .map_err(|e| format!("{e}"))?;
+    cg.builder
+        .build_store(terms_slot, more)
+        .map_err(|e| format!("{e}"))?;
+    Ok(true)
+}
+
+static SPIKE_TRUSTED_GATHER: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn spike_ovf_mode() -> Option<String> {
+    std::env::var("YNZ_SPIKE_OVF").ok()
+}
+
+fn spike_pure_expr(cg: &Cg<'_, '_>, expr: &Expr, loop_var: &str) -> bool {
+    match expr {
+        Expr::IntLit(..) => true,
+        Expr::Ident(name, _) => cg.locals.contains_key(name),
+        Expr::FieldAccess { receiver, .. } => {
+            matches!(receiver.as_ref(), Expr::Ident(name, _) if name == loop_var)
+        }
+        Expr::BinOp { op, lhs, rhs, .. } => {
+            matches!(op, BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul)
+                && matches!(cg.expr_type(expr), Type::Int)
+                && spike_pure_expr(cg, lhs, loop_var)
+                && spike_pure_expr(cg, rhs, loop_var)
+        }
+        _ => false,
+    }
+}
+
+fn spike_pure_body(
+    cg: &Cg<'_, '_>,
+    body: &ynz_ast::nodes::Block,
+    loop_var: &str,
+) -> Option<Vec<String>> {
+    let bound_mode = matches!(spike_ovf_mode().as_deref(), Some("bound" | "bound_off"));
+    let mut assigned = Vec::new();
+    for stmt in &body.stmts {
+        if let Stmt::Assign { target, .. } = stmt {
+            if !assigned.contains(target) {
+                assigned.push(target.clone());
+            }
+        }
+    }
+    for stmt in &body.stmts {
+        match stmt {
+            Stmt::Assign { target, value, .. } => {
+                if !matches!(cg.expr_type(value), Type::Int) || !cg.locals.contains_key(target) {
+                    return None;
+                }
+                if let Some(terms) = spike_chain_terms(value, target) {
+                    let _ = bound_mode;
+                    for (_, term) in terms {
+                        if !spike_pure_expr(cg, term, loop_var) || spike_refs_any(term, &assigned) {
+                            return None;
+                        }
+                    }
+                } else if !spike_pure_expr(cg, value, loop_var) || spike_refs_any(value, &assigned)
+                {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(assigned)
+}
+
+fn lower_stmt_for<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    var: &str,
+    iter: &Expr,
+    body: &ynz_ast::nodes::Block,
+    hands_rows_over: bool,
+) -> Result<(), String> {
+    let mode = spike_ovf_mode();
+    let defers = matches!(
+        mode.as_deref(),
+        Some("defer" | "defer_intr" | "replay" | "bound" | "bound_off")
+    );
+    if !defers
+        || cg.deferred_overflow.is_some()
+        || !matches!(iter, Expr::Ident(..))
+        || !matches!(cg.expr_type(iter), Type::BuiltinArray { .. })
+    {
+        return lower_stmt_for_inner(cg, var, iter, body, hands_rows_over);
+    }
+    let Some(assigned) = spike_pure_body(cg, body, var) else {
+        return lower_stmt_for_inner(cg, var, iter, body, hands_rows_over);
+    };
+    let bound = matches!(mode.as_deref(), Some("bound" | "bound_off"));
+    let offset_mode = mode.as_deref() == Some("bound_off");
+    let mut offset_guard = None;
+    let replay = bound || mode.as_deref() == Some("replay");
+    if bound {
+        let maxabs_slot = cg.alloca_in_entry_llvm(cg.i64(), "bound_maxabs")?;
+        let terms_slot = cg.alloca_in_entry_llvm(cg.i64(), "bound_terms")?;
+        cg.builder
+            .build_store(maxabs_slot, cg.i64().const_zero())
+            .map_err(|e| format!("{e}"))?;
+        cg.builder
+            .build_store(terms_slot, cg.i64().const_zero())
+            .map_err(|e| format!("{e}"))?;
+        if offset_mode {
+            let arr_ptr = lower_expr(cg, iter)?.into_pointer_value();
+            let count = cg.inline_array_count(arr_ptr, "bound_cnt")?;
+            let terms_per_iteration: usize = body
+                .stmts
+                .iter()
+                .map(|stmt| match stmt {
+                    Stmt::Assign { target, value, .. } => {
+                        spike_chain_terms(value, target).map_or(0, |terms| terms.len())
+                    }
+                    _ => 0,
+                })
+                .sum();
+            let total_terms = cg
+                .builder
+                .build_int_mul(
+                    count,
+                    cg.i64().const_int(terms_per_iteration as u64, false),
+                    "bound_total",
+                )
+                .map_err(|e| format!("{e}"))?;
+            let ctlz = cg.module.get_function("llvm.ctlz.i64").unwrap_or_else(|| {
+                cg.module.add_function(
+                    "llvm.ctlz.i64",
+                    cg.i64()
+                        .fn_type(&[cg.i64().into(), cg.ctx.bool_type().into()], false),
+                    None,
+                )
+            });
+            let leading = cg
+                .builder
+                .build_call(
+                    ctlz,
+                    &[total_terms.into(), cg.ctx.bool_type().const_zero().into()],
+                    "bound_lz",
+                )
+                .map_err(|e| format!("{e}"))?
+                .try_as_basic_value()
+                .basic()
+                .ok_or("ctlz void")?
+                .into_int_value();
+            let bits = cg
+                .builder
+                .build_int_sub(cg.i64().const_int(64, false), leading, "bound_bits")
+                .map_err(|e| format!("{e}"))?;
+            let shift = cg
+                .builder
+                .build_int_sub(cg.i64().const_int(62, false), bits, "bound_k")
+                .map_err(|e| format!("{e}"))?;
+            let too_many = cg
+                .builder
+                .build_int_compare(
+                    IntPredicate::SLT,
+                    shift,
+                    cg.i64().const_zero(),
+                    "bound_kneg",
+                )
+                .map_err(|e| format!("{e}"))?;
+            let shift_clamped = cg
+                .builder
+                .build_select(too_many, cg.i64().const_zero(), shift, "bound_kc")
+                .map_err(|e| format!("{e}"))?
+                .into_int_value();
+            let offset = cg
+                .builder
+                .build_left_shift(cg.i64().const_int(1, false), shift_clamped, "bound_c")
+                .map_err(|e| format!("{e}"))?;
+            cg.builder
+                .build_store(terms_slot, offset)
+                .map_err(|e| format!("{e}"))?;
+            offset_guard = Some((shift_clamped, too_many));
+        }
+        cg.spike_bound = Some((maxabs_slot, terms_slot));
+    }
+    let flag_slot = cg.alloca_in_entry_llvm(cg.ctx.bool_type(), "ovf_flag")?;
+    cg.builder
+        .build_store(flag_slot, cg.ctx.bool_type().const_zero())
+        .map_err(|e| format!("{e}"))?;
+    let mut snapshot = Vec::new();
+    for name in &assigned {
+        let slot = cg.locals[name];
+        let value = cg
+            .builder
+            .build_load(cg.i64(), slot, "ovf_snapshot")
+            .map_err(|e| format!("{e}"))?;
+        snapshot.push((slot, value));
+    }
+    let after_bb = cg.append_block("ovf_after");
+    let fail_bb = cg.append_block("ovf_fail");
+    let soa_cap = if bound {
+        cg.soa_expr_info(iter).map(|info| info.cap)
+    } else {
+        None
+    };
+    if let Some(cap) = soa_cap {
+        let arr_ptr = lower_expr(cg, iter)?.into_pointer_value();
+        let count = cg.inline_array_count(arr_ptr, "soa_guard_cnt")?;
+        let fits = cg
+            .builder
+            .build_int_compare(
+                IntPredicate::ULE,
+                count,
+                cg.i64().const_int(cap, false),
+                "soa_guard_fits",
+            )
+            .map_err(|e| format!("{e}"))?;
+        let fast_bb = cg.append_block("ovf_fast");
+        cg.builder
+            .build_conditional_branch(fits, fast_bb, fail_bb)
+            .map_err(|e| format!("{e}"))?;
+        cg.builder.position_at_end(fast_bb);
+        SPIKE_TRUSTED_GATHER.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    cg.deferred_overflow = Some(flag_slot);
+    let result = lower_stmt_for_inner(cg, var, iter, body, hands_rows_over);
+    SPIKE_TRUSTED_GATHER.store(false, std::sync::atomic::Ordering::Relaxed);
+    cg.deferred_overflow = None;
+    let bound_slots = cg.spike_bound.take();
+    result?;
+    let mut flag = cg
+        .builder
+        .build_load(cg.ctx.bool_type(), flag_slot, "ovf_flag_v")
+        .map_err(|e| format!("{e}"))?
+        .into_int_value();
+    if let Some((maxabs_slot, terms_slot)) = bound_slots {
+        let i128_ty = cg.ctx.i128_type();
+        let zero = cg.i64().const_zero();
+        let mut largest_start = zero;
+        for (_, value) in &snapshot {
+            let value = value.into_int_value();
+            let negated = cg
+                .builder
+                .build_int_sub(zero, value, "start_neg")
+                .map_err(|e| format!("{e}"))?;
+            let is_negative = cg
+                .builder
+                .build_int_compare(IntPredicate::SLT, value, zero, "start_isneg")
+                .map_err(|e| format!("{e}"))?;
+            let magnitude = cg
+                .builder
+                .build_select(is_negative, negated, value, "start_abs")
+                .map_err(|e| format!("{e}"))?
+                .into_int_value();
+            let larger = cg
+                .builder
+                .build_int_compare(IntPredicate::UGT, magnitude, largest_start, "start_gt")
+                .map_err(|e| format!("{e}"))?;
+            largest_start = cg
+                .builder
+                .build_select(larger, magnitude, largest_start, "start_max")
+                .map_err(|e| format!("{e}"))?
+                .into_int_value();
+        }
+        if let Some((shift_clamped, too_many)) = offset_guard {
+            let or_value = cg
+                .builder
+                .build_load(cg.i64(), maxabs_slot, "bound_or")
+                .map_err(|e| format!("{e}"))?
+                .into_int_value();
+            let shift_up = cg
+                .builder
+                .build_int_add(shift_clamped, cg.i64().const_int(1, false), "bound_k1")
+                .map_err(|e| format!("{e}"))?;
+            let high_bits = cg
+                .builder
+                .build_right_shift(or_value, shift_up, false, "bound_high")
+                .map_err(|e| format!("{e}"))?;
+            let out_of_range = cg
+                .builder
+                .build_int_compare(
+                    IntPredicate::NE,
+                    high_bits,
+                    cg.i64().const_zero(),
+                    "bound_oor",
+                )
+                .map_err(|e| format!("{e}"))?;
+            let start_too_big = cg
+                .builder
+                .build_int_compare(
+                    IntPredicate::UGT,
+                    largest_start,
+                    cg.i64().const_int(1u64 << 62, false),
+                    "bound_start_big",
+                )
+                .map_err(|e| format!("{e}"))?;
+            let either = cg
+                .builder
+                .build_or(out_of_range, start_too_big, "bound_e1")
+                .map_err(|e| format!("{e}"))?;
+            let any = cg
+                .builder
+                .build_or(either, too_many, "bound_e2")
+                .map_err(|e| format!("{e}"))?;
+            flag = cg
+                .builder
+                .build_or(flag, any, "bound_or_flag2")
+                .map_err(|e| format!("{e}"))?;
+        } else {
+            let maxabs = cg
+                .builder
+                .build_load(cg.i64(), maxabs_slot, "bound_m")
+                .map_err(|e| format!("{e}"))?
+                .into_int_value();
+            let terms = cg
+                .builder
+                .build_load(cg.i64(), terms_slot, "bound_t")
+                .map_err(|e| format!("{e}"))?
+                .into_int_value();
+            let ctlz = cg.module.get_function("llvm.ctlz.i64").unwrap_or_else(|| {
+                cg.module.add_function(
+                    "llvm.ctlz.i64",
+                    cg.i64()
+                        .fn_type(&[cg.i64().into(), cg.ctx.bool_type().into()], false),
+                    None,
+                )
+            });
+            let leading = cg
+                .builder
+                .build_call(
+                    ctlz,
+                    &[maxabs.into(), cg.ctx.bool_type().const_zero().into()],
+                    "bound_lz",
+                )
+                .map_err(|e| format!("{e}"))?
+                .try_as_basic_value()
+                .basic()
+                .ok_or("ctlz void")?
+                .into_int_value();
+            let bits = cg
+                .builder
+                .build_int_sub(cg.i64().const_int(64, false), leading, "bound_bits")
+                .map_err(|e| format!("{e}"))?;
+            let wide_bits = cg
+                .builder
+                .build_int_z_extend(bits, i128_ty, "bound_bits_wide")
+                .map_err(|e| format!("{e}"))?;
+            let wide_max = cg
+                .builder
+                .build_left_shift(i128_ty.const_int(1, false), wide_bits, "bound_m_wide")
+                .map_err(|e| format!("{e}"))?;
+            let wide_terms = cg
+                .builder
+                .build_int_z_extend(terms, i128_ty, "bound_t_wide")
+                .map_err(|e| format!("{e}"))?;
+            let wide_start = cg
+                .builder
+                .build_int_z_extend(largest_start, i128_ty, "bound_s_wide")
+                .map_err(|e| format!("{e}"))?;
+            let product = cg
+                .builder
+                .build_int_mul(wide_max, wide_terms, "bound_prod")
+                .map_err(|e| format!("{e}"))?;
+            let reach = cg
+                .builder
+                .build_int_add(product, wide_start, "bound_reach")
+                .map_err(|e| format!("{e}"))?;
+            let limit = i128_ty.const_int(i64::MAX as u64, false);
+            let too_far = cg
+                .builder
+                .build_int_compare(IntPredicate::UGT, reach, limit, "bound_exceeds")
+                .map_err(|e| format!("{e}"))?;
+            flag = cg
+                .builder
+                .build_or(flag, too_far, "bound_or_flag")
+                .map_err(|e| format!("{e}"))?;
+        }
+    }
+    cg.builder
+        .build_conditional_branch(flag, fail_bb, after_bb)
+        .map_err(|e| format!("{e}"))?;
+    cg.builder.position_at_end(fail_bb);
+    if replay {
+        for (slot, value) in &snapshot {
+            cg.builder
+                .build_store(*slot, *value)
+                .map_err(|e| format!("{e}"))?;
+        }
+        lower_stmt_for_inner(cg, var, iter, body, hands_rows_over)?;
+        cg.builder
+            .build_unconditional_branch(after_bb)
+            .map_err(|e| format!("{e}"))?;
+    } else {
+        let file_ptr = cg.globals.source_file.as_pointer_value();
+        let raise_arguments: [BasicValueEnum<'ctx>; 4] = [
+            cg.globals.panic_int_add.as_pointer_value().into(),
+            file_ptr.into(),
+            cg.i32().const_int(body.span.start as u64, false).into(),
+            cg.i32().const_int(0, false).into(),
+        ];
+        cg.call_that_may_raise(cg.rt.panic_overflow, &raise_arguments, &Vec::new(), "raise")?;
+        cg.builder.build_unreachable().map_err(|e| format!("{e}"))?;
+    }
+    cg.builder.position_at_end(after_bb);
+    Ok(())
+}
+
+fn spike_deferred_overflow<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    flag_slot: PointerValue<'ctx>,
+    lhs: inkwell::values::IntValue<'ctx>,
+    rhs: inkwell::values::IntValue<'ctx>,
+    op: &BinOpKind,
+) -> Result<BasicValueEnum<'ctx>, String> {
+    let use_intrinsic = spike_ovf_mode().as_deref() == Some("defer_intr");
+    let (sum, overflowed) = if matches!(op, BinOpKind::Mul) || use_intrinsic {
+        let intrinsic = match op {
+            BinOpKind::Add => cg.rt.sadd_overflow,
+            BinOpKind::Sub => cg.rt.ssub_overflow,
+            _ => cg.rt.smul_overflow,
+        };
+        let pair = cg
+            .builder
+            .build_call(intrinsic, &[lhs.into(), rhs.into()], "ov_res")
+            .map_err(|e| format!("{e}"))?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("overflow intrinsic void")?
+            .into_struct_value();
+        let sum = cg
+            .builder
+            .build_extract_value(pair, 0, "sum")
+            .map_err(|e| format!("{e}"))?
+            .into_int_value();
+        let overflowed = cg
+            .builder
+            .build_extract_value(pair, 1, "ov")
+            .map_err(|e| format!("{e}"))?
+            .into_int_value();
+        (sum, overflowed)
+    } else {
+        let b = &cg.builder;
+        let sum = match op {
+            BinOpKind::Add => b.build_int_add(lhs, rhs, "dsum"),
+            _ => b.build_int_sub(lhs, rhs, "dsum"),
+        }
+        .map_err(|e| format!("{e}"))?;
+        let (first, second) = match op {
+            BinOpKind::Add => (
+                b.build_xor(sum, lhs, "dx1").map_err(|e| format!("{e}"))?,
+                b.build_xor(sum, rhs, "dx2").map_err(|e| format!("{e}"))?,
+            ),
+            _ => (
+                b.build_xor(lhs, rhs, "dx1").map_err(|e| format!("{e}"))?,
+                b.build_xor(lhs, sum, "dx2").map_err(|e| format!("{e}"))?,
+            ),
+        };
+        let both = b
+            .build_and(first, second, "dand")
+            .map_err(|e| format!("{e}"))?;
+        let overflowed = b
+            .build_int_compare(IntPredicate::SLT, both, cg.i64().const_zero(), "dov")
+            .map_err(|e| format!("{e}"))?;
+        (sum, overflowed)
+    };
+    let previous = cg
+        .builder
+        .build_load(cg.ctx.bool_type(), flag_slot, "dflag")
+        .map_err(|e| format!("{e}"))?
+        .into_int_value();
+    let combined = cg
+        .builder
+        .build_or(previous, overflowed, "dflag_or")
+        .map_err(|e| format!("{e}"))?;
+    cg.builder
+        .build_store(flag_slot, combined)
+        .map_err(|e| format!("{e}"))?;
+    Ok(sum.into())
+}
+
 fn lower_stmt_while<'ctx>(
     cg: &mut Cg<'ctx, '_>,
     cond: &Expr,
@@ -21534,7 +22166,7 @@ fn lower_stmt_while<'ctx>(
 /// (`TypedModule::loop_row_handovers`). Its variable is then a VIEW of the list's cell, whatever
 /// `non_owned_reads` says (a reader that stores the row is judged a copy, and the row is taken
 /// instead), and the read typeck records as the hand-over blanks the cell (`take_handover_row`).
-fn lower_stmt_for<'ctx>(
+fn lower_stmt_for_inner<'ctx>(
     cg: &mut Cg<'ctx, '_>,
     var: &str,
     iter: &Expr,
@@ -27752,6 +28384,21 @@ fn int_arith_overflow<'ctx>(
     op: &BinOpKind,
     span_start: u32,
 ) -> Result<BasicValueEnum<'ctx>, String> {
+    if let Some(flag_slot) = cg.deferred_overflow {
+        return spike_deferred_overflow(cg, flag_slot, lhs, rhs, op);
+    }
+    match std::env::var("YNZ_SPIKE_OVF").as_deref() {
+        Ok("unchecked") => {
+            let built = match op {
+                BinOpKind::Add => cg.builder.build_int_add(lhs, rhs, "uadd"),
+                BinOpKind::Sub => cg.builder.build_int_sub(lhs, rhs, "usub"),
+                BinOpKind::Mul => cg.builder.build_int_mul(lhs, rhs, "umul"),
+                _ => unreachable!(),
+            };
+            return built.map(|v| v.into()).map_err(|e| format!("{e}"));
+        }
+        _ => {}
+    }
     let (intrinsic, msg_g) = match op {
         BinOpKind::Add => (cg.rt.sadd_overflow, cg.globals.panic_int_add),
         BinOpKind::Sub => (cg.rt.ssub_overflow, cg.globals.panic_int_sub),
