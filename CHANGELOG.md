@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- A call through a `dynamic Contract` value builds and runs, at a parameter, a local and an `Array` item. Before, `ynz build` stopped with "dynamic dispatch call sites not yet lowered". The call is two loads and one indirect call; code that does not write `dynamic` is unchanged. A `dynamic` value is refused with a teaching error in other places (a return type, a shape field, a `Maybe`, a `Map`, a union, a channel), and a contract that writes `Self` after its first parameter can never be `dynamic`. See `docs/reference/REF-dynamic-dispatch.md`.
+
 ### Changed (breaking)
 
 - Every built-in type now starts with a capital letter: `Int`, `Float`, `Number` (and `Number<N>`), `Boolean`, `String`, `Range`, `Maybe<T>`, `Array<T>`, `Fixed<T>`, `Map<K, V>`, `Channel<T>` and `Nothing`. Functions, modules, methods and variables stay lowercase, so `range(a, b)` still creates a `Range` and `.map(...)` is still a method. Type constants follow the type name: `Int.max`.

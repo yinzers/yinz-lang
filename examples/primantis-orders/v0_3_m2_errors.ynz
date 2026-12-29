@@ -80,13 +80,13 @@ function triggerRedundantWait() -> Nothing {
     wait print(`order received`)
 }
 
-// -- v0.3-M2 Error Class 4: can't-infer from dynamic-dispatch vtable --
+// -- v0.3-M2 Error Class 4: can't-infer from a call through a `dynamic` value --
 //
 // WHY: CantInferDynamicDispatch — a suspending function calling a method on a
 // `dynamic Contract` value can't determine the concrete callee's suspension
-// status at compile time. Use a concrete type, or restructure so the call is
-// statically resolvable. Dynamic-dispatch suspension support ships in a future
-// version.
+// status at compile time. Do the work in a function that never pauses, or use a
+// concrete type. Calls through a `dynamic` value in a function that can pause
+// ship in a later version.
 
 shape Vendor {
     processOrder(share self) -> Nothing

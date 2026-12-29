@@ -75,6 +75,7 @@ Each section covers one part of the language. They're self-contained — start w
 - [Maybe Types](REF-maybe.md) — values that might not exist
 - [Unions](REF-unions.md) — values that can be one of several types
 - [Generics](REF-generics.md) — one shape or function that works with many types
+- [Dynamic Contracts](REF-dynamic-dispatch.md) — `dynamic Contract` values, chosen while the program runs
 - [Control Flow](REF-control-flow.md) — if, multi-case if, for, while, early returns
 - [Destructuring](REF-destructuring.md) — pulling fields out of shapes
 - [Type Conversion](REF-type-conversion.md) — converting between types with dot methods
