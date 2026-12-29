@@ -1,10 +1,10 @@
 ---
 name: Yinz Code Examples Protocol
-description: "Applies when writing a Yinz code example in docs, diagnostics, rules or plans."
+description: 'Applies when writing a Yinz code example in docs, diagnostics, rules or plans.'
 trigger: relevance
 ---
 
-An example teaches one idea in the smallest realistic code, and shows the result or the real compiler error. Why: a junior developer learns from a short example that does one thing and shows what happens.
+An example teaches one idea in the smallest realistic code, and shows the result or the real compiler error. Why: someone who has never programmed learns from a short example that does one thing and shows what happens.
 
 **Real**
 
