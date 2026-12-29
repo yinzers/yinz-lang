@@ -40,5 +40,5 @@ fn high_stack_growth_or_wrong_sum_loops_with_only_entry_allocas_emit_no_stack_sa
 
 #[test]
 fn high_stack_overflow_loop_allocating_per_turn_keeps_its_stack_save_over_millions_of_turns() {
-    assert_stack_save_calls("v0_3_p4213_allocating_loops.ynz", "28799964\n", true);
+    assert_stack_save_calls("v0_3_p4213_allocating_loops.ynz", "86400000\n", true);
 }
