@@ -95,3 +95,5 @@ ynz run entrypoint.ynz --reveal-sensitive
 ```
 
 Without the flag, sensitive values stay `[REDACTED]`. With it, text made from a sensitive value prints in plain text too.
+
+The flag is for development only. `ynz run --release` refuses it, and a program built with `--release` always prints `[REDACTED]`, even when `YNZ_REVEAL_SENSITIVE` is set.
