@@ -88,6 +88,10 @@ pub struct RuntimeDecls<'ctx> {
     pub ynz_array_set: FunctionValue<'ctx>,
     /// `ynz_array_blank_cell(arr, idx)`: zero one cell of a list whose item a hand-over took.
     pub ynz_array_blank_cell: FunctionValue<'ctx>,
+    pub ynz_array_remove: FunctionValue<'ctx>,
+    pub ynz_map_remove: FunctionValue<'ctx>,
+    pub ynz_map_remove_str: FunctionValue<'ctx>,
+    pub ynz_map_remove_decimal: FunctionValue<'ctx>,
     pub ynz_map_blank_value: FunctionValue<'ctx>,
     pub ynz_map_blank_value_str: FunctionValue<'ctx>,
     pub ynz_map_blank_value_decimal: FunctionValue<'ctx>,
@@ -519,6 +523,26 @@ impl<'ctx> RuntimeDecls<'ctx> {
                 module,
                 "ynz_array_blank_cell",
                 void.fn_type(&[ptr.into(), i64.into()], false),
+            ),
+            ynz_array_remove: declare_fn(
+                module,
+                "ynz_array_remove",
+                void.fn_type(&[ptr.into(), i64.into(), ptr.into()], false),
+            ),
+            ynz_map_remove: declare_fn(
+                module,
+                "ynz_map_remove",
+                i64.fn_type(&[ptr.into(), i64.into(), ptr.into()], false),
+            ),
+            ynz_map_remove_str: declare_fn(
+                module,
+                "ynz_map_remove_str",
+                i64.fn_type(&[ptr.into(), ptr.into(), ptr.into(), ptr.into()], false),
+            ),
+            ynz_map_remove_decimal: declare_fn(
+                module,
+                "ynz_map_remove_decimal",
+                i64.fn_type(&[ptr.into(), ptr.into(), ptr.into()], false),
             ),
             ynz_map_blank_value: declare_fn(
                 module,

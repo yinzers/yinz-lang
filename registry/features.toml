@@ -2120,7 +2120,7 @@ name = "remove"
 kind = "method_1arg"
 receiver_type = "Map"
 param_types = ["K"]
-return_type = "Nothing"
+return_type = "Maybe<V>"
 since = "M4"
 
 [[primitive_intrinsic]]
@@ -2180,8 +2180,8 @@ since = "M4"
 name = "remove"
 kind = "method_1arg"
 receiver_type = "Array"
-param_types = ["T"]
-return_type = "Nothing"
+param_types = ["Int"]
+return_type = "Maybe<T>"
 since = "M4"
 
 [[primitive_intrinsic]]

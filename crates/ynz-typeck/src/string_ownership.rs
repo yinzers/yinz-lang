@@ -469,9 +469,9 @@ impl Recorder<'_> {
     }
 }
 
-/// True when `expr` is a call of a function written in Yinz, local or imported (`callable_fns`):
-/// `f(x)`, or a dot-call that reaches one. A dot-call reaches a Yinz function only on a shape (or
-/// `dynamic` contract) receiver, and only after every built-in method of that name is ruled out
+/// True when `expr` is a call that returns an owned value: a call of a function written in Yinz
+/// (`callable_fns`), `f(x)`, or a dot-call that reaches one, or `array.remove(i)`. A dot-call reaches
+/// a Yinz function only on a shape (or `dynamic` contract) receiver, and only after every built-in method of that name is ruled out
 /// (`Checker::check_method_call`); on any other receiver the name is a built-in such as `.or()`,
 /// whose result is borrowed even when a function shares its name. THE one answer: the move record,
 /// the temporaries record (`crate::temporaries`) and codegen (`TypedModule::callable_fns`) all read
@@ -488,10 +488,11 @@ pub fn is_user_call(
             receiver, method, ..
         } => {
             let span = receiver.span();
-            matches!(
-                expr_types.get(&(span.start, span.end)),
-                Some(Type::Shape { .. } | Type::Dynamic { .. })
-            ) && callable_fns.contains(method)
+            match expr_types.get(&(span.start, span.end)) {
+                Some(Type::Shape { .. } | Type::Dynamic { .. }) => callable_fns.contains(method),
+                Some(Type::BuiltinArray { .. }) => method == "remove",
+                _ => false,
+            }
         }
         Expr::Call(call) => {
             matches!(&call.callee, Expr::Ident(name, _) if callable_fns.contains(name))

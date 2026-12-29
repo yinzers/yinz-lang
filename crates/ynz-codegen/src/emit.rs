@@ -4262,6 +4262,25 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         self.build_maybe_envelope(flag, bits, site)
     }
 
+    fn array_elem_remove(
+        &self,
+        arr: PointerValue<'ctx>,
+        idx: inkwell::values::IntValue<'ctx>,
+        elem_ty: &Type,
+        site: &str,
+    ) -> Result<BasicValueEnum<'ctx>, String> {
+        let out = self.array_elem_out_buffer(elem_ty, site)?;
+        self.builder
+            .build_call(
+                self.rt.ynz_array_remove,
+                &[arr.into(), idx.into(), out.into()],
+                "",
+            )
+            .map_err(|err| format!("{site}: {err}"))?;
+        let bits = self.array_elem_bits_from_out(out, elem_ty, site)?;
+        self.i64_bits_to(bits, elem_ty)
+    }
+
     /// The ONE shape byte-size lookup for the get-side ownership copies below —
     /// reads `shape_abi_sizes` (TargetData-accurate, computed once per module),
     /// the same authoritative source `array_elem_size` threads
@@ -8236,6 +8255,69 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         let flag = self.map_val_get_into(map, key, kind, out, site)?;
         let bits = self.array_elem_bits_from_out(out, val_ty, site)?;
         self.build_maybe_envelope(flag, bits, site)
+    }
+
+    fn map_val_remove_into(
+        &self,
+        map: PointerValue<'ctx>,
+        key: inkwell::values::BasicMetadataValueEnum<'ctx>,
+        kind: MapKeyKind,
+        out: PointerValue<'ctx>,
+        site: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        match kind {
+            MapKeyKind::String => {
+                let key_glue = self
+                    .rt
+                    .ynz_string_release
+                    .as_global_value()
+                    .as_pointer_value();
+                self.call_int(
+                    self.rt.ynz_map_remove_str,
+                    &[map.into(), key, out.into(), key_glue.into()],
+                    site,
+                )
+            }
+            MapKeyKind::Number => self.call_int(
+                self.rt.ynz_map_remove_decimal,
+                &[map.into(), key, out.into()],
+                site,
+            ),
+            MapKeyKind::Int => {
+                self.call_int(self.rt.ynz_map_remove, &[map.into(), key, out.into()], site)
+            }
+        }
+    }
+
+    fn map_val_remove_maybe(
+        &self,
+        map: PointerValue<'ctx>,
+        key: inkwell::values::BasicMetadataValueEnum<'ctx>,
+        kind: MapKeyKind,
+        val_ty: &Type,
+        site: &str,
+    ) -> Result<PointerValue<'ctx>, String> {
+        let out = self.array_elem_out_buffer(val_ty, site)?;
+        let flag = self.map_val_remove_into(map, key, kind, out, site)?;
+        let bits = self.array_elem_bits_from_out(out, val_ty, site)?;
+        let held_bits = if matches!(self.resolve_type(val_ty), Type::Shape { .. })
+            || self.is_inline_decimal(val_ty)
+        {
+            self.maybe_payload_stable_bits(
+                flag,
+                bits,
+                val_ty,
+                site,
+                PayloadCopy {
+                    heap: true,
+                    moved: true,
+                    take: false,
+                },
+            )?
+        } else {
+            bits
+        };
+        self.build_maybe_envelope(flag, held_bits, site)
     }
 
     /// Read the entry at insertion-order `pos` (the ONLY ynz_map_iter_get /
@@ -13903,13 +13985,8 @@ fn lower_sm_for<'ctx, 'g>(
         cg.builder
             .build_store(idx_alloca, idx_cur)
             .map_err(|e| format!("{e}"))?;
-        let cnt_cur = state_machine::load_local_slot(
-            cg.ctx,
-            &cg.builder,
-            frame_ptr,
-            loop_slots.count,
-            "sm_a_cnt",
-        )?;
+        let walked_now = suspending_loop_collection(cg, &loop_slots, frame_ptr)?;
+        let cnt_cur = cg.inline_array_count(walked_now, "sm_a_cnt")?;
         let in_range = cg
             .builder
             .build_int_compare(IntPredicate::SLT, idx_cur, cnt_cur, "sm_a_cond")
@@ -14231,13 +14308,8 @@ fn lower_sm_for<'ctx, 'g>(
         cg.builder
             .build_store(idx_alloca, idx_cur)
             .map_err(|e| format!("{e}"))?;
-        let cnt_cur = state_machine::load_local_slot(
-            cg.ctx,
-            &cg.builder,
-            frame_ptr,
-            loop_slots.count,
-            "sm_mf_cnt",
-        )?;
+        let walked_now = suspending_loop_collection(cg, &loop_slots, frame_ptr)?;
+        let cnt_cur = cg.map_count_val(walked_now, "sm_mf_cnt")?;
         let lt = cg
             .builder
             .build_int_compare(IntPredicate::SLT, idx_cur, cnt_cur, "sm_mf_cond")
@@ -21723,7 +21795,6 @@ fn lower_stmt_for<'ctx>(
         // recorded as a hand-over of such a loop fails loudly in `take_handover_row`.
         let hands_rows_over = hands_rows_over && soa_info.is_none();
         let arr_ptr = lower_expr(cg, iter)?.into_pointer_value();
-        let cnt = cg.inline_array_count(arr_ptr, "for_cnt")?;
 
         let i_slot = cg.alloca_in_entry_llvm(cg.i64(), "for_i")?;
         cg.builder
@@ -21749,6 +21820,7 @@ fn lower_stmt_for<'ctx>(
             .build_load(cg.i64(), i_slot, "i")
             .map_err(|e| format!("{e}"))?
             .into_int_value();
+        let cnt = cg.inline_array_count(arr_ptr, "for_cnt")?;
         let cmp = cg
             .builder
             .build_int_compare(IntPredicate::SLT, i, cnt, "for_lt")
@@ -21925,8 +21997,6 @@ fn lower_stmt_for<'ctx>(
         let val_ty = val.as_ref().clone();
         let map_ptr = lower_expr(cg, iter)?.into_pointer_value();
 
-        let cnt = cg.map_count_val(map_ptr, "mf_cnt")?;
-
         let i_slot = cg.alloca_in_entry_llvm(cg.i64(), "mf_i")?;
         cg.builder
             .build_store(i_slot, cg.i64().const_zero())
@@ -21972,6 +22042,7 @@ fn lower_stmt_for<'ctx>(
             .build_load(cg.i64(), i_slot, "mf_i_v")
             .map_err(|e| format!("{e}"))?
             .into_int_value();
+        let cnt = cg.map_count_val(map_ptr, "mf_cnt")?;
         let lt = cg
             .builder
             .build_int_compare(IntPredicate::SLT, i, cnt, "mf_lt")
@@ -22620,7 +22691,7 @@ fn lower_stmt_return<'ctx>(
                             // A `maybe` a Yinz function returned or a string `get` built owns its payload:
                             // the return passes it on, as the plain return does, instead of orphaning it.
                             let takes_a_fresh_payload =
-                                cg.is_user_call(expr) || is_fresh_maybe_string_call(cg, expr);
+                                cg.is_user_call(expr) || is_fresh_maybe_call(cg, expr);
                             let stable_bits = cg.maybe_payload_stable_bits(
                                 flag,
                                 bits,
@@ -22954,7 +23025,7 @@ fn lower_stmt_return<'ctx>(
                     // nothing else holds it: the return passes that payload on instead of copying
                     // it and orphaning the first.
                     let takes_a_fresh_payload =
-                        cg.is_user_call(expr) || is_fresh_maybe_string_call(cg, expr);
+                        cg.is_user_call(expr) || is_fresh_maybe_call(cg, expr);
                     let stable_bits = if minted {
                         cg.free_minted_maybe_cell(env_ptr, "ret_maybe")?;
                         bits
@@ -23234,7 +23305,7 @@ fn remember_fresh_payload_maybe<'ctx>(
     val: BasicValueEnum<'ctx>,
 ) {
     if val.is_pointer_value()
-        && (cg.is_user_call(expr) || is_fresh_maybe_string_call(cg, expr))
+        && (cg.is_user_call(expr) || is_fresh_maybe_call(cg, expr))
         && matches!(
             cg.resolve_type(&cg.expr_type(expr)),
             Type::Maybe { ref inner } if matches!(
@@ -23685,12 +23756,12 @@ fn release_owned_read<'ctx>(
     Ok(())
 }
 
-/// True when `expr` is `string.get(i)` or `string.graphemeAt(i)`: a `maybe<string>` whose string is a
-/// fresh allocation (`ynz_typeck::builtins::builtin_method_returns_fresh_maybe_string`), which a
+/// True when `expr` is `string.get(i)`, `string.graphemeAt(i)` or `map.remove(key)`: a `maybe` whose
+/// payload nobody else holds (`ynz_typeck::builtins::builtin_method_returns_fresh_maybe`), which a
 /// binding takes the way it takes a `maybe` a Yinz function returned.
-fn is_fresh_maybe_string_call(cg: &Cg<'_, '_>, expr: &Expr) -> bool {
+fn is_fresh_maybe_call(cg: &Cg<'_, '_>, expr: &Expr) -> bool {
     matches!(expr, Expr::MethodCall { receiver, method, .. }
-        if ynz_typeck::builtins::builtin_method_returns_fresh_maybe_string(&cg.expr_type(receiver), method))
+        if ynz_typeck::builtins::builtin_method_returns_fresh_maybe(&cg.expr_type(receiver), method))
 }
 
 /// Store the value of `expr` into the binding slot `slot` of `name`: an array or map goes through
@@ -23758,6 +23829,7 @@ fn store_binding_of_read_into<'ctx>(
                     .minted_maybe_copies
                     .contains(&(envelope.as_value_ref() as usize))
                 || cg.is_user_call(expr)
+                || is_fresh_maybe_call(cg, expr)
                 || cg.moves_element_out(expr);
             let owned = cg.maybe_to_owned(envelope, &inner, name)?;
             if !moved {
@@ -23775,7 +23847,7 @@ fn store_binding_of_read_into<'ctx>(
             matches!(inner, Type::String | Type::Shape { .. }) || cg.is_inline_decimal(&inner);
         if owns_payload
             && val.is_pointer_value()
-            && (cg.is_user_call(expr) || is_fresh_maybe_string_call(cg, expr))
+            && (cg.is_user_call(expr) || is_fresh_maybe_call(cg, expr))
         {
             let owned = cg.maybe_to_owned_taking(val.into_pointer_value(), &inner, name)?;
             return store(cg, owned.into(), ty, slot);
@@ -36317,6 +36389,10 @@ fn lower_array_method<'ctx>(
             cg.array_elem_set(arr, idx, val, &elem_ty, "arr_set_m", soa.as_ref())?;
             Ok(cg.i64().const_zero().into())
         }
+        "remove" => {
+            let idx = lower_expr(cg, &args[0])?.into_int_value();
+            cg.array_elem_remove(arr, idx, elem, "arr_remove")
+        }
         "contains" => {
             // Linear scan: bool result.
             //
@@ -37128,6 +37204,13 @@ fn lower_map_method<'ctx>(
             let key_operand = cg.map_key_operand(key_val, &key_expr_ty, key_kind)?;
             cg.map_val_set(map, key_operand, key_kind, val_val, val_ty, "ms")?;
             Ok(cg.i64().const_zero().into())
+        }
+        "remove" => {
+            let key_val = lower_expr(cg, &args[0])?;
+            let key_expr_ty = cg.expr_type(&args[0]);
+            let key_operand = cg.map_key_operand(key_val, &key_expr_ty, key_kind)?;
+            let removed = cg.map_val_remove_maybe(map, key_operand, key_kind, val_ty, "mrm")?;
+            Ok(removed.into())
         }
         other => Err(format!("map method `{other}` not yet lowered in P4b")),
     }

@@ -1093,6 +1093,7 @@ pub struct YnzMap {
     /// Bytes of one key: [`INT_KEY_SIZE`] (an int, bool, float or string pointer) or
     /// [`DECIMAL_KEY_SIZE`] (a decimal128 held inline). It sizes `keys` and `insert_order`.
     key_size: i64,
+    deleted_slots: i64,
 }
 
 /// Bytes of an i64 map key (an int, bool or float by value, a string by pointer).
@@ -1145,6 +1146,7 @@ unsafe fn map_alloc(capacity: i64, elem_size: i64, key_size: i64) -> *mut YnzMap
         order_cap,
         elem_size,
         key_size,
+        deleted_slots: 0,
     };
     hdr
 }
@@ -1291,13 +1293,21 @@ unsafe fn find_slot_decimal(map: *const YnzMap, hash: u64, key: *const u8) -> Op
     }
 }
 
-unsafe fn find_insert_slot(map: *const YnzMap, hash: u64) -> usize {
+unsafe fn map_needs_growth(map: *const YnzMap) -> bool {
+    ((*map).count + (*map).deleted_slots) * 4 >= (*map).capacity * 3
+}
+
+unsafe fn find_insert_slot(map: *mut YnzMap, hash: u64) -> usize {
     let cap = (*map).capacity as usize;
     let (_h2, mut idx) = h2_and_start(hash, cap);
     let mut probes = 0usize;
     loop {
         let ctrl = *(*map).ctrl.add(idx);
-        if ctrl == CTRL_EMPTY || ctrl == CTRL_DELETED {
+        if ctrl == CTRL_EMPTY {
+            return idx;
+        }
+        if ctrl == CTRL_DELETED {
+            (*map).deleted_slots -= 1;
             return idx;
         }
         probes += 1;
@@ -1391,6 +1401,7 @@ unsafe fn map_grow(map: *mut YnzMap, hash_key: KeyHash) {
     (*map).keys = new_keys as *mut i64;
     (*map).vals = new_vals;
     (*map).capacity = new_cap;
+    (*map).deleted_slots = 0;
 }
 
 /// Record `key` (`key_size` bytes) as the newest entry of the insertion-order buffer, growing the
@@ -1548,7 +1559,7 @@ pub unsafe extern "C" fn ynz_map_set(
     value_glue: Option<ReleaseGlue>,
     values_inline: i32,
 ) {
-    if (*map).count * 4 >= (*map).capacity * 3 {
+    if map_needs_growth(map) {
         map_grow(map, hash_stored_int_key);
     }
     let elem_size = (*map).elem_size;
@@ -1589,7 +1600,7 @@ pub unsafe extern "C" fn ynz_map_set_str(
     value_glue: Option<ReleaseGlue>,
     values_inline: i32,
 ) {
-    if (*map).count * 4 >= (*map).capacity * 3 {
+    if map_needs_growth(map) {
         map_grow(map, hash_stored_str_key);
     }
     let elem_size = (*map).elem_size;
@@ -1664,7 +1675,7 @@ pub unsafe extern "C" fn ynz_map_set_decimal(
     value_glue: Option<ReleaseGlue>,
     values_inline: i32,
 ) {
-    if (*map).count * 4 >= (*map).capacity * 3 {
+    if map_needs_growth(map) {
         map_grow(map, hash_stored_decimal_key);
     }
     let elem_size = (*map).elem_size;
@@ -1713,6 +1724,114 @@ pub unsafe extern "C" fn ynz_map_iter_get_decimal(
     let recorded_key = decimal_order_slot(map, position as usize);
     std::ptr::copy_nonoverlapping(recorded_key, key_out, DECIMAL_KEY_SIZE as usize);
     ynz_map_get_decimal(map, key_out, val_out)
+}
+
+unsafe fn map_unlink_slot(
+    map: *mut YnzMap,
+    slot_index: usize,
+    same_key: unsafe fn(*const u8, *const u8) -> bool,
+) {
+    let key_size = (*map).key_size as usize;
+    let order = (*map).insert_order as *mut u8;
+    let stored_key = ((*map).keys as *const u8).add(slot_index * key_size);
+    let count = (*map).count as usize;
+    let mut position = 0;
+    while position < count && !same_key(order.add(position * key_size), stored_key) {
+        position += 1;
+    }
+    if position < count {
+        std::ptr::copy(
+            order.add((position + 1) * key_size),
+            order.add(position * key_size),
+            (count - position - 1) * key_size,
+        );
+    }
+    let capacity = (*map).capacity as usize;
+    let next_is_empty = *(*map).ctrl.add((slot_index + 1) & (capacity - 1)) == CTRL_EMPTY;
+    if next_is_empty {
+        *(*map).ctrl.add(slot_index) = CTRL_EMPTY;
+    } else {
+        *(*map).ctrl.add(slot_index) = CTRL_DELETED;
+        (*map).deleted_slots += 1;
+    }
+    (*map).count -= 1;
+}
+
+unsafe fn stored_keys_are_equal(left: *const u8, right: *const u8) -> bool {
+    std::ptr::read_unaligned(left as *const i64) == std::ptr::read_unaligned(right as *const i64)
+}
+
+unsafe fn stored_decimal_keys_are_equal(left: *const u8, right: *const u8) -> bool {
+    decimal_key_bits(left) == decimal_key_bits(right)
+}
+
+#[no_mangle]
+unsafe extern "C" fn ynz_map_remove(map: *mut YnzMap, key: i64, out: *mut u8) -> i64 {
+    let hash = ynz_siphash_i64(key);
+    match find_slot(map, hash, key) {
+        Some(slot_index) => {
+            std::ptr::copy_nonoverlapping(
+                val_slot(map, slot_index),
+                out,
+                (*map).elem_size as usize,
+            );
+            map_unlink_slot(map, slot_index, stored_keys_are_equal);
+            1
+        }
+        None => {
+            std::ptr::write_bytes(out, 0, (*map).elem_size as usize);
+            0
+        }
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn ynz_map_remove_str(
+    map: *mut YnzMap,
+    key: *const u8,
+    out: *mut u8,
+    key_glue: Option<ReleaseGlue>,
+) -> i64 {
+    let hash = ynz_siphash_str(key);
+    match find_slot_str(map, hash, key) {
+        Some(slot_index) => {
+            std::ptr::copy_nonoverlapping(
+                val_slot(map, slot_index),
+                out,
+                (*map).elem_size as usize,
+            );
+            let stored_key = *(*map).keys.add(slot_index) as *mut u8;
+            map_unlink_slot(map, slot_index, stored_keys_are_equal);
+            if let Some(glue) = key_glue {
+                glue(stored_key);
+            }
+            1
+        }
+        None => {
+            std::ptr::write_bytes(out, 0, (*map).elem_size as usize);
+            0
+        }
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn ynz_map_remove_decimal(map: *mut YnzMap, key: *const u8, out: *mut u8) -> i64 {
+    let hash = decimal_key_hash(decimal_key_bits(key));
+    match find_slot_decimal(map, hash, key) {
+        Some(slot_index) => {
+            std::ptr::copy_nonoverlapping(
+                val_slot(map, slot_index),
+                out,
+                (*map).elem_size as usize,
+            );
+            map_unlink_slot(map, slot_index, stored_decimal_keys_are_equal);
+            1
+        }
+        None => {
+            std::ptr::write_bytes(out, 0, (*map).elem_size as usize);
+            0
+        }
+    }
 }
 
 /// Return the number of key-value pairs.
@@ -1899,6 +2018,7 @@ pub unsafe extern "C" fn ynz_map_clone(src: *mut YnzMap) -> *mut YnzMap {
         order_cap: s.order_cap,
         elem_size: s.elem_size,
         key_size: s.key_size,
+        deleted_slots: s.deleted_slots,
     };
     hdr
 }
@@ -2137,6 +2257,19 @@ pub unsafe extern "C" fn ynz_array_set(
         glue(item_argument(slot, items_inline));
     }
     std::ptr::copy_nonoverlapping(src, slot, elem_size as usize);
+}
+
+#[no_mangle]
+unsafe extern "C" fn ynz_array_remove(arr: *mut YnzArray, idx: i64, out: *mut u8) {
+    if idx < 0 || idx >= (*arr).len {
+        std::process::abort();
+    }
+    let elem_size = (*arr).elem_size as usize;
+    let slot = (*arr).data.add(idx as usize * elem_size);
+    std::ptr::copy_nonoverlapping(slot, out, elem_size);
+    let later_elements = ((*arr).len - idx - 1) as usize;
+    std::ptr::copy(slot.add(elem_size), slot, later_elements * elem_size);
+    (*arr).len -= 1;
 }
 
 /// Blank the cell at `idx`: zero all `elem_size` bytes of it, owning nothing afterwards.
