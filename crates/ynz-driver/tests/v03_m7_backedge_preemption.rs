@@ -95,9 +95,8 @@ fn function_body<'ir>(ir: &'ir str, function_name: &str) -> &'ir str {
     &ir[body_start..body_start + body_length]
 }
 
-// bug: the preempt budget is stored to memory on every loop turn, or a panic exit leaves the spent budget unpublished | tier: High
 #[test]
-fn high_budget_store_leaves_the_plain_loop_at_o2() {
+fn high_plain_loop_has_no_per_turn_budget_store_and_publishes_before_panic_at_o2() {
     let built = build("v0_3_m7_budget_register_copy_plain_loop.ynz", false);
     let ir = std::fs::read_to_string(&built.ir).expect("read emitted IR");
     let member = function_body(&ir, "member");

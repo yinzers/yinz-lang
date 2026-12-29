@@ -46,7 +46,6 @@ fn loads_budget(line: &str) -> bool {
     line.contains("= load i64") && line.contains("@ynz_preempt_budget")
 }
 
-// bug: a ticking function leaves the thread-local stale at a call, return or entry, so another function or the scheduler sees a count that lost this function's ticks | tier: High
 #[test]
 fn high_ticking_function_publishes_before_and_reloads_after_every_non_intrinsic_call() {
     let context = Context::create();
@@ -102,7 +101,6 @@ entry:\n\
     );
 }
 
-// bug: the pass rewrites a function that never ticks, so its calls pay a publish and reload for nothing | tier: High
 #[test]
 fn high_function_that_never_references_the_budget_is_left_untouched() {
     let context = Context::create();
@@ -128,7 +126,6 @@ pad:\n\
   resume { ptr, i32 } %lp\n\
 }\n";
 
-// bug: an invoke's normal path or unwind path keeps a stale count, so a callee's ticks are overwritten by the caller's next publish | tier: High
 #[test]
 fn high_invoke_reloads_on_the_normal_path_and_at_the_unwind_pad() {
     let context = Context::create();
@@ -158,7 +155,6 @@ fn high_invoke_reloads_on_the_normal_path_and_at_the_unwind_pad() {
     );
 }
 
-// bug: an invoke whose normal destination has another predecessor gets a reload that overwrites a newer count, and the pass says nothing | tier: High
 #[test]
 fn high_invoke_normal_destination_with_two_predecessors_is_an_error() {
     let context = Context::create();
