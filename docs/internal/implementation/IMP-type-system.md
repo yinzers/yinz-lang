@@ -164,7 +164,7 @@ let maxThing = findMax(mixedThings)
 // compare() is a runtime lookup plus an indirect call.
 ```
 
-**Built today**: the specialized-version codegen for generics. `dynamic Contract` parses and type-checks, but codegen rejects calls through it (`emit.rs:23987-23990`, "dynamic dispatch call sites not yet lowered"), so Case B does not build.
+**Built today**: the specialized-version codegen for generics. `dynamic Contract` parses and type-checks, but codegen rejects a call through it ("dynamic dispatch call sites not yet lowered"), so Case B does not build. Case B also needs a contract without `Self` (see "Contracts that cannot be called dynamically" below); `Comparable` has `Self`, so the teaching examples that name it show the messages only.
 
 ### When you need `dynamic`
 
@@ -250,7 +250,30 @@ Codegen only: when the compiler proves the concrete type at a call site, it emit
 
 ### Dynamic dispatch — when and how
 
-The opt-in is `dynamic Contract` (for example `dynamic Drawable`). It is written `dynamic`, never `dyn` (Golden Rule 5).
+**Status: designed, not built** (card #4341). `dynamic Contract` parses and type-checks today; codegen refuses a call through it. The opt-in is `dynamic Contract` (for example `dynamic Drawable`). It is written `dynamic`, never `dyn` (Golden Rule 5). Static dispatch stays the default and is unchanged.
+
+**The value.** A `dynamic Contract` value is a pointer to a 16-byte pair `{ data, table }` (`ShapeLlvmTypes::fat_ptr`). `data` is the concrete shape's cell, exactly the pointer a shape value already is. `table` is the constant table of that shape for that contract. In every function signature the value is one `ptr`, like a shape, so `llvm_type_for_ctx` and the imported-function declarations do not change. In an `Array<dynamic C>` the pair is stored inline: a 16-byte element slot, the same by-value rule as `Array<Shape>`.
+
+**The table.** One per (shape, contract) pair that the shape's `follows` names: an array of pointers. Slot 0 is the shape's release glue (`void(ptr cell)`: release the fields, then the cell, the existing `release_fn(Shape, cell)` glue). Slot `i + 1` is the function that implements the contract's i-th signature, in declaration order. The table is a constant external global, defined in the module that DECLARES the shape (where the shape's functions live) and declared by every module that builds a pair. Its symbol is derived like `shape_defaults_symbol` plus the contract name, so two modules' same-named shapes stay apart. A missing function is a compile error at `follows` (already checked), so a null slot is an internal error, never a fallback.
+
+**Prerequisite: function symbols must be unique per file.** Every function's linker symbol is its bare source name and is external, so two files that each export a function of the same name fail to link ("The linker failed."). A contract's shapes sit in different files (a file holds one function per name, and a function's first parameter is its shape), and every shape that follows `display` needs its own `display`, so this breaks dynamic dispatch before it starts. The build first makes a function's symbol its name plus its declaring file (the form `shape_defaults_symbol` already uses), set at the one producer: a rename of each function at the end of a module's emission, and the matching name in the importing module's declaration, so the by-name lookups inside the module do not change. `entrypoint`, the runtime's own symbols and the `ynz_sm_<name>_resume` names derived from a symbol follow the new name. The table entries are those qualified symbols.
+
+**Making a pair (the coercion).** A concrete shape is accepted where `dynamic C` is expected when its declaration says `follows C`. Typeck accepts this today at call arguments only; the build adds a `let` with a declared type and an `Array<dynamic C>` element (literal item or `add`).
+- A position that only reads (`share`, `lend`, bare): the caller builds the pair in its own frame around the shape's existing pointer. No allocation, no copy, no transfer; the source stays usable.
+- A position that owns (`let`, an array element, a `give` argument): the source is handed over, like storing a shape in any container (`IMP-ownership.md`, "Stores are sinks"). The pair takes the cell pointer; the source name cannot be read afterwards. To keep the source, write `source.copy()`. Whether a use hands over is read from typeck's existing transfer analysis, never re-derived in codegen.
+
+**Release.** An owning pair releases through its own table: `table[0](data)`. A local pair is released at scope end by the same release ladder as any local; an array element is released by the element glue the array already takes (`stored_release`, inline), which calls `table[0]`. `ReleaseStep::Unsupported` for `dynamic` and the `ReleaseKind::Dynamic` refusal become a real step. A borrowed pair releases nothing. `.copy()` on a `dynamic` value stays refused (`owned_copy.rs`): the concrete type is unknown, and a copy would need a table slot.
+
+**The call.** `d.method(args)` and `method(d, args)`: load `data` and `table`, load `table[slot + 1]`, call it with `data` as the receiver and the other arguments lowered by the same path as a direct call. The callee's LLVM type comes from the contract signature, which the `follows` parity check holds equal to the implementer's (exact types and ownership words). The result goes through the same by-value reception (`wrap_abi_call_result`) as a direct call. Cost: one load of the table pointer, one load of the slot and one indirect call. That is what a careful Rust programmer writes for `&dyn Trait`, so Rule 6 holds; nothing is stored per value except the pair.
+
+**Where `dynamic` may appear.** A function parameter, a local binding and the element of an `Array`. Everywhere else is a compile error with WHAT, WHAT INSTEAD and WHY (Rule 2): a return type (the pair would sit in the callee's frame), a shape field, a `Maybe`, a map value, a union variant, a channel item. A `background` spawn and a pause (`wait`) with a `dynamic` live stay refused as today (`IMP-concurrency.md`; the fr23 guard in `prepare_bg_arg_for_ctx`).
+
+**Contracts that cannot be called dynamically** (compile error where `dynamic C` is written, WHAT, WHAT INSTEAD, WHY):
+- `Self` in a non-receiver parameter or in the return type (`compare(share self, share other: Self)`): `other` would have to be the same unknown type. Use a generic function over `follows` for these.
+- A `give self` receiver.
+- A method whose result is `errors`-capable (its lowering looks up the callee by name). A contract method that suspends is already refused from a suspending caller (v0.3-M2).
+
+**Not built here:** devirtualizing a call whose concrete shape is provable (the auto-promotion hint and the `prefer-static-dispatch-when-monotype` lint above stay designed only); `Maybe<dynamic C>` and the other positions listed above.
 
 ### Tradeoff
 
