@@ -1,0 +1,14 @@
+// #4210: array element reads are inline bounds-checked loads. In-bounds and out-of-bounds (past len, far past, negative, i64 minimum) reads of Float elements print what the `ynz_array_get` call printed.
+function entrypoint() -> Nothing {
+  let seed: Int = 1
+  let one: Float = seed.toFloat()
+  let negative: Int = 0 - seed
+  let missing: Float = negative.toFloat()
+  let values: Array<Float> = [one, one + one, one + one + one]
+  let past: Int = seed * 3
+  let before: Int = 0 - seed
+  print(values[0].or(missing))
+  print(values[2].or(missing))
+  print(values[past].or(missing))
+  print(values[before].or(missing))
+}

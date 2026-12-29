@@ -1887,6 +1887,9 @@ pub struct YnzArray {
     elem_size: i64,
 }
 
+const _: () = assert!(std::mem::offset_of!(YnzArray, data) == 0);
+const _: () = assert!(std::mem::offset_of!(YnzArray, len) == 8);
+
 /// Allocate a new empty array of `elem_size`-byte elements with an initial capacity
 /// of [`INITIAL_ARRAY_CAPACITY`] elements.
 ///
