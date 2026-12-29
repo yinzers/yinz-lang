@@ -229,16 +229,16 @@ Rows marked *pending Chief* are proposals that wait for Chief's confirmation; th
 | `unnecessary-wait` | warnings when the awaited call cannot suspend (`check.rs`) | ships with that meaning (the doc's old meaning, a `wait` whose result feeds the next step, is the normal use); codegen already ignores such a `wait` (pending Chief) |
 | `string-concat-in-loop` | missing | not in v0.4: no `strings.builder` exists in the language, so there is no copyable fix, and no codegen promotion exists; needs both (pending Chief) |
 | `use-int-for-whole-numbers` | missing | not in v0.4 unless range facts exist: `Number` to `Int` changes overflow behavior, so only a proof of range allows the promotion, and without one the lint is banned (pending Chief) |
-| `avoid-float-for-finance` | missing | ships once its trigger is fixed (a `Float` annotated or named for money); no promotion is possible because the values differ |
+| `avoid-float-for-finance` | pass `avoid_float_for_finance.rs` | ships: fires on a `let` or `const` annotated `Float` whose name holds a word from `MONEY_WORDS` (split at capital letters and `_`, so `unitTax` fires and `syntax` does not); no promotion is possible because the values differ, and the user wrote `Float` explicitly |
 | `use-shape-for-static-keys` | missing | not in v0.4: needs a codegen promotion for a never-grown `Map` read only by literal keys; none exists (pending Chief) |
-| `prefer-fixed-when-immutable` | muted Replacement hint plus codegen promotion | ships; the lint reads the hint's analysis |
+| `prefer-fixed-when-immutable` | muted Replacement hint (`array_to_fixed_promotion_hints`); no codegen promotion: a never-grown `Array<Int>` local still emits heap pushes, where `Fixed<Int>` emits one stack block | not in v0.4 until the codegen promotion exists: a lint with no promotion behind it is banned, and the hint's "promoted to fixed" text is not true yet (pending Chief) |
 | `max-function-length`, `max-nesting-depth` | missing | ship; the fix names the specific block to extract or the condition to invert, never just "split"; `max-nesting-depth` stays below the parser's hard nesting error |
 | `long-parameter-list` | missing | ships; the fix is a `shape` holding the parameters (not an "options object") |
 | `single-letter-variables` | missing | ships; fires only when a name can be taken from the initializer |
 | `magic-numbers` | missing | ships; exempts `const` initializers and literal data |
 | `duplicate-code` | missing | ships per file: structurally equal functions after renaming locals, above a minimum size |
 | `debug-prints-in-production` | missing | not in v0.4: the `log` module ships in v0.11, which names the rule `prefer-log-over-print` (pending Chief) |
-| `large-background-copy` | warnings, `check.rs` (explicit `.copy()` and compiler-chosen copy) | ships as a warning (the code's tier); register existing sites (pending Chief) |
+| `large-background-copy` | registered; both `check.rs` sites report it through `large_background_copy.rs` | ships as a warning (the code's tier); the promotion exists: a value not read after the `background` call is handed to the task without a copy (pending Chief) |
 
 Lint rule IDs are fixed once a rule ships. No rule above has shipped, so the changes in this table are free now.
 
