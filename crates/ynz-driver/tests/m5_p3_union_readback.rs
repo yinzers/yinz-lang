@@ -18,17 +18,18 @@ fn assert_readback_correct_balanced_and_asan_clean(fixture: &str, expected_stdou
     });
 }
 
-macro_rules! union_readback_table_high_case {
-    ($($case_name:ident => ($fixture_name:literal, $expected_stdout:literal))+) => { $(
-        // bug: a union stored in an array or map reads back a stale stack pointer or leaks | tier: High
-        #[test]
-        fn $case_name() {
-            assert_readback_correct_balanced_and_asan_clean($fixture_name, $expected_stdout);
-        }
-    )+ };
+#[test]
+fn high_an_array_of_unions_built_in_a_callee_reads_back_by_value_not_through_the_dead_frame() {
+    assert_readback_correct_balanced_and_asan_clean(
+        "m5_p3_sweep_union_readback_array.ynz",
+        "circle 3 round\nsquare 4\nsquare 4\n1\n",
+    );
 }
 
-union_readback_table_high_case! {
-    m5_p3_sweep_union_readback_array => ("m5_p3_sweep_union_readback_array.ynz", "circle 3 round\nsquare 4\n32\n")
-    m5_p3_sweep_union_readback_map => ("m5_p3_sweep_union_readback_map.ynz", "circle 3 round\n32\n")
+#[test]
+fn high_a_map_of_unions_built_in_a_callee_reads_back_by_value_not_through_the_dead_frame() {
+    assert_readback_correct_balanced_and_asan_clean(
+        "m5_p3_sweep_union_readback_map.ynz",
+        "circle 3 round\nsquare 4\n1\n",
+    );
 }

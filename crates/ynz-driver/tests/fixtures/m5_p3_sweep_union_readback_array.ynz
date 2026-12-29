@@ -18,19 +18,28 @@ function buildFigures() -> Array<Figure> {
 }
 
 function overwriteStack() -> Int {
-  let first = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
-  let second = [9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9]
-  return first.count() + second.count()
+  let circle: Circle = { radius: 99.0, label: `junk` }
+  let square: Square = { side: 77.0 }
+  return 1
+}
+
+function describe(figure: Figure) -> Nothing {
+  if (figure) {
+    is Circle => print(`circle ${figure.radius} ${figure.label}`)
+    is Square => print(`square ${figure.side}`)
+  }
 }
 
 function entrypoint() -> Nothing {
   let figures = buildFigures()
   let overwritten = overwriteStack()
   for (figure in figures) {
-    if (figure) {
-      is Circle => print(`circle ${figure.radius} ${figure.label}`)
-      is Square => print(`square ${figure.side}`)
-    }
+    describe(figure)
+  }
+  let first = figures[1]
+  if (first.exists()) {
+    let figure: Figure = first.value
+    describe(figure)
   }
   print(`${overwritten}`)
 }
