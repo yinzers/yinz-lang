@@ -42,10 +42,12 @@ fn medium_build_mode_change_is_ignored_by_the_next_inlay_hint_request_in_an_open
         BuildModeFlags {
             no_auto_parallel: true,
             kernel: false,
+            ..Default::default()
         },
         BuildModeFlags {
             no_auto_parallel: false,
             kernel: true,
+            ..Default::default()
         },
     ] {
         state.db.set_build_mode(mode);

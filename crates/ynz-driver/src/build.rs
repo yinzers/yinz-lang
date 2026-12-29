@@ -361,6 +361,7 @@ fn build_project(root: &Path, output_dir: Option<&Path>, mode: BuildModeFlags) -
         &binary_path,
         &mut diags,
         root.display().to_string(),
+        mode.release,
     );
 
     match result {
@@ -393,6 +394,7 @@ fn link_objects(
     binary_path: &Path,
     diags: &mut DiagnosticBucket,
     file_name: String,
+    release: bool,
 ) -> Result<(), ()> {
     // Extract the runtime library to a NamedTempFile with a random name.
     // NamedTempFile uses O_CREAT|O_EXCL internally — no predictable-PID race.
@@ -446,7 +448,8 @@ fn link_objects(
         .arg("-lpthread")
         .arg("-ldl")
         .arg("-lm")
-        .arg("-lrt");
+        .arg("-lrt")
+        .args(crate::release::extra_link_arguments(release));
     let cc_result = cmd.output();
     // rt_lib_tmp dropped here — linker has already finished reading it.
 
@@ -633,6 +636,7 @@ fn build_single_file(
         .arg("-ldl")
         .arg("-lm")
         .arg("-lrt")
+        .args(crate::release::extra_link_arguments(mode.release))
         .output();
     // rt_lib_tmp dropped here — linker has already read it.
 

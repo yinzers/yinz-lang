@@ -12,6 +12,7 @@ pub(crate) const PREEMPT_YIELD_INTERVAL: u64 = 1 << 20;
 /// Declared exactly once per LLVM module. Signatures match the buffer-ABI
 /// locked in the M2 architectural-decisions block of the plan.
 pub struct RuntimeDecls<'ctx> {
+    pub release: bool,
     // puts(ptr) → i32  (libc, not runtime)
     pub puts: FunctionValue<'ctx>,
 
@@ -47,6 +48,7 @@ pub struct RuntimeDecls<'ctx> {
     // Panic stubs — noreturn, write to stderr then abort
     pub panic_overflow: FunctionValue<'ctx>,
     pub panic_div_by_zero: FunctionValue<'ctx>,
+    pub panic_array_write_out_of_range: FunctionValue<'ctx>,
 
     // LLVM overflow intrinsics: (i64, i64) → {i64, i1}
     pub sadd_overflow: FunctionValue<'ctx>,
@@ -351,7 +353,18 @@ pub struct RuntimeDecls<'ctx> {
 }
 
 impl<'ctx> RuntimeDecls<'ctx> {
-    pub fn declare(ctx: &'ctx inkwell::context::Context, module: &Module<'ctx>) -> Self {
+    pub fn declare(
+        ctx: &'ctx inkwell::context::Context,
+        module: &Module<'ctx>,
+        release: bool,
+    ) -> Self {
+        let name_for = |development_name: &'static str, release_name: &'static str| {
+            if release {
+                release_name
+            } else {
+                development_name
+            }
+        };
         let void = ctx.void_type();
         let i1 = ctx.bool_type();
         let i32 = ctx.i32_type();
@@ -362,6 +375,7 @@ impl<'ctx> RuntimeDecls<'ctx> {
         let i64_i1 = ctx.struct_type(&[i64.into(), i1.into()], false);
 
         Self {
+            release,
             puts: declare_fn(module, "puts", i32.fn_type(&[ptr.into()], false)),
 
             decimal_add: declare_fn(
@@ -451,6 +465,14 @@ impl<'ctx> RuntimeDecls<'ctx> {
                 module,
                 "ynz_panic_div_by_zero",
                 void.fn_type(&[ptr.into(), ptr.into(), i32.into(), i32.into()], false),
+            ),
+            panic_array_write_out_of_range: declare_fn(
+                module,
+                "ynz_panic_array_write_out_of_range",
+                void.fn_type(
+                    &[i64.into(), i64.into(), ptr.into(), i32.into(), i32.into()],
+                    false,
+                ),
             ),
             sadd_overflow: declare_fn(
                 module,
@@ -546,7 +568,11 @@ impl<'ctx> RuntimeDecls<'ctx> {
                 ptr.fn_type(&[ptr.into()], false),
             ),
 
-            ynz_siphash_init: declare_fn(module, "ynz_siphash_init", void.fn_type(&[], false)),
+            ynz_siphash_init: declare_fn(
+                module,
+                name_for("ynz_siphash_init", "ynz_siphash_init_release"),
+                void.fn_type(&[], false),
+            ),
             ynz_map_new: declare_fn(module, "ynz_map_new", ptr.fn_type(&[i64.into()], false)),
             ynz_map_new_decimal_keys: declare_fn(
                 module,
@@ -884,7 +910,7 @@ impl<'ctx> RuntimeDecls<'ctx> {
             ),
             ynz_sensitive_to_string: declare_fn(
                 module,
-                "ynz_sensitive_to_string",
+                name_for("ynz_sensitive_to_string", "ynz_sensitive_redacted"),
                 ptr.fn_type(&[ptr.into()], false),
             ),
             // M8 P6: bignum arithmetic — (ptr a, ptr b, i16 precision) → ptr
@@ -927,7 +953,11 @@ impl<'ctx> RuntimeDecls<'ctx> {
             ),
 
             // v0.3-M1: Tokio scheduler runtime
-            ynz_rt_init: declare_fn(module, "ynz_rt_init", void.fn_type(&[], false)),
+            ynz_rt_init: declare_fn(
+                module,
+                name_for("ynz_rt_init", "ynz_rt_init_release"),
+                void.fn_type(&[], false),
+            ),
             ynz_rt_spawn_blocking: declare_fn(
                 module,
                 "ynz_rt_spawn_blocking",
@@ -940,7 +970,11 @@ impl<'ctx> RuntimeDecls<'ctx> {
                 void.fn_type(&[ptr.into()], false),
             ),
             ynz_preempt_budget: declare_preempt_budget(ctx, module),
-            ynz_rt_shutdown: declare_fn(module, "ynz_rt_shutdown", void.fn_type(&[], false)),
+            ynz_rt_shutdown: declare_fn(
+                module,
+                name_for("ynz_rt_shutdown", "ynz_rt_shutdown_release"),
+                void.fn_type(&[], false),
+            ),
             ynz_thread_sleep_ms: declare_fn(
                 module,
                 "ynz_thread_sleep_ms",

@@ -33,6 +33,7 @@ fn medium_build_mode_change_is_ignored_by_the_next_rebuild_or_lost_on_database_r
     db.set_build_mode(BuildModeFlags {
         no_auto_parallel: false,
         kernel: true,
+        ..Default::default()
     });
     assert!(
         !spawns_in_next_rebuild(&mut db),

@@ -1,0 +1,14 @@
+function firstEntry(stock: Map<String, String>) -> MapEntry<String, String> {
+  for (entry in stock) {
+    return entry
+  }
+  return firstEntry(stock)
+}
+
+function entrypoint() -> Nothing {
+  let stock: Map<String, String> = {}
+  stock.set(`a`, `alpha`)
+  let got = firstEntry(stock)
+  print(got.key)
+  print(got.value)
+}

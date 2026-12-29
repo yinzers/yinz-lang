@@ -37,12 +37,14 @@ pub struct SourceFile {
 pub struct BuildMode {
     pub no_auto_parallel: bool,
     pub kernel: bool,
+    pub release: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BuildModeFlags {
     pub no_auto_parallel: bool,
     pub kernel: bool,
+    pub release: bool,
 }
 
 /// The concrete salsa Database for the ynz compiler.
@@ -67,7 +69,7 @@ impl Default for CompilerDb {
             storage: salsa::Storage::default(),
             source_registry: HashMap::new(),
         };
-        BuildMode::new(&db, false, false);
+        BuildMode::new(&db, false, false, false);
         db
     }
 }
@@ -78,6 +80,7 @@ impl CompilerDb {
         BuildModeFlags {
             no_auto_parallel: mode.no_auto_parallel(self),
             kernel: mode.kernel(self),
+            release: mode.release(self),
         }
     }
 
@@ -89,6 +92,9 @@ impl CompilerDb {
         }
         if current.kernel != flags.kernel {
             mode.set_kernel(self).to(flags.kernel);
+        }
+        if current.release != flags.release {
+            mode.set_release(self).to(flags.release);
         }
     }
 

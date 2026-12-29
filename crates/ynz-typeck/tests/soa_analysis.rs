@@ -341,7 +341,7 @@ gate_cases! {
 
 environment_cases! {
     the_no_auto_parallel_build_mode_empties_the_candidate_list:
-        "m5_p4_soa_qualifying.ynz", &[], BuildModeFlags { no_auto_parallel: true, kernel: false }
+        "m5_p4_soa_qualifying.ynz", &[], BuildModeFlags { no_auto_parallel: true, kernel: false, ..Default::default() }
         => vec![];
     the_force_soa_variable_admits_the_below_threshold_array:
         "m5_p4_soa_small_n.ynz", &[("YNZ_SOA_FORCE", "soa")], BuildModeFlags::default()
@@ -353,9 +353,9 @@ environment_cases! {
         "m5_p4_soa_small_n.ynz", &[("YNZ_SOA_FORCE", "SOA")], BuildModeFlags::default()
         => vec![row("pts", "Point", SoaVerdict::Declined(SoaDeclineReason::BelowSizeThreshold { len: 4 }))];
     the_no_auto_parallel_build_mode_outranks_the_force_soa_variable:
-        "m5_p4_soa_qualifying.ynz", &[("YNZ_SOA_FORCE", "soa")], BuildModeFlags { no_auto_parallel: true, kernel: false }
+        "m5_p4_soa_qualifying.ynz", &[("YNZ_SOA_FORCE", "soa")], BuildModeFlags { no_auto_parallel: true, kernel: false, ..Default::default() }
         => vec![];
     the_kernel_build_mode_empties_the_candidate_list:
-        "m5_p4_soa_qualifying.ynz", &[], BuildModeFlags { no_auto_parallel: false, kernel: true }
+        "m5_p4_soa_qualifying.ynz", &[], BuildModeFlags { no_auto_parallel: false, kernel: true, ..Default::default() }
         => vec![];
 }
