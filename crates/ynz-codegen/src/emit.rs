@@ -20506,35 +20506,39 @@ fn is_block_terminated(cg: &Cg) -> bool {
         .unwrap_or(true)
 }
 
-/// Emit the budget-ticking preemption call at a NON-yielding loop back-edge — plain
-/// (non-state-machine) loops, and the SM fixed-array arm (excluded from the yield by THE
-/// qualifying predicate; see `ynz_typeck::loop_stmt_back_edge_yields`).
-///
-/// v0.3-M7 Phase 6: `ynz_rt_check_preempt` now takes the waker context and returns a
-/// bool. Non-yielding sites pass NULL and DISCARD the result: they cannot suspend (no
-/// frame, no Pending), but the call still ticks the per-worker budget — one function,
-/// one signature, no SM-only twin entry point. Yielding SM back edges go through
-/// `emit_sm_loop_back_edge` instead.
-/// v0.3-M7 Phase 6 Step 5: compile-time toggle for CALL-SITE preempt-check emission —
-/// the R6 re-measurement experiment. When `YNZ_PREEMPT_CALLSITE_CHECKS=1` is set at
-/// COMPILE time, every direct user-function call site emits the same budget-ticking
-/// `ynz_rt_check_preempt(null)` call the plain loop back edges use. This exists ONLY to
-/// take the fresh default-pipeline overhead measurement the plan's R6 mitigation
-/// requires (the prior 1190% figure was O0, wrong-tier evidence); it is NOT a user
-/// surface, and the ship/defer decision is measurement-gated against the
-/// pre-registered threshold recorded in the Phase 6 audit entry.
 fn callsite_preempt_checks_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("YNZ_PREEMPT_CALLSITE_CHECKS").is_ok_and(|v| v == "1"))
 }
 
 #[inline]
-fn emit_loop_preempt<'ctx>(cg: &mut Cg<'ctx, '_>) -> Result<(), String> {
-    let null_waker = cg.ctx.ptr_type(AddressSpace::default()).const_null();
+fn emit_preempt_tick<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+) -> Result<inkwell::values::IntValue<'ctx>, String> {
+    let budget_type = cg.ctx.i64_type();
+    let budget_slot = cg.rt.ynz_preempt_budget.as_pointer_value();
+    let budget_before = cg
+        .builder
+        .build_load(budget_type, budget_slot, "preempt_budget")
+        .map_err(|e| format!("preempt tick load: {e}"))?
+        .into_int_value();
+    let budget_after = cg
+        .builder
+        .build_int_sub(
+            budget_before,
+            budget_type.const_int(1, false),
+            "preempt_budget_after",
+        )
+        .map_err(|e| format!("preempt tick sub: {e}"))?;
     cg.builder
-        .build_call(cg.rt.ynz_rt_check_preempt, &[null_waker.into()], "preempt")
-        .map_err(|e| format!("preempt: {e}"))?;
-    Ok(())
+        .build_store(budget_slot, budget_after)
+        .map_err(|e| format!("preempt tick store: {e}"))?;
+    Ok(budget_after)
+}
+
+#[inline]
+fn emit_loop_preempt<'ctx>(cg: &mut Cg<'ctx, '_>) -> Result<(), String> {
+    emit_preempt_tick(cg).map(|_| ())
 }
 
 /// v0.3-M7 Phase 6: emit a state-machine loop's back edge — a conditional POLL-YIELD
@@ -20546,9 +20550,13 @@ fn emit_loop_preempt<'ctx>(cg: &mut Cg<'ctx, '_>) -> Result<(), String> {
 ///
 /// ```llvm
 /// back_edge:
-///   %p = call i8 @ynz_rt_check_preempt(ptr %waker_ctx)   ; budget check; wakes on true
-///   %should = icmp ne i8 %p, 0
-///   br i1 %should, label %yield_K, label %header
+///   %n = sub i64 (load @ynz_preempt_budget), 1           ; inline tick, stored back
+///   %expired = icmp sle i64 %n, 0
+///   br i1 %expired, label %preempt_expired, label %header
+/// preempt_expired:
+///   call void @ynz_rt_preempt_wake(ptr %waker_ctx)       ; wake-before-Pending
+///   store i64 PREEMPT_YIELD_INTERVAL, @ynz_preempt_budget
+///   br label %yield_K
 /// yield_K:
 ///   ; crossing locals are already frame-resident BY CONSTRUCTION (the per-statement
 ///   ; flush discipline: flush_crossing_local_if_needed / flush_for_loop_var / the
@@ -20629,22 +20637,41 @@ fn emit_sm_loop_back_edge<'ctx, 'g>(
         })?;
     let yield_bb = cg.append_block("sm_backedge_yield");
 
-    let preempt_i8 = cg.call_int(cg.rt.ynz_rt_check_preempt, &[waker_ctx.into()], "preempt")?;
-    let should_yield = cg
+    let budget_remaining = emit_preempt_tick(cg)?;
+    let budget_expired = cg
         .builder
         .build_int_compare(
-            inkwell::IntPredicate::NE,
-            preempt_i8,
-            cg.ctx.i8_type().const_zero(),
-            "preempt_should",
+            inkwell::IntPredicate::SLE,
+            budget_remaining,
+            cg.ctx.i64_type().const_zero(),
+            "preempt_expired",
         )
         .map_err(|e| format!("{err_label} preempt cmp: {e}"))?;
+    let expired_bb = cg.append_block("sm_backedge_preempt_expired");
     cg.builder
-        .build_conditional_branch(should_yield, yield_bb, header_bb)
+        .build_conditional_branch(budget_expired, expired_bb, header_bb)
         .map_err(|e| format!("{err_label} preempt branch: {e}"))?;
 
-    // yield_bb: record the continuation and return Pending. ynz_rt_check_preempt has
-    // already woken the task (wake-before-Pending), so this is a yield-and-requeue.
+    cg.builder.position_at_end(expired_bb);
+    cg.builder
+        .build_call(
+            cg.rt.ynz_rt_preempt_wake,
+            &[waker_ctx.into()],
+            "preempt_wake",
+        )
+        .map_err(|e| format!("{err_label} preempt wake: {e}"))?;
+    cg.builder
+        .build_store(
+            cg.rt.ynz_preempt_budget.as_pointer_value(),
+            cg.ctx
+                .i64_type()
+                .const_int(crate::runtime_decls::PREEMPT_YIELD_INTERVAL, false),
+        )
+        .map_err(|e| format!("{err_label} preempt reset: {e}"))?;
+    cg.builder
+        .build_unconditional_branch(yield_bb)
+        .map_err(|e| format!("{err_label} expired->yield: {e}"))?;
+
     cg.builder.position_at_end(yield_bb);
     state_machine::store_resume_point(cg.ctx, &cg.builder, frame_ptr, continuation_state as u64)?;
     cg.builder
