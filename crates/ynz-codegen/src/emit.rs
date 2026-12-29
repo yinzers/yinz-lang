@@ -3525,47 +3525,20 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         }
     }
 
-    /// Gather the FULL element at `idx` from the field segments into `out`
-    /// (the same shape-struct out buffer the AoS get path fills). Returns the
-    /// i64 has-flag with EXACT `ynz_array_get` OOB parity: flag 0 + `out`
-    /// zeroed (memset) on miss. The HIT path also memset-zeroes `out` before
-    /// the per-field stores so inter-field/tail struct padding bytes are
-    /// deterministically zero (a fresh-buffer byte image, never stale stack
-    /// garbage a raw-byte consumer — memcmp, byte-hash — could observe).
-    /// Bounds: `idx u< cap` — two's-complement
-    /// equivalent of the runtime's `idx < 0 || idx >= len` check (len == cap).
-    fn soa_gather_into(
+    fn soa_gather_hit_fields(
         &self,
         info: &SoaArrayInfo<'ctx>,
-        arr: PointerValue<'ctx>,
+        data: PointerValue<'ctx>,
         idx: inkwell::values::IntValue<'ctx>,
         out: PointerValue<'ctx>,
         site: &str,
-    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+    ) -> Result<(), String> {
         let struct_ty = self.shape_types.get(&info.shape_name).ok_or_else(|| {
             format!(
                 "soa gather: LLVM type for shape `{}` missing",
                 info.shape_name
             )
         })?;
-        let data = self.soa_data_ptr(arr, site)?;
-        let cap_c = self.i64().const_int(info.cap, false);
-        let in_bounds = self
-            .builder
-            .build_int_compare(IntPredicate::ULT, idx, cap_c, &format!("{site}_soa_ib"))
-            .map_err(|e| format!("soa gather cmp: {e}"))?;
-        let flag = self
-            .builder
-            .build_int_z_extend(in_bounds, self.i64(), &format!("{site}_soa_flag"))
-            .map_err(|e| format!("soa gather flag: {e}"))?;
-        let hit_bb = self.append_block(&format!("{site}_soa_hit"));
-        let oob_bb = self.append_block(&format!("{site}_soa_oob"));
-        let cont_bb = self.append_block(&format!("{site}_soa_cont"));
-        self.builder
-            .build_conditional_branch(in_bounds, hit_bb, oob_bb)
-            .map_err(|e| format!("soa gather br: {e}"))?;
-
-        self.builder.position_at_end(hit_bb);
         self.builder
             .build_memset(
                 out,
@@ -3588,6 +3561,58 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 .build_store(dst, v)
                 .map_err(|e| format!("soa gather store: {e}"))?;
         }
+        Ok(())
+    }
+
+    fn soa_gather_loop_element_into(
+        &self,
+        info: &SoaArrayInfo<'ctx>,
+        arr: PointerValue<'ctx>,
+        idx: inkwell::values::IntValue<'ctx>,
+        out: PointerValue<'ctx>,
+        site: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        let data = self.soa_data_ptr(arr, site)?;
+        self.soa_gather_hit_fields(info, data, idx, out, site)?;
+        Ok(self.i64().const_int(1, false))
+    }
+
+    /// Gather the FULL element at `idx` from the field segments into `out`
+    /// (the same shape-struct out buffer the AoS get path fills). Returns the
+    /// i64 has-flag with EXACT `ynz_array_get` OOB parity: flag 0 + `out`
+    /// zeroed (memset) on miss. The HIT path also memset-zeroes `out` before
+    /// the per-field stores so inter-field/tail struct padding bytes are
+    /// deterministically zero (a fresh-buffer byte image, never stale stack
+    /// garbage a raw-byte consumer — memcmp, byte-hash — could observe).
+    /// Bounds: `idx u< cap` — two's-complement
+    /// equivalent of the runtime's `idx < 0 || idx >= len` check (len == cap).
+    fn soa_gather_into(
+        &self,
+        info: &SoaArrayInfo<'ctx>,
+        arr: PointerValue<'ctx>,
+        idx: inkwell::values::IntValue<'ctx>,
+        out: PointerValue<'ctx>,
+        site: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        let data = self.soa_data_ptr(arr, site)?;
+        let cap_c = self.i64().const_int(info.cap, false);
+        let in_bounds = self
+            .builder
+            .build_int_compare(IntPredicate::ULT, idx, cap_c, &format!("{site}_soa_ib"))
+            .map_err(|e| format!("soa gather cmp: {e}"))?;
+        let flag = self
+            .builder
+            .build_int_z_extend(in_bounds, self.i64(), &format!("{site}_soa_flag"))
+            .map_err(|e| format!("soa gather flag: {e}"))?;
+        let hit_bb = self.append_block(&format!("{site}_soa_hit"));
+        let oob_bb = self.append_block(&format!("{site}_soa_oob"));
+        let cont_bb = self.append_block(&format!("{site}_soa_cont"));
+        self.builder
+            .build_conditional_branch(in_bounds, hit_bb, oob_bb)
+            .map_err(|e| format!("soa gather br: {e}"))?;
+
+        self.builder.position_at_end(hit_bb);
+        self.soa_gather_hit_fields(info, data, idx, out, site)?;
         self.builder
             .build_unconditional_branch(cont_bb)
             .map_err(|e| format!("{e}"))?;
@@ -4092,6 +4117,21 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         }
         let elem_size = self.array_elem_size(elem_ty)?;
         self.inline_array_get(arr, idx, out, elem_ty, elem_size, site)
+    }
+
+    fn loop_elem_get_into(
+        &self,
+        arr: PointerValue<'ctx>,
+        idx: inkwell::values::IntValue<'ctx>,
+        out: PointerValue<'ctx>,
+        elem_ty: &Type,
+        site: &str,
+        soa: Option<&SoaArrayInfo<'ctx>>,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        if let Some(info) = soa {
+            return self.soa_gather_loop_element_into(info, arr, idx, out, site);
+        }
+        self.array_elem_get_into(arr, idx, out, elem_ty, site, None)
     }
 
     fn inline_array_count(
@@ -13946,7 +13986,7 @@ fn lower_sm_for<'ctx, 'g>(
             let dest_ptr = cg.embed_dest(var, var_slot)?;
             // SoA shape-embed: the gather honors the SAME out-pointer contract —
             // element bytes land DIRECTLY in the frame region.
-            let _flag = cg.array_elem_get_into(
+            let _flag = cg.loop_elem_get_into(
                 arr_cur,
                 idx_cur,
                 dest_ptr,
@@ -13964,7 +14004,7 @@ fn lower_sm_for<'ctx, 'g>(
             }
         } else {
             let out = cg.array_elem_out_buffer(&elem, "sm_a_get")?;
-            let _flag = cg.array_elem_get_into(
+            let _flag = cg.loop_elem_get_into(
                 arr_cur,
                 idx_cur,
                 out,
@@ -21770,7 +21810,7 @@ fn lower_stmt_for<'ctx>(
         // from the buffer, so the reuse is invisible to them.
         let out = cg.array_elem_out_buffer(&elem, "for_get")?;
         let _flag =
-            cg.array_elem_get_into(arr_ptr, i, out, &elem, "for_get_call", soa_info.as_ref())?;
+            cg.loop_elem_get_into(arr_ptr, i, out, &elem, "for_get_call", soa_info.as_ref())?;
         let elem_val = cg.array_elem_from_out(out, &elem, "for_get")?;
         // The loop variable points at the element when nothing in the body writes the iterated
         // place (typeck's `non_owned_reads`); otherwise it owns a copy, released after its
