@@ -4,7 +4,7 @@ description: "Locks Yinz's internal string encoding (UTF-8 always) and SIMD impl
 tags:
   - "yinz-compiler"
 created_at: "2026-05-15"
-updated_at: "2026-11-13"
+updated_at: "2026-12-29"
 status: "active"
 author: "patrick"
 metadata:
@@ -17,7 +17,7 @@ User spec: [`docs/reference/REF-strings.md`](../../reference/REF-strings.md) (in
 
 This file locks the internal encoding and the SIMD strategy for the built-in `String` type, and records how string memory is owned and released. The user-facing API (`.byteAt()`, `.get()` by code point, `.graphemeAt()`, `.count()`/`.byteCount()`/`.graphemeCount()`) is in [`docs/internal/implementation/IMP-collections.md`](IMP-collections.md) "String Methods" and [`docs/reference/REF-strings.md`](../../reference/REF-strings.md).
 
-**Built today**: UTF-8 storage, SIMD validation and search, locale-invariant case operations, NFC-aware equality, and the ownership and release rules under "String Ownership and Release". **Designed, not built**: the 24-byte inline-or-heap `YnzString` layout (with the 23-byte inline threshold and `is_nfc_known` bit), the NFC-known propagation table, and `.toLowerCaseLocale(locale)` / `.toUpperCaseLocale(locale)`.
+**Built today**: UTF-8 storage, SIMD validation and search, locale-invariant case operations, NFC-aware equality, and the ownership and release rules under "String Ownership and Release". **Designed, not built**: the code-point count in the string header (card #4211), the 24-byte inline-or-heap `YnzString` layout (with the 23-byte inline threshold and `is_nfc_known` bit), the NFC-known propagation table, and `.toLowerCaseLocale(locale)` / `.toUpperCaseLocale(locale)`.
 
 ---
 
@@ -163,6 +163,63 @@ Cost: a store clones only a borrowed string (a literal, a field or parameter rea
 Test: `v03_m9_c3b_string_store` counts heap strings for each store kind and runs each under AddressSanitizer at both optimization levels.
 
 Under the 24-byte layout above, the rules carry over unchanged. What changes is where the "static" marker lives: inline strings (23 bytes or fewer) own nothing, so releasing one is a no-op; for the heap form the marker moves from the pre-header into the value (`len` bit 0, which this layout reserves, is the proposed "static, not owned" bit), the header word and the 8-byte allocation prefix go away, and `ynz_string_release` takes the 24-byte value.
+
+---
+
+## Code-Point Count in the String Header (designed, not built)
+
+**Decision**: every `String` carries its code-point count in a second header word, written once when the string is created. `.count()` reads that word and runs no code. Card #4211.
+
+**Why**: `ynz_string_count` validated and walked the whole string on every call, 9.8 ns per call on a 5-byte string, about 70-78% of `typed_members`' gap to Rust and about 31% of `string_cycle`'s (spike #4206). A read of a word an owner wrote once is a load LLVM can hoist out of a loop; a call into the runtime is not.
+
+### Layout
+
+`STRING_HEADER_BYTES` goes from 8 to 16. The header sits in front of the first byte:
+
+| Offset from the first byte | Word | Holds |
+|---|---|---|
+| -16 | capacity | as today: `STATIC_STRING_HEADER` (0) for static bytes, else the byte capacity (length + NUL, never 0) |
+| -8 | code-point count | the number of Unicode code points before the NUL, as an `i64` |
+
+Both offsets are `ynz-abi` constants (`STRING_CAPACITY_OFFSET`, `STRING_COUNT_OFFSET`) that the runtime and codegen both read, so the two sides cannot disagree on the layout. A heap string's bytes are 16-aligned after a 16-aligned `malloc`; a static string global is 16-aligned.
+
+### Who writes the count
+
+| Producer | Count |
+|---|---|
+| Static string (codegen, `build_static_string`) | counted at compile time and emitted in the global: `{ i64 0, i64 count, [N x i8] }` |
+| Runtime static (`StaticString::new`, a `const fn`) | counted at compile time |
+| `heap_string_buffer(size, code_point_count)`, the one heap allocator | the caller passes the count, so no caller can forget it |
+| `ynz_string_concat` | the sum of the two operands' counts: O(1) |
+| `ynz_string_clone` | copied from the source |
+| `ynz_string_codepoint_at` | 1 |
+| every other producer (from-static, builder finalize, `.toString()`, `heap_string_from_bytes`) | one scan of the bytes: count the bytes that are not UTF-8 continuation bytes, which the compiler vectorizes |
+
+The count is final when the string exists. No runtime string entry edits a string in place (each returns a new string or a non-string value), so nothing updates it.
+
+### Why written at creation, not cached on first read
+
+A lazy cache would write into the string from `.count()`. That contradicts the `noalias readonly` attribute codegen already puts on a string parameter (`emit.rs:1803-1884`), and a write into a static string's read-only global would fault. Writing once at creation keeps the string immutable after it is built, so the attribute stays true and LLVM can hoist the load.
+
+### What `.count()` compiles to
+
+Codegen emits a load of the count word, `load i64, ptr (first byte - 8)`, in place of the call (`emit.rs:37413`, and the `for (c in s)` count at `emit.rs:21352`). `ynz_string_count` stays an exported runtime function that reads the same word. `ynz_string_byte_count` is unchanged.
+
+### Contract
+
+- Every `String` that reaches Yinz code is valid UTF-8 (validated where bytes enter: `ynz_string_validate_utf8`), so the count equals the old `chars().count()`. The old `unwrap_or("")` branch (count 0 for invalid bytes) was unreachable and goes.
+- The runtime functions that take a string (`ynz_string_count`, `ynz_string_concat`, `ynz_string_clone`) read its header, so they take only strings with one, as `ynz_string_release` already does. Runtime tests build their inputs with `StaticString` or a runtime allocator, never a bare C string.
+
+### Cost
+
+- One more `u64` per string: 8 bytes in the binary per static string, 8 per heap allocation.
+- One scan of the bytes at creation for the producers in the table that scan; none for concat, clone and `codepoint_at`.
+- `.count()` becomes one load, 0 instructions in a loop when LLVM hoists it.
+
+### Proof
+
+On `typed_members`, an IR edit that replaced the call with a header load ran in 301 ms against 1040 ms for the call, 9 runs each, pinned to one core, one process at a time (spike #4206's method); the spike's hand-hoisted count ran in 309 ms.
+Tests: `v03_m9_string_count_header` (every kind of string at `-O0` and `-O2`, ASan clean, alloc/free counts balanced), the runtime unit table for the producers, and the `string_cycle` re-measure.
 
 ---
 
