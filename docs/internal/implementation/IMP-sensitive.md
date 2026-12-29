@@ -61,9 +61,9 @@ String operations on sensitive values return sensitive values. Non-string extrac
 
 ## `--reveal-sensitive` Flag Stripped from Release Builds
 
-The development debugging flag is unavailable in release binaries.
+The development debugging flag is unavailable in release binaries: `ynz run --release --reveal-sensitive` is refused, and a release program calls an entry point that always redacts and never reads `YNZ_REVEAL_SENSITIVE` ([`IMP-release-mode.md`](IMP-release-mode.md)).
 
-**Why**: A flag that reveals all secrets cannot exist in production. Stripping it at compile time makes it impossible to accidentally enable it — not just undocumented or discouraged. The compiler enforces the security boundary.
+**Why**: A flag that reveals all secrets cannot exist in production. Leaving it out at compile time makes it impossible to accidentally enable it — not just undocumented or discouraged. The compiler enforces the security boundary.
 
 ---
 
