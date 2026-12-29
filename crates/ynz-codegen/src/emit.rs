@@ -5158,19 +5158,12 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         )
     }
 
-    /// The linker symbol of `callee` when it is imported, else `None`: a local function keeps
-    /// its source name until the module is finished (`function_symbols::qualify_defined_functions`).
-    ///
-    /// Time: O(1)  Space: O(length of the symbol)
     fn imported_function_symbol(&self, callee: &str) -> Option<String> {
         self.imported_fns
             .get(callee)
             .map(|signature| function_symbols::imported_function_symbol(callee, signature))
     }
 
-    /// The resume function of the suspending function `callee`, imported or defined here.
-    ///
-    /// Time: O(1)  Space: O(length of the symbol)
     fn resume_function_symbol(&self, callee: &str) -> String {
         match self.imported_fns.get(callee) {
             Some(signature) => function_symbols::imported_resume_symbol(callee, signature),
