@@ -75,3 +75,16 @@ fn medium_two_files_each_creating_a_channel_of_the_same_type_fail_with_the_linke
         );
     });
 }
+
+#[test]
+fn medium_a_function_symbol_names_the_absolute_path_of_the_builders_checkout() {
+    let built = build_with_arguments("same_name_function_in_two_files", true, &[]);
+    let ir = std::fs::read_to_string(&built.ir).expect("read emitted IR");
+    for expected_symbol in ["@\"speak@a.ynz\"(", "@\"speak@b.ynz\"("] {
+        assert!(
+            ir.lines()
+                .any(|line| line.starts_with("define") && line.contains(expected_symbol)),
+            "a function symbol must name its file relative to the project root; IR:\n{ir}"
+        );
+    }
+}
