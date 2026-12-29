@@ -11439,9 +11439,9 @@ enum CpuDropResult {
 fn innermost_statement(block: &ynz_ast::nodes::Block, offset: usize) -> Option<&Stmt> {
     for stmt in &block.stmts {
         let (start, end) = ynz_typeck::release_plan::stmt_span(stmt);
-        if start <= offset && offset <= end {
+        if start <= offset && offset < end {
             for nested in ynz_typeck::release_plan::nested_blocks(stmt) {
-                if nested.span.start <= offset && offset <= nested.span.end {
+                if nested.span.start <= offset && offset < nested.span.end {
                     if let Some(inner) = innermost_statement(nested, offset) {
                         return Some(inner);
                     }
