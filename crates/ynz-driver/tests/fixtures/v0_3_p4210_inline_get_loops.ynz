@@ -1,0 +1,39 @@
+// #4210: for-loop, contains and suspending-loop element reads are inline bounds-checked loads and print what the `ynz_array_get` call printed.
+shape Part {
+  qty: Int
+  price: Int
+}
+
+function total(share parts: Array<Part>) -> Int {
+  let sum: Int = 0
+  for (part in parts) {
+    sum = sum + part.qty * part.price
+  }
+  return sum
+}
+
+function entrypoint() -> Nothing {
+  let seed: Int = 1
+  let parts: Array<Part> = [
+    { qty: seed, price: 10 },
+    { qty: seed * 2, price: 20 },
+    { qty: seed * 3, price: 30 }
+  ]
+  let wanted: Part = { qty: 2, price: 20 }
+  let absent: Part = { qty: 2, price: 21 }
+  print(total(parts))
+  print(parts.contains(wanted))
+  print(parts.contains(absent))
+  let numbers: Array<Int> = [seed, seed * 2, seed * 3]
+  let product: Int = 1
+  for (number in numbers) {
+    product = product * (number + 1)
+  }
+  print(product)
+  print(numbers.contains(seed * 3))
+  print(numbers.contains(seed * 4))
+  for (part in parts) {
+    wait sleep(1)
+    print(part.price)
+  }
+}

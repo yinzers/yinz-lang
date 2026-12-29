@@ -97,6 +97,13 @@ fn empty_wait_cache() -> &'static WaitCache {
 
 /// The byte size of a decimal128 `number` stored inline in an array or map cell.
 const DECIMAL_CELL_SIZE: u64 = 16;
+const ARRAY_HEADER_LEN_OFFSET: u64 = 8;
+const ARRAY_DATA_ALIGN: u64 = 16;
+
+fn array_slot_align(elem_size: u64) -> u32 {
+    let natural = 1u64 << elem_size.max(1).trailing_zeros();
+    natural.min(ARRAY_DATA_ALIGN) as u32
+}
 
 /// The bytes of a `maybe` envelope: its flag word and its payload bits.
 const MAYBE_ENVELOPE_BYTES: u64 = 16;
@@ -4008,26 +4015,111 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(result.into_int_value())
     }
 
-    /// Read the element at `idx` into `out` (the ONLY ynz_array_get call site in
-    /// codegen). Returns the i64 has-flag (1 = hit; 0 = OOB with `out` zeroed by
-    /// the runtime).
     fn array_elem_get_into(
         &self,
         arr: PointerValue<'ctx>,
         idx: inkwell::values::IntValue<'ctx>,
         out: PointerValue<'ctx>,
+        elem_ty: &Type,
         site: &str,
         soa: Option<&SoaArrayInfo<'ctx>>,
     ) -> Result<inkwell::values::IntValue<'ctx>, String> {
         if let Some(info) = soa {
             return self.soa_gather_into(info, arr, idx, out, site);
         }
-        let flag = self.call_int(
-            self.rt.ynz_array_get,
-            &[arr.into(), idx.into(), out.into()],
-            site,
-        )?;
+        let elem_size = self.array_elem_size(elem_ty)?;
+        self.inline_array_get(arr, idx, out, elem_ty, elem_size, site)
+    }
+
+    fn inline_array_get(
+        &self,
+        arr: PointerValue<'ctx>,
+        idx: inkwell::values::IntValue<'ctx>,
+        out: PointerValue<'ctx>,
+        elem_ty: &Type,
+        elem_size: u64,
+        site: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        let len_ptr = unsafe {
+            self.builder
+                .build_gep(
+                    self.ctx.i8_type(),
+                    arr,
+                    &[self.i64().const_int(ARRAY_HEADER_LEN_OFFSET, false)],
+                    &format!("{site}_len_ptr"),
+                )
+                .map_err(|e| format!("array get len gep: {e}"))?
+        };
+        let len = self
+            .builder
+            .build_load(self.i64(), len_ptr, &format!("{site}_len"))
+            .map_err(|e| format!("array get len load: {e}"))?
+            .into_int_value();
+        let in_bounds = self
+            .builder
+            .build_int_compare(IntPredicate::ULT, idx, len, &format!("{site}_in_bounds"))
+            .map_err(|e| format!("array get bounds cmp: {e}"))?;
+        let flag = self
+            .builder
+            .build_int_z_extend(in_bounds, self.i64(), &format!("{site}_flag"))
+            .map_err(|e| format!("array get flag: {e}"))?;
+        let size_const = self.i64().const_int(elem_size, false);
+        let hit_bb = self.append_block(&format!("{site}_hit"));
+        let oob_bb = self.append_block(&format!("{site}_oob"));
+        let cont_bb = self.append_block(&format!("{site}_cont"));
+        self.builder
+            .build_conditional_branch(in_bounds, hit_bb, oob_bb)
+            .map_err(|e| format!("array get br: {e}"))?;
+
+        self.builder.position_at_end(hit_bb);
+        let data = self
+            .builder
+            .build_load(self.ptr(), arr, &format!("{site}_data"))
+            .map_err(|e| format!("array get data load: {e}"))?
+            .into_pointer_value();
+        let offset = self
+            .builder
+            .build_int_mul(idx, size_const, &format!("{site}_offset"))
+            .map_err(|e| format!("array get offset: {e}"))?;
+        let slot = unsafe {
+            self.builder
+                .build_gep(self.ctx.i8_type(), data, &[offset], &format!("{site}_slot"))
+                .map_err(|e| format!("array get slot gep: {e}"))?
+        };
+        let out_align = self.array_get_out_align(elem_ty);
+        self.builder
+            .build_memcpy(
+                out,
+                out_align,
+                slot,
+                array_slot_align(elem_size),
+                size_const,
+            )
+            .map_err(|e| format!("array get copy: {e}"))?;
+        self.builder
+            .build_unconditional_branch(cont_bb)
+            .map_err(|e| format!("array get hit br: {e}"))?;
+
+        self.builder.position_at_end(oob_bb);
+        self.builder
+            .build_memset(out, out_align, self.ctx.i8_type().const_zero(), size_const)
+            .map_err(|e| format!("array get zero: {e}"))?;
+        self.builder
+            .build_unconditional_branch(cont_bb)
+            .map_err(|e| format!("array get oob br: {e}"))?;
+
+        self.builder.position_at_end(cont_bb);
         Ok(flag)
+    }
+
+    fn array_get_out_align(&self, elem_ty: &Type) -> u32 {
+        let by_value_slot = matches!(self.resolve_type(elem_ty), Type::Shape { .. })
+            || self.envelope_union_variants(elem_ty).is_some();
+        if by_value_slot {
+            1
+        } else {
+            8
+        }
     }
 
     /// Unpack a filled out buffer to the element's typed codegen value.
@@ -4094,7 +4186,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         soa: Option<&SoaArrayInfo<'ctx>>,
     ) -> Result<PointerValue<'ctx>, String> {
         let out = self.array_elem_out_buffer(elem_ty, site)?;
-        let flag = self.array_elem_get_into(arr, idx, out, site, soa)?;
+        let flag = self.array_elem_get_into(arr, idx, out, elem_ty, site, soa)?;
         let bits = self.array_elem_bits_from_out(out, elem_ty, site)?;
         self.build_maybe_envelope(flag, bits, site)
     }
@@ -13785,6 +13877,7 @@ fn lower_sm_for<'ctx, 'g>(
                 arr_cur,
                 idx_cur,
                 dest_ptr,
+                &elem,
                 "sm_a_get_call",
                 soa_info.as_ref(),
             )?;
@@ -13798,8 +13891,14 @@ fn lower_sm_for<'ctx, 'g>(
             }
         } else {
             let out = cg.array_elem_out_buffer(&elem, "sm_a_get")?;
-            let _flag =
-                cg.array_elem_get_into(arr_cur, idx_cur, out, "sm_a_get_call", soa_info.as_ref())?;
+            let _flag = cg.array_elem_get_into(
+                arr_cur,
+                idx_cur,
+                out,
+                &elem,
+                "sm_a_get_call",
+                soa_info.as_ref(),
+            )?;
             let elem_val = cg.array_elem_from_out(out, &elem, "sm_a_get")?;
             owned_elem = Some(if hands_rows_over {
                 handed_over_row(elem_val)
@@ -21603,7 +21702,8 @@ fn lower_stmt_for<'ctx>(
         // fixtures m5_p2_byval_*escape*). Non-shape elements are loaded by value
         // from the buffer, so the reuse is invisible to them.
         let out = cg.array_elem_out_buffer(&elem, "for_get")?;
-        let _flag = cg.array_elem_get_into(arr_ptr, i, out, "for_get_call", soa_info.as_ref())?;
+        let _flag =
+            cg.array_elem_get_into(arr_ptr, i, out, &elem, "for_get_call", soa_info.as_ref())?;
         let elem_val = cg.array_elem_from_out(out, &elem, "for_get")?;
         // The loop variable points at the element when nothing in the body writes the iterated
         // place (typeck's `non_owned_reads`); otherwise it owns a copy, released after its
@@ -28363,7 +28463,7 @@ fn to_text<'ctx>(
             // of an ADMITTED array is unreachable — any `print(arr)` is a
             // Phase 4 Escapes decline, so no SoA binding can flow here.
             let out = cg.array_elem_out_buffer(&elem, "arr_dbg")?;
-            let _flag = cg.array_elem_get_into(arr_ptr, i, out, "arr_dbg_get", None)?;
+            let _flag = cg.array_elem_get_into(arr_ptr, i, out, &elem, "arr_dbg_get", None)?;
             let elem_val = cg.array_elem_from_out(out, &elem, "arr_dbg")?;
             write_value_text(cg, elem_val, &elem, TextSink::Builder(builder_val))?;
 
@@ -36247,7 +36347,7 @@ fn lower_array_method<'ctx>(
 
             cg.builder.position_at_end(body_bb);
             let out = cg.array_elem_out_buffer(elem, "c_get")?;
-            let _flag = cg.array_elem_get_into(arr, i, out, "c_get_call", soa.as_ref())?;
+            let _flag = cg.array_elem_get_into(arr, i, out, elem, "c_get_call", soa.as_ref())?;
             let eq = if let Some(ref shape_name) = elem_shape_name {
                 // Field-wise value equality between the copied element bytes and
                 // the target shape pointer.

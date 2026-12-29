@@ -1,0 +1,19 @@
+// #4210: array element reads are inline bounds-checked loads. In-bounds and out-of-bounds (past len, far past, negative, i64 minimum) reads of int elements print what the `ynz_array_get` call printed.
+function entrypoint() -> Nothing {
+  let seed: Int = 1
+  let values: Array<Int> = [seed * 10, seed * 20, seed * 30]
+  values.add(seed * 40)
+  let past: Int = seed * 4
+  let far: Int = seed * 1000000
+  let before: Int = 0 - seed
+  let lowest: Int = 0 - 9223372036854775807 - seed
+  print(values[0].or(-1))
+  print(values[3].or(-1))
+  print(values[past].or(-1))
+  print(values[far].or(-1))
+  print(values[before].or(-1))
+  print(values[lowest].or(-1))
+  print(values.get(2).or(-1))
+  print(values.first().or(-1))
+  print(values.last().or(-1))
+}

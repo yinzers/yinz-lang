@@ -47,9 +47,9 @@ macro_rules! backedge_preemption_high_case {
 backedge_preemption_high_case! {
     // case: a wait-free hot loop inside a state-machine function never yields the worker (back-edge poll-yield is a no-op)
     sm_hot_loop_yields_worker_to_sibling_task, "v0_3_m7_p6_backedge_starvation_sm.ynz", "hog done";
-    // case: a plain function's hot loop occupies the I/O worker instead of the blocking pool
     sm_nested_short_loops_yield_worker_to_sibling_task, "v0_3_m7_p6_backedge_starvation_nested_sm.ynz", "hog done";
     sm_loop_calling_plain_loop_yields_worker_to_sibling_task, "v0_3_m7_p6_backedge_starvation_sm_calls_plain_loop.ynz", "hog done";
+    // case: a plain function's hot loop occupies the I/O worker instead of the blocking pool
     non_sm_hot_loop_relies_on_blocking_pool_routing_not_preemption, "v0_3_m7_p6_backedge_residual_nonsm.ynz", "plain hog done";
 }
 
