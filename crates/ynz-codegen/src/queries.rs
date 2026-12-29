@@ -370,6 +370,9 @@ pub fn codegen_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Cod
     for lint in ynz_typeck::queries::soa_layout_lints(db, source) {
         diagnostics.push(lint);
     }
+    for lint in ynz_typeck::queries::int_overflow_lints(db, source) {
+        diagnostics.push(lint);
+    }
 
     let codegen_typed = match check.typed_module.with_codegen_names() {
         Ok(typed) => typed,

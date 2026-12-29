@@ -234,6 +234,7 @@ The "compiler-as-teacher" tier. About code quality, performance, and pedagogy, n
 | `duplicate-code` | Two functions/blocks with identical logic — suggest extraction |
 | `debug-prints-in-production` | `print()` calls in non-test code (configurable scope) — suggest `log` module |
 | `large-background-copy` | `background fn(largeData)` where `data` is reused after — `.give` or restructure |
+| `int-overflow-checks-removed` | One per function where a loop with an exactly known limit let `int_range_query` prove an accumulator's `Int` `+`, `-` or `*` cannot overflow, and codegen left out its check. Codegen promotion plus lint, no IDE hint (no typeable form). Built in v0.3-M9; see [`IMP-numeric-types.md`](IMP-numeric-types.md) "`Int` Overflow-Check Removal by Range Proofs" |
 
 **Module-specific rules ship with each module's version** (v0.5 file system rules, v0.6 math rules, etc.). They're not in the v0.4 launch set; they expand the suggestion tier as the stdlib grows.
 

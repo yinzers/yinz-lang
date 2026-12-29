@@ -173,6 +173,9 @@ pub fn collect_diagnostics(
         for lint in ynz_typeck::queries::soa_layout_lints(db, sf) {
             bucket.push(lint);
         }
+        for lint in ynz_typeck::queries::int_overflow_lints(db, sf) {
+            bucket.push(lint);
+        }
     }
     bucket
 }

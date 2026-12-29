@@ -801,7 +801,8 @@ fn run_and_publish_diagnostics(
     // The `array-using-soa-layout` Tier 3 lint lives OUTSIDE check_query (its inputs
     // depend on check_query — salsa cycle), so the LSP merges it here to reach the
     // editor squiggle/hover surface. Empty on type errors and under the analysis gates.
-    let soa_lints = ynz_typeck::queries::soa_layout_lints(&state.db, sf);
+    let mut soa_lints = ynz_typeck::queries::soa_layout_lints(&state.db, sf);
+    soa_lints.extend(ynz_typeck::queries::int_overflow_lints(&state.db, sf));
     let encoding = state.encoding;
 
     // Group diagnostics by their span.file (the file where the error physically lives).

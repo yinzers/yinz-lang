@@ -142,7 +142,7 @@ pub struct FunctionProofs {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IntRangeFacts {
     proven_operations: HashSet<SpanKey>,
-    pub functions: Vec<FunctionProofs>,
+    pub functions_taught_by_loop_limit: Vec<FunctionProofs>,
 }
 
 impl IntRangeFacts {
@@ -168,30 +168,53 @@ pub fn analyze_module(typed: &TypedModule) -> IntRangeFacts {
         if !function.generics.is_empty() {
             continue;
         }
-        let proven = analyze_function(function, &typed.expr_types);
+        let proven = analyze_function(function, &typed.expr_types, BoundMode::Every);
         if proven.is_empty() {
             continue;
         }
-        let first = proven.iter().min().copied().unwrap_or((0, 0));
-        facts.functions.push(FunctionProofs {
-            function_name: function.name.clone(),
-            name_start: function.name_span.start,
-            name_end: function.name_span.end,
-            removed_checks: proven.len(),
-            first_removed_start: first.0,
-            first_removed_end: first.1,
-        });
+        let without_bounds = analyze_function(function, &typed.expr_types, BoundMode::Off);
+        let with_known_limits =
+            analyze_function(function, &typed.expr_types, BoundMode::KnownLimitOnly);
+        let taught: Vec<SpanKey> = with_known_limits
+            .difference(&without_bounds)
+            .copied()
+            .collect();
+        if let Some(first) = taught.iter().min().copied() {
+            facts.functions_taught_by_loop_limit.push(FunctionProofs {
+                function_name: function.name.clone(),
+                name_start: function.name_span.start,
+                name_end: function.name_span.end,
+                removed_checks: taught.len(),
+                first_removed_start: first.0,
+                first_removed_end: first.1,
+            });
+        }
         facts.proven_operations.extend(proven);
     }
     facts
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BoundMode {
+    Off,
+    KnownLimitOnly,
+    Every,
+}
+
+#[derive(Clone, Copy)]
+struct TripBound {
+    trips: u128,
+    limit_is_known_exactly: bool,
+}
+
 fn analyze_function(
     function: &FunctionDecl,
     expr_types: &HashMap<SpanKey, Type>,
+    bound_mode: BoundMode,
 ) -> HashSet<SpanKey> {
     let mut analysis = FunctionAnalysis {
         expr_types,
+        bound_mode,
         recording: true,
         proven: HashSet::new(),
         collecting: None,
@@ -208,7 +231,7 @@ enum LoopKind<'tree> {
     Counted {
         variable: &'tree str,
         variable_range: Option<Interval>,
-        trip_bound: Option<u128>,
+        trip_bound: Option<TripBound>,
     },
 }
 
@@ -230,6 +253,7 @@ struct AssignmentSite<'tree> {
 
 struct FunctionAnalysis<'tree> {
     expr_types: &'tree HashMap<SpanKey, Type>,
+    bound_mode: BoundMode,
     recording: bool,
     proven: HashSet<SpanKey>,
     collecting: Option<IncrementCollection>,
@@ -677,7 +701,10 @@ impl FunctionAnalysis<'_> {
                 high: last,
             }
             .meet(Interval::FULL),
-            trip_bound: u128::try_from(trips).ok(),
+            trip_bound: u128::try_from(trips).ok().map(|trips| TripBound {
+                trips,
+                limit_is_known_exactly: end.as_constant().is_some(),
+            }),
         }
     }
 
@@ -772,9 +799,19 @@ impl FunctionAnalysis<'_> {
         narrow_state(&head, &reached)
     }
 
-    fn trip_bound(&mut self, kind: &LoopKind<'_>, body: &Block, entry: &State) -> Option<u128> {
+    fn trip_bound(
+        &mut self,
+        kind: &LoopKind<'_>,
+        body: &Block,
+        entry: &State,
+    ) -> Option<TripBound> {
         let condition = match kind {
-            LoopKind::Counted { trip_bound, .. } => return *trip_bound,
+            LoopKind::Counted { trip_bound, .. } => {
+                return trip_bound.as_ref().map(|bound| TripBound {
+                    trips: bound.trips,
+                    limit_is_known_exactly: bound.limit_is_known_exactly,
+                })
+            }
             LoopKind::While { condition } => *condition,
         };
         let mut assignments = Vec::new();
@@ -811,11 +848,18 @@ impl FunctionAnalysis<'_> {
                     limit.high - 1
                 };
                 if largest_value < start.low {
-                    return Some(0);
+                    return Some(TripBound {
+                        trips: 0,
+                        limit_is_known_exactly: limit.as_constant().is_some(),
+                    });
                 }
-                u128::try_from((largest_value - start.low) / step + 1).ok()
+                let trips = u128::try_from((largest_value - start.low) / step + 1).ok()?;
+                Some(TripBound {
+                    trips,
+                    limit_is_known_exactly: limit.as_constant().is_some(),
+                })
             })
-            .min()
+            .min_by_key(|bound| bound.trips)
     }
 
     fn apply_accumulator_bounds(
@@ -829,9 +873,18 @@ impl FunctionAnalysis<'_> {
         if sites_by_target.is_empty() {
             return (head.clone(), head);
         }
-        let Some(trips) = self.trip_bound(kind, body, entry) else {
+        let Some(trip_bound) = self.trip_bound(kind, body, entry) else {
             return (head.clone(), head);
         };
+        let is_allowed = match self.bound_mode {
+            BoundMode::Off => false,
+            BoundMode::KnownLimitOnly => trip_bound.limit_is_known_exactly,
+            BoundMode::Every => true,
+        };
+        if !is_allowed {
+            return (head.clone(), head);
+        }
+        let trips = trip_bound.trips;
         let mut body_head = head.clone();
         let mut exit_head = head.clone();
         let outer_collection = self.collecting.replace(IncrementCollection {

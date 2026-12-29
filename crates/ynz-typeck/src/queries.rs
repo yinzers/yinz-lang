@@ -926,6 +926,18 @@ pub fn int_range_query(
     Arc::new(crate::int_ranges::analyze_module(&check_out.typed_module))
 }
 
+pub fn int_overflow_lints(
+    db: &dyn SourceFileRegistry,
+    source: SourceFile,
+) -> Vec<ynz_diagnostics::Diagnostic> {
+    let facts = int_range_query(db, source);
+    crate::int_range_lints::removed_check_lints(
+        &facts,
+        source.path(db).as_str(),
+        source.text(db).as_str(),
+    )
+}
+
 /// The `array-using-soa-layout` lint diagnostics for this module (v0.3-M5 Phase 7
 /// step 2) — a thin NON-salsa wrapper over the two memoized inputs.
 ///
