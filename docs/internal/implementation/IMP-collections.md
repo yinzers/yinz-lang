@@ -581,6 +581,17 @@ An array is SoA-admitted only when ALL hold; any failure declines safely to the 
    function; ≥ 3 declines — D5. There is no per-loop scoring: one array has one layout.
 4. **No FFI export** — vacuously true today (D7, previous section).
 
+### Element reads: the loop's own bound replaces the capacity check
+
+Because an admitted array never grows, its header length always equals its capacity (D3). An element
+read outside a loop (`pts[i]`) compares the index against the capacity and yields `none` when it is out
+of range. The element read of a `for (x in array)` loop, plain or suspending, skips that compare: the
+loop already bounds its index by the header length, so the compare could never fail. Every other
+gather, the scatter and `.copy()` keep their checks. (`soa_gather_loop_element_into` against
+`soa_gather_into`, `crates/ynz-codegen/src/emit.rs`; locked by
+`crates/ynz-driver/tests/v0_3_p4344_soa_loop_guard.rs`; measured on card #4344: `soa_physics_large`
+about 1.9x faster.)
+
 ### One layout authority — padding wins (E3, D11)
 
 Both layout transforms (M4 false-sharing padding and SoA) are resolved by ONE authoritative
