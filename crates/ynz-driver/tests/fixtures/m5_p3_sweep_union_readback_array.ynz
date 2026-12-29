@@ -1,0 +1,45 @@
+shape Circle {
+  radius: Float
+  label: String
+}
+
+shape Square {
+  side: Float
+}
+
+shape Figure = Circle | Square
+
+function buildFigures() -> Array<Figure> {
+  let circle: Circle = { radius: 3.0, label: `round` }
+  let square: Square = { side: 4.0 }
+  let circleFigure: Figure = circle
+  let squareFigure: Figure = square
+  return [circleFigure, squareFigure]
+}
+
+function overwriteStack() -> Int {
+  let circle: Circle = { radius: 99.0, label: `junk` }
+  let square: Square = { side: 77.0 }
+  return 1
+}
+
+function describe(figure: Figure) -> Nothing {
+  if (figure) {
+    is Circle => print(`circle ${figure.radius} ${figure.label}`)
+    is Square => print(`square ${figure.side}`)
+  }
+}
+
+function entrypoint() -> Nothing {
+  let figures = buildFigures()
+  let overwritten = overwriteStack()
+  for (figure in figures) {
+    describe(figure)
+  }
+  let first = figures[1]
+  if (first.exists()) {
+    let figure: Figure = first.value
+    describe(figure)
+  }
+  print(`${overwritten}`)
+}
