@@ -4,7 +4,8 @@ use ynz_diagnostics::{Diagnostic, DiagnosticKind, Severity};
 use ynz_parser::{CompilerDb, SourceFile};
 use ynz_typeck::{builtin_dispatch, lint_query, severity_for_registry_value};
 
-const LEGACY_FIRING_SITE_RULES: [&str; 3] = [
+const LEGACY_FIRING_SITE_RULES: [&str; 4] = [
+    "large-background-copy",
     "cross-thread-fields-not-padded",
     "prefer-yielding-sleep",
     "array-using-soa-layout",
@@ -133,4 +134,79 @@ fn medium_suggested_shape_text_builds_instead_of_failing_on_commas() {
         "the suggested text must build; program:\n{program}\ndiagnostics: {:#?}",
         check.diagnostics
     );
+}
+
+fn program_with_body(body_line: &str) -> String {
+    format!("function entrypoint() -> Nothing {{\n  {body_line}\n  print(`ok`)\n}}\n")
+}
+
+fn rule_lints(source: &str, rule_name: &str) -> Vec<Diagnostic> {
+    lints_for(source)
+        .into_iter()
+        .filter(|lint| matches!(&lint.kind, Some(DiagnosticKind::LintRule { rule }) if *rule == rule_name))
+        .collect()
+}
+
+macro_rules! avoid_float_for_finance_case {
+    ($name:ident, $body_line:expr, $expected_lints:expr) => {
+        #[test]
+        fn $name() {
+            let lints = rule_lints(&program_with_body($body_line), "avoid-float-for-finance");
+            assert_eq!(lints.len(), $expected_lints, "got: {lints:#?}");
+            for lint in &lints {
+                assert_eq!(lint.severity, Severity::Suggestion);
+            }
+        }
+    };
+}
+
+avoid_float_for_finance_case!(
+    medium_float_named_price_is_flagged,
+    "let price: Float = 19.99",
+    1
+);
+avoid_float_for_finance_case!(
+    medium_float_const_named_with_a_money_word_inside_camel_case_is_flagged,
+    "const unitTax: Float = 0.07",
+    1
+);
+avoid_float_for_finance_case!(
+    medium_number_named_price_is_the_valid_form,
+    "let price: Number = 19.99",
+    0
+);
+avoid_float_for_finance_case!(
+    medium_float_not_named_for_money_stays_quiet,
+    "let gravityPull: Float = 9.81",
+    0
+);
+avoid_float_for_finance_case!(
+    medium_money_letters_inside_a_longer_word_are_not_a_money_word,
+    "let syntax: Float = 1.5",
+    0
+);
+
+#[test]
+fn medium_avoid_float_for_finance_fix_names_the_variable_and_builds() {
+    let lints = rule_lints(
+        &program_with_body("let price: Float = 19.99"),
+        "avoid-float-for-finance",
+    );
+    let fix = lints[0]
+        .what_instead
+        .split('`')
+        .find(|segment| segment.starts_with("let "))
+        .expect("the suggestion writes the fixed declaration in backticks");
+    assert_eq!(fix, "let price: Number = 19.99");
+    let mut db = CompilerDb::default();
+    let fixed_source = program_with_body(fix);
+    let sf = SourceFile::new(&db, "fixed_price.ynz".to_string(), fixed_source.clone());
+    db.register_source(sf);
+    let check = ynz_typeck::check_query(&db, sf);
+    assert!(
+        !check.diagnostics.has_errors(),
+        "the suggested text must build; program:\n{fixed_source}\ndiagnostics: {:#?}",
+        check.diagnostics
+    );
+    assert!(rule_lints(&fixed_source, "avoid-float-for-finance").is_empty());
 }

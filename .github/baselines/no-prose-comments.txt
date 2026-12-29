@@ -145,7 +145,7 @@
 67 crates/ynz-lsp/src/formatting.rs
 15 crates/ynz-lsp/src/goto_definition.rs
 87 crates/ynz-lsp/src/hover.rs
-95 crates/ynz-lsp/src/inlay_hint.rs
+91 crates/ynz-lsp/src/inlay_hint.rs
 35 crates/ynz-lsp/src/position.rs
 22 crates/ynz-lsp/src/progress.rs
 23 crates/ynz-lsp/src/references.rs

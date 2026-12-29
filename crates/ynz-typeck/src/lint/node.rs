@@ -1,4 +1,4 @@
-use ynz_ast::nodes::{Block, Expr, Stmt};
+use ynz_ast::nodes::{Block, Expr, Stmt, Type};
 use ynz_diagnostics::SourceSpan;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -96,6 +96,15 @@ impl<'a> ExprRef<'a> {
 
     pub fn span(self) -> &'a SourceSpan {
         self.0.span()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct TypeRef<'a>(pub(super) &'a Type);
+
+impl TypeRef<'_> {
+    pub fn is_float(self) -> bool {
+        matches!(self.0, Type::Float)
     }
 }
 
@@ -202,6 +211,7 @@ pub struct LetBindingNode<'a> {
     pub name_span: &'a SourceSpan,
     pub is_const: bool,
     pub has_type_annotation: bool,
+    pub type_annotation: Option<TypeRef<'a>>,
     pub value: ExprRef<'a>,
     pub span: &'a SourceSpan,
 }

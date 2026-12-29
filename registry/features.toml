@@ -2902,3 +2902,31 @@ kind_name = "WalkedListWrittenInLoop"
 what_template = "The `for` loop over `{walked}` {write}. That frees the {walkedKind} `{loopVariable}` is still being read from."
 what_instead_template = "Copy the {walkedKind} into a local before the loop and walk the copy: `let {copyName} = {walked}.copy()`, then `for ({loopVariable} in {copyName})`. The body can then assign `{released}` freely."
 why_template = "Assigning a place replaces its value and releases the old one. This loop reads `{walked}` straight from the value it started with, so once `{released}` is assigned, the next pass of `{loopVariable}` would read a {walkedKind} that was already released. A copy is a {walkedKind} of its own, so the body can change the original while the loop walks the copy."
+
+# v0.4 lint system: fires on a `let` or `const` annotated `Float` whose name holds a money word
+# (the MONEY_WORDS list in the rule's pass). No codegen promotion exists or can: a `Float` and a
+# `Number` hold different values, so the compiler cannot swap one for the other, and the user
+# chose `Float` in writing.
+[[lint_rule]]
+name = "avoid-float-for-finance"
+severity = "suggestion"
+description = "A `Float` variable named for money (price, cost, tax and similar): suggests `Number`, which keeps decimal amounts exact."
+what_template = "`{name}` holds money as a `Float`, which cannot store most decimal amounts exactly."
+what_instead_template = "Declare it as a `Number`, which keeps decimal amounts exact: `{fix}`. If the value comes from other code, make that code produce a `Number` too."
+why_template = "A `Float` keeps the closest value it can, which is not always the decimal you wrote: 0.1 + 0.2 comes out as 0.30000000000000004. Each tiny error is invisible alone, but adding or multiplying many prices lets them pile up until a total is off by a cent. A `Number` keeps decimal digits exactly, so amounts add up the way they do on paper."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+# v0.4 lint system: registers the two warnings that `check.rs` already emitted when a `background`
+# call copies a shape larger than 64 bytes (an explicit `.copy()`, and the copy the compiler chose
+# because the value is read again after the spawn). The compiler already moves the value instead
+# of copying when it is not read after the spawn, so the promotion this lint teaches exists.
+[[lint_rule]]
+name = "large-background-copy"
+severity = "warning"
+description = "A `background` call that copies a value larger than 64 bytes into the task: suggests handing the value over instead of copying it."
+what_template = "Copying {bytes} bytes into a background task{reason}."
+what_instead_template = "{fix}"
+why_template = "When a value is not read after the `background` call, the compiler hands it to the task without copying anything. When it is read again, both the task and your function need their own copy, and every extra byte is copied each time the task starts."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"

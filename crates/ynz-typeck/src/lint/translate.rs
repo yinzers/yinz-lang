@@ -11,7 +11,7 @@ use super::node::{
     LetBindingNode, LintNode, MapLiteralNode, MatchArmNode, MatchNode, MethodCallNode,
     NumberLiteralNode, OptionsDefNode, ParameterNode, ParameterOwnership, PostfixOpNode,
     ReExportNode, ReturnNode, ShapeDefNode, ShapeLiteralNode, SpanOnlyNode, StringLiteralNode,
-    UnaryOpNode, WhileNode, WrappedCallNode,
+    TypeRef, UnaryOpNode, WhileNode, WrappedCallNode,
 };
 
 pub(super) fn from_item(item: &Item) -> LintNode<'_> {
@@ -163,6 +163,7 @@ pub(super) fn from_stmt(stmt: &Stmt) -> LintNode<'_> {
             name_span,
             is_const: *is_const,
             has_type_annotation: ty.is_some(),
+            type_annotation: ty.as_ref().map(TypeRef),
             value: ExprRef(value),
             span,
         }),

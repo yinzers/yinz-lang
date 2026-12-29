@@ -56,6 +56,7 @@ pub mod heap_moves;
 pub mod independence;
 pub mod inlay_hint_passes;
 pub mod intrinsics;
+mod large_background_copy;
 pub mod lint;
 pub mod lints;
 pub mod loop_row_handover;
