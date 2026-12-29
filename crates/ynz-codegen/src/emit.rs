@@ -4092,13 +4092,9 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         self.inline_array_get(arr, idx, out, elem_ty, elem_size, site)
     }
 
-    fn inline_array_get(
+    fn inline_array_count(
         &self,
         arr: PointerValue<'ctx>,
-        idx: inkwell::values::IntValue<'ctx>,
-        out: PointerValue<'ctx>,
-        elem_ty: &Type,
-        elem_size: u64,
         site: &str,
     ) -> Result<inkwell::values::IntValue<'ctx>, String> {
         let len_ptr = unsafe {
@@ -4109,13 +4105,25 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                     &[self.i64().const_int(ARRAY_HEADER_LEN_OFFSET, false)],
                     &format!("{site}_len_ptr"),
                 )
-                .map_err(|e| format!("array get len gep: {e}"))?
+                .map_err(|e| format!("array count len gep: {e}"))?
         };
-        let len = self
+        Ok(self
             .builder
             .build_load(self.i64(), len_ptr, &format!("{site}_len"))
-            .map_err(|e| format!("array get len load: {e}"))?
-            .into_int_value();
+            .map_err(|e| format!("array count len load: {e}"))?
+            .into_int_value())
+    }
+
+    fn inline_array_get(
+        &self,
+        arr: PointerValue<'ctx>,
+        idx: inkwell::values::IntValue<'ctx>,
+        out: PointerValue<'ctx>,
+        elem_ty: &Type,
+        elem_size: u64,
+        site: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        let len = self.inline_array_count(arr, site)?;
         let in_bounds = self
             .builder
             .build_int_compare(IntPredicate::ULT, idx, len, &format!("{site}_in_bounds"))
@@ -13858,8 +13866,7 @@ fn lower_sm_for<'ctx, 'g>(
         let held_iter = hold_loop_iterable(cg, iter)?;
         let loop_slots = suspending_loop_slots(cg, loop_idx, iter, body)?;
         let walked_array = loop_iterable_pointer(cg, iter, held_iter)?;
-        let walked_count =
-            cg.call_int(cg.rt.ynz_array_count, &[walked_array.into()], "sm_a_cnt")?;
+        let walked_count = cg.inline_array_count(walked_array, "sm_a_cnt")?;
         let held_before = begin_suspending_collection_loop(
             cg,
             &loop_slots,
@@ -21715,7 +21722,7 @@ fn lower_stmt_for<'ctx>(
         // recorded as a hand-over of such a loop fails loudly in `take_handover_row`.
         let hands_rows_over = hands_rows_over && soa_info.is_none();
         let arr_ptr = lower_expr(cg, iter)?.into_pointer_value();
-        let cnt = cg.call_int(cg.rt.ynz_array_count, &[arr_ptr.into()], "for_cnt")?;
+        let cnt = cg.inline_array_count(arr_ptr, "for_cnt")?;
 
         let i_slot = cg
             .builder
@@ -28439,7 +28446,7 @@ fn to_text<'ctx>(
 
             append_static(cg, builder_val, "[")?;
 
-            let count = cg.call_int(cg.rt.ynz_array_count, &[arr_ptr.into()], "arr_cnt")?;
+            let count = cg.inline_array_count(arr_ptr, "arr_cnt")?;
 
             let cap_const = cg.i64().const_int(PRINT_CAP, false);
             let use_full = cg
@@ -30067,7 +30074,7 @@ fn emit_array_elements_rewrite<'ctx>(
     loop_name: &str,
     copy_step: impl FnOnce(PointerValue<'ctx>) -> Result<(), String>,
 ) -> Result<(), String> {
-    let len = cg.call_int(cg.rt.ynz_array_count, &[arr.into()], &format!("{site}_len"))?;
+    let len = cg.inline_array_count(arr, site)?;
     let element_slot = cg.alloca_in_entry_llvm(slot_ty, &format!("{site}_{loop_name}_slot"))?;
     cg.emit_counted_loop(len, &format!("{site}_{loop_name}"), |i| {
         cg.builder
@@ -36270,16 +36277,7 @@ fn lower_array_method<'ctx>(
 ) -> Result<BasicValueEnum<'ctx>, String> {
     match method {
         // `count` reads the header len — honest for SoA too (len == cap, D3).
-        "count" => {
-            let n = cg
-                .builder
-                .build_call(cg.rt.ynz_array_count, &[arr.into()], "arr_count")
-                .map_err(|e| format!("{e}"))?
-                .try_as_basic_value()
-                .basic()
-                .ok_or("ynz_array_count returned void")?;
-            Ok(n)
-        }
+        "count" => Ok(cg.inline_array_count(arr, "arr_count")?.into()),
         "add" => {
             let val = lower_expr(cg, &args[0])?;
             let elem_ty = cg.expr_type(&args[0]);
@@ -36317,7 +36315,7 @@ fn lower_array_method<'ctx>(
             Ok(out.into())
         }
         "last" => {
-            let cnt = cg.call_int(cg.rt.ynz_array_count, &[arr.into()], "cnt")?;
+            let cnt = cg.inline_array_count(arr, "cnt")?;
             let idx = cg
                 .builder
                 .build_int_sub(cnt, cg.i64().const_int(1, false), "last_idx")
@@ -36360,7 +36358,7 @@ fn lower_array_method<'ctx>(
             //     cells. Pre-existing semantics (pre-M5 compared the same raw
             //     envelope bits); same identity-bits register as D12's
             //     pointer-typed-field verdict, final for M5.
-            let cnt = cg.call_int(cg.rt.ynz_array_count, &[arr.into()], "cnt")?;
+            let cnt = cg.inline_array_count(arr, "cnt")?;
             let target_val = lower_expr(cg, &args[0])?;
             let target_ty = cg.expr_type(&args[0]);
             let elem_shape_name = match cg.resolve_type(elem) {

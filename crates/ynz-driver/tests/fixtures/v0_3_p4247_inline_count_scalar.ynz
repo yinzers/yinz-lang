@@ -1,0 +1,54 @@
+function sumOf(share values: Array<Int>) -> Int {
+  let sum: Int = 0
+  for (value in values) {
+    sum = sum + value
+  }
+  return sum
+}
+
+function waitingSumOf(share values: Array<Int>) -> Int {
+  let sum: Int = 0
+  for (value in values) {
+    wait sleep(1)
+    sum = sum + value
+  }
+  return sum
+}
+
+function entrypoint() -> Nothing {
+  let empty: Array<Int> = []
+  let single: Array<Int> = [7]
+  let large: Array<Int> = []
+  let next: Int = 0
+  while (next < 300) {
+    large.add(next)
+    next = next + 1
+  }
+  print(empty.count())
+  print(single.count())
+  print(large.count())
+  print(empty.last().or(-1))
+  print(single.last().or(-1))
+  print(large.last().or(-1))
+  print(empty.contains(7))
+  print(single.contains(7))
+  print(large.contains(299))
+  print(large.contains(300))
+  print(sumOf(empty))
+  print(sumOf(single))
+  print(sumOf(large))
+  let waited_empty = waitingSumOf(empty)
+  print(waited_empty)
+  let waited_single = waitingSumOf(single)
+  print(waited_single)
+  let waited_large = waitingSumOf(large)
+  print(waited_large)
+  print(empty)
+  print(single)
+  let nested: Array<Array<Int> > = [empty.copy(), single.copy(), [1, 2, 3]]
+  let nestedCopy = nested.copy()
+  nestedCopy[2].or(empty).add(4)
+  print(nested[2].or(empty).count())
+  print(nestedCopy[2].or(empty).count())
+  print(nestedCopy.count())
+}

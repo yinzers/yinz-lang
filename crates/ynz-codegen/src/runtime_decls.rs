@@ -86,7 +86,6 @@ pub struct RuntimeDecls<'ctx> {
     pub ynz_array_get: FunctionValue<'ctx>,
     // ynz_array_set(ptr arr, i64 idx, ptr src) -> void — aborts on OOB
     pub ynz_array_set: FunctionValue<'ctx>,
-    pub ynz_array_count: FunctionValue<'ctx>,
     /// `ynz_array_blank_cell(arr, idx)`: zero one cell of a list whose item a hand-over took.
     pub ynz_array_blank_cell: FunctionValue<'ctx>,
     pub ynz_map_blank_value: FunctionValue<'ctx>,
@@ -515,11 +514,6 @@ impl<'ctx> RuntimeDecls<'ctx> {
                     &[ptr.into(), i64.into(), ptr.into(), ptr.into(), i32.into()],
                     false,
                 ),
-            ),
-            ynz_array_count: declare_fn(
-                module,
-                "ynz_array_count",
-                i64.fn_type(&[ptr.into()], false),
             ),
             ynz_array_blank_cell: declare_fn(
                 module,

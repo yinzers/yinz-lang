@@ -1,0 +1,55 @@
+shape Part {
+  name: String
+  qty: Int
+}
+
+function totalOf(share parts: Array<Part>) -> Int {
+  let sum: Int = 0
+  for (part in parts) {
+    sum = sum + part.qty
+  }
+  return sum
+}
+
+function waitingTotalOf(share parts: Array<Part>) -> Int {
+  let sum: Int = 0
+  for (part in parts) {
+    wait sleep(1)
+    sum = sum + part.qty
+  }
+  return sum
+}
+
+function entrypoint() -> Nothing {
+  let empty: Array<Part> = []
+  let single: Array<Part> = [{ name: `ada`, qty: 5 }]
+  let large: Array<Part> = []
+  let next: Int = 0
+  while (next < 200) {
+    large.add({ name: `part-${next}`, qty: next })
+    next = next + 1
+  }
+  print(empty.count())
+  print(single.count())
+  print(large.count())
+  let fallback: Part = { name: `none`, qty: -1 }
+  print(empty.last().or(fallback).name)
+  print(single.last().or(fallback).name)
+  print(large.last().or(fallback).name)
+  print(totalOf(empty))
+  print(totalOf(single))
+  print(totalOf(large))
+  let waited_empty = waitingTotalOf(empty)
+  print(waited_empty)
+  let waited_single = waitingTotalOf(single)
+  print(waited_single)
+  let waited_large = waitingTotalOf(large)
+  print(waited_large)
+  let largeCopy = large.copy()
+  largeCopy.add({ name: `extra`, qty: 1000 })
+  print(large.count())
+  print(largeCopy.count())
+  print(largeCopy.last().or(fallback).name)
+  let emptyCopy = empty.copy()
+  print(emptyCopy.count())
+}
