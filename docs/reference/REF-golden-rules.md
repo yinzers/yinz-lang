@@ -15,6 +15,8 @@ metadata:
 
 The 13 rules with full reasoning. This file adds the "why" behind each one.
 
+Yinz is meant to be both the easiest and the fastest low-level language. Each rule below serves both goals, and no other language is the standard Yinz has to match.
+
 When two rules conflict, first find a design that satisfies both, usually by having the compiler do the work and show it. If none exists, the lower number wins. Readability against speed, and any safety opt-out for kernel code, need Chief's confirmation.
 
 ---

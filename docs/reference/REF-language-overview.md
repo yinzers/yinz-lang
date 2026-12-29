@@ -1,6 +1,6 @@
 ---
 name: "REF-language-overview"
-description: "A programming language that is fast, safe and easy to read."
+description: "The easiest and the fastest low-level programming language."
 tags:
   - "yinz-compiler"
 created_at: "2026-05-12"
@@ -13,7 +13,7 @@ metadata:
 
 # Yinz
 
-A programming language that is fast, safe and easy to read.
+Yinz is meant to be both the easiest and the fastest low-level language, and no other language is the standard it has to match.
 
 You write clean, simple code. The compiler turns it into fast, safe machine code. There is no garbage collector (no background cleaner that pauses your program). A missing value can't crash your program, because the compiler makes you handle it. Memory bugs are caught while compiling, not while the program runs.
 
