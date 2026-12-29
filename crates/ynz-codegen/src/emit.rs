@@ -3941,6 +3941,33 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             Some(info) => self.i64().const_int(info.cap, false),
             None => self.inline_array_count(arr, &format!("{site}_bound"))?,
         };
+        self.raise_unless_position_below_count(idx, count, source_offset, site)
+    }
+
+    fn raise_unless_fixed_position_exists(
+        &mut self,
+        idx: inkwell::values::IntValue<'ctx>,
+        item_count: usize,
+        source_offset: usize,
+        site: &str,
+    ) -> Result<(), String> {
+        let count = self.i64().const_int(item_count as u64, false);
+        if idx
+            .get_zero_extended_constant()
+            .is_some_and(|position| position < item_count as u64)
+        {
+            return Ok(());
+        }
+        self.raise_unless_position_below_count(idx, count, source_offset, site)
+    }
+
+    fn raise_unless_position_below_count(
+        &mut self,
+        idx: inkwell::values::IntValue<'ctx>,
+        count: inkwell::values::IntValue<'ctx>,
+        source_offset: usize,
+        site: &str,
+    ) -> Result<(), String> {
         let position_exists = self
             .builder
             .build_int_compare(IntPredicate::ULT, idx, count, &format!("{site}_exists"))
@@ -21258,6 +21285,22 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
             } else {
                 None
             };
+            let checked_fixed_index = match &recv_ty {
+                Type::BuiltinFixed { size, .. } => {
+                    let idx_val = lower_expr(cg, index)?.into_int_value();
+                    let item_count = size.known().ok_or_else(|| {
+                        format!(
+                            "internal: write to a Fixed list of unknown length at byte {}",
+                            span.start
+                        )
+                    })?;
+                    cg.raise_unless_fixed_position_exists(
+                        idx_val, item_count, span.start, "fixed_ia",
+                    )?;
+                    Some(idx_val)
+                }
+                _ => None,
+            };
             let elem_val = lower_expr(cg, value)?;
             let elem_ty = cg.expr_type(value);
 
@@ -21291,7 +21334,8 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                     soa_info.as_ref(),
                 )?;
             } else {
-                let idx_val = lower_expr(cg, index)?.into_int_value();
+                let idx_val = checked_fixed_index
+                    .ok_or_else(|| format!("IndexAssign on unsupported type: {:?}", recv_ty))?;
                 match &recv_ty {
                     Type::BuiltinFixed { .. } if cg.is_inline_decimal(&elem_ty) => {
                         // A `fixed<number>` cell is the 16-byte decimal itself: copy it in, so
@@ -21303,7 +21347,7 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                             "fixed_ia_decimal",
                         )?;
                     }
-                    Type::BuiltinFixed { size, .. } => {
+                    Type::BuiltinFixed { .. } => {
                         // fixed<T> keeps its stack [N x i64] uniform-slot layout — the
                         // by-value heap-array ABI does not apply here. The slot PERSISTS
                         // past the producing site's next execution, so the bits must be
@@ -21323,7 +21367,6 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                         cg.builder
                             .build_store(gep, bits)
                             .map_err(|e| format!("{e}"))?;
-                        let _ = size;
                     }
                     _ => return Err(format!("IndexAssign on unsupported type: {:?}", recv_ty)),
                 }
@@ -24979,6 +25022,7 @@ fn lower_expr_node<'ctx>(
                         known_length,
                         method,
                         args,
+                        expr.span().start,
                     )
                 }
                 Type::Maybe { inner } => {
@@ -36612,6 +36656,7 @@ fn lower_fixed_method<'ctx>(
     size: Option<usize>,
     method: &str,
     args: &[Expr],
+    call_offset: usize,
 ) -> Result<BasicValueEnum<'ctx>, String> {
     match method {
         "count" => {
@@ -36699,6 +36744,10 @@ fn lower_fixed_method<'ctx>(
         }
         "set" => {
             let idx = lower_expr(cg, &args[0])?.into_int_value();
+            let item_count = size.ok_or_else(|| {
+                format!("internal: write to a Fixed list of unknown length at byte {call_offset}")
+            })?;
+            cg.raise_unless_fixed_position_exists(idx, item_count, call_offset, "fs")?;
             let val = lower_expr(cg, &args[1])?;
             let vty = cg.expr_type(&args[1]);
             if cg.is_inline_decimal(&vty) {
