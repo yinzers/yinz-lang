@@ -1,4 +1,7 @@
 #![allow(clippy::undocumented_unsafe_blocks)]
+#[used]
+static RUNTIME_SOURCE_STAMP: &str = env!("YNZ_RUNTIME_STAMP_TEXT");
+
 pub mod arc;
 pub mod channel;
 pub mod handle;

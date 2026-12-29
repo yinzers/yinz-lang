@@ -345,7 +345,7 @@ Dana
 
 `.set()` replaces an element that already exists; use `.add()` to put an item at the end.
 
-Writing to a position the `Array<T>` does not hold (past the end, or below 0) is a runtime error. The program stops with a message that names the position, how many items the array holds, and the line of the write:
+Writing to a position the `Array<T>` or `Fixed<T>` does not hold (past the end, or below 0) is a runtime error, for both `items[position] = value` and `.set(position, value)`. The program stops with a message that names the position, how many items the list holds, and the line of the write:
 
 ```ynz
 function entrypoint() -> Nothing {
