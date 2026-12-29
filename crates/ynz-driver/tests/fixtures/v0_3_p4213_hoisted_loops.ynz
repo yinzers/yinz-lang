@@ -1,0 +1,34 @@
+// #4213: loops whose every alloca is an entry-block slot take no stack save/restore per turn.
+function member(values: Array<Int>, label: String, reps: Int) -> Int {
+  let first = values[0].or(0)
+  let last = values[7].or(0)
+  let width = label.count()
+  let acc = 0
+  let i = 0
+  while (i < reps) {
+    acc = acc + (first + i % 7) * last + width
+    i = i + 1
+  }
+  return acc
+}
+
+function entrypoint() -> Nothing {
+  let total = 0
+  let outer = 0
+  while (outer < 1000) {
+    let inner = 0
+    while (inner < 3000) {
+      total = total + inner % 7 * (outer % 5 + 1)
+      inner = inner + 1
+    }
+    outer = outer + 1
+  }
+  print(total.toString())
+  let values = [3, 1, 4, 1, 5, 9, 2, 6]
+  let first = `alpha`
+  let second = `omega!`
+  let a = member(values, first, 3000000)
+  let b = member(values, second, 3000000)
+  let both = a + b
+  print(both.toString())
+}

@@ -294,8 +294,8 @@ function buildSecond(n: Int) -> String {
 
 function host() -> Nothing {
   let mine: Array<Int> = [1, 2]
-  let a = buildFirst(4000000000)
-  let b = buildSecond(4000000000)
+  let a = buildFirst(4000000000000)
+  let b = buildSecond(4000000000000)
   print(a)
   print(b)
   print(`${mine.count()}`)
