@@ -35,8 +35,9 @@ use unicode_normalization::UnicodeNormalization;
 ///
 /// # String ownership
 ///
-/// A `string` is a pointer to NUL-terminated bytes with a `u64` header in front (see
-/// `ynz_abi::STATIC_STRING_HEADER`): 0 for static bytes, the byte capacity for a heap string.
+/// A `string` is a pointer to NUL-terminated bytes with a 16-byte header in front: a capacity word
+/// (see `ynz_abi::STATIC_STRING_HEADER`: 0 for static bytes, the byte capacity for a heap string)
+/// then the code-point count.
 /// Every function that returns a string (`.toString()` conversions included) returns either a
 /// fresh heap string or static bytes; `ynz_string_release` frees the first and ignores the second.
 use ynz_numerics::{abs, add, compare, div, format, mul, neg, parse, sub};
@@ -197,7 +198,7 @@ fn write_int_digits(x: i64, buffer: &mut [u8; I64_DECIMAL_MAX_BYTES + 1]) -> usi
 pub extern "C" fn ynz_int_to_string(x: i64) -> *const u8 {
     let mut digits = [0u8; I64_DECIMAL_MAX_BYTES + 1];
     let first_digit = write_int_digits(x, &mut digits);
-    heap_string_from_bytes(&digits[first_digit..I64_DECIMAL_MAX_BYTES])
+    heap_string_from_ascii(&digits[first_digit..I64_DECIMAL_MAX_BYTES])
 }
 
 /// Convert an f64 to its decimal string representation.
@@ -278,12 +279,22 @@ fn puts_formatted(text: String) {
     }
 }
 
-/// The byte vector a string builder handle owns.
+struct StringBuilder {
+    bytes: Vec<u8>,
+    code_point_count: u64,
+}
+
+/// The state a string builder handle owns.
 ///
 /// # Safety
 /// `builder` must be a live handle from `ynz_string_builder_new`, used by one caller at a time.
-unsafe fn builder_bytes<'builder>(builder: *mut u8) -> &'builder mut Vec<u8> {
-    &mut *(builder as *mut Vec<u8>)
+unsafe fn string_builder<'builder>(builder: *mut u8) -> &'builder mut StringBuilder {
+    &mut *(builder as *mut StringBuilder)
+}
+
+fn append_ascii_text(builder: &mut StringBuilder, ascii_text: &[u8]) {
+    builder.bytes.extend_from_slice(ascii_text);
+    builder.code_point_count += ascii_text.len() as u64;
 }
 
 /// `print(int)`: write the decimal text and a newline to stdout. O(1) time, no allocation: the
@@ -304,7 +315,10 @@ pub extern "C" fn ynz_int_print(x: i64) {
 pub unsafe extern "C" fn ynz_int_append(builder: *mut u8, x: i64) {
     let mut digits = [0u8; I64_DECIMAL_MAX_BYTES + 1];
     let first_digit = write_int_digits(x, &mut digits);
-    builder_bytes(builder).extend_from_slice(&digits[first_digit..I64_DECIMAL_MAX_BYTES]);
+    append_ascii_text(
+        string_builder(builder),
+        &digits[first_digit..I64_DECIMAL_MAX_BYTES],
+    );
 }
 
 /// `print(float)`: write the text and a newline to stdout. O(1) time (bounded text), no
@@ -332,7 +346,11 @@ pub extern "C" fn ynz_float_print(x: f64) {
 #[no_mangle]
 pub unsafe extern "C" fn ynz_float_append(builder: *mut u8, x: f64) {
     use std::io::Write;
-    if write!(builder_bytes(builder), "{x}").is_err() {
+    let builder = string_builder(builder);
+    let length_before = builder.bytes.len();
+    let written = write!(builder.bytes, "{x}");
+    builder.code_point_count += (builder.bytes.len() - length_before) as u64;
+    if written.is_err() {
         // Writing into a `Vec` cannot fail.
         eprintln!(
             "INTERNAL ERROR: appending the text of a Float to a String builder failed. \
@@ -357,7 +375,7 @@ pub extern "C" fn ynz_decimal_print(decimal: *const D128) {
 /// `builder` must be a valid handle returned by `ynz_string_builder_new`.
 #[no_mangle]
 pub unsafe extern "C" fn ynz_decimal_append(builder: *mut u8, decimal: *const D128) {
-    builder_bytes(builder).extend_from_slice(format(load(decimal)).as_bytes());
+    append_ascii_text(string_builder(builder), format(load(decimal)).as_bytes());
 }
 
 /// Compare two null-terminated UTF-8 strings for NFC canonical equivalence.
@@ -608,33 +626,66 @@ pub(crate) fn ynz_handle_free_count() -> u64 {
     YNZ_HANDLE_FREE_COUNT.load(Ordering::Relaxed)
 }
 
-/// Static string bytes with their header, laid out exactly as codegen emits a literal
-/// (`{ i64 STATIC_STRING_HEADER, [N x i8] }`). The runtime's own static strings, and the
-/// runtime tests' stand-ins for a literal, are built from this so the layout is stated once on
-/// the Rust side.
-#[repr(C)]
+#[repr(C, align(16))]
 pub struct StaticString<const BYTE_COUNT: usize> {
     header: u64,
+    code_point_count: u64,
     bytes: [u8; BYTE_COUNT],
 }
 
+const fn code_point_count_before_nul(bytes: &[u8]) -> u64 {
+    let mut code_point_count = 0;
+    let mut index = 0;
+    while index < bytes.len() && bytes[index] != 0 {
+        if bytes[index] & 0xC0 != 0x80 {
+            code_point_count += 1;
+        }
+        index += 1;
+    }
+    code_point_count
+}
+
 impl<const BYTE_COUNT: usize> StaticString<BYTE_COUNT> {
-    /// `bytes` must include the terminating NUL.
     pub const fn new(bytes: [u8; BYTE_COUNT]) -> Self {
         Self {
             header: ynz_abi::STATIC_STRING_HEADER,
+            code_point_count: code_point_count_before_nul(&bytes),
             bytes,
         }
     }
 
-    /// The string pointer Yinz code holds: the first byte, with the header in front of it.
-    /// Derived from a pointer to the whole struct so reading the header through it stays inside
-    /// the pointer's provenance.
     pub fn string_pointer(&'static self) -> *const u8 {
         let whole = std::ptr::from_ref(self).cast::<u8>();
         // SAFETY: `bytes` lies inside `self`, `offset_of!` bytes past its start.
         unsafe { whole.add(std::mem::offset_of!(Self, bytes)) }
     }
+}
+
+const _: () = assert!(
+    std::mem::offset_of!(StaticString<1>, header) + ynz_abi::STRING_CAPACITY_BACK_OFFSET as usize
+        == std::mem::offset_of!(StaticString<1>, bytes)
+);
+const _: () = assert!(
+    std::mem::offset_of!(StaticString<1>, code_point_count)
+        + ynz_abi::STRING_COUNT_BACK_OFFSET as usize
+        == std::mem::offset_of!(StaticString<1>, bytes)
+);
+
+fn code_point_count_of(bytes: &[u8]) -> u64 {
+    const LOW_BIT_OF_EACH_BYTE: u64 = 0x0101_0101_0101_0101;
+    let mut chunks = bytes.chunks_exact(8);
+    let mut continuation_bytes: u64 = 0;
+    for chunk in &mut chunks {
+        let word = u64::from_ne_bytes(chunk.try_into().expect("chunks_exact(8) yields 8 bytes"));
+        let continuation_flags = (word >> 7) & !(word >> 6) & LOW_BIT_OF_EACH_BYTE;
+        continuation_bytes += continuation_flags.wrapping_mul(LOW_BIT_OF_EACH_BYTE) >> 56;
+    }
+    continuation_bytes += chunks
+        .remainder()
+        .iter()
+        .filter(|byte| **byte & 0xC0 == 0x80)
+        .count() as u64;
+    bytes.len() as u64 - continuation_bytes
 }
 
 /// Allocate a heap string buffer of `size` bytes (the caller includes the NUL terminator).
@@ -646,8 +697,8 @@ impl<const BYTE_COUNT: usize> StaticString<BYTE_COUNT> {
 /// makes a string alloc/free balance check trustworthy: a sixth allocator that bypassed this
 /// helper would be invisible to the counter and make a leak assertion pass vacuously.
 ///
-/// The allocation is `STRING_HEADER_BYTES` of header (the byte capacity `size`, never 0) then
-/// the bytes; the pointer returned is the first byte. `ynz_string_release` reads the header to
+/// The allocation is `STRING_HEADER_BYTES` of header (the byte capacity `size`, never 0, then the
+/// `code_point_count` the caller passes) then the bytes; the pointer returned is the first byte. `ynz_string_release` reads the header to
 /// tell this string from static bytes.
 ///
 /// Why abort instead of returning null or a static empty string: a static fallback is not
@@ -656,8 +707,8 @@ impl<const BYTE_COUNT: usize> StaticString<BYTE_COUNT> {
 /// normal miss.
 ///
 /// Cost: one relaxed atomic load when the counter is off (same `YNZ_ALLOC_COUNTER` gate as
-/// `ynz_alloc`), one 8-byte store for the header; O(1) time, `size + 8` bytes of memory.
-unsafe fn heap_string_buffer(size: usize) -> *mut u8 {
+/// `ynz_alloc`), two 8-byte stores for the header; O(1) time, `size + 16` bytes of memory.
+unsafe fn heap_string_buffer(size: usize, code_point_count: u64) -> *mut u8 {
     debug_assert!(size > 0, "a heap string holds at least its NUL terminator");
     if alloc_counter_enabled() {
         YNZ_STRING_ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
@@ -668,7 +719,14 @@ unsafe fn heap_string_buffer(size: usize) -> *mut u8 {
     if allocation.is_null() {
         std::process::abort();
     }
-    (allocation as *mut u64).write(size as u64);
+    let capacity_word = allocation
+        .add(header_bytes - ynz_abi::STRING_CAPACITY_BACK_OFFSET as usize)
+        .cast::<u64>();
+    let count_word = allocation
+        .add(header_bytes - ynz_abi::STRING_COUNT_BACK_OFFSET as usize)
+        .cast::<u64>();
+    capacity_word.write(size as u64);
+    count_word.write(code_point_count);
     allocation.add(header_bytes)
 }
 
@@ -695,7 +753,10 @@ pub unsafe extern "C" fn ynz_string_release(string: *const u8) {
     }
     let header_bytes = ynz_abi::STRING_HEADER_BYTES as usize;
     let allocation = string.sub(header_bytes);
-    let byte_capacity = (allocation as *const u64).read();
+    let byte_capacity = string
+        .sub(ynz_abi::STRING_CAPACITY_BACK_OFFSET as usize)
+        .cast::<u64>()
+        .read();
     if byte_capacity == ynz_abi::STATIC_STRING_HEADER {
         return;
     }
@@ -712,7 +773,7 @@ pub unsafe extern "C" fn ynz_string_release(string: *const u8) {
 /// accepts static and heap strings alike, and a null string stays null (the `none` of a
 /// `T | nothing` union).
 ///
-/// Cost: one `strlen`, one allocation, one `memcpy`; O(n) time, n + 9 bytes of memory.
+/// Cost: one `strlen`, one allocation, one `memcpy`; O(n) time, n + 17 bytes of memory.
 ///
 /// # Safety
 /// `string` must be null or a valid pointer to a null-terminated string.
@@ -722,7 +783,7 @@ pub unsafe extern "C" fn ynz_string_clone(string: *const u8) -> *const u8 {
         return string;
     }
     let bytes = unsafe { std::ffi::CStr::from_ptr(string as *const i8) }.to_bytes();
-    heap_string_from_bytes(bytes)
+    heap_string_with_count(bytes, string_code_point_count(string))
 }
 
 /// Read the current heap-string alloc count. Zero when counter not enabled.
@@ -2390,7 +2451,8 @@ pub unsafe extern "C" fn ynz_string_to_number(ptr: *const u8, len: i64, out: *mu
 #[no_mangle]
 pub unsafe extern "C" fn ynz_string_from_static(ptr: *const u8, len: i64) -> *const u8 {
     let size = len as usize + 1; // +1 for null terminator
-    let buffer = heap_string_buffer(size);
+    let source_bytes = std::slice::from_raw_parts(ptr, len as usize);
+    let buffer = heap_string_buffer(size, code_point_count_of(source_bytes));
     std::ptr::copy_nonoverlapping(ptr, buffer, len as usize);
     *buffer.add(len as usize) = 0;
     buffer as *const u8
@@ -2554,23 +2616,29 @@ pub unsafe extern "C" fn ynz_string_concat(a: *const u8, b: *const u8) -> *const
     let a_str = unsafe { std::ffi::CStr::from_ptr(a as *const i8) }.to_bytes();
     let b_str = unsafe { std::ffi::CStr::from_ptr(b as *const i8) }.to_bytes();
     let total = a_str.len() + b_str.len() + 1;
-    let buffer = heap_string_buffer(total);
+    let buffer = heap_string_buffer(
+        total,
+        string_code_point_count(a) + string_code_point_count(b),
+    );
     std::ptr::copy_nonoverlapping(a_str.as_ptr(), buffer, a_str.len());
     std::ptr::copy_nonoverlapping(b_str.as_ptr(), buffer.add(a_str.len()), b_str.len());
     *buffer.add(a_str.len() + b_str.len()) = 0;
     buffer as *const u8
 }
 
-/// Count Unicode code points in a null-terminated UTF-8 string.
-///
+pub(crate) unsafe fn string_code_point_count(string: *const u8) -> u64 {
+    string
+        .sub(ynz_abi::STRING_COUNT_BACK_OFFSET as usize)
+        .cast::<u64>()
+        .read()
+}
+
 /// # Safety
-/// `s` must be a valid pointer to a null-terminated C string.
+/// `s` must be a string pointer with its header in front (a static string, or one a string
+/// allocator of this module returned).
 #[no_mangle]
 pub unsafe extern "C" fn ynz_string_count(s: *const u8) -> i64 {
-    let s_str = unsafe { std::ffi::CStr::from_ptr(s as *const i8) }
-        .to_str()
-        .unwrap_or("");
-    s_str.chars().count() as i64
+    string_code_point_count(s) as i64
 }
 
 /// Return the byte length (strlen) of a null-terminated string.
@@ -2603,7 +2671,7 @@ pub unsafe extern "C" fn ynz_string_codepoint_at(s: *const u8, n: i64) -> *const
             let mut buf = [0u8; 5];
             let encoded = ch.encode_utf8(&mut buf[..4]);
             let len = encoded.len();
-            let heap = heap_string_buffer(len + 1);
+            let heap = heap_string_buffer(len + 1, 1);
             std::ptr::copy_nonoverlapping(encoded.as_ptr(), heap, len);
             *heap.add(len) = 0;
             heap as *const u8
@@ -2856,7 +2924,7 @@ pub unsafe extern "C" fn ynz_string_replace(
 // ── String interpolation builder ──────────────────────────────────────────────
 //
 // The builder accumulates segments into a growable Vec<u8>, then finalizes into
-// a null-terminated heap string. Represented as a `Box<Vec<u8>>` passed as `*mut u8`.
+// a null-terminated heap string. Represented as a `Box<StringBuilder>` passed as `*mut u8`.
 
 /// Create a new string builder. Returns an opaque `*mut u8` handle.
 ///
@@ -2864,19 +2932,32 @@ pub unsafe extern "C" fn ynz_string_replace(
 /// `ynz_string_builder_drop` to free the builder's memory.
 #[no_mangle]
 pub extern "C" fn ynz_string_builder_new() -> *mut u8 {
-    Box::into_raw(Box::new(Vec::<u8>::new())) as *mut u8
+    Box::into_raw(Box::new(StringBuilder {
+        bytes: Vec::new(),
+        code_point_count: 0,
+    })) as *mut u8
 }
 
-/// Append a null-terminated string to the builder.
-///
 /// # Safety
 /// `builder` must be a valid handle returned by `ynz_string_builder_new`.
-/// `s` must be a valid pointer to a null-terminated C string.
+/// `text` must be a valid pointer to a null-terminated C string.
 #[no_mangle]
-pub unsafe extern "C" fn ynz_string_builder_append(builder: *mut u8, s: *const u8) {
-    let vec = unsafe { builder_bytes(builder) };
-    let bytes = unsafe { std::ffi::CStr::from_ptr(s as *const i8) }.to_bytes();
-    vec.extend_from_slice(bytes);
+pub unsafe extern "C" fn ynz_string_builder_append_text(builder: *mut u8, text: *const u8) {
+    let builder = unsafe { string_builder(builder) };
+    let bytes = unsafe { std::ffi::CStr::from_ptr(text as *const i8) }.to_bytes();
+    builder.bytes.extend_from_slice(bytes);
+    builder.code_point_count += code_point_count_of(bytes);
+}
+
+/// # Safety
+/// `builder` must be a valid handle returned by `ynz_string_builder_new`.
+/// `string` must be a string pointer with its header in front.
+#[no_mangle]
+pub unsafe extern "C" fn ynz_string_builder_append_string(builder: *mut u8, string: *const u8) {
+    let builder = unsafe { string_builder(builder) };
+    let bytes = unsafe { std::ffi::CStr::from_ptr(string as *const i8) }.to_bytes();
+    builder.bytes.extend_from_slice(bytes);
+    builder.code_point_count += unsafe { string_code_point_count(string) };
 }
 
 /// Finalize the builder into a new heap-allocated null-terminated string.
@@ -2887,11 +2968,14 @@ pub unsafe extern "C" fn ynz_string_builder_append(builder: *mut u8, s: *const u
 /// `builder` must be a valid handle returned by `ynz_string_builder_new`.
 #[no_mangle]
 pub unsafe extern "C" fn ynz_string_builder_finalize(builder: *mut u8) -> *const u8 {
-    let mut vec = unsafe { *Box::from_raw(builder as *mut Vec<u8>) };
-    vec.push(0); // null-terminate
-    let len = vec.len();
-    let buffer = heap_string_buffer(len);
-    std::ptr::copy_nonoverlapping(vec.as_ptr(), buffer, len);
+    let StringBuilder {
+        mut bytes,
+        code_point_count,
+    } = unsafe { *Box::from_raw(builder as *mut StringBuilder) };
+    bytes.push(0); // null-terminate
+    let len = bytes.len();
+    let buffer = heap_string_buffer(len, code_point_count);
+    std::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, len);
     buffer as *const u8
 }
 
@@ -2901,7 +2985,7 @@ pub unsafe extern "C" fn ynz_string_builder_finalize(builder: *mut u8) -> *const
 /// `builder` must be a valid handle returned by `ynz_string_builder_new`.
 #[no_mangle]
 pub unsafe extern "C" fn ynz_string_builder_drop(builder: *mut u8) {
-    drop(unsafe { Box::from_raw(builder as *mut Vec<u8>) });
+    drop(unsafe { Box::from_raw(builder as *mut StringBuilder) });
 }
 
 /// Internal helper: allocate a heap null-terminated copy of a Rust `&str`.
@@ -2911,8 +2995,16 @@ fn heap_string_from_str(text: &str) -> *const u8 {
 
 /// Internal helper: allocate a heap null-terminated copy of `bytes` (which hold no NUL).
 fn heap_string_from_bytes(bytes: &[u8]) -> *const u8 {
+    heap_string_with_count(bytes, code_point_count_of(bytes))
+}
+
+fn heap_string_from_ascii(bytes: &[u8]) -> *const u8 {
+    heap_string_with_count(bytes, bytes.len() as u64)
+}
+
+fn heap_string_with_count(bytes: &[u8], code_point_count: u64) -> *const u8 {
     let len = bytes.len();
-    let buffer = unsafe { heap_string_buffer(len + 1) };
+    let buffer = unsafe { heap_string_buffer(len + 1, code_point_count) };
     // SAFETY: `buffer` holds `len + 1` bytes.
     unsafe {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, len);
@@ -3316,8 +3408,18 @@ mod m7_errors_runtime {
 mod m7_string_runtime {
     use super::*;
 
-    unsafe fn c(s: &'static [u8]) -> *const u8 {
-        s.as_ptr()
+    unsafe fn c(bytes_with_nul: &'static [u8]) -> *const u8 {
+        let header_words = ynz_abi::STRING_HEADER_BYTES as usize / std::mem::size_of::<u128>();
+        let byte_words = bytes_with_nul.len().div_ceil(std::mem::size_of::<u128>());
+        let storage: &'static mut [u128] =
+            Box::leak(vec![0u128; header_words + byte_words].into_boxed_slice());
+        let first_byte = storage.as_mut_ptr().add(header_words).cast::<u8>();
+        std::ptr::copy_nonoverlapping(bytes_with_nul.as_ptr(), first_byte, bytes_with_nul.len());
+        first_byte
+            .sub(ynz_abi::STRING_COUNT_BACK_OFFSET as usize)
+            .cast::<u64>()
+            .write(code_point_count_before_nul(bytes_with_nul));
+        first_byte
     }
     unsafe fn str_from_ptr(p: *const u8) -> &'static str {
         std::ffi::CStr::from_ptr(p as *const i8).to_str().unwrap()
@@ -3364,15 +3466,94 @@ mod m7_string_runtime {
         string_concat_empty_strings: b"\0", b"\0" => "",
     }
 
-    // bug: ynz_string_count counts bytes instead of code points, so a multibyte string reports the wrong length | tier: Medium
+    unsafe fn release_after_checking_count(string: *const u8, expected_count: usize) {
+        assert!(!string.is_null());
+        let text = str_from_ptr(string);
+        assert_eq!(text.chars().count(), expected_count);
+        assert_eq!(string_code_point_count(string), expected_count as u64);
+        assert_eq!(ynz_string_count(string), expected_count as i64);
+        ynz_string_release(string);
+    }
+
+    macro_rules! string_count_case {
+        ($($name:ident: $text:literal,)*) => {$(
+            // bug: a string producer writes a count that differs from the string's code points (bytes instead of code points, one producer skipping the count, or a sum of the wrong operands), so `.count()` and `for (c in s)` give a wrong answer | tier: High
+            #[test]
+            fn $name() {
+                const TEXT_WITH_NUL: &[u8] = concat!($text, "\0").as_bytes();
+                let text: &str = $text;
+                let expected = text.chars().count();
+                unsafe {
+                    let source = c(TEXT_WITH_NUL);
+                    assert_eq!(ynz_string_count(source), expected as i64);
+
+                    let copied = ynz_string_from_static(source, ynz_string_byte_count(source));
+                    release_after_checking_count(copied, expected);
+
+                    let cloned = ynz_string_clone(source);
+                    release_after_checking_count(cloned, expected);
+
+                    let joined = ynz_string_concat(source, source);
+                    release_after_checking_count(joined, 2 * expected);
+
+                    let joined_with_empty = ynz_string_concat(c(b"\0"), source);
+                    release_after_checking_count(joined_with_empty, expected);
+
+                    let sliced = ynz_string_substring(source, 1, 3);
+                    release_after_checking_count(sliced, expected.saturating_sub(1).min(2));
+
+                    let upper = ynz_string_to_upper(source);
+                    release_after_checking_count(
+                        upper,
+                        text.chars().flat_map(|letter| letter.to_uppercase()).count(),
+                    );
+
+                    let trimmed = ynz_string_trim(source);
+                    release_after_checking_count(trimmed, text.trim().chars().count());
+
+                    let replaced = ynz_string_replace(source, c(b"a\0"), c(b"bb\0"));
+                    release_after_checking_count(replaced, text.replace('a', "bb").chars().count());
+
+                    let first_code_point = ynz_string_codepoint_at(source, 0);
+                    if expected == 0 {
+                        assert!(first_code_point.is_null());
+                    } else {
+                        release_after_checking_count(first_code_point, 1);
+                    }
+
+                    let builder = ynz_string_builder_new();
+                    ynz_string_builder_append_string(builder, source);
+                    ynz_string_builder_append_text(builder, c(b"!\0"));
+                    ynz_string_builder_append_text(builder, source);
+                    release_after_checking_count(
+                        ynz_string_builder_finalize(builder),
+                        2 * expected + 1,
+                    );
+
+                    let integer = ynz_int_to_string(-120345);
+                    release_after_checking_count(integer, 7);
+                }
+            }
+        )*};
+    }
+    string_count_case! {
+        string_count_of_empty_text: "",
+        string_count_of_ascii_text: "banana split",
+        string_count_of_two_byte_code_points: "caf\u{e9}",
+        string_count_of_three_byte_code_points: "\u{65e5}\u{672c}\u{8a9e}",
+        string_count_of_four_byte_code_points: "\u{1f600}a\u{1f600}",
+        string_count_of_combining_mark_as_its_own_code_point: "e\u{301}a",
+        string_count_of_text_with_outer_spaces: "  a b  ",
+    }
+
+    // bug: a static string's header has no count (or the runtime's own layout differs from the one codegen emits), so `.count()` of a literal reads a zero or a neighbour's word | tier: High
     #[test]
-    fn string_count_handles_multibyte() {
-        // WHY: code point count must count code points, not bytes.
-        // "café" is 4 code points but 5 bytes (é = 2 UTF-8 bytes).
+    fn static_string_header_holds_its_count() {
+        static NON_ASCII: StaticString<8> = StaticString::new(*b"caf\xC3\xA9 x\0");
+        let pointer = NON_ASCII.string_pointer();
         unsafe {
-            // café: c-a-f-é (4 code points, 5 bytes). é = UTF-8 bytes 0xC3 0xA9.
-            let s = b"caf\xC3\xA9\0";
-            assert_eq!(ynz_string_count(c(s)), 4);
+            assert_eq!(ynz_string_count(pointer), 6);
+            ynz_string_release(pointer);
         }
     }
 
@@ -3514,9 +3695,9 @@ mod m7_string_runtime {
         // Used by interpolated string codegen: builder_new, N×builder_append, builder_finalize.
         unsafe {
             let b = ynz_string_builder_new();
-            ynz_string_builder_append(b, c(b"Hello\0"));
-            ynz_string_builder_append(b, c(b", \0"));
-            ynz_string_builder_append(b, c(b"World!\0"));
+            ynz_string_builder_append_text(b, c(b"Hello\0"));
+            ynz_string_builder_append_text(b, c(b", \0"));
+            ynz_string_builder_append_text(b, c(b"World!\0"));
             let result = ynz_string_builder_finalize(b);
             assert!(!result.is_null());
             assert_eq!(str_from_ptr(result), "Hello, World!");
@@ -5570,7 +5751,7 @@ mod print_text_tests {
     /// text the builder finalizes to.
     macro_rules! appended_text_cases {
         ($($name:ident: |$builder:ident| $append:expr => $expected:expr,)*) => {$(
-            // bug: an append entry writes different bytes than the owned toString of the same value, so an interpolated `${n}` and `n.toString()` disagree | tier: High
+            // bug: an append entry writes different bytes than the owned toString of the same value, so an interpolated `${n}` and `n.toString()` disagree, or counts the text's code points wrongly so the finalized string reports a wrong `.count()` | tier: High
             #[test]
             fn $name() {
                 unsafe {
@@ -5581,6 +5762,7 @@ mod print_text_tests {
                         .to_str()
                         .unwrap();
                     assert_eq!(text, $expected);
+                    assert_eq!(string_code_point_count(joined), text.chars().count() as u64);
                     ynz_string_release(joined);
                 }
             }
@@ -5716,8 +5898,8 @@ mod release_walk_tests {
     fn a_set_over_a_present_key_releases_the_duplicate_key_and_the_replaced_value_only() {
         unsafe {
             let map = ynz_map_new(8);
-            let stored_key = ynz_string_clone(c"key".as_ptr().cast());
-            let duplicate_key = ynz_string_clone(c"key".as_ptr().cast());
+            let stored_key = heap_string_from_str("key");
+            let duplicate_key = heap_string_from_str("key");
             let first_value: usize = 0xAAA0;
             let second_value: usize = 0xBBB0;
             let third_value: usize = 0xCCC0;
@@ -5962,13 +6144,13 @@ mod release_walk_tests {
             let strings = ynz_map_new(8);
             for entry in 0..GROWN_KEYS {
                 let value = entry * 3;
-                let key = ynz_string_clone(format!("key {entry}\0").as_ptr());
+                let key = heap_string_from_str(&format!("key {entry}"));
                 ynz_map_set_str(strings, key, value.to_ne_bytes().as_ptr(), None, None, 0);
             }
             assert_eq!(ynz_map_count(strings), GROWN_KEYS);
             let mut out = [0u8; 8];
             for entry in 0..GROWN_KEYS {
-                let probe = ynz_string_clone(format!("key {entry}\0").as_ptr());
+                let probe = heap_string_from_str(&format!("key {entry}"));
                 assert_eq!(ynz_map_get_str(strings, probe, out.as_mut_ptr()), 1);
                 assert_eq!(i64::from_ne_bytes(out), entry * 3);
                 ynz_string_release(probe);

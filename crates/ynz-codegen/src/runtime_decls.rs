@@ -249,8 +249,9 @@ pub struct RuntimeDecls<'ctx> {
     // String interpolation builder.
     // ynz_string_builder_new() → *mut u8  (opaque handle)
     pub ynz_string_builder_new: FunctionValue<'ctx>,
-    // ynz_string_builder_append(builder: *mut u8, s: ptr) → void
-    pub ynz_string_builder_append: FunctionValue<'ctx>,
+    pub ynz_string_builder_append_text: FunctionValue<'ctx>,
+    // ynz_string_builder_append_string(builder: *mut u8, s: ptr) → void  (a Yinz string, count from its header)
+    pub ynz_string_builder_append_string: FunctionValue<'ctx>,
     // ynz_string_builder_finalize(builder: *mut u8) → *const u8  (null-terminated, builder consumed)
     pub ynz_string_builder_finalize: FunctionValue<'ctx>,
     // ynz_string_builder_drop(builder: *mut u8) → void
@@ -866,9 +867,14 @@ impl<'ctx> RuntimeDecls<'ctx> {
                 "ynz_string_builder_new",
                 ptr.fn_type(&[], false),
             ),
-            ynz_string_builder_append: declare_fn(
+            ynz_string_builder_append_text: declare_fn(
                 module,
-                "ynz_string_builder_append",
+                "ynz_string_builder_append_text",
+                void.fn_type(&[ptr.into(), ptr.into()], false),
+            ),
+            ynz_string_builder_append_string: declare_fn(
+                module,
+                "ynz_string_builder_append_string",
                 void.fn_type(&[ptr.into(), ptr.into()], false),
             ),
             ynz_string_builder_finalize: declare_fn(

@@ -18,11 +18,15 @@ use std::ffi::CStr;
 use ynz_runtime::runtime::{ynz_rt_init, ynz_rt_shutdown};
 use ynz_runtime::{
     ynz_bignum_add, ynz_float_to_string, ynz_int_to_string, ynz_string_alloc_bytes,
-    ynz_string_alloc_count, ynz_string_builder_append, ynz_string_builder_finalize,
+    ynz_string_alloc_count, ynz_string_builder_append_text, ynz_string_builder_finalize,
     ynz_string_builder_new, ynz_string_clone, ynz_string_codepoint_at, ynz_string_concat,
     ynz_string_free_bytes, ynz_string_free_count, ynz_string_from_static, ynz_string_release,
-    ynz_string_to_upper,
+    ynz_string_to_upper, StaticString,
 };
+
+fn static_text<const BYTE_COUNT: usize>(bytes_with_nul: [u8; BYTE_COUNT]) -> *const u8 {
+    Box::leak(Box::new(StaticString::new(bytes_with_nul))).string_pointer()
+}
 
 /// Run one allocator, check it moved the alloc counters by exactly (1, expected_bytes) and
 /// that the returned string has the expected content, then free it through `ynz_string_release`
@@ -83,19 +87,19 @@ fn every_string_allocator_is_counted_and_balanced_by_ynz_string_release() {
     check_allocator("ynz_int_to_string", "-42", || ynz_int_to_string(-42));
     check_allocator("ynz_float_to_string", "1.5", || ynz_float_to_string(1.5));
     check_allocator("ynz_string_concat", "foobar", || unsafe {
-        ynz_string_concat(c"foo".as_ptr().cast(), c"bar".as_ptr().cast())
+        ynz_string_concat(static_text(*b"foo\0"), static_text(*b"bar\0"))
     });
     // The copy of a static string is a counted heap string, released like any other.
     check_allocator("ynz_string_clone (static source)", "copy", || unsafe {
-        ynz_string_clone(c"copy".as_ptr().cast())
+        ynz_string_clone(static_text(*b"copy\0"))
     });
     check_allocator("ynz_string_codepoint_at", "é", || unsafe {
         ynz_string_codepoint_at(c"aé".as_ptr().cast(), 1)
     });
     check_allocator("ynz_string_builder_finalize", "ab", || unsafe {
         let builder = ynz_string_builder_new();
-        ynz_string_builder_append(builder, c"a".as_ptr().cast());
-        ynz_string_builder_append(builder, c"b".as_ptr().cast());
+        ynz_string_builder_append_text(builder, c"a".as_ptr().cast());
+        ynz_string_builder_append_text(builder, c"b".as_ptr().cast());
         ynz_string_builder_finalize(builder)
     });
     // `heap_string_from_str` is the shared helper behind to_upper/to_lower/substring/trim/

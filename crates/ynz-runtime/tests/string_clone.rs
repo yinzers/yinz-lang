@@ -6,12 +6,12 @@
 //! releases below are the ones a release pass makes, and a shared string frees twice. Without
 //! the sanitizer the same tests still check the pointers are distinct and the bytes survive.
 
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 
 use ynz_runtime::{
     ynz_map_clone, ynz_map_clone_strings, ynz_map_count, ynz_map_drop, ynz_map_get,
     ynz_map_get_str, ynz_map_iter_get_str, ynz_map_new, ynz_map_set, ynz_map_set_str,
-    ynz_string_clone, ynz_string_concat, ynz_string_release, StaticString,
+    ynz_string_clone, ynz_string_concat, ynz_string_from_static, ynz_string_release, StaticString,
 };
 
 /// A literal as codegen emits it: header word 0, then the bytes and a NUL.
@@ -24,11 +24,20 @@ fn text<'string>(string: *const u8) -> &'string str {
         .expect("test strings are UTF-8")
 }
 
+fn heap_copy_of(text: &str) -> *const u8 {
+    unsafe { ynz_string_from_static(text.as_ptr(), text.len() as i64) }
+}
+
 /// A heap string with the text `left` + `right`, owned by the caller.
 fn heap_string(left: &str, right: &str) -> *const u8 {
-    let left = CString::new(left).unwrap();
-    let right = CString::new(right).unwrap();
-    unsafe { ynz_string_concat(left.as_ptr().cast(), right.as_ptr().cast()) }
+    let left = heap_copy_of(left);
+    let right = heap_copy_of(right);
+    let joined = unsafe { ynz_string_concat(left, right) };
+    unsafe {
+        ynz_string_release(left);
+        ynz_string_release(right);
+    }
+    joined
 }
 
 /// A static source must come back as a heap string too: a release of static bytes is an invalid

@@ -23,6 +23,10 @@ use ynz_runtime::{
     ynz_string_free_bytes, ynz_string_free_count, ynz_string_release, StaticString,
 };
 
+fn static_text<const BYTE_COUNT: usize>(bytes_with_nul: [u8; BYTE_COUNT]) -> *const u8 {
+    Box::leak(Box::new(StaticString::new(bytes_with_nul))).string_pointer()
+}
+
 static FIRST_LITERAL: StaticString<6> = StaticString::new(*b"first\0");
 static SECOND_LITERAL: StaticString<7> = StaticString::new(*b"second\0");
 static THIRD_LITERAL: StaticString<6> = StaticString::new(*b"third\0");
@@ -82,8 +86,8 @@ fn a_container_release_frees_its_heap_strings_and_leaves_its_static_ones() {
     // An array of string pointers: static, heap, static, heap. Heap strings: "heap-a" (7 bytes)
     // and "heap-b" (7 bytes).
     unsafe {
-        let heap_a = ynz_string_clone(c"heap-a".as_ptr().cast());
-        let heap_b = ynz_string_clone(c"heap-b".as_ptr().cast());
+        let heap_a = ynz_string_clone(static_text(*b"heap-a\0"));
+        let heap_b = ynz_string_clone(static_text(*b"heap-b\0"));
         let array = ynz_array_new(8);
         for item in [first, heap_a, second, heap_b] {
             ynz_array_push(array, &item as *const *const u8 as *const u8);
@@ -100,10 +104,10 @@ fn a_container_release_frees_its_heap_strings_and_leaves_its_static_ones() {
     // and static value, one of heap key and heap value, and two mixed. Heap strings: "key-h"
     // (6 bytes), "val-h" (6), "key-m" (6) and "val-m" (6).
     unsafe {
-        let heap_key = ynz_string_clone(c"key-h".as_ptr().cast());
-        let heap_value = ynz_string_clone(c"val-h".as_ptr().cast());
-        let mixed_key = ynz_string_clone(c"key-m".as_ptr().cast());
-        let mixed_value = ynz_string_clone(c"val-m".as_ptr().cast());
+        let heap_key = ynz_string_clone(static_text(*b"key-h\0"));
+        let heap_value = ynz_string_clone(static_text(*b"val-h\0"));
+        let mixed_key = ynz_string_clone(static_text(*b"key-m\0"));
+        let mixed_value = ynz_string_clone(static_text(*b"val-m\0"));
         let map = ynz_map_new(8);
         for (key, value) in [
             (first, second),

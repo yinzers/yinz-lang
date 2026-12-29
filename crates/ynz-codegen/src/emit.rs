@@ -2617,9 +2617,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     fn i32(&self) -> inkwell::types::IntType<'ctx> {
         self.ctx.i32_type()
     }
-    fn i8(&self) -> inkwell::types::IntType<'ctx> {
-        self.ctx.i8_type()
-    }
     fn f64(&self) -> inkwell::types::FloatType<'ctx> {
         self.ctx.f64_type()
     }
@@ -21349,7 +21346,7 @@ fn lower_stmt_for<'ctx>(
     // Index-based: count code points, then loop 0..count calling ynz_string_codepoint_at.
     if matches!(iter_ty, Type::String) {
         let s_ptr = lower_expr(cg, iter)?.into_pointer_value();
-        let cnt = cg.call_int(cg.rt.ynz_string_count, &[s_ptr.into()], "si_cnt")?;
+        let cnt = load_string_count(cg, s_ptr, "si_cnt")?;
 
         let i_slot = cg
             .builder
@@ -25151,29 +25148,13 @@ fn lower_expr_node<'ctx>(
                 for part in parts.iter() {
                     match part {
                         ynz_ast::nodes::StringPart::Lit(bytes, _) => {
-                            // Emit the literal bytes as a global and append.
                             let mut b = bytes.clone();
                             push_c_string_terminator(&mut b);
-                            let i8t = cg.i8();
-                            let arr_ty = i8t.array_type(b.len() as u32);
-                            let arr = i8t.const_array(
-                                &b.iter()
-                                    .map(|&x| i8t.const_int(x as u64, false))
-                                    .collect::<Vec<_>>(),
-                            );
-                            let g = cg.module.add_global(
-                                arr_ty,
-                                Some(AddressSpace::default()),
-                                "istr_lit",
-                            );
-                            g.set_initializer(&arr);
-                            g.set_constant(true);
-                            g.set_linkage(inkwell::module::Linkage::Private);
-                            g.set_unnamed_address(inkwell::values::UnnamedAddress::Global);
+                            let literal = build_static_string(cg.ctx, cg.module, &b, "istr_lit");
                             cg.builder
                                 .build_call(
-                                    cg.rt.ynz_string_builder_append,
-                                    &[builder.into(), g.as_pointer_value().into()],
+                                    cg.rt.ynz_string_builder_append_string,
+                                    &[builder.into(), literal.as_pointer_value().into()],
                                     "",
                                 )
                                 .map_err(|e| format!("{e}"))?;
@@ -28143,10 +28124,10 @@ fn to_text<'ctx>(
 
             // Helper closure: append a static string literal to the builder.
             let append_static = |cg: &mut Cg<'ctx, '_>, bld: PointerValue<'ctx>, s: &str| {
-                let g = build_c_string_global(cg.ctx, cg.module, s, "dbg_lit");
+                let g = build_string_global(cg.ctx, cg.module, s, "dbg_lit");
                 cg.builder
                     .build_call(
-                        cg.rt.ynz_string_builder_append,
+                        cg.rt.ynz_string_builder_append_string,
                         &[bld.into(), g.as_pointer_value().into()],
                         "",
                     )
@@ -28253,10 +28234,10 @@ fn to_text<'ctx>(
                 .into_pointer_value();
 
             let append_static = |cg: &mut Cg<'ctx, '_>, bld: PointerValue<'ctx>, s: &str| {
-                let g = build_c_string_global(cg.ctx, cg.module, s, "arr_lit");
+                let g = build_string_global(cg.ctx, cg.module, s, "arr_lit");
                 cg.builder
                     .build_call(
-                        cg.rt.ynz_string_builder_append,
+                        cg.rt.ynz_string_builder_append_string,
                         &[bld.into(), g.as_pointer_value().into()],
                         "",
                     )
@@ -28382,7 +28363,7 @@ fn to_text<'ctx>(
             append_static(cg, builder_val, ", ... and ")?;
             cg.builder
                 .build_call(
-                    cg.rt.ynz_string_builder_append,
+                    cg.rt.ynz_string_builder_append_string,
                     &[builder_val.into(), rem_str.into()],
                     "",
                 )
@@ -28432,10 +28413,10 @@ fn to_text<'ctx>(
                 .into_pointer_value();
 
             let append_static = |cg: &mut Cg<'ctx, '_>, bld: PointerValue<'ctx>, s: &str| {
-                let g = build_c_string_global(cg.ctx, cg.module, s, "mdbg_lit");
+                let g = build_string_global(cg.ctx, cg.module, s, "mdbg_lit");
                 cg.builder
                     .build_call(
-                        cg.rt.ynz_string_builder_append,
+                        cg.rt.ynz_string_builder_append_string,
                         &[bld.into(), g.as_pointer_value().into()],
                         "",
                     )
@@ -28517,7 +28498,7 @@ fn to_text<'ctx>(
                 .map_err(|e| format!("{e}"))?;
             cg.builder
                 .build_call(
-                    cg.rt.ynz_string_builder_append,
+                    cg.rt.ynz_string_builder_append_string,
                     &[builder_val.into(), key_str.into()],
                     "",
                 )
@@ -28608,8 +28589,28 @@ fn write_text_ptr<'ctx>(
         TextSink::Builder(builder) => cg
             .builder
             .build_call(
-                cg.rt.ynz_string_builder_append,
+                cg.rt.ynz_string_builder_append_text,
                 &[builder.into(), text.into()],
+                "",
+            )
+            .map(|_| ())
+            .map_err(|err| format!("{err}")),
+    }
+}
+
+/// Put a Yinz string into `sink`: a builder reads its count from the header.
+fn write_string_ptr<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    sink: TextSink<'ctx>,
+    string: PointerValue<'ctx>,
+) -> Result<(), String> {
+    match sink {
+        TextSink::Stdout => write_text_ptr(cg, sink, string),
+        TextSink::Builder(builder) => cg
+            .builder
+            .build_call(
+                cg.rt.ynz_string_builder_append_string,
+                &[builder.into(), string.into()],
                 "",
             )
             .map(|_| ())
@@ -28668,6 +28669,9 @@ fn write_value_text<'ctx>(
                     write_and_release_text(cg, sink, text)
                 }
             };
+        }
+        Type::String => {
+            return write_string_ptr(cg, sink, val.into_pointer_value());
         }
         _ => {
             let text = to_text(cg, val, ty)?;
@@ -37407,15 +37411,7 @@ fn lower_string_method<'ctx>(
                 .ok_or("ynz_string_trim void")?)
         }
         // Zero-arg methods returning int.
-        "count" => {
-            let r = cg
-                .builder
-                .build_call(cg.rt.ynz_string_count, &[s_ptr.into()], "s_count")
-                .map_err(|e| format!("{e}"))?;
-            Ok(r.try_as_basic_value()
-                .basic()
-                .ok_or("ynz_string_count void")?)
-        }
+        "count" => Ok(load_string_count(cg, s_ptr, "s_count")?.into()),
         "byteCount" => {
             let r = cg
                 .builder
@@ -38129,8 +38125,8 @@ fn load<'ctx>(
     }
 }
 
-/// A static Yinz `string`: `{ i64 STATIC_STRING_HEADER, [N x i8] }`, the header telling
-/// `ynz_string_release` these bytes are never freed.
+/// A static Yinz `string`: `{ i64 STATIC_STRING_HEADER, i64 code-point count, [N x i8] }`, the
+/// capacity word telling `ynz_string_release` these bytes are never freed.
 #[derive(Clone, Copy)]
 struct StaticString<'ctx> {
     bytes: PointerValue<'ctx>,
@@ -38156,28 +38152,74 @@ fn build_static_string<'ctx>(
     let header = ctx
         .i64_type()
         .const_int(ynz_abi::STATIC_STRING_HEADER, false);
+    let code_point_count = ctx
+        .i64_type()
+        .const_int(code_point_count_before_nul(bytes_with_nul), false);
     let bytes = i8_type.const_array(
         &bytes_with_nul
             .iter()
             .map(|&byte| i8_type.const_int(byte as u64, false))
             .collect::<Vec<_>>(),
     );
-    let initializer = ctx.const_struct(&[header.into(), bytes.into()], false);
+    let initializer = ctx.const_struct(
+        &[header.into(), code_point_count.into(), bytes.into()],
+        false,
+    );
     let global = module.add_global(initializer.get_type(), Some(AddressSpace::default()), name);
     global.set_initializer(&initializer);
     global.set_constant(true);
     global.set_linkage(inkwell::module::Linkage::Private);
     global.set_unnamed_address(inkwell::values::UnnamedAddress::Global);
-    // The header is read as a u64 in front of the first byte.
     global.set_alignment(ynz_abi::STRING_HEADER_BYTES as u32);
-    // SAFETY: field 1 of the struct just built; index 0 steps over the global itself.
+    // SAFETY: field 2 of the struct just built; index 0 steps over the global itself.
     let bytes = unsafe {
         global.as_pointer_value().const_in_bounds_gep(
             initializer.get_type(),
-            &[i32_type.const_zero(), i32_type.const_int(1, false)],
+            &[i32_type.const_zero(), i32_type.const_int(2, false)],
         )
     };
     StaticString { bytes }
+}
+
+const _: () = assert!(
+    ynz_abi::STRING_CAPACITY_BACK_OFFSET == 2 * 8 && ynz_abi::STRING_COUNT_BACK_OFFSET == 8
+);
+
+fn code_point_count_before_nul(bytes_with_nul: &[u8]) -> u64 {
+    bytes_with_nul
+        .iter()
+        .take_while(|byte| **byte != 0)
+        .filter(|byte| **byte & 0xC0 != 0x80)
+        .count() as u64
+}
+
+fn load_string_count<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    string: PointerValue<'ctx>,
+    name: &str,
+) -> Result<inkwell::values::IntValue<'ctx>, String> {
+    let back_offset = cg
+        .i64()
+        .const_int(-(ynz_abi::STRING_COUNT_BACK_OFFSET as i64) as u64, true);
+    // SAFETY: every string carries its header in front of its first byte, so the count word
+    // lies inside the same allocation or static global.
+    let count_address = unsafe {
+        cg.builder
+            .build_in_bounds_gep(cg.ctx.i8_type(), string, &[back_offset], "count_addr")
+    }
+    .map_err(|err| format!("{name}: {err}"))?;
+    let count = cg
+        .builder
+        .build_load(cg.i64(), count_address, name)
+        .map_err(|err| format!("{name}: {err}"))?
+        .into_int_value();
+    let count_load = count
+        .as_instruction_value()
+        .ok_or_else(|| format!("{name}: load is not an instruction"))?;
+    count_load
+        .set_alignment(8)
+        .map_err(|err| format!("{name}: {err}"))?;
+    Ok(count)
 }
 
 /// A static Yinz `string` from Rust text (no embedded NUL; the NUL terminator is added).
