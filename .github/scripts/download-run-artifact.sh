@@ -23,9 +23,14 @@ api_get() {
 }
 
 artifact_id_and_size() {
-  local artifact_name="$1" listing
+  local artifact_name="$1" listing identity
   listing="$(api_get "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?name=${artifact_name}")"
-  jq -er '[.artifacts[] | select(.expired == false)] | first | "\(.id) \(.size_in_bytes)"' <<< "${listing}"
+  identity="$(jq -r '[.artifacts[] | select(.expired == false)] | first // empty | "\(.id) \(.size_in_bytes)"' <<< "${listing}")"
+  if [ -z "${identity}" ]; then
+    echo "::error::run ${GITHUB_RUN_ID} has no unexpired artifact named '${artifact_name}': the job that uploads it did not finish, or its retention ended."
+    return 1
+  fi
+  echo "${identity}"
 }
 
 resolve_download_url() {

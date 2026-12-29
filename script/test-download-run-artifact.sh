@@ -67,6 +67,13 @@ expect_equal "High: a download that always stalls fails" "1" "${status}"
 expect_output_has "High: the final failure says the download stalled" "${scratch}/never.log" "stalled or failed 3 times"
 expect_equal "High: three stalled attempts end within a minute" "yes" "$(if [ $((SECONDS - start_seconds)) -lt 60 ]; then echo yes; else echo no; fi)"
 
+api_get() { echo '{"total_count":0,"artifacts":[]}'; }
+GITHUB_RUN_ID=77
+status=0
+artifact_id_and_size nextest-archive > "${scratch}/missing.log" 2>&1 || status=$?
+expect_equal "Medium: a run with no artifact fails instead of looking up 'null'" "1" "${status}"
+expect_output_has "Medium: the missing artifact is named in the error" "${scratch}/missing.log" "no unexpired artifact named 'nextest-archive'"
+
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} download test(s) failed"
   exit 1
