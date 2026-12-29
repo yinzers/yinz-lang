@@ -78,8 +78,7 @@ fn build_and_run_both(
 
 fn check_program(label: &str, program: &str, expected_stdout: &str, removed_checks: usize) {
     at_both_optimization_levels(|no_optimize| {
-        let (pruned_build, kept_build, pruned, kept) =
-            build_and_run_both(label, program, no_optimize);
+        let (pruned_build, kept_build, pruned, _) = build_and_run_both(label, program, no_optimize);
         assert_eq!(
             pruned.stdout, expected_stdout,
             "{label} (no_optimize={no_optimize}): stderr:\n{}",
@@ -99,8 +98,7 @@ fn check_program(label: &str, program: &str, expected_stdout: &str, removed_chec
 
 fn check_program_fails_loudly(label: &str, program: &str, remaining_checks: usize) {
     at_both_optimization_levels(|no_optimize| {
-        let (pruned_build, kept_build, pruned, kept) =
-            build_and_run_both(label, program, no_optimize);
+        let (pruned_build, _, pruned, _) = build_and_run_both(label, program, no_optimize);
         assert_ne!(
             pruned.exit_code, 0,
             "{label}: must fail, printed {}",
