@@ -25147,6 +25147,7 @@ fn lower_expr_node<'ctx>(
 
                 for part in parts.iter() {
                     match part {
+                        ynz_ast::nodes::StringPart::Lit(bytes, _) if bytes.is_empty() => {}
                         ynz_ast::nodes::StringPart::Lit(bytes, _) => {
                             let mut b = bytes.clone();
                             push_c_string_terminator(&mut b);
