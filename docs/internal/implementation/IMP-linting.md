@@ -38,7 +38,7 @@ Yinz does NOT ship a separate linter tool. The compiler's third diagnostic tier 
 
 ## Three-Tier Linting
 
-Compiler catches problems at three levels: **errors** (won't compile), **warnings** (compiles, flag the problem), **suggestions** (informational; the build still succeeds). `ynz build` prints all three tiers (suggestions as `SUGGESTION:` lines), `ynz build --json` counts them, and the LSP shows suggestions as hints.
+Compiler catches problems at three levels: **errors** (won't compile), **warnings** (compiles, flag the problem), **suggestions** (informational; `ynz build` prints the lint-rule ones as `SUGGESTION:` lines, the rest show in the IDE).
 
 A rule's tier is its `severity` in its `[[lint_rule]]` entry: `"error"`, `"warning"` or `"suggestion"`. Only the five Tier 1 rules may be `"error"`. Severity is read through one function, `effective_severity(rule)`, which today returns the registry value; the v1.x config overrides below change that one function and nothing else.
 
@@ -63,7 +63,7 @@ severity = "error"
 no-internal-imports = { package = "ynz-lint-boundaries", version = "1.0" }
 ```
 
-**Strictness levels (v1.x, not built in v0.4).** One setting picks how much the terminal shows. Until it ships, `ynz build` behaves as `strict` does for tiers 1-3 minus the warnings-as-errors switch: every tier prints and only errors fail the build.
+**Strictness levels (designed, not built).** One setting picks how much the terminal shows:
 
 ```toml
 [lint]
@@ -79,7 +79,9 @@ treat_warnings_as_errors = false
 
 **Philosophy**: Catch real bugs and enforce code quality. Don't police style preferences. Every rule prevents an actual problem or teaches a pattern. The developer should feel helped, not harassed.
 
-**Why `balanced` hides suggestions in the terminal (v1.x)**: Suggestions are the most subjective tier. Showing them in terminal output during CI would be too noisy and push developers to disable the whole system. In v0.4 the rule set is small and curated, so `ynz build` prints them; the v1.x level setting is how a team turns them off.
+**Why suggestions are IDE-only by default**: Suggestions are the most subjective tier. Showing them in terminal output during CI would be too noisy and push developers to disable the whole system. IDE-only keeps them visible during development without friction in automated pipelines.
+
+**Divergence, pending Chief:** this section says the default level hides suggestions in the terminal, while `REF-linting.md`, `REF-mvp-scope.md` and the code print them in `ynz build` (the line under Three-Tier Linting above). v0.4 prints them. The one switch is `PRINT_SUGGESTIONS_IN_BUILD_OUTPUT` in `crates/ynz-driver/src/build.rs`; the v1.x level setting would replace it.
 
 ---
 
@@ -93,10 +95,10 @@ Each rule declares upfront which node kinds it cares about. At lint startup, the
 
 ```rust
 // built at startup, not per-file
-let mut dispatch: HashMap<NodeKind, Vec<&dyn LintPass>> = HashMap::new();
-for pass in all_passes {   // built-ins + pattern rules + plugins — same list
+let mut dispatch: HashMap<NodeKind, Vec<usize>> = HashMap::new();
+for (index, pass) in all_passes.iter().enumerate() {   // built-ins + pattern rules + plugins — same list
     for kind in pass.interested_in() {
-        dispatch[kind].push(pass);
+        dispatch[kind].push(index);
     }
 }
 ```
@@ -136,7 +138,8 @@ The public API for lint plugins. Versioned separately from compiler internals.
 
 ```rust
 pub trait LintPass: Send + Sync {
-    fn interested_in(&self) -> Vec<NodeKind>;
+    fn rule(&self) -> &'static str;
+    fn interested_in(&self) -> &'static [NodeKind];
     fn visit(&self, ctx: &LintContext, node: &LintNode);
 }
 ```
@@ -148,7 +151,7 @@ Plugins implement `LintPass`, register interest upfront, and get called for matc
 The compiler's internal AST can change freely. `LintNode` is the stable public representation, translated from internal nodes at call time. This decouples plugin authors from compiler internals.
 
 ```rust
-// plugin author sees this — stable, concept-named
+// plugin author sees this — stable, concept-named, one variant per AST kind (38)
 pub enum LintNode<'a> {
     Call(CallNode<'a>),
     LetBinding(LetBindingNode<'a>),
@@ -157,11 +160,13 @@ pub enum LintNode<'a> {
 }
 
 pub struct CallNode<'a> {
-    pub callee: &'a str,
-    pub args: &'a [LintNode<'a>],
-    pub span: Span,
-    // ...type info, ownership info exposed via LintContext
+    pub callee: ExprRef<'a>,
+    pub callee_name: Option<&'a str>,
+    pub arguments: Vec<ExprRef<'a>>,
+    pub span: &'a SourceSpan,
 }
+// a child is an `ExprRef` / `BlockRef` handle: `.node()` / `.statements()` translate it on demand,
+// so translating a node costs its own fields, never its subtree
 ```
 
 Internal struct renamed → update the translation. Plugin author's code: unaffected.
@@ -182,23 +187,27 @@ Plugin diagnostics go through the same `LintContext::report()` and must follow t
 
 Plugin loading, custom rules and config are v1.x. v0.4 ships the in-compiler half of the API so the rule set and the later plugin API share one seam.
 
-**One query, one stream.** `lint_query(db, source)` in `ynz-typeck` returns every suggestion, warning and error a lint rule produced for a file. It runs after `check_query` and `layout_decisions_query` (a lint that reads layout cannot run inside `check_query`: salsa cycle), so it also absorbs `soa_layout_lints`. The CLI (`ynz build`, `--json`, watch), the LSP and codegen's diagnostics all read `lint_query`; none of them merge lint streams by hand. Today each does (`ynz-lsp/src/server.rs`, `ynz-driver/src/json_diagnostic.rs`, `ynz-codegen/src/queries.rs`).
+**One query, one stream.** `lint_query(db, source)` in `ynz-typeck` returns every suggestion, warning and error a lint rule produced for a file, and includes the `array-using-soa-layout` lint. It runs after `check_query` and `layout_decisions_query` (a lint that reads layout cannot run inside `check_query`: salsa cycle) and returns nothing when the file has errors. `codegen_query` (so `ynz build`, `ynz run` and watch), `ynz build --json` and the LSP each read `lint_query` and merge nothing else. A lint error stops the build like any other error.
+
+**Display switch.** `ynz build` prints warnings and suggestions through one filter, `PRINT_SUGGESTIONS_IN_BUILD_OUTPUT` in `crates/ynz-driver/src/build.rs`.
+
+**Compile-time cost.** The lint pass is one walk of the file's tree, O(N) in the node count, plus the work of each pass on the nodes it asked for; adding a rule adds no walk. It reads the memoized `check_query` and `layout_decisions_query` results and recomputes only when the file or those results change, so an unchanged file costs a cache lookup. No lint needs whole-program work, so nothing is deferred to release builds. A rule that needs more than one walk's worth of work must say so in its registry entry's design doc.
 
 **Placement.** `LintNode`, `LintPass`, `LintContext`, the walker and the dispatch table live in a `lint/` module of `ynz-typeck`, one file per concern. `LintContext` reads typeck-internal analyses (effective ownership, suspends set, layout decisions), and a separate crate would force those public and add dependency edges to every consumer. Split into a crate when the plugin API ships.
 
-**One entry plus one check.** A rule is a `[[lint_rule]]` entry in `registry/features.toml` plus one `LintPass` implementation named for it, listed once in `builtin_passes()`. A test fails if a registry rule has neither a pass nor a legacy firing site (`soa.rs`, `false_sharing.rs` and the `prefer-yielding-sleep` site in `check.rs` keep calling `lint_diagnostic`; moving them onto passes is separate work), or if a pass names a rule the registry lacks.
+**One entry plus one check.** A rule is a `[[lint_rule]]` entry in `registry/features.toml` plus one `LintPass` implementation in `lint/passes/`, listed once in `builtin_passes()`; the sample rule `long-parameter-list` is the worked example. A test fails if a registry rule has neither a pass nor a legacy firing site (`soa.rs`, `false_sharing.rs` and the `prefer-yielding-sleep` site in `check.rs` keep calling `lint_diagnostic`; moving them onto passes is separate work), or if a pass names a rule the registry lacks.
 
 **LintNode.** A concept-named enum covering every AST item (6), statement (10) and expression (22) kind, translated from `ynz-ast` in one file, so a rule never matches `ynz_ast` variants itself. `LintPass::interested_in()` returns kinds, the walker builds the dispatch table once and walks each file once.
 
 **LintContext.** Holds the file's `CheckOutput`, the layout decisions, and a `LintAnalyses` struct of derived facts (ownership, suspension, and later the shared flow analysis). A rule reads a fact through `ctx.analyses()`; adding a fact adds a field to `LintAnalyses` and changes no `LintPass`. A rule never re-derives a fact an existing pass computes (Authoritative Derivation): `prefer-fixed-when-immutable` and `mutable-when-const-suffices` read the analysis the IDE hint already uses.
 
-**Tier 1 and the registry.** The registry accepts `severity = "error"` for a `[[lint_rule]]` entry; `lint_diagnostic` maps it to `Severity::Error`. A rule that fires an error makes the build fail like any other error. The five Tier 1 rules are the only ones set to error.
+**Tier 1 and the registry.** The registry accepts `severity = "error"` for a `[[lint_rule]]` entry only for the five Tier 1 rules (`TIER_1_ERROR_RULES` in `crates/ynz-registry/build.rs`); `lint_diagnostic` maps it to `Severity::Error` through `effective_severity`.
 
 **Scope.** Per-file passes only. A rule that needs facts from other files (`unused-exports`) needs a project-level pass, which v0.4 does not build.
 
 ## v0.4 Rule Audit
 
-Each of the 34 rules checked against the auto-promotion rule (a lint suggestion needs a codegen promotion wherever one is possible; the lint alone is banned) and the teaching-surfaces rule (WHAT, a copyable WHAT INSTEAD, a contextual WHY, no jargon). State is on `main`.
+Rows marked *pending Chief* are proposals that wait for Chief's confirmation; the system does not depend on them. Each of the 34 rules checked against the auto-promotion rule (a lint suggestion needs a codegen promotion wherever one is possible; the lint alone is banned) and the teaching-surfaces rule (WHAT, a copyable WHAT INSTEAD, a contextual WHY, no jargon). State is on `main`.
 
 | Rule | On main today | Verdict |
 |------|---------------|---------|
@@ -209,20 +218,20 @@ Each of the 34 rules checked against the auto-promotion rule (a lint suggestion 
 | `out-of-precision-literal` | parse error, `parser.rs` (1..=4096) | ships; register existing site |
 | `unused-imports` | warning, `queries.rs` unused-import emitter, with a code action | ships; move the emitter to the registry and keep its `UnusedImport` kind for the code action |
 | `unused-variables`, `unused-private-functions`, `unused-private-types` | missing | ship; Yinz has no `_` convention, so the fix is "remove it", keeping a call that has side effects |
-| `unused-exports` | missing | not in v0.4: needs a project-level pass |
+| `unused-exports` | missing | not in v0.4: needs a project-level pass (pending Chief) |
 | `unused-function-parameters` | missing | ships for private functions that follow no contract; an exported or contract-bound parameter is part of an interface and is not flagged |
 | `dead-code` / `unreachable-after-return` | one warning for code after `return` (`check.rs`) | ship as two rules: the existing emitter is `unreachable-after-return`; `dead-code` covers other provable paths |
 | `shadowed-variables` | shadowing allowed (codegen relies on it) | ships |
-| `mutable-when-const-suffices` | muted Replacement hint `let_to_const_promotion` | ships as Tier 3 (it is a suggestion, as its own text says); promotion, hint and lint all exist once the lint reads the hint's analysis |
+| `mutable-when-const-suffices` | muted Replacement hint `let_to_const_promotion` | ships as Tier 3 (it is a suggestion, as its own text says); promotion, hint and lint all exist once the lint reads the hint's analysis (pending Chief) |
 | `unused-follows` | missing | ships; says "shape", not "type" |
-| `assignment-in-condition` | `Assign` is a statement, so `if (x = 5)` already stops the parser at "Expected `)`" | not a lint: becomes a better parse error (WHAT: `=` assigns, WHAT INSTEAD: `==`) |
+| `assignment-in-condition` | `Assign` is a statement, so `if (x = 5)` already stops the parser at "Expected `)`" | not a lint: becomes a better parse error (WHAT: `=` assigns, WHAT INSTEAD: `==`) (pending Chief) |
 | `empty-error-handling`, `identical-branches`, `constant-condition` | missing | ship; `constant-condition` skips `while (true)` |
-| `unnecessary-wait` | warnings when the awaited call cannot suspend (`check.rs`) | ships with that meaning (the doc's old meaning, a `wait` whose result feeds the next step, is the normal use); codegen already ignores such a `wait` |
+| `unnecessary-wait` | warnings when the awaited call cannot suspend (`check.rs`) | ships with that meaning (the doc's old meaning, a `wait` whose result feeds the next step, is the normal use); codegen already ignores such a `wait` (pending Chief) |
 | `large-background-copy` | `background fn(largeData)` where the data is reused after — `.give` or restructure. Ships as a warning, as in the code |
-| `string-concat-in-loop` | missing | not in v0.4: no `strings.builder` exists in the language, so there is no copyable fix, and no codegen promotion exists; needs both |
-| `use-int-for-whole-numbers` | missing | not in v0.4 unless range facts exist: `Number` to `Int` changes overflow behavior, so only a proof of range allows the promotion, and without one the lint is banned |
+| `string-concat-in-loop` | missing | not in v0.4: no `strings.builder` exists in the language, so there is no copyable fix, and no codegen promotion exists; needs both (pending Chief) |
+| `use-int-for-whole-numbers` | missing | not in v0.4 unless range facts exist: `Number` to `Int` changes overflow behavior, so only a proof of range allows the promotion, and without one the lint is banned (pending Chief) |
 | `avoid-float-for-finance` | missing | ships once its trigger is fixed (a `Float` annotated or named for money); no promotion is possible because the values differ |
-| `use-shape-for-static-keys` | missing | not in v0.4: needs a codegen promotion for a never-grown `Map` read only by literal keys; none exists |
+| `use-shape-for-static-keys` | missing | not in v0.4: needs a codegen promotion for a never-grown `Map` read only by literal keys; none exists (pending Chief) |
 | `prefer-fixed-when-immutable` | muted Replacement hint plus codegen promotion | ships; the lint reads the hint's analysis |
 | `mutable-when-const-suffices` | `let x = ...` where `x` is never reassigned, mutated or lent — the compiler already treats the binding as read-only; the lint suggests writing `const` for source clarity. Same hybrid model as `prefer-fixed-when-immutable` |
 | `max-function-length`, `max-nesting-depth` | missing | ship; the fix names the specific block to extract or the condition to invert, never just "split"; `max-nesting-depth` stays below the parser's hard nesting error |
@@ -230,14 +239,14 @@ Each of the 34 rules checked against the auto-promotion rule (a lint suggestion 
 | `single-letter-variables` | missing | ships; fires only when a name can be taken from the initializer |
 | `magic-numbers` | missing | ships; exempts `const` initializers and literal data |
 | `duplicate-code` | missing | ships per file: structurally equal functions after renaming locals, above a minimum size |
-| `debug-prints-in-production` | missing | not in v0.4: the `log` module ships in v0.11, which names the rule `prefer-log-over-print` |
-| `large-background-copy` | warnings, `check.rs` (explicit `.copy()` and compiler-chosen copy) | ships as a warning (the code's tier); register existing sites |
+| `debug-prints-in-production` | missing | not in v0.4: the `log` module ships in v0.11, which names the rule `prefer-log-over-print` (pending Chief) |
+| `large-background-copy` | warnings, `check.rs` (explicit `.copy()` and compiler-chosen copy) | ships as a warning (the code's tier); register existing sites (pending Chief) |
 
 Lint rule IDs are fixed once a rule ships. No rule above has shipped, so the changes in this table are free now.
 
 ## Initial Rule Set (v0.4 launch)
 
-The full curated initial set, organized by tier. The audit above says which rules ship in v0.4.
+The full curated initial set, organized by tier. The audit above says which rules ship in v0.4. The tier of `mutable-when-const-suffices`, `large-background-copy` and `assignment-in-condition` below is pending Chief (see the audit).
 
 ### Tier 1 — Errors (block compile)
 
