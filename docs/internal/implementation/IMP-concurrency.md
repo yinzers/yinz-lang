@@ -1059,7 +1059,7 @@ Multi-group ≥2 and loop-body groups are the pure-CPU declines this section alr
 
 ## Loop Preemption Budget — an inline tick on one per-worker count
 
-Status: designed, not yet built (card #4212). Until it lands, `ynz_rt_check_preempt` is still called at every back edge. The scheduler model (what yields, which loops qualify, admission) stays in [`IMP-no-function-coloring.md`](IMP-no-function-coloring.md) "Scheduler Preemption Model"; this section owns the budget mechanism.
+The scheduler model (what yields, which loops qualify, admission) stays in [`IMP-no-function-coloring.md`](IMP-no-function-coloring.md) "Scheduler Preemption Model"; this section owns the budget mechanism.
 
 ### The decision
 
@@ -1069,6 +1069,7 @@ The budget is a per-worker signed 64-bit counter that compiled code decrements i
 - **Yielding (state-machine) back edge**: the same decrement, then `br (new <= 0), preempt_expired, header`. `preempt_expired` calls `ynz_rt_preempt_wake(waker_ctx)`, stores the interval back into the counter, and falls into the existing `sm_backedge_yield` block (store resume point, return Pending). The yield mechanism, the qualifying-loop predicate and the admission verdict do not change.
 - **The counter**: `@ynz_preempt_budget`, an `i64` thread-local, `weak` linkage, initial value `PREEMPT_YIELD_INTERVAL` = `1 << 20`. Each source file compiles to its own object, so every module defines it and the linker merges the copies. The interval constant moves from the runtime into codegen (one home).
 - **The runtime**: `ynz_rt_check_preempt` and its thread-local countdown are removed. `ynz_rt_preempt_wake(waker_ctx)` keeps only the off-thread wake (blocking-pool `wake`, the tokio#5115 reason in the current code) and returns nothing. The decision to yield is now made in IR, from the counter alone.
+- **What a plain loop did before this change, and does now**: nothing that lets a sibling run. The call-based check (`emit_loop_preempt` passing a null waker to `ynz_rt_check_preempt`, discarding the result) took the null-waker branch: it set the countdown to 0 and returned true. It scheduled no wake and set no flag other than that latched 0, so no task was requeued by a plain loop. The latched 0 is what the inline counter keeps: a plain tick past expiry leaves the counter at or below 0, and the next yielding back edge on the worker yields. Plain loops lose nothing, and a plain loop alone still cannot yield (the residual in `IMP-no-function-coloring.md`).
 
 Why inline and not a call: a call into the runtime costs about 1.0 ns per iteration (spike #4206: `cpu_loop` 42.2 ms shipped against 22.3 ms with the call removed, `shape_alloc` 17.5 against 8.9, `typed_members_hoisted` 165 against 108), and being opaque it blocks unrolling and closed-form folding. A load/sub/store on a global the optimizer can see does not: in a loop with no other call LLVM keeps the count in a register and writes it once after the loop.
 
@@ -1092,15 +1093,19 @@ Whether a back edge yields is a pure function of how many back edges ran on that
 
 The new thing everything stands on is a thread-local global written by generated code in several objects. Proven on the target before design (run, not reading): two LLVM modules each defining `@budget = weak thread_local global i64 1048576`, linked with `clang-18 -no-pie` (the driver's link line), give one symbol; a spawned pthread starts from `1048576` and its own decrements do not show on the main thread, and the main thread sees both modules' decrements. The cost claim is proven by the first measurement of the build: `cpu_loop`, `shape_alloc` and `typed_members_hoisted` measured the way spike #4206 measured them (post-pipeline IR, `taskset -c 0`, one process at a time, medians), against the spike's no-preempt and register-countdown figures.
 
-### Tests (all High tier: scheduling, yield correctness)
+### Tests
 
-- A long single yielding loop and a sibling task both progress (`YNZ_WORKER_THREADS=1`): the existing `sm_hot_loop_yields_worker_to_sibling_task`.
-- Many short nested yielding loops (inner loops far below `B`) and a sibling both progress.
-- A yielding outer loop whose body calls a plain function holding a short loop: the sibling runs before the hog finishes.
-- Deterministic-output fixtures print the same bytes as the pre-change build at `-O0` (`YNZ_NO_OPTIMIZE=1`) and `-O2`.
-- IR check: a plain back edge contains no call; a yielding back edge's only call sits in the expired block. This replaces the golden assertion that the IR contains `ynz_rt_check_preempt`.
-- With the yield branch removed (a throwaway local edit, not committed), the fairness tests fail; the run is recorded in the card claim.
-- The nightly `check_preempt` per-call-cost test is deleted with the function it timed; the IR check guards the same bug (a call returning to every back edge).
+High tier (scheduling, yield correctness), in `crates/ynz-driver/tests/v03_m7_backedge_preemption.rs`, each run with `YNZ_WORKER_THREADS=1`:
+
+- `sm_hot_loop_yields_worker_to_sibling_task`: one long yielding loop and a sibling both progress.
+- `sm_nested_short_loops_yield_worker_to_sibling_task`: 900000 outer iterations of a 200-iteration inner loop, each below the interval on its own.
+- `sm_loop_calling_plain_loop_yields_worker_to_sibling_task`: a yielding outer loop whose body calls a plain function holding a loop.
+- Six `high_budget_tick_keeps_*_output_at_o0/o2` cases: stdout equals what the build before this change printed, at `YNZ_NO_OPTIMIZE=1` and at the default pipeline.
+- With the expiry branch replaced by an unconditional branch to the header, nine of these ten tests fail (the tenth, `non_sm_hot_loop_relies_on_blocking_pool_routing_not_preemption`, covers the plain-loop residual and does not depend on the yield).
+
+Medium tier, in `crates/ynz-codegen/tests/golden.rs`: a plain back edge spends the budget with no runtime call, and the one call a yielding back edge makes sits in `sm_backedge_preempt_expired`. This replaced the assertion that the IR contains `ynz_rt_check_preempt`; the nightly per-call-cost test of that function is deleted with it, and these two cases guard the same bug (a runtime call back at every back edge).
+
+Fixtures that must stay hogs hold work LLVM cannot fold: with no opaque call in a plain loop, `while (x < N) { x = x + 1 }` folds to a constant at the default pipeline and stops being a hog, so the plain-loop and single-loop fixtures accumulate `x % 7`, or run 400M iterations, to stay far above the 50 ms spawn gap.
 
 ### When it runs, and what it costs
 
