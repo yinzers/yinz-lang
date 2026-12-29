@@ -38494,10 +38494,6 @@ fn build_string_global<'ctx>(
     build_static_string(ctx, module, &bytes, name)
 }
 
-/// A static C string the compiler uses internally (a panic message, a source file name, a
-/// debug-print fragment, the source of a copy): never a Yinz `string` value, so it has no
-/// ownership header. Anything that can reach Yinz code as a `string` goes through
-/// `build_string_global` instead.
 fn line_and_column(source_text: &str, offset: usize) -> (u64, u64) {
     let before = &source_text[..offset.min(source_text.len())];
     let line = before.matches('\n').count() + 1;
@@ -38506,6 +38502,10 @@ fn line_and_column(source_text: &str, offset: usize) -> (u64, u64) {
     (line as u64, column as u64)
 }
 
+/// A static C string the compiler uses internally (a panic message, a source file name, a
+/// debug-print fragment, the source of a copy): never a Yinz `string` value, so it has no
+/// ownership header. Anything that can reach Yinz code as a `string` goes through
+/// `build_string_global` instead.
 fn build_c_string_global<'ctx>(
     ctx: &'ctx Context,
     module: &Module<'ctx>,
