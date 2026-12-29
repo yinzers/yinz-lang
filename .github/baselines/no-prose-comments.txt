@@ -33,7 +33,6 @@
 5 crates/ynz-driver/benches/rust-equivalents/src/bin/spawn_probe.rs
 3 crates/ynz-driver/benches/rust-equivalents/src/bin/string_cycle.rs
 63 crates/ynz-driver/benches/soa_calibration.rs
-13 crates/ynz-driver/build.rs
 101 crates/ynz-driver/src/build.rs
 30 crates/ynz-driver/src/fmt.rs
 49 crates/ynz-driver/src/json_diagnostic.rs
@@ -320,7 +319,6 @@
 43 crates/ynz-typeck/tests/symbol_lookup.rs
 84 crates/ynz-typeck/tests/transfer_record.rs
 16 crates/ynz-typeck/tests/unused_import_false_positives.rs
-3 crates/ynz-watch/build.rs
 85 crates/ynz-watch/src/child.rs
 58 crates/ynz-watch/src/db.rs
 8 crates/ynz-watch/src/error.rs
