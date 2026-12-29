@@ -29,6 +29,9 @@ ynz-watch       = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true, features = ["signal"] }
 
+[build-dependencies]
+ynz-abi = { workspace = true }
+
 [dev-dependencies]
 insta      = { workspace = true }
 assert_cmd = { workspace = true }

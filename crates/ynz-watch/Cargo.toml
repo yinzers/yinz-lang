@@ -37,6 +37,9 @@ tempfile.workspace = true
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true, features = ["signal", "process"] }
 
+[build-dependencies]
+ynz-abi = { workspace = true }
+
 [dev-dependencies]
 assert_cmd.workspace = true
 predicates.workspace = true

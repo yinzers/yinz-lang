@@ -10,6 +10,8 @@
 //! compiler's transitive tree (and into `--kernel`-mode builds). A constants-only crate
 //! keeps the compiler's dependency graph free of the async runtime.
 
+pub mod runtime_stamp;
+
 /// Byte offset of the `resume_point` i32 field within each (sub-)frame. Drives the switch
 /// in the generated resume function. Offset 0 needs no GEP arithmetic on either side of the
 /// seam (both `ynz-codegen` and `ynz-runtime` address it via the bare frame pointer), so this
