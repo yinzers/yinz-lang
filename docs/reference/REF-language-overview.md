@@ -48,7 +48,7 @@ Every decision in this language follows these rules. When something seems weird,
 1. **No garbage collector** — ownership handles memory; no pauses, no overhead
 2. **Compile-time safety** — every check that can run at compile time does; a failure that can't (file and network problems, division by zero) is explicit: `errors` or a task-isolated panic, never silent
 3. **The compiler is a teacher** — errors explain what went wrong and suggest fixes
-4. **Self-documenting syntax** — a junior developer who has never seen Yinz should understand any line
+4. **Self-documenting syntax** — someone who has never programmed should understand any line
 5. **Human-readable over jargon** — `options` not `enum`, `Nothing` not `void`, `follows` not `implements`
 6. **Zero-cost abstractions** — high-level syntax compiles to what a careful Rust/C++ programmer would write by hand; the features themselves cost what they inherently cost
 7. **Efficiency first, dynamic after** — the default path is always the fastest path
@@ -56,7 +56,7 @@ Every decision in this language follows these rules. When something seems weird,
 9. **Step-by-step over chaining** — each operation gets its own line and a name
 10. **Capital letter = type** — scan any line: capital letter means type, built-in types included (`Int`, `String`, `Array<T>`); lowercase means everything else (variable, function, keyword, module)
 11. **Dot-first design** — if something can be `.method()` with autocomplete, it is
-12. **Familiar syntax** — borrowed from JavaScript/TypeScript where possible
+12. **Most intuitive syntax** — the form a person who has never programmed would most likely guess, from any language; a new form only when it is clearly more obvious
 13. **Fast to type** — quick without sacrificing readability
 
 ---

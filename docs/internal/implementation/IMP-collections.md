@@ -176,7 +176,7 @@ Different scenarios get different hashing. The compiler picks based on what it k
 
 ### Default hash function: SipHash-2-4 (safe-by-default)
 
-For the general case (runtime keys, no opt-in), the default is **SipHash-2-4** with a per-process random key, which is DoS-safe against attacker-controlled input. The compile-time tiers already remove the hash cost where DoS-safety does not matter (shape access, perfect hashing for static-key maps, identity hash for `Int` keys), so only `Map<String, V>` with runtime string keys pays it, and those keys usually come from external input (JSON, HTTP headers, query params, config files). Safe is the default so a junior developer is protected from hash-collision attacks before learning they exist; the fast variant is the opt-in for developers who know their threat model.
+For the general case (runtime keys, no opt-in), the default is **SipHash-2-4** with a per-process random key, which is DoS-safe against attacker-controlled input. The compile-time tiers already remove the hash cost where DoS-safety does not matter (shape access, perfect hashing for static-key maps, identity hash for `Int` keys), so only `Map<String, V>` with runtime string keys pays it, and those keys usually come from external input (JSON, HTTP headers, query params, config files). Safe is the default so someone who has never programmed is protected from hash-collision attacks before learning they exist; the fast variant is the opt-in for developers who know their threat model.
 
 ### Fast opt-in: xxhash3 — for explicitly-trusted workloads
 
@@ -503,7 +503,7 @@ of the source stayed visible through the stored reference. By-value storage has 
 to alias, so the snapshot is forced — and it is consistent with D12's value-semantics direction
 (shapes are data, not identities).
 
-**Teaching note (the single most surprising divergence for the target audience):** TypeScript/JS
+**Teaching note (the most surprising divergence for readers who know TypeScript or JavaScript):** TypeScript/JS
 developers expect aliasing here — in TS, objects are references, so push-then-mutate changes what
 the array sees. In Yinz a store hands the source over (`IMP-ownership.md`, "Stores are sinks";
 `git log --grep="hands it over"`), so the source name cannot be read or mutated after the store.
@@ -525,7 +525,7 @@ p.x = 99.0
 ```
 
 The user spec ([`REF-collections.md`](../../reference/REF-collections.md)) must keep carrying this
-in HS-grad wording — it is a spec callout, never a silent divergence.
+in plain words for someone who has never programmed — it is a spec callout, never a silent divergence.
 
 ### FFI suppression check — documented vacuous check (D7)
 

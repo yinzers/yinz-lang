@@ -61,7 +61,7 @@ Multi-pass compilation. Pass 1 collects all type signatures across all files bef
 
 The standard library is always available with no import statement. `math.sqrt()` works anywhere without `import { sqrt } from `math``.
 
-**Why**: The compiler and IDE are built alongside the language — the stdlib is fully known at compile time. Forcing imports of always-available modules adds ceremony with zero benefit. A junior developer's first program should not require knowing which import to add before they can use `math.sqrt()`.
+**Why**: The compiler and IDE are built alongside the language — the stdlib is fully known at compile time. Forcing imports of always-available modules adds ceremony with zero benefit. A first program by someone who has never programmed should not require knowing which import to add before they can use `math.sqrt()`.
 
 Tree shaking still works — the compiler traces which stdlib functions are actually called and strips everything else from the binary.
 

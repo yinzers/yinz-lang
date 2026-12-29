@@ -85,7 +85,7 @@ saveForever(backup)                   // backup consumed (give inferred), origin
 
 **The rule.** `.copy()` returns a genuinely independent value for every type where independence is meaningful, and is a COMPILE ERROR where it is not. Nothing silently aliases, ever. There are exactly two buckets, no third.
 
-Decided: `.copy()` is deep, and refuses what it cannot copy deeply. Golden Rule 4 decides the tie against Golden Rule 7: a copy that is "sometimes independent, depending on how nested your value is" is unpredictable to a junior developer. If deep copying proves too slow, the answer is an explicit cheaper operation with its own name, never a reinterpretation of `.copy()`.
+Decided: `.copy()` is deep, and refuses what it cannot copy deeply. Golden Rule 4 decides the tie against Golden Rule 7: a copy that is "sometimes independent, depending on how nested your value is" is unpredictable to someone who has never programmed. If deep copying proves too slow, the answer is an explicit cheaper operation with its own name, never a reinterpretation of `.copy()`.
 
 **The one table.** `ynz_typeck::owned_copy::owned_copy_plan` (`crates/ynz-typeck/src/owned_copy.rs:147-332`) is exhaustive over `Type` with no `_` arm, and both consumers read it: `.copy()`'s lowering and the `background`-argument path (`emit_owned_copy`, `crates/ynz-codegen/src/emit.rs:28103-28387`, also exhaustive, no `_` arm). Neither classifies a type itself, so the two can never again disagree about what an owned copy is (`.claude/rules/authoritative-derivation.md`).
 
