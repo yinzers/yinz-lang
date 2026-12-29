@@ -77,4 +77,55 @@ union_condition_narrowing_high_case! {
             );
         });
     }
+    high_an_early_return_leaves_the_union_unnarrowed_so_the_tail_reads_the_envelope_tag => {
+        at_both_optimization_levels(|no_optimize| {
+            assert_fixture_prints(
+                "v0_3_m9_union_tail_narrow_forms.ynz",
+                no_optimize,
+                "5.0\n0.0\n0.0\n3.0\n8.0\n0.0\n0.0\n5.0\n5.0\n2.0\n1.0\n5.0\n2.0\n5.0\n3.0\n1.0\n0.0\n3.0\nend\n",
+                CONDITION_READS_THE_PAYLOAD,
+            );
+        });
+    }
+    high_a_binding_copied_out_of_an_early_return_tail_reads_past_the_envelope => {
+        assert_prints_and_asan_clean_at_both_levels(
+            "v0_3_m9_union_tail_narrow_payload_copy.ynz",
+            "round\n5.0\n78.5\nt\n",
+            CONDITION_READS_THE_PAYLOAD,
+        );
+    }
+    high_an_early_return_tail_in_a_suspending_function_reads_the_envelope_after_the_resume => {
+        assert_prints_and_asan_clean_at_both_levels(
+            "v0_3_m9_union_tail_narrow_sm_host.ynz",
+            "round\n5.0\nround\nresumed\n5.0\nround\nround\nend\n",
+            CONDITION_READS_THE_PAYLOAD,
+        );
+    }
+    high_a_tail_narrowed_binding_passed_where_the_union_is_expected_gets_the_payload_not_the_envelope => {
+        assert_asan_clean_and_prints_at_both_levels(
+            "v0_3_m9_union_tail_narrow_union_slot.ynz",
+            "tiny\ntrue\ntiny\ntiny\ntiny\ntiny\ntrue\nend\n",
+        );
+    }
+    high_an_early_return_inside_a_nested_block_narrows_the_union_after_that_block_ends => {
+        assert_refused_with(
+            "v0_3_m9_union_tail_narrow_scope_refused.ynz",
+            &["values do not have fields"],
+        );
+    }
+    high_the_early_return_form_allocates_and_frees_differently_from_the_arm_form => {
+        at_both_optimization_levels(|no_optimize| {
+            let tail_form = build("v0_3_m9_union_tail_narrow_payload_copy.ynz", no_optimize);
+            let arm_form = build("v0_3_m9_union_tail_narrow_payload_copy_arm_form.ynz", no_optimize);
+            let (tail_run, tail_counters) = run_counted(&tail_form);
+            let (arm_run, arm_counters) = run_counted(&arm_form);
+            assert_eq!(tail_run.stdout, arm_run.stdout);
+            assert_strings_balanced("early-return form", &tail_counters, no_optimize);
+            assert_eq!(
+                format!("{tail_counters:?}"),
+                format!("{arm_counters:?}"),
+                "no_optimize={no_optimize}: the early-return form must allocate and free exactly what the `is Foo =>` arm does"
+            );
+        });
+    }
 }

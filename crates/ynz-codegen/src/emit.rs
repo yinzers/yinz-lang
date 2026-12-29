@@ -2271,6 +2271,12 @@ struct NarrowedUnion<'ctx> {
     narrowed_slot: PointerValue<'ctx>,
 }
 
+struct NarrowedHandle<'ctx> {
+    name: String,
+    outer_slot: PointerValue<'ctx>,
+    narrowed_slot: PointerValue<'ctx>,
+}
+
 struct Cg<'ctx, 'g> {
     ctx: &'ctx Context,
     module: &'g Module<'ctx>,
@@ -5077,7 +5083,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         scrutinee: &Expr,
         envelope: PointerValue<'ctx>,
         site: &str,
-    ) -> Result<Option<(String, PointerValue<'ctx>)>, String> {
+    ) -> Result<Option<NarrowedHandle<'ctx>>, String> {
         let Some(name) = ynz_typeck::check::simple_ident_name(scrutinee) else {
             return Ok(None);
         };
@@ -5097,7 +5103,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             outer_slot,
             narrowed_slot,
         });
-        Ok(Some((name.to_string(), outer_slot)))
+        Ok(Some(NarrowedHandle {
+            name: name.to_string(),
+            outer_slot,
+            narrowed_slot,
+        }))
     }
 
     fn narrow_locals_to_known(
@@ -5105,7 +5115,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         cond: &Expr,
         known: &ynz_typeck::narrow::Known,
         site: &str,
-    ) -> Result<Vec<(String, PointerValue<'ctx>)>, String> {
+    ) -> Result<Vec<NarrowedHandle<'ctx>>, String> {
         let pairs = known.narrowed_variants(|name| {
             let scrutinee = ynz_typeck::narrow::scrutinee_of(cond, name)?;
             ynz_typeck::narrow::UnionView::of(&self.resolve_type(&self.expr_type(scrutinee)))
@@ -5123,7 +5133,18 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(narrowed)
     }
 
-    fn restore_narrowed_locals(&mut self, narrowed: Vec<(String, PointerValue<'ctx>)>) {
+    fn narrow_after_if(
+        &mut self,
+        cond: &Expr,
+        body: &ynz_ast::nodes::Block,
+        site: &str,
+    ) -> Result<(), String> {
+        let proved = ynz_typeck::narrow::facts_after_if(cond, body);
+        self.narrow_locals_to_known(cond, &proved, site)?;
+        Ok(())
+    }
+
+    fn restore_narrowed_locals(&mut self, narrowed: Vec<NarrowedHandle<'ctx>>) {
         for handle in narrowed.into_iter().rev() {
             self.restore_narrowed_local(Some(handle));
         }
@@ -5131,15 +5152,32 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
 
     /// Undo `narrow_union_local_to_variant` at the end of the arm (typeck removes its
     /// overlay at the same point).
-    fn restore_narrowed_local(&mut self, narrowed: Option<(String, PointerValue<'ctx>)>) {
-        if let Some((name, outer_slot)) = narrowed {
-            let closed = self.narrowed_unions.pop();
+    fn restore_narrowed_local(&mut self, narrowed: Option<NarrowedHandle<'ctx>>) {
+        if let Some(handle) = narrowed {
+            let closed_at = self
+                .narrowed_unions
+                .iter()
+                .rposition(|entry| entry.narrowed_slot == handle.narrowed_slot);
             debug_assert!(
-                closed.as_ref().is_some_and(|entry| entry.name == name),
-                "narrowed_unions is out of step with the `is` arm being closed"
+                closed_at.is_some(),
+                "narrowed_unions lost the narrowing being closed"
             );
-            self.locals.insert(name, outer_slot);
+            if let Some(position) = closed_at {
+                self.narrowed_unions.truncate(position);
+            }
+            self.locals.insert(handle.name, handle.outer_slot);
         }
+    }
+
+    /// The narrowings whose binding still points at the narrowed slot. An early-return
+    /// narrowing has no close site of its own: the enclosing block's locals restore ends it,
+    /// and the entry it leaves behind is not live.
+    ///
+    /// Time: O(d) for d recorded narrowings  Space: O(1)
+    fn live_narrowings(&self) -> impl DoubleEndedIterator<Item = &NarrowedUnion<'ctx>> {
+        self.narrowed_unions
+            .iter()
+            .filter(|entry| self.locals.get(&entry.name) == Some(&entry.narrowed_slot))
     }
 
     /// The slot a frame reload writes `name`'s value to: the binding's OUTER slot while an
@@ -5148,8 +5186,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     ///
     /// Time: O(d) for d nested narrowings (the `is`-arm nesting depth)  Space: O(1)
     fn reload_slot(&self, name: &str) -> Option<PointerValue<'ctx>> {
-        self.narrowed_unions
-            .iter()
+        self.live_narrowings()
             .rev()
             .find(|entry| entry.name == name)
             .map(|entry| entry.outer_slot)
@@ -5263,8 +5300,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             return false;
         };
         let Some(entry) = self
-            .narrowed_unions
-            .iter()
+            .live_narrowings()
             .rev()
             .find(|entry| entry.name == name)
         else {
@@ -5518,8 +5554,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             return Ok(None);
         }
         let Some(entry) = self
-            .narrowed_unions
-            .iter()
+            .live_narrowings()
             .rev()
             .find(|entry| entry.name == name)
         else {
@@ -5543,8 +5578,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// Time: O(d) for d nested narrowings  Space: O(d)
     fn renarrow_union_locals(&mut self) -> Result<(), String> {
         let narrowings: Vec<(String, Expr, PointerValue<'ctx>, PointerValue<'ctx>)> = self
-            .narrowed_unions
-            .iter()
+            .live_narrowings()
             .map(|entry| {
                 (
                     entry.name.clone(),
@@ -13331,6 +13365,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
                     .map_err(|e| format!("sm if then->merge: {e}"))?;
             }
             cg.builder.position_at_end(merge_bb);
+            cg.narrow_after_if(cond, body, "sm_is_tail")?;
         }
 
         // `return suspendingCallee(args)` from a SM function — inline-poll + store return + Ready.
@@ -21105,6 +21140,7 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                 cg.locals.insert(name.clone(), outer_alloca);
             }
             r?;
+            cg.narrow_after_if(cond, body, "is_tail")?;
         }
 
         Stmt::Match {
@@ -21367,6 +21403,7 @@ fn lower_stmt_match<'ctx>(
             .map_err(|e| format!("match branch: {e}"))?;
 
         cg.builder.position_at_end(arm_body_bb);
+        let arm_locals = cg.locals.clone();
         // `is Variant =>`: re-point the scrutinee binding at the variant payload for the
         // arm body (typeck's `union_narrowed` overlay covers the same window).
         let narrowed = if matches!(arm.pattern.kind, MatchPatternKind::Is(_)) {
@@ -21380,6 +21417,7 @@ fn lower_stmt_match<'ctx>(
         };
         lower_block_stmts(cg, &arm.body)?;
         cg.restore_narrowed_local(narrowed);
+        cg.locals.extend(arm_locals);
         if !is_block_terminated(cg) {
             cg.builder
                 .build_unconditional_branch(merge_bb)
@@ -21391,7 +21429,9 @@ fn lower_stmt_match<'ctx>(
 
     // Emit else body (current position is final_fallthrough_bb or merge_bb).
     if let Some(else_body) = else_arm {
+        let else_locals = cg.locals.clone();
         lower_block_stmts(cg, else_body)?;
+        cg.locals.extend(else_locals);
         if !is_block_terminated(cg) {
             cg.builder
                 .build_unconditional_branch(merge_bb)

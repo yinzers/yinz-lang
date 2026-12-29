@@ -140,6 +140,19 @@ Output:
 
 When a union has two types, "not a `Square`" means "a `Circle`", so the body of `if (!(figure is Square))` can use `figure.radius` too. A union of three types needs an arm or a check for each type you want to read.
 
+You can also leave early. When the body always ends with `return`, the rest of the block knows the type:
+
+```ynz
+function radiusOf(share figure: Figure) -> Number {
+  if (!(figure is Circle)) {
+    return 0.0
+  }
+  return figure.radius
+}
+```
+
+The type is known only until the end of the block that holds the `if`. After that block closes, `figure` is the whole union again.
+
 `is` narrows only when the check alone decides the type. `figure is Circle || other is Circle` does not, because either side could be the one that is true, so `figure.radius` is still refused inside it.
 
 ---

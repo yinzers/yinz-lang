@@ -3598,6 +3598,7 @@ impl<'b> Checker<'b> {
         // `if (!m.exists()) { panic(...) }` is detected, mark `m` as non-none for all
         // subsequent statements in this block.
         let mut early_return_narrowed: Vec<String> = Vec::new();
+        let mut union_tail_narrowings: Vec<Option<UnionNarrowing>> = Vec::new();
         let mut move_ins: Vec<ArcMoveInWindow> = Vec::new();
 
         // Indexed iteration so that `background` inference can look at stmts[i+1..].
@@ -3711,6 +3712,10 @@ impl<'b> Checker<'b> {
                         }
                     }
                     self.check_stmt_if(cond, body);
+                    let proved_after = crate::narrow::facts_after_if(cond, body);
+                    for (name, variant) in self.union_variants_proved_by(&proved_after) {
+                        union_tail_narrowings.push(self.push_union_narrowing(&name, &variant));
+                    }
                 }
                 Stmt::Match {
                     scrutinee,
@@ -3756,6 +3761,9 @@ impl<'b> Checker<'b> {
             }
         }
         self.finish_arc_move_ins(&mut move_ins, stmts.len());
+        for narrowing in union_tail_narrowings.into_iter().rev() {
+            self.pop_union_narrowing(narrowing);
+        }
         // Clean up early-return narrowing facts when leaving the block.
         for name in &early_return_narrowed {
             self.maybe_non_none.remove(name.as_str());
