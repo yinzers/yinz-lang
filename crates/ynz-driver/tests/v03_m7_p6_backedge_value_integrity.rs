@@ -25,16 +25,16 @@ fn sm_backedge_yield_resume_preserves_crossing_local_values() {
         if !no_optimize {
             let ir = std::fs::read_to_string(&built.ir).expect("the emitted .ll is readable");
             assert!(
-                ir.contains("sm_backedge_yield"),
-                "the IR has no `sm_backedge_yield` block: the fixture's function is no longer \
+                ir.contains("sm_backedge_preempt_expired"),
+                "the IR has no `sm_backedge_preempt_expired` block: the fixture's function is no longer \
                  admitted to the back-edge poll-yield transform, so the run below would pass \
                  vacuously"
             );
             assert!(
-                ir.lines()
-                    .any(|line| line.contains("call")
-                        && line.contains("@ynz_rt_check_preempt(ptr %")),
-                "the IR has no non-null-waker `ynz_rt_check_preempt` call: the loop back edge \
+                ir.lines().any(
+                    |line| line.contains("call") && line.contains("@ynz_rt_preempt_wake(ptr %")
+                ),
+                "the IR has no `ynz_rt_preempt_wake` call: the loop back edge \
                  cannot yield, so the run below would pass vacuously"
             );
         }

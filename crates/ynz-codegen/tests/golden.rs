@@ -301,7 +301,7 @@ fn call_count(ir: &str, callee: &str) -> usize {
 }
 
 runtime_call_routing_case!(
-    a_while_loop_back_edge_checks_for_preemption,
+    a_plain_while_loop_back_edge_spends_the_preempt_budget_without_a_runtime_call,
     file: "v03m1while.ynz",
     source: r#"
 function entrypoint() -> Nothing {
@@ -312,7 +312,49 @@ function entrypoint() -> Nothing {
   print(x)
 }
 "#,
-    check: |ir| assert!(ir.contains("ynz_rt_check_preempt"))
+    check: |ir| {
+        assert!(ir.contains("@ynz_preempt_budget"));
+        assert_eq!(call_count(ir, "ynz_rt_preempt_wake"), 0);
+        assert!(!ir.contains("ynz_rt_check_preempt"));
+    }
+);
+runtime_call_routing_case!(
+    a_yielding_while_loop_back_edge_calls_the_runtime_only_when_the_budget_expired,
+    file: "v03m1_sm_while.ynz",
+    source: r#"
+function hog() -> Nothing {
+  let x: Int = 0
+  while (x < 100) {
+    x = x + 1
+  }
+  wait sleep(0)
+}
+function entrypoint() -> Nothing {
+  background hog()
+  sleepBlocking(200)
+}
+"#,
+    check: |ir| {
+        assert_eq!(call_count(ir, "ynz_rt_preempt_wake"), 1);
+        assert!(!ir.contains("ynz_rt_check_preempt"));
+        let lines: Vec<&str> = ir.lines().collect();
+        let wake_line = lines
+            .iter()
+            .position(|line| line.contains("call") && line.contains("@ynz_rt_preempt_wake("))
+            .expect("the yielding back edge calls the wake");
+        let enclosing_label = lines[..wake_line]
+            .iter()
+            .rev()
+            .find(|line| {
+                line.split(';').next().is_some_and(|code| code.trim_end().ends_with(':'))
+                    && !line.starts_with(' ')
+            })
+            .expect("the wake call sits in a labelled block");
+        assert!(
+            enclosing_label.starts_with("sm_backedge_preempt_expired:"),
+            "the wake call sits in `{enclosing_label}`, not the expired block"
+        );
+    }
 );
 runtime_call_routing_case!(
     background_of_a_waiting_function_spawns_on_the_io_pool,

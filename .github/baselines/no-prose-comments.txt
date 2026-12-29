@@ -3,10 +3,10 @@
 47 crates/ynz-ast/src/equality.rs
 367 crates/ynz-ast/src/nodes.rs
 18 crates/ynz-codegen/src/artifact.rs
-7399 crates/ynz-codegen/src/emit.rs
+7384 crates/ynz-codegen/src/emit.rs
 26 crates/ynz-codegen/src/lib.rs
 122 crates/ynz-codegen/src/queries.rs
-235 crates/ynz-codegen/src/runtime_decls.rs
+227 crates/ynz-codegen/src/runtime_decls.rs
 135 crates/ynz-codegen/src/shape_types.rs
 429 crates/ynz-codegen/src/state_machine.rs
 19 crates/ynz-codegen/src/vtable.rs
@@ -227,7 +227,7 @@
 327 crates/ynz-runtime/src/handle.rs
 1707 crates/ynz-runtime/src/lib.rs
 193 crates/ynz-runtime/src/loom_tests.rs
-1175 crates/ynz-runtime/src/runtime.rs
+1110 crates/ynz-runtime/src/runtime.rs
 43 crates/ynz-runtime/src/sync.rs
 8 crates/ynz-runtime/tests/bignum_compare.rs
 5 crates/ynz-runtime/tests/bignum_to_float.rs
@@ -239,7 +239,7 @@
 33 crates/ynz-runtime/tests/m6_shutdown_mutex_scope.rs
 32 crates/ynz-runtime/tests/map_str_hash_probe.rs
 31 crates/ynz-runtime/tests/no_blocking_in_conduit_path.rs
-110 crates/ynz-runtime/tests/spike.rs
+84 crates/ynz-runtime/tests/spike.rs
 130 crates/ynz-runtime/tests/spike_frame_abi_no_bare_offsets.rs
 26 crates/ynz-runtime/tests/string_clone.rs
 27 crates/ynz-runtime/tests/string_counter.rs

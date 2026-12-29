@@ -1,0 +1,33 @@
+// Starvation proof for a state-machine task made of many SHORT nested loops: neither the
+// 100-iteration inner loop nor the 500000-iteration outer loop reaches the 2^20 budget on its
+// own, so only one per-worker count shared by every back edge lets the victim run before the
+// hog finishes.
+
+function hogNested() -> Nothing {
+  let total = 0
+  let outer = 0
+  while (outer < 900000) {
+    let inner = 0
+    while (inner < 200) {
+      total = total + inner % 7
+      inner = inner + 1
+    }
+    outer = outer + 1
+  }
+  print(total.toString())
+  print(`hog done`)
+  wait sleep(0)
+}
+
+function victimPing() -> Nothing {
+  wait sleep(0)
+  print(`victim ran`)
+}
+
+function entrypoint() -> Nothing {
+  let hog = background hogNested()
+  wait sleep(50)
+  background victimPing()
+  hog.receive()
+  print(`main done`)
+}

@@ -13,9 +13,12 @@
 
 function plainHog() -> Nothing {
   let x = 0
+  let acc = 0
   while (x < 100000000) {
+    acc = acc + x % 7
     x = x + 1
   }
+  print(acc.toString())
   print(`plain hog done`)
 }
 

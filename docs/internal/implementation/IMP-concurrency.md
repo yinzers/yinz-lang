@@ -4,7 +4,7 @@ description: "Full design document. Companion to docs/reference/REF-concurrency.
 tags:
   - "yinz-compiler"
 created_at: "2026-05-12"
-updated_at: "2026-12-28"
+updated_at: "2026-12-29"
 status: "active"
 author: "patrick"
 metadata:
@@ -922,7 +922,7 @@ An I/O sub-frame slot is keyed by `(callee symbol, ordinal)`, where the ordinal 
 
 | Producer | Today | After |
 |---|---|---|
-| `partition_independent_groups` (`crates/ynz-typeck/src/independence.rs:128`), read by codegen's `lower_sm_block_stmts` (`emit.rs:12326`) and the `parallel_groups` hint (`crates/ynz-typeck/src/inlay_hint_passes.rs:2118`) | flushes the pending group when a member's callee is already in it | no callee-name rule. The enclosing function's own name is passed in; two members that both call it still flush, see below |
+| `partition_independent_groups` (`crates/ynz-typeck/src/independence.rs:128`), read by codegen's `lower_sm_block_stmts` (`emit.rs:12326`) and the `parallel_groups` hint (`crates/ynz-typeck/src/inlay_hint_passes.rs:2118`) | flushes the pending group when a member's callee is already in it | no callee-name rule. The enclosing function's own name is passed in; a call of it is never a group member, see below |
 | `build_frame_layouts_with_unions` (`crates/ynz-codegen/src/emit.rs:395`) | one `(callee, offset)` per unique callee in `direct_children` | `direct_children` repeats a callee once per slot (`repeat_callees_per_slot`, `emit.rs:443-459`), so `children` holds one `(callee, offset)` per slot and the frame size adds one child size per slot; `FrameLayout::child_offset(callee, ordinal)` returns the `ordinal`th entry of that callee |
 | The six lookups that `find` a child by callee name: `emit_io_member_init`, the I/O member poll, the group post-read in `emit_independent_group_poll`, `embedded_drop_child`, the fused group's I/O bind, the sequential `emit_suspending_call_inline_poll` | name only | `(callee, ordinal)`; the pure-I/O group emitters take each member's ordinal from the one helper below; the fused group and the sequential call always use ordinal 0 (`LONE_CALL_SLOT_ORDINAL`, `emit.rs:254`) |
 | `admitted_fused_group` rule 4 and the `partition_groups_classified` same-callee rule | distinct suspending callees | unchanged, see "What stays sequential" |
@@ -933,7 +933,7 @@ An I/O sub-frame slot is keyed by `(callee symbol, ordinal)`, where the ordinal 
 
 #### What stays sequential
 
-- **Two members of the enclosing function itself.** A recursive callee has no embedded slot; it has one heap-pointer slot (`recursion_slot`) freed after each call. Two overlapping recursive calls would need two, so the partition still flushes a group that already holds a call of the enclosing function. Mutual cycles are already a compile error (`MutualSuspensionCycle`), so a callee that is a cycle but not the function itself does not occur. Two calls of the enclosing function in a function body build and print what `--no-auto-parallel` prints (`down(n - 1); down(n - 2)`); a group of one call of the enclosing function and one call of another callee fails the build ("no child frame slot for `down` in `down`", measured at 7d78796c3b1e, before this change), and this change does not touch it. Decline reason: one `recursion_slot` serves one in-flight recursive call. Parked with the fused lift.
+- **Any call of the enclosing function itself.** A recursive callee has no embedded slot; it has one heap-pointer slot (`recursion_slot`) freed after each call, and the frame layout reserves no child slot for it (`overlap_slot_demand`, `io_group_slots.rs:46-54`). A group member needs its own sub-frame slot, so `partition_independent_groups` (`crates/ynz-typeck/src/independence.rs:155-159`) makes a call of the enclosing function a `Singleton`: it flushes the pending group and joins none, whether it comes first, last or in the middle, and whatever the other members are. `partition_groups_classified` applies the same rule to its suspending members (`independence.rs:427-434`), so the CPU host and fused-group admission cannot group it either. `let a = down(n - 1); let b = other(n)` builds and prints what `--no-auto-parallel` prints; before this change it failed the build ("no child frame slot for `down` in `down`", card #4145, measured at 8bc7cd2 with `ynz run` at -O2 and -O0). Mutual cycles are already a compile error (`MutualSuspensionCycle`), so a callee that is a cycle but not the function itself does not occur. The cost is that a recursive call never overlaps with another call in the same body. Decline reason: one `recursion_slot` serves one in-flight recursive call and the layout has no second slot to give. Skipping a promotion is always correct. The proof programs are the `high_*` cases in `crates/ynz-driver/tests/v03_c4_self_call_in_group.rs` (self call beside an I/O call before, after and between, beside a CPU call, beside CPU and I/O calls, a plain call, two self calls, two self calls then an I/O call) and the `a_call_of_the_enclosing_function_*` cases in `independence.rs`.
 - **A fused CPU+I/O group.** `admitted_fused_group` rule 4 (no two suspending members share a callee) and `partition_groups_classified` keep their rule. Their consumers (`decide_cpu_hosts`, `admitted_fused_group`) size a CPU reserve and a result block next to the I/O sub-frames, and lifting the rule there is a separate change with its own fixtures (`v0_3_m3g_matrix_*`). `fetch(1); fetch(2); crunch(3)` still overlaps the two fetches: the CPU call is a `Singleton` in the I/O partition. Decline reason: the fused group's reserve and result block are sized per member class by `decide_cpu_hosts`' admission, which this change does not touch. Parked, not built.
 - **Everything the independence analysis already sequences**: a data dependency, a mutable-heap argument (the conservative write floor), an explicit `wait`, a non-direct call. Unchanged; the name rule was the only one of its checks that was about frame layout rather than safety.
 
@@ -1054,6 +1054,71 @@ did without fusion (unchanged pure-CPU or pure-I/O path, or fully sequential).
 - **A non-scalar argument** (anything other than a bare `IntLit`/`Ident`), or a CPU member's argument that is a `Float`, `String` or `Boolean` or an expression — rule 2 above. The whole group declines and the function runs sequentially.
 
 Multi-group ≥2 and loop-body groups are the pure-CPU declines this section already cross-references above; nested fused groups, the parameter-bearing bar and the same-callee rule are fused-specific. Fusion only ADDS a fused path; a declined shape lowers as it did without fusion, and a same-callee I/O pair there still overlaps in its own pure-I/O group.
+
+---
+
+## Loop Preemption Budget — an inline tick on one per-worker count
+
+The scheduler model (what yields, which loops qualify, admission) stays in [`IMP-no-function-coloring.md`](IMP-no-function-coloring.md) "Scheduler Preemption Model"; this section owns the budget mechanism.
+
+### The decision
+
+The budget is a per-worker signed 64-bit counter that compiled code decrements inline. No back edge calls the runtime unless the budget has expired and the loop is about to yield.
+
+- **Plain (non-yielding) back edge**: `load; sub 1; store` on the counter. No branch, no call. A plain loop cannot yield (no frame, no Pending); its only job is to spend budget that the next yielding back edge on the same worker collects.
+- **Yielding (state-machine) back edge**: the same decrement, then `br (new <= 0), preempt_expired, header`. `preempt_expired` calls `ynz_rt_preempt_wake(waker_ctx)`, stores the interval back into the counter, and falls into the existing `sm_backedge_yield` block (store resume point, return Pending). The yield mechanism, the qualifying-loop predicate and the admission verdict do not change.
+- **The counter**: `@ynz_preempt_budget`, an `i64` thread-local, `weak` linkage, initial value `PREEMPT_YIELD_INTERVAL` = `1 << 20`. Each source file compiles to its own object, so every module defines it and the linker merges the copies. The interval constant moves from the runtime into codegen (one home).
+- **The runtime**: `ynz_rt_check_preempt` and its thread-local countdown are removed. `ynz_rt_preempt_wake(waker_ctx)` keeps only the off-thread wake (blocking-pool `wake`, the tokio#5115 reason in the current code) and returns nothing. The decision to yield is now made in IR, from the counter alone.
+- **What a plain loop did before this change, and does now**: nothing that lets a sibling run. The call-based check (`emit_loop_preempt` passing a null waker to `ynz_rt_check_preempt`, discarding the result) took the null-waker branch: it set the countdown to 0 and returned true. It scheduled no wake and set no flag other than that latched 0, so no task was requeued by a plain loop. The latched 0 is what the inline counter keeps: a plain tick past expiry leaves the counter at or below 0, and the next yielding back edge on the worker yields. Plain loops lose nothing, and a plain loop alone still cannot yield (the residual in `IMP-no-function-coloring.md`).
+
+Why inline and not a call: a call into the runtime costs about 1.0 ns per iteration (spike #4206: `cpu_loop` 42.2 ms shipped against 22.3 ms with the call removed, `shape_alloc` 17.5 against 8.9, `typed_members_hoisted` 165 against 108), and being opaque it blocks unrolling and closed-form folding. A load/sub/store on a global the optimizer can see does not: in a loop with no other call LLVM keeps the count in a register and writes it once after the loop.
+
+### One count per worker, not per loop
+
+The counter is shared by every loop that runs on the worker thread. A per-loop counter that resets on loop entry (the spike's register countdown) is rejected: a task made of many short inner loops would never reach the interval in any one loop and would never yield. With one count, every inner-loop iteration spends the same budget, and the first yielding back edge after expiry yields.
+
+### Fairness bound
+
+- Let `B` = `1 << 20`. Each back edge executed on a worker, plain or yielding, spends 1 from that worker's counter.
+- A yielding back edge yields when the counter after its own decrement is `<= 0`, then resets to `B`. So between two yields on one worker at most `B` back edges run, plus the plain-loop iterations spent between the expiry and the next yielding back edge.
+- A single long yielding loop yields every `B` iterations.
+- A task of many short inner loops yields at the first yielding back edge after expiry. If the inner loops are plain loops in a callee, they spend budget and the caller's next yielding back edge collects it, so the caller yields after at most one outer iteration past expiry.
+- A task with no yielding back edge cannot yield. This is the named residual in `IMP-no-function-coloring.md` and does not change.
+
+### Determinism
+
+Whether a back edge yields is a pure function of how many back edges ran on that worker since its last yield. There is no clock. The sequence is the one the call-based check produced: the old countdown yielded on the `B`-th tick after a reset (or at once when a plain tick had latched expiry at 0), the new counter yields when `B - ticks <= 0`, which is the same tick, and a plain tick past expiry leaves the counter at or below 0 exactly as the latch did. Output of a program matches the build before this change at `-O0` and `-O2`.
+
+### Foundation and proof
+
+The new thing everything stands on is a thread-local global written by generated code in several objects. Proven on the target before design (run, not reading): two LLVM modules each defining `@budget = weak thread_local global i64 1048576`, linked with `clang-18 -no-pie` (the driver's link line), give one symbol; a spawned pthread starts from `1048576` and its own decrements do not show on the main thread, and the main thread sees both modules' decrements. The cost claim is proven by the first measurement of the build: `cpu_loop`, `shape_alloc` and `typed_members_hoisted` measured the way spike #4206 measured them (post-pipeline IR, `taskset -c 0`, one process at a time, medians), against the spike's no-preempt and register-countdown figures.
+
+### Tests
+
+High tier (scheduling, yield correctness), in `crates/ynz-driver/tests/v03_m7_backedge_preemption.rs`, each run with `YNZ_WORKER_THREADS=1`:
+
+- `sm_hot_loop_yields_worker_to_sibling_task`: one long yielding loop and a sibling both progress.
+- `sm_nested_short_loops_yield_worker_to_sibling_task`: 900000 outer iterations of a 200-iteration inner loop, each below the interval on its own.
+- `sm_loop_calling_plain_loop_yields_worker_to_sibling_task`: a yielding outer loop whose body calls a plain function holding a loop.
+- Six `high_budget_tick_keeps_*_output_at_o0/o2` cases: stdout equals what the build before this change printed, at `YNZ_NO_OPTIMIZE=1` and at the default pipeline.
+- With the expiry branch replaced by an unconditional branch to the header, nine of these ten tests fail (the tenth, `non_sm_hot_loop_relies_on_blocking_pool_routing_not_preemption`, covers the plain-loop residual and does not depend on the yield).
+
+Medium tier, in `crates/ynz-codegen/tests/golden.rs`: a plain back edge spends the budget with no runtime call, and the one call a yielding back edge makes sits in `sm_backedge_preempt_expired`. This replaced the assertion that the IR contains `ynz_rt_check_preempt`; the nightly per-call-cost test of that function is deleted with it, and these two cases guard the same bug (a runtime call back at every back edge).
+
+Fixtures that must stay hogs hold work LLVM cannot fold: with no opaque call in a plain loop, `while (x < N) { x = x + 1 }` folds to a constant at the default pipeline and stops being a hog, so the plain-loop and single-loop fixtures accumulate `x % 7`, or run 400M iterations, to stay far above the 50 ms spawn gap.
+
+### When it runs, and what it costs
+
+- **Time**: codegen emits the tick at the existing `emit_loop_preempt` sites and in `emit_sm_loop_back_edge`; no new analysis, no new query.
+- **Cost**: a plain back edge pays one decrement (folded to one subtract per loop where the loop has no call); a yielding back edge pays the decrement and one predictable compare-and-branch. Expected result: `cpu_loop` near the spike's register-countdown 22.7 ms or better, not the 16.1 ms of careful Rust; the remaining gap there is the stack save and overflow checks, which other cards own. If the plain tick is not promoted out of the loop in the measurement (`cpu_loop` stays near 40 ms), the design is wrong and returns to review before more code.
+- **`YNZ_PREEMPT_CALLSITE_CHECKS`**: the call-site toggle emits the same tick, so it is now cheap, but the deferral `preempt-callsite-checks` stands until someone re-measures the fib microbenchmark with the tick.
+- **`--kernel`**: unchanged; the current call already needs the runtime and the tick needs only target thread-local support.
+
+### Auto-promotion checklist
+
+- **A stricter or faster form the compiler can prove fits**: no. The tick is the only emission, it is always correct, and nothing is chosen per program, so there is nothing to promote.
+- **Surfaces**: none. No codegen choice, no IDE hint, no lint: no form is picked on the user's behalf.
+- **Overrides**: none. *Force a call-based check* and *force no check* have no use case: the first is slower for the same behavior, the second removes fairness. The existing `YNZ_PREEMPT_CALLSITE_CHECKS` toggle is a compile-time measurement switch, not a user surface.
 
 ---
 

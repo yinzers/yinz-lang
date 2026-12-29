@@ -16,7 +16,7 @@
 //! 3. **Both are suspending calls** — two members may call the same callee: the composed
 //!    frame reserves one sub-frame slot per same-callee member of a group. The enclosing
 //!    function's own calls are the exception: a recursive callee has one heap-pointer slot,
-//!    so two members calling the enclosing function are sequenced.
+//!    so a call of the enclosing function is never a group member.
 //!
 //! # Conservative-correct
 //!
@@ -114,8 +114,8 @@ pub enum IndependentGroup<'a> {
 /// `suspend_set` is the transitive suspending-function name set (from typeck).
 /// `sig_table` is used for `params` (the parameter types, for the mutable-heap test).
 /// `imported_fns` covers cross-module callees.
-/// `enclosing_fn` is the name of the function whose body `stmts` belongs to: two members that
-/// both call it share its single recursion slot, so they are never grouped.
+/// `enclosing_fn` is the name of the function whose body `stmts` belongs to: a call of it has
+/// no sub-frame slot (only the one recursion slot), so it is never grouped.
 ///
 /// A call argument is a potential aliased write iff its parameter TYPE is a mutable heap
 /// reference (`shape`/`array`/`map`/...) — the conservative floor in `write_positions_for_sig`.
@@ -152,14 +152,9 @@ pub fn partition_independent_groups<'a>(
             continue;
         };
 
-        let enclosing_fn_already_in_group = callee_name == enclosing_fn
-            && pending.iter().any(|pending_stmt| {
-                stmt_direct_suspending_callee(pending_stmt, suspend_set).as_deref()
-                    == Some(enclosing_fn)
-            });
-        if enclosing_fn_already_in_group {
+        if callee_name == enclosing_fn {
             flush_pending(&mut pending, &mut groups);
-            pending.push(stmt);
+            groups.push(IndependentGroup::Singleton(stmt));
             continue;
         }
 
@@ -430,7 +425,9 @@ pub fn partition_groups_classified<'a>(
             None
         };
 
-        let Some(class) = class else {
+        let calls_enclosing_function =
+            stmt_direct_suspending_callee(stmt, suspend_set).as_deref() == Some(cpu.enclosing_fn);
+        let Some(class) = class.filter(|_| !calls_enclosing_function) else {
             flush_classified(&mut pending, &mut groups);
             groups.push(ClassifiedGroup::Singleton(stmt));
             continue;
@@ -1099,6 +1096,83 @@ mod tests {
         ],
         group_sizes: [1, 1]
     );
+    partition_case!(
+        a_call_of_the_enclosing_function_is_never_grouped_with_another_callee,
+        table: [
+            ("entrypoint", vec![crate::types::Type::Int]),
+            ("fetch", vec![crate::types::Type::Int]),
+        ],
+        suspends: ["entrypoint", "fetch"],
+        stmts: vec![
+            call_stmt("entrypoint", vec![ident("a")]),
+            call_stmt("fetch", vec![ident("b")]),
+        ],
+        group_sizes: [1, 1]
+    );
+    partition_case!(
+        a_call_of_the_enclosing_function_after_another_callee_stays_sequential,
+        table: [
+            ("entrypoint", vec![crate::types::Type::Int]),
+            ("fetch", vec![crate::types::Type::Int]),
+        ],
+        suspends: ["entrypoint", "fetch"],
+        stmts: vec![
+            call_stmt("fetch", vec![ident("b")]),
+            call_stmt("entrypoint", vec![ident("a")]),
+        ],
+        group_sizes: [1, 1]
+    );
+    partition_case!(
+        two_calls_of_the_enclosing_function_before_another_callee_leave_no_group,
+        table: [
+            ("entrypoint", vec![crate::types::Type::Int]),
+            ("fetch", vec![crate::types::Type::Int]),
+        ],
+        suspends: ["entrypoint", "fetch"],
+        stmts: vec![
+            call_stmt("entrypoint", vec![ident("a")]),
+            call_stmt("entrypoint", vec![ident("b")]),
+            call_stmt("fetch", vec![ident("c")]),
+        ],
+        group_sizes: [1, 1, 1]
+    );
+    #[test]
+    fn high_a_call_of_the_enclosing_function_is_never_grouped_with_a_cpu_member() {
+        let mut table = table_only(&[
+            ("entrypoint", vec![crate::types::Type::Int]),
+            ("crunch", vec![crate::types::Type::Int]),
+        ]);
+        let crunch = table.fns.get_mut("crunch").expect("crunch is in the table");
+        crunch.suspends = false;
+        crunch.does_real_work = true;
+        crunch.ret = crate::types::Type::Int;
+        let does_real_work = suspend_set(&["crunch"]);
+        let read_only_callees = HashSet::new();
+        let cpu = CpuCandidacy {
+            does_real_work: &does_real_work,
+            enclosing_fn: "entrypoint",
+            read_only_callees: &read_only_callees,
+        };
+        let stmts = vec![
+            let_stmt("a", "entrypoint", vec![ident("n")]),
+            let_stmt("b", "crunch", vec![ident("m")]),
+        ];
+        let groups = partition_groups_classified(
+            &stmts,
+            &suspend_set(&["entrypoint"]),
+            &table,
+            &HashMap::new(),
+            &cpu,
+        );
+        let group_sizes: Vec<usize> = groups
+            .iter()
+            .map(|group| match group {
+                ClassifiedGroup::Singleton(_) => 1,
+                ClassifiedGroup::Parallel { stmts, .. } => stmts.len(),
+            })
+            .collect();
+        assert_eq!(group_sizes, [1, 1]);
+    }
     // Case bug: scalar arguments (passed by copy, no aliasing) are treated as writes and sequenced.
     partition_case!(
         trivially_copyable_args_can_parallelize,
