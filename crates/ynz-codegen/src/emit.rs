@@ -858,6 +858,7 @@ pub fn emit_artifact(
     // (authoritative-derivation: consume the computed answer downstream).
     effective_ownership: &ynz_typeck::EffectiveOwnershipReport,
     no_auto_parallel: bool,
+    release: bool,
 ) -> Result<CompiledArtifact, String> {
     let context = Context::create();
     let module_id = module_identifier(source_path);
@@ -874,7 +875,11 @@ pub fn emit_artifact(
     // (set by `ynz build --no-optimize` before the first salsa call) selects the exact pre-M7 O0 path;
     // `YNZ_OPT_FORCE` is the dev/bench harness override. One env read, one config,
     // driving BOTH the backend level here and the mid-end `run_passes` stage below.
-    let pipeline_config = crate::state_machine::pipeline_config_from_env();
+    let pipeline_config = if release {
+        crate::state_machine::PipelineConfig::optimized()
+    } else {
+        crate::state_machine::pipeline_config_from_env()
+    };
     let machine = crate::state_machine::default_target_machine(target_triple, pipeline_config)?;
     // Always set triple and data-layout from the machine (covers both triple paths).
     module.set_triple(&machine.get_triple());
@@ -926,6 +931,7 @@ pub fn emit_artifact(
         m3d_spike,
         layout,
         effective_ownership,
+        release,
     )?;
 
     crate::budget_local::localize_preempt_budget(&context, &module)?;
@@ -1010,6 +1016,7 @@ fn build_module<'ctx, 'g>(
     m3d_spike: bool,
     layout: &'g ynz_typeck::soa::LayoutDecisions,
     effective_ownership: &'g ynz_typeck::EffectiveOwnershipReport,
+    release: bool,
 ) -> Result<(), String> {
     // v0.3-M5 P5 step 3 — belt-verify the ONE Phase 4 entry gate (never a second
     // derivation, E3): under `--no-auto-parallel` the analysis core is bypassed
@@ -1032,7 +1039,7 @@ fn build_module<'ctx, 'g>(
         );
     }
 
-    let rt = RuntimeDecls::declare(ctx, module);
+    let rt = RuntimeDecls::declare(ctx, module, release);
     let suspending_generic_instances = suspending_instances(typed, suspend_set, mono_table)?;
 
     // M6: collect options table for variant tag lookups during codegen.
@@ -20728,9 +20735,10 @@ fn is_block_terminated(cg: &Cg) -> bool {
         .unwrap_or(true)
 }
 
-fn callsite_preempt_checks_enabled() -> bool {
+fn callsite_preempt_checks_enabled(release: bool) -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("YNZ_PREEMPT_CALLSITE_CHECKS").is_ok_and(|v| v == "1"))
+    !release
+        && *ON.get_or_init(|| std::env::var("YNZ_PREEMPT_CALLSITE_CHECKS").is_ok_and(|v| v == "1"))
 }
 
 #[inline]
@@ -24918,7 +24926,7 @@ fn lower_expr_node<'ctx>(
                     // Phase 6 Step 5 (R6 re-measurement): budget tick before every direct
                     // user call when the experiment toggle is on — see
                     // `callsite_preempt_checks_enabled`.
-                    if callsite_preempt_checks_enabled() {
+                    if callsite_preempt_checks_enabled(cg.rt.release) {
                         emit_loop_preempt(cg)?;
                     }
                     let call_site =

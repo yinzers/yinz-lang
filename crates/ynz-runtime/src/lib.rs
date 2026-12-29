@@ -495,6 +495,11 @@ pub unsafe extern "C" fn ynz_sensitive_to_string(raw_ptr: *const u8) -> *const u
     }
 }
 
+#[no_mangle]
+pub extern "C" fn ynz_sensitive_redacted(_raw_ptr: *const u8) -> *const u8 {
+    REDACTED_TEXT.string_pointer()
+}
+
 unsafe fn cstr_to_str<'a>(p: *const u8) -> &'a str {
     if p.is_null() {
         return "<unknown operation>";
@@ -1010,25 +1015,63 @@ use std::sync::OnceLock;
 
 static SIPHASH_KEY: OnceLock<[u8; 16]> = OnceLock::new();
 
+fn read_os_entropy(key: &mut [u8; 16]) -> std::io::Result<()> {
+    // Linux, macOS, and the BSDs all expose /dev/urandom. Using `unix` (not just
+    // `linux`) means macOS gets a real entropy-seeded key instead of all-zeros.
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        std::fs::File::open("/dev/urandom")?.read_exact(key)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = key;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "no entropy source on this platform",
+        ))
+    }
+}
+
 /// Initialize the per-process SipHash key from OS entropy.
 /// Must be called before any map operation. Idempotent.
 #[no_mangle]
 pub extern "C" fn ynz_siphash_init() {
     SIPHASH_KEY.get_or_init(|| {
         let mut key = [0u8; 16];
-        // Linux, macOS, and the BSDs all expose /dev/urandom. Using `unix` (not just
-        // `linux`) means macOS gets a real entropy-seeded key instead of all-zeros —
-        // and keeps `mut key` used on every CI target, so clippy stays clean cross-platform.
-        #[cfg(unix)]
-        {
-            use std::fs::File;
-            use std::io::Read;
-            if let Ok(mut f) = File::open("/dev/urandom") {
-                let _ = f.read_exact(&mut key);
-            }
-        }
+        let _ = read_os_entropy(&mut key);
         key
     });
+}
+
+fn draw_siphash_key(
+    read_entropy: impl FnOnce(&mut [u8; 16]) -> std::io::Result<()>,
+) -> Result<[u8; 16], String> {
+    let mut key = [0u8; 16];
+    read_entropy(&mut key).map_err(|reason| {
+        format!(
+            "This program stopped before it began: the computer did not give it a random number ({reason}).\n\
+             Make sure the program is allowed to read `/dev/urandom` (some sandboxes and containers block it), then run it again.\n\
+             Why: a release program mixes a random number into its maps so that nobody can send it data picked to make it slow, and it refuses to run without one."
+        )
+    })?;
+    Ok(key)
+}
+
+#[no_mangle]
+pub extern "C" fn ynz_siphash_init_release() {
+    if SIPHASH_KEY.get().is_some() {
+        return;
+    }
+    match draw_siphash_key(read_os_entropy) {
+        Ok(key) => {
+            let _ = SIPHASH_KEY.set(key);
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            std::process::exit(1);
+        }
+    }
 }
 
 fn siphash_key() -> (u64, u64) {
@@ -6487,5 +6530,29 @@ mod drop_entry_contract {
             drop(future);
             assert_eq!(UNWOUND_ENTERED.load(Ordering::SeqCst), 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod release_entry_points {
+    use super::*;
+
+    #[test]
+    fn high_release_siphash_key_is_refused_instead_of_zero_when_no_entropy() {
+        let outcome = draw_siphash_key(|_| Err(std::io::Error::other("permission denied")));
+
+        let message = outcome.expect_err("an unreadable entropy source must not give a key");
+        assert!(message.contains("permission denied"), "message: {message}");
+        assert!(message.contains("/dev/urandom"), "message: {message}");
+    }
+
+    #[test]
+    fn high_release_siphash_key_is_what_the_entropy_source_gave() {
+        let outcome = draw_siphash_key(|key| {
+            key.fill(7);
+            Ok(())
+        });
+
+        assert_eq!(outcome, Ok([7u8; 16]));
     }
 }
