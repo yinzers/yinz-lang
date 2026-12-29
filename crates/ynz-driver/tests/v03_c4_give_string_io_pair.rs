@@ -26,7 +26,12 @@ const GIVE_ARRAY_CALLEE: &str = "function fetchGiveRows(give rows: Array<String>
 }
 ";
 
-fn io_pair_program(callees: &[&str], bindings: &str, first_call: &str, second_call: &str) -> String {
+fn io_pair_program(
+    callees: &[&str],
+    bindings: &str,
+    first_call: &str,
+    second_call: &str,
+) -> String {
     format!(
         "{}\nfunction entrypoint() -> Nothing {{\n{bindings}  let a = {first_call}\n  let b = {second_call}\n  print(a.toString())\n  print(b.toString())\n}}\n",
         callees.concat()
