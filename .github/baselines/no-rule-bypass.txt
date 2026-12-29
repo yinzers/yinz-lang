@@ -24,7 +24,7 @@
 1 crates/ynz-runtime/tests/m6_shutdown_admission_race.rs
 1 crates/ynz-runtime/tests/map_str_hash_probe.rs
 1 crates/ynz-runtime/tests/no_blocking_in_conduit_path.rs
-3 crates/ynz-runtime/tests/spike.rs
+2 crates/ynz-runtime/tests/spike.rs
 2 crates/ynz-runtime/tests/spike_frame_abi_no_bare_offsets.rs
 1 crates/ynz-runtime/tests/string_clone.rs
 1 crates/ynz-runtime/tests/string_counter.rs

@@ -13,6 +13,10 @@
 - Runtime messages use the new names: `Int overflow in '+'`, `division by zero (Int)`, `division by zero (Number)`.
 - The VS Code grammar highlights built-in type names (scope `support.type.builtin.ynz`) and no longer highlights `nothing` as a keyword.
 
+### Performance
+
+- A compiled loop no longer calls into the runtime on every iteration to check whether to yield. The check is now an inline decrement of a per-worker counter, so LLVM can keep it in a register, unroll the loop and fold closed-form loops. A state-machine loop still yields to sibling tasks every 2^20 loop iterations on its worker, counted across all loops, and output does not change. Measured on one core: `cpu_loop` 51.8 ms to 29.3 ms, `shape_alloc` 22.5 ms to 11.7 ms, `typed_members_hoisted` 243 ms to 155 ms.
+
 ### Fixed
 
 - A `sleep(ms)` statement written without `wait` now pauses for `ms` milliseconds, as the concurrency reference says it does. Before, it returned at once and leaked 8 bytes. `wait sleep(ms)` is unchanged.

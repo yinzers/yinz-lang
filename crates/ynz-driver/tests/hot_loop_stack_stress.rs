@@ -19,7 +19,7 @@
 //   - Optimized default: run-level checksum + an IR-level lock that the default
 //     pipeline RETAINS the loop (back-edge into `while_body`) — verified 2026-07-17:
 //     default<O2> does NOT fold the loop closed-form (the runtime calls
-//     `ynz_array_get`/`ynz_rt_check_preempt` are opaque), loop-body allocas survive
+//     `ynz_array_get` is opaque), loop-body allocas survive
 //     into the optimized IR, and the stacksave/stackrestore release path is genuinely
 //     exercised at this tier too.
 // Do NOT shrink the visit count or loosen the checksum to make this pass — a red
