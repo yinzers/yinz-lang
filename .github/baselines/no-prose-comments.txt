@@ -224,9 +224,9 @@
 133 crates/ynz-runtime/src/arc.rs
 870 crates/ynz-runtime/src/channel.rs
 327 crates/ynz-runtime/src/handle.rs
-1698 crates/ynz-runtime/src/lib.rs
+1697 crates/ynz-runtime/src/lib.rs
 193 crates/ynz-runtime/src/loom_tests.rs
-1110 crates/ynz-runtime/src/runtime.rs
+1109 crates/ynz-runtime/src/runtime.rs
 43 crates/ynz-runtime/src/sync.rs
 8 crates/ynz-runtime/tests/bignum_compare.rs
 5 crates/ynz-runtime/tests/bignum_to_float.rs

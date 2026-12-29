@@ -216,6 +216,25 @@ pub extern "C" fn ynz_rt_init() {
     crate::init_alloc_counter_flag();
     crate::init_skip_recursion_drop_flag();
 
+    // Test-only worker-count override (v0.3-M7 Phase 6): the back-edge poll-yield
+    // starvation fixtures pin YNZ_WORKER_THREADS=1 so "another task on the same
+    // worker" is deterministic regardless of the host's core count. Same env-latch
+    // register as YNZ_ALLOC_COUNTER_OUTPUT / YNZ_SHUTDOWN_TIMEOUT_MS: read once at
+    // init, production default (num_cpus) when unset or unparsable.
+    let worker_threads = std::env::var("YNZ_WORKER_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n >= 1)
+        .unwrap_or_else(num_cpus::get);
+    start_runtime(worker_threads);
+}
+
+#[no_mangle]
+pub extern "C" fn ynz_rt_init_release() {
+    start_runtime(num_cpus::get());
+}
+
+fn start_runtime(worker_threads: usize) {
     // Re-arm blocking-task admission for a fresh init/shutdown/init cycle (test-harness
     // reuse — mirrors `RUNTIME`'s own re-populate-after-shutdown contract). Without this
     // reset, every `ynz_rt_spawn_blocking`/`_joinable` call after the FIRST shutdown in a
@@ -225,16 +244,6 @@ pub extern "C" fn ynz_rt_init() {
     let mutex = RUNTIME.get_or_init(|| Mutex::new(None));
     let mut lock = mutex.lock().expect("ynz_rt_init: mutex poisoned");
     if lock.is_none() {
-        // Test-only worker-count override (v0.3-M7 Phase 6): the back-edge poll-yield
-        // starvation fixtures pin YNZ_WORKER_THREADS=1 so "another task on the same
-        // worker" is deterministic regardless of the host's core count. Same env-latch
-        // register as YNZ_ALLOC_COUNTER_OUTPUT / YNZ_SHUTDOWN_TIMEOUT_MS: read once at
-        // init, production default (num_cpus) when unset or unparsable.
-        let worker_threads = std::env::var("YNZ_WORKER_THREADS")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .filter(|&n| n >= 1)
-            .unwrap_or_else(num_cpus::get);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(worker_threads)
             .thread_stack_size(crate::worker_stack::worker_stack_bytes())
@@ -519,6 +528,28 @@ pub unsafe extern "C" fn ynz_rt_preempt_wake(waker_ctx: *mut u8) {
 /// runs the fixture, reads the file.
 #[no_mangle]
 pub extern "C" fn ynz_rt_shutdown() {
+    // test-only: `YNZ_SHUTDOWN_TIMEOUT_MS` lets tests shorten the shutdown drain
+    // window to trigger cancellation faster. Production default is 5000ms (5s),
+    // which is the correct value for any unset env var. End-user processes that
+    // don't set the env var are unaffected. Setting it in production is safe but
+    // unsupported — shorter windows risk incomplete task cleanup.
+    let timeout_ms = std::env::var("YNZ_SHUTDOWN_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_SHUTDOWN_TIMEOUT_MS);
+    if stop_runtime(timeout_ms) {
+        write_alloc_counter_report();
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ynz_rt_shutdown_release() {
+    stop_runtime(DEFAULT_SHUTDOWN_TIMEOUT_MS);
+}
+
+const DEFAULT_SHUTDOWN_TIMEOUT_MS: u64 = 5000;
+
+fn stop_runtime(timeout_ms: u64) -> bool {
     // Close admission FIRST, before anything else in this function — see
     // `SHUTDOWN_STARTED`'s doc comment and `PendingBlockingGuard::try_new`'s SeqCst
     // total-order proof for why this exact placement (before the drain loop even reads
@@ -526,7 +557,9 @@ pub extern "C" fn ynz_rt_shutdown() {
     // TOCTOU race rather than merely narrowing it.
     SHUTDOWN_STARTED.store(true, std::sync::atomic::Ordering::SeqCst);
 
-    let Some(guard) = RUNTIME.get() else { return };
+    let Some(guard) = RUNTIME.get() else {
+        return false;
+    };
     // Take ownership of the Runtime and RELEASE the lock before shutdown_timeout —
     // mirrors the ynz_rt_run_entrypoint pattern (:1052-1062). Holding the mutex across
     // the up-to-5s drain would block any concurrent ynz_rt_spawn_blocking / ynz_rt_spawn
@@ -542,16 +575,6 @@ pub extern "C" fn ynz_rt_shutdown() {
     }; // mutex released here — before shutdown_timeout
     if let Some(rt) = rt {
         // `shutdown_timeout` requires owned `Runtime`, which we now have.
-        // test-only: `YNZ_SHUTDOWN_TIMEOUT_MS` lets tests shorten the shutdown drain
-        // window to trigger cancellation faster. Production default is 5000ms (5s),
-        // which is the correct value for any unset env var. End-user processes that
-        // don't set the env var are unaffected. Setting it in production is safe but
-        // unsupported — shorter windows risk incomplete task cleanup.
-        let timeout_ms = std::env::var("YNZ_SHUTDOWN_TIMEOUT_MS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(5000); // production default: 5s
-
         // ONE deadline shared by both the drain-wait and shutdown_timeout phases below —
         // NOT a fresh timeout_ms window for each. Computing a single deadline up front
         // and passing the REMAINING budget to shutdown_timeout is what makes worst-case
@@ -613,7 +636,10 @@ pub extern "C" fn ynz_rt_shutdown() {
         let remaining = shutdown_deadline.saturating_duration_since(std::time::Instant::now());
         rt.shutdown_timeout(remaining);
     }
+    true
+}
 
+fn write_alloc_counter_report() {
     // Dump alloc counts AFTER shutdown so all Drop impls (including SpawnStateFnFuture::Drop
     // which calls ynz_free) have run. Writing before shutdown would give stale counts on
     // cancellation paths where Drop runs during shutdown.

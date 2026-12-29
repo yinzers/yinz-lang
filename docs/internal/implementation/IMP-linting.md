@@ -342,7 +342,7 @@ Runtime performance is never sacrificed for compile speed. But compile speed is 
 
 **Not a golden rule**: The 13 golden rules describe the language from the user's perspective. Compile speed is a compiler implementation goal. Full design: [`docs/internal/implementation/IMP-compiler.md`](IMP-compiler.md).
 
-**Debug vs release builds**: `ynz build` = minimal LLVM optimization, fast compile. `ynz build --release` = full LLVM optimization, slow compile, maximum runtime speed. Development uses debug. Production uses release. These are different binaries — never deploy a debug build.
+**Debug vs release builds**: `ynz build` = the full optimizer with debug information and every dev-only switch. `ynz build --release` = the same optimizer, stripped, with the dev-only switches left out ([`IMP-release-mode.md`](IMP-release-mode.md)). Development uses the normal build. Production uses release. These are different binaries — never deploy a normal build.
 
 ---
 
