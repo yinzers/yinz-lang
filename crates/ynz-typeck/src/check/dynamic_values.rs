@@ -39,6 +39,14 @@ impl<'b> Checker<'b> {
         true
     }
 
+    pub(super) fn dynamic_contract_of(&self, value: &Expr) -> Option<String> {
+        let span = value.span();
+        match self.expr_types.get(&(span.start, span.end)) {
+            Some(Type::Dynamic { contract }) => Some(contract.clone()),
+            _ => None,
+        }
+    }
+
     pub(super) fn report_shape_not_dynamic(
         &mut self,
         span: &SourceSpan,

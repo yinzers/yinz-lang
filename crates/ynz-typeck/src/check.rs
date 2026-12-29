@@ -2235,6 +2235,16 @@ impl<'b> Checker<'b> {
         for param in &f.params {
             self.check_inline_shape_fields(&param.ty);
             self.check_dynamic_annotation(&param.ty, DynamicPlace::Parameter);
+            if let (Some(OwnershipModifier::Give), AstType::Dynamic { contract, span }) =
+                (&param.ownership, &param.ty)
+            {
+                self.diags
+                    .push(crate::dynamic_use::dynamic_given_parameter_diagnostic(
+                        span,
+                        contract,
+                        &param.name,
+                    ));
+            }
         }
         self.check_inline_shape_fields(&f.return_type);
         self.check_dynamic_annotation(&f.return_type, DynamicPlace::ReturnType);
@@ -5883,9 +5893,21 @@ impl<'b> Checker<'b> {
                 let recv_ty = self.infer_expr(receiver, None);
                 let _idx_ty = self.infer_expr(index, Some(&Type::Int));
                 match &recv_ty {
-                    Type::BuiltinArray { elem } | Type::BuiltinFixed { elem, .. } => Type::Maybe {
-                        inner: elem.clone(),
-                    },
+                    Type::BuiltinArray { elem } | Type::BuiltinFixed { elem, .. } => {
+                        if let Type::Dynamic { contract } = elem.as_ref() {
+                            self.diags
+                                .push(crate::dynamic_use::dynamic_array_use_diagnostic(
+                                    span,
+                                    contract,
+                                    "Reading an item by its position",
+                                    &expr_source_text(receiver),
+                                ));
+                            return Type::Error;
+                        }
+                        Type::Maybe {
+                            inner: elem.clone(),
+                        }
+                    }
                     Type::BuiltinMap { key, val } => {
                         // Int literal as a `number` bracket key (`names[5]` on a
                         // `map<number, V>`) — the index is inferred with an
@@ -6408,6 +6430,15 @@ impl<'b> Checker<'b> {
     /// is a transfer like a give or a send, decided by the ONE `check_transfer`. A value that is
     /// bits is not handed over. Returns true when the value was admitted.
     fn store_value(&mut self, value: &Expr, place: &str, copy_template: &str) -> bool {
+        if let Some(contract) = self.dynamic_contract_of(value) {
+            self.diags
+                .push(crate::dynamic_use::dynamic_store_diagnostic(
+                    value.span(),
+                    &contract,
+                    &expr_source_text(value),
+                ));
+            return false;
+        }
         self.record_string_row_handover(value);
         if self.expr_is_bits(value) {
             return true;
@@ -9066,22 +9097,12 @@ impl<'b> Checker<'b> {
             ) = (expected_ty, &actual_ty)
             {
                 if expected_contract == actual_contract && self.current_fn_suspends {
-                    self.diags.push(Diagnostic::error(
-                        arg.span().clone(),
-                        format!(
-                            "Can't determine whether `{name}` suspends — it's called with a \
-                             `dynamic {expected_contract}` value whose concrete type is unknown at compile time."
-                        ),
-                        format!(
-                            "Use a concrete type instead of `dynamic {expected_contract}`, or restructure \
-                             so the call is statically resolvable from inside a suspending function."
-                        ),
-                        "Dynamic dispatch resolves the callee at runtime — the compiler \
-                         can't determine its suspension status at compile time. \
-                         v0.3-M2 requires static resolution for calls from suspending \
-                         functions; dynamic dispatch support for suspending callees \
-                         ships in a future version.",
-                    ));
+                    self.diags
+                        .push(crate::dynamic_use::dynamic_in_pausing_function_diagnostic(
+                            arg.span(),
+                            expected_contract,
+                            &format!("`{name}` is given a `dynamic {expected_contract}`"),
+                        ));
                 }
             }
 
@@ -9737,6 +9758,20 @@ impl<'b> Checker<'b> {
             ) {
                 return Type::Nothing;
             }
+            if let Type::Dynamic { contract } = &elem {
+                if !matches!(method, "add" | "count") {
+                    self.diags
+                        .push(crate::dynamic_use::dynamic_array_use_diagnostic(
+                            method_span,
+                            contract,
+                            &format!("`{method}`"),
+                            &receiver_expr
+                                .map(expr_source_text)
+                                .unwrap_or_else(|| "the list".to_string()),
+                        ));
+                    return Type::Error;
+                }
+            }
             return if let Some(ret) = array_method_return(method, &elem) {
                 ret
             } else {
@@ -9844,30 +9879,14 @@ impl<'b> Checker<'b> {
                         ));
                         return Type::Error;
                     }
-                    // Can't-infer: dynamic dispatch through a vtable from a suspending caller.
-                    // The concrete callee is unknown at compile time so its suspension status
-                    // cannot be determined. Gate on current_fn_suspends: only callers that
-                    // independently reach a suspension point (intra-unit `sleep`) get the
-                    // error; non-suspending callers treat this as a non-suspending leaf per
-                    // design/no-function-coloring.md:75 (the M2 intentional under-approximation).
                     if self.current_fn_suspends {
-                        self.diags.push(Diagnostic::error(
-                            method_span.clone(),
-                            format!(
-                                "Can't determine whether `{method}` suspends — it's a \
-                                 dynamic-dispatch call through a `dynamic {contract}` vtable."
+                        self.diags.push(
+                            crate::dynamic_use::dynamic_in_pausing_function_diagnostic(
+                                method_span,
+                                contract,
+                                &format!("`{method}` is called through a `dynamic {contract}`"),
                             ),
-                            format!(
-                                "Make the boundary explicit: use a concrete type instead of \
-                                 `dynamic {contract}`, or restructure so the call is statically \
-                                 resolvable from inside a suspending function."
-                            ),
-                            "Dynamic dispatch resolves the callee at runtime — the compiler \
-                             can't determine its suspension status at compile time. \
-                             v0.3-M2 requires static resolution for calls from suspending \
-                             functions; dynamic dispatch support for suspending callees \
-                             ships in a future version.",
-                        ));
+                        );
                     }
                     // v0.3-M8 Phase 4: ownership over the same normalized `[receiver,
                     // args…]` list, using the CONTRACT's declared modifiers — the only static

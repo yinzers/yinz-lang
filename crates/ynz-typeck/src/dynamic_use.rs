@@ -152,6 +152,10 @@ fn walk_annotation(
     }
 }
 
+pub fn contract_allows_dynamic(shape_table: &ShapeTable, contract: &str) -> bool {
+    contract_refusal(shape_table, contract).is_none()
+}
+
 fn contract_refusal(shape_table: &ShapeTable, contract: &str) -> Option<ContractRefusal> {
     let definition = shape_table.get(contract)?;
     let first_refusal = |sig: &ContractSigDef| {
@@ -336,4 +340,80 @@ pub fn dynamic_not_followed_diagnostic(
 pub struct DynamicWidening {
     pub shape: String,
     pub contract: String,
+}
+
+pub fn dynamic_store_diagnostic(span: &SourceSpan, contract: &str, value_text: &str) -> Diagnostic {
+    Diagnostic::error(
+        span.clone(),
+        format!(
+            "A `dynamic {contract}` value can't be stored under another name or in a list yet."
+        ),
+        format!(
+            "Use `{value_text}` where it already is: call a function of `{contract}` on it, or \
+             pass it to a function that takes `dynamic {contract}`. To keep it somewhere else, \
+             store the kind itself and make the `dynamic {contract}` from it where you need it. \
+             Storing one `dynamic` value from another ships in a later version."
+        ),
+        "Storing it again needs a second copy, and a copy can only be made when the kind of \
+         value inside is known. A `dynamic` value hides the kind, so Yinz stops here instead of \
+         guessing.",
+    )
+}
+
+pub fn dynamic_given_parameter_diagnostic(
+    span: &SourceSpan,
+    contract: &str,
+    parameter: &str,
+) -> Diagnostic {
+    Diagnostic::error(
+        span.clone(),
+        format!("`{parameter}` can't be written as `give {parameter}: dynamic {contract}` yet."),
+        format!(
+            "Remove `give` and write `{parameter}: dynamic {contract}`, so the caller keeps its \
+             value. Giving a `dynamic {contract}` away ships in a later version."
+        ),
+        "Giving a value away means the function frees it, and freeing a value needs its kind, \
+         which a `dynamic` value hides when it is handed over like this. Yinz stops here \
+         instead of risking a crash.",
+    )
+}
+
+pub fn dynamic_array_use_diagnostic(
+    span: &SourceSpan,
+    contract: &str,
+    what_is_used: &str,
+    list_text: &str,
+) -> Diagnostic {
+    Diagnostic::error(
+        span.clone(),
+        format!("{what_is_used} on an `Array<dynamic {contract}>` isn't available yet."),
+        format!(
+            "Use `add` to put an item in, `count` to count the items, and a `for` loop to go \
+             through them: `for (item in {list_text}) {{ ... }}`. The other list functions on an \
+             `Array<dynamic {contract}>` ship in a later version."
+        ),
+        "These functions would have to copy, move or compare items whose kind is hidden, and \
+         Yinz can't do that safely yet, so it stops here instead of risking a crash.",
+    )
+}
+
+pub fn dynamic_in_pausing_function_diagnostic(
+    span: &SourceSpan,
+    contract: &str,
+    what_happens: &str,
+) -> Diagnostic {
+    Diagnostic::error(
+        span.clone(),
+        format!(
+            "{what_happens} inside a function that can pause, and Yinz can't yet tell whether \
+             that call pauses."
+        ),
+        format!(
+            "Do this work in a function that never pauses (it has no `wait` and no `sleep`), or \
+             use the kind itself instead of `dynamic {contract}` here. Using a `dynamic \
+             {contract}` in a function that can pause ships in a later version."
+        ),
+        "Which function runs is only known while the program runs, and Yinz has to know before \
+         then whether a call can pause. So it stops here instead of risking a crash.",
+    )
 }
