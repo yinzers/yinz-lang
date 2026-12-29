@@ -14517,19 +14517,19 @@ fn lower_sm_match<'ctx, 'g>(
         // fires; the plain `lower_stmt` path below has none. The arm body is itself a
         // straight-line block, so a direct group there is detected with
         // `stmt_block_has_direct_cpu_group`.
-        let arm_routes_to_sm =
-            function_contains_wait(&arm.body)
-                || arm.body.stmts.iter().any(|s| {
-                    stmt_contains_suspending_call(s, cg.suspend_set, &cg.typed.expr_types)
-                })
-                || (cg.m3d_spike
-                    && stmt_block_has_direct_cpu_group(
-                        &arm.body.stmts,
-                        f,
-                        cg.suspend_set,
-                        cg.cpu_hosts,
-                        cg.typed,
-                    ));
+        let arm_routes_to_sm = arm
+            .body
+            .stmts
+            .iter()
+            .any(|stmt| stmt_needs_sm_walker(cg, stmt))
+            || (cg.m3d_spike
+                && stmt_block_has_direct_cpu_group(
+                    &arm.body.stmts,
+                    f,
+                    cg.suspend_set,
+                    cg.cpu_hosts,
+                    cg.typed,
+                ));
         let locals_snapshot = cg.locals.clone();
         // `is Variant =>`: re-point the scrutinee binding at the variant payload for the arm
         // body, the same window typeck's overlay uses. A `wait` inside the arm re-derives the
@@ -14584,11 +14584,10 @@ fn lower_sm_match<'ctx, 'g>(
     // Else arm (if present).
     if let Some(else_body) = else_arm {
         cg.builder.position_at_end(final_fallthrough_bb);
-        let else_routes_to_sm = function_contains_wait(else_body)
-            || else_body
-                .stmts
-                .iter()
-                .any(|s| stmt_contains_suspending_call(s, cg.suspend_set, &cg.typed.expr_types))
+        let else_routes_to_sm = else_body
+            .stmts
+            .iter()
+            .any(|stmt| stmt_needs_sm_walker(cg, stmt))
             || (cg.m3d_spike
                 && stmt_block_has_direct_cpu_group(
                     &else_body.stmts,
