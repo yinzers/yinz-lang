@@ -1,0 +1,13 @@
+# core=13 load=20.91 24.13 25.59
+main                   median    33.24  p25    18.77  min    16.73 ms
+unchecked_only         median    17.21  p25    14.26  min    12.49 ms
+soa_trusted_checked    median    19.98  p25    16.05  min    14.11 ms
+flag_defer             median    38.01  p25    31.56  min    27.87 ms
+replay_only            median    37.19  p25    31.52  min    27.29 ms
+bound_fold             median    19.16  p25    14.14  min    12.13 ms
+bound_offset           median    13.76  p25    10.03  min     8.61 ms
+unchecked_trusted      median     9.42  p25     6.67  min     5.75 ms
+rust_soa               median     8.28  p25     6.04  min     5.08 ms
+rust_soa_chk           median    17.38  p25    12.48  min    11.06 ms
+rust_vec               median    19.33  p25    15.69  min    14.11 ms
+rust_vec_chk           median    21.77  p25    16.53  min    14.19 ms

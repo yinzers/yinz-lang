@@ -1,0 +1,7 @@
+# core=11 load=21.63 24.14 25.56
+main                   median    39.01  p25    37.05  min    32.18 ms
+bound_fold             median    21.08  p25    20.22  min    17.56 ms
+bound_offset           median    15.70  p25    14.73  min    12.71 ms
+unchecked_trusted      median    11.10  p25    10.38  min     9.14 ms
+rust_soa               median     9.47  p25     8.59  min     7.51 ms
+rust_soa_chk           median    21.30  p25    20.29  min    18.30 ms

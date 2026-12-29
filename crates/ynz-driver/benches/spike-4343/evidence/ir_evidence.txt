@@ -1,0 +1,91 @@
+## bound_offset (YNZ_SPIKE_OVF=bound_off): vector.body from the optimized IR
+vector.body:                                      ; preds = %vector.body, %vector.ph
+  %index = phi i64 [ 0, %vector.ph ], [ %index.next, %vector.body ]
+  %vec.phi = phi <2 x i64> [ %1, %vector.ph ], [ %17, %vector.body ]
+  %vec.phi40162 = phi <2 x i64> [ zeroinitializer, %vector.ph ], [ %18, %vector.body ]
+  %vec.phi40163 = phi <2 x i64> [ zeroinitializer, %vector.ph ], [ %15, %vector.body ]
+  %vec.phi40164 = phi <2 x i64> [ zeroinitializer, %vector.ph ], [ %16, %vector.body ]
+  %2 = shl i64 %index, 3
+  %3 = getelementptr i8, ptr %for_get_call_soa_data, i64 %2
+  %4 = getelementptr i64, ptr %3, i64 2
+  %wide.load = load <2 x i64>, ptr %3, align 8
+  %wide.load40165 = load <2 x i64>, ptr %4, align 8
+  %5 = getelementptr i8, ptr %3, i64 8192
+  %6 = getelementptr i8, ptr %3, i64 8208
+  %wide.load40166 = load <2 x i64>, ptr %5, align 8
+  %wide.load40167 = load <2 x i64>, ptr %6, align 8
+  %7 = add <2 x i64> %wide.load, %broadcast.splat
+  %8 = add <2 x i64> %wide.load40165, %broadcast.splat
+  %9 = add <2 x i64> %wide.load, %vec.phi
+  %10 = add <2 x i64> %wide.load40165, %vec.phi40162
+  %11 = add <2 x i64> %wide.load40166, %broadcast.splat
+  %12 = add <2 x i64> %wide.load40167, %broadcast.splat
+  %13 = or <2 x i64> %7, %vec.phi40163
+  %14 = or <2 x i64> %8, %vec.phi40164
+  %15 = or <2 x i64> %13, %11
+  %16 = or <2 x i64> %14, %12
+  %17 = add <2 x i64> %9, %wide.load40166
+  %18 = add <2 x i64> %10, %wide.load40167
+  %index.next = add nuw i64 %index, 4
+  %19 = icmp eq i64 %index.next, %n.vec
+  br i1 %19, label %middle.block, label %vector.body, !llvm.loop !1
+
+middle.block:                                     ; preds = %vector.body
+
+## flag_defer (YNZ_SPIKE_OVF=defer, trusted SoA read): why LLVM refuses
+remark: <unknown>:0:0: loop not vectorized: value that could not be identified as reduction is used outside the loop
+remark: <unknown>:0:0: loop not vectorized
+
+## main loop (unmodified): two overflow exits, each storing @ynz_preempt_budget
+for_body:                                         ; preds = %for_body.preheader, %ov_ok37882
+  %preempt_budget_after3785739993 = phi i64 [ %preempt_budget_after37857, %ov_ok37882 ], [ %preempt_budget_after3785739989, %for_body.preheader ]
+  %acc.139992 = phi i64 [ %sum37880, %ov_ok37882 ], [ %acc.039996, %for_body.preheader ]
+  %for_i.039991 = phi i64 [ %next_i, %ov_ok37882 ], [ 0, %for_body.preheader ]
+  %for_get_call_soa_ib = icmp ult i64 %for_i.039991, 1024
+  br i1 %for_get_call_soa_ib, label %for_get_call_soa_hit, label %for_get_call_soa_cont
+
+for_get_call_soa_hit:                             ; preds = %for_body
+  %for_get_call_soa_data = load ptr, ptr %soa_new, align 8
+  %for_get_call_soa_scale = shl nuw nsw i64 %for_i.039991, 3
+  %for_get_call_soa_x_addr = getelementptr i8, ptr %for_get_call_soa_data, i64 %for_get_call_soa_scale
+  %for_get_call_soa_f0 = load i64, ptr %for_get_call_soa_x_addr, align 8
+  %for_get_call_soa_off37859 = or disjoint i64 %for_get_call_soa_scale, 8192
+  %for_get_call_soa_y_addr = getelementptr i8, ptr %for_get_call_soa_data, i64 %for_get_call_soa_off37859
+  %for_get_call_soa_f1 = load i64, ptr %for_get_call_soa_y_addr, align 8
+  br label %for_get_call_soa_cont
+
+for_get_call_soa_cont:                            ; preds = %for_body, %for_get_call_soa_hit
+  %for_get_out.sroa.0.2 = phi i64 [ %for_get_call_soa_f0, %for_get_call_soa_hit ], [ 0, %for_body ]
+  %for_get_out.sroa.4.2 = phi i64 [ %for_get_call_soa_f1, %for_get_call_soa_hit ], [ 0, %for_body ]
+  %ov_res = tail call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %acc.139992, i64 %for_get_out.sroa.0.2)
+  %ov = extractvalue { i64, i1 } %ov_res, 1
+  br i1 %ov, label %ov_panic, label %ov_ok
+
+ov_ok:                                            ; preds = %for_get_call_soa_cont
+  %sum = extractvalue { i64, i1 } %ov_res, 0
+  %ov_res37879 = tail call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %sum, i64 %for_get_out.sroa.4.2)
+  %ov37881 = extractvalue { i64, i1 } %ov_res37879, 1
+  br i1 %ov37881, label %ov_panic37883, label %ov_ok37882
+
+ov_panic:                                         ; preds = %for_get_call_soa_cont
+  store i64 %preempt_budget_after3785739993, ptr @ynz_preempt_budget, align 8
+  tail call void @ynz_panic_overflow(ptr nonnull @.panic.iadd, ptr nonnull @.source.file, i32 85680, i32 0)
+  unreachable
+
+ov_ok37882:                                       ; preds = %ov_ok
+  %sum37880 = extractvalue { i64, i1 } %ov_res37879, 0
+  %next_i = add nuw nsw i64 %for_i.039991, 1
+  %preempt_budget_after37857 = add i64 %preempt_budget_after3785739993, -1
+  %exitcond.not = icmp eq i64 %next_i, %for_cnt_len
+  br i1 %exitcond.not, label %ov_ok37888, label %for_body
+
+ov_panic37883:                                    ; preds = %ov_ok
+  store i64 %preempt_budget_after3785739993, ptr @ynz_preempt_budget, align 8
+  tail call void @ynz_panic_overflow(ptr nonnull @.panic.iadd, ptr nonnull @.source.file, i32 85680, i32 0)
+  unreachable
+
+ov_ok37888:                                       ; preds = %ov_ok37882, %while_body
+
+## unchecked arithmetic alone (YNZ_SPIKE_OVF=unchecked): vector.body count = 0
+## unchecked + trusted SoA read: vector.body count = 7
+## overflow checks kept + trusted SoA read only: vector.body count = 0
