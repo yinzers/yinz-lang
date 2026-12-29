@@ -1,0 +1,18 @@
+function member(values: Array<Int>, label: String, reps: Int) -> Int {
+  let acc = 0
+  let i = 0
+  while (i < reps) {
+    acc = acc + values[i % 8].or(0) * (i % 7 + 1) + label.count()
+    i = i + 1
+  }
+  return acc
+}
+
+function entrypoint() -> Nothing {
+  let values = [3, 1, 4, 1, 5, 9, 2, 6]
+  let first = `alpha`
+  let second = `omega!`
+  let a = member(values, first, 33554432)
+  let b = member(values, second, 33554432)
+  print((a + b).toString())
+}
