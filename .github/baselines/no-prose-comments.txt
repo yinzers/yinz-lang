@@ -1,9 +1,9 @@
 15 .claude/planning/done/2026-07-03-v0-3-m5-auto-soa/spike-notes/s3_bench.rs
-174 crates/ynz-abi/src/lib.rs
+166 crates/ynz-abi/src/lib.rs
 47 crates/ynz-ast/src/equality.rs
 367 crates/ynz-ast/src/nodes.rs
 18 crates/ynz-codegen/src/artifact.rs
-7384 crates/ynz-codegen/src/emit.rs
+7383 crates/ynz-codegen/src/emit.rs
 26 crates/ynz-codegen/src/lib.rs
 122 crates/ynz-codegen/src/queries.rs
 227 crates/ynz-codegen/src/runtime_decls.rs
@@ -225,7 +225,7 @@
 133 crates/ynz-runtime/src/arc.rs
 870 crates/ynz-runtime/src/channel.rs
 327 crates/ynz-runtime/src/handle.rs
-1707 crates/ynz-runtime/src/lib.rs
+1698 crates/ynz-runtime/src/lib.rs
 193 crates/ynz-runtime/src/loom_tests.rs
 1110 crates/ynz-runtime/src/runtime.rs
 43 crates/ynz-runtime/src/sync.rs

@@ -1,7 +1,7 @@
 //! v0.3-M9 C3a: string ownership at the compiled-program boundary.
 //!
-//! A `string` is a pointer to NUL-terminated bytes with an 8-byte header in front (0 for static
-//! bytes, the byte capacity for owned bytes); `ynz_string_release` frees only the owned ones.
+//! A `string` is a pointer to NUL-terminated bytes with a 16-byte header in front (capacity: 0 for
+//! static bytes, the byte capacity for owned bytes; then the code-point count); `ynz_string_release` frees only the owned ones.
 //! These tests run whole programs; the runtime-level contract is `ynz-runtime/tests/string_release.rs`.
 //!
 //! The High table is memory safety (a string freed twice, freed while static, or aliased; a bignum

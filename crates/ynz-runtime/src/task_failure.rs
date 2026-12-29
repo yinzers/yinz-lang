@@ -61,16 +61,7 @@ pub(crate) fn interned_static_string(text: &str) -> *const u8 {
     if let Some(&address) = interned.get(text) {
         return address as *const u8;
     }
-    const HEADER_BYTES: usize = 8;
-    let words = (HEADER_BYTES + text.len() + 1).div_ceil(8);
-    let storage: &'static mut [u64] = Box::leak(vec![0u64; words].into_boxed_slice());
-    let base = storage.as_mut_ptr() as *mut u8;
-    // SAFETY: `storage` holds `words * 8 >= HEADER_BYTES + text.len() + 1` zeroed bytes, so the
-    // copy stays inside it and the byte after the text is the NUL.
-    let address = unsafe {
-        std::ptr::copy_nonoverlapping(text.as_ptr(), base.add(HEADER_BYTES), text.len());
-        base.add(HEADER_BYTES)
-    };
+    let address = crate::leaked_static_string(text.as_bytes());
     interned.insert(text.to_owned(), address as usize);
     address
 }

@@ -4,7 +4,7 @@ description: "Locks Yinz's internal string encoding (UTF-8 always) and SIMD impl
 tags:
   - "yinz-compiler"
 created_at: "2026-05-15"
-updated_at: "2026-11-13"
+updated_at: "2026-12-29"
 status: "active"
 author: "patrick"
 metadata:
@@ -17,7 +17,7 @@ User spec: [`docs/reference/REF-strings.md`](../../reference/REF-strings.md) (in
 
 This file locks the internal encoding and the SIMD strategy for the built-in `String` type, and records how string memory is owned and released. The user-facing API (`.byteAt()`, `.get()` by code point, `.graphemeAt()`, `.count()`/`.byteCount()`/`.graphemeCount()`) is in [`docs/internal/implementation/IMP-collections.md`](IMP-collections.md) "String Methods" and [`docs/reference/REF-strings.md`](../../reference/REF-strings.md).
 
-**Built today**: UTF-8 storage, SIMD validation and search, locale-invariant case operations, NFC-aware equality, and the ownership and release rules under "String Ownership and Release". **Designed, not built**: the 24-byte inline-or-heap `YnzString` layout (with the 23-byte inline threshold and `is_nfc_known` bit), the NFC-known propagation table, and `.toLowerCaseLocale(locale)` / `.toUpperCaseLocale(locale)`.
+**Built today**: UTF-8 storage, the code-point count in the string header, SIMD validation and search, locale-invariant case operations, NFC-aware equality, and the ownership and release rules under "String Ownership and Release". **Designed, not built**: the 24-byte inline-or-heap `YnzString` layout (with the 23-byte inline threshold and `is_nfc_known` bit), the NFC-known propagation table, and `.toLowerCaseLocale(locale)` / `.toUpperCaseLocale(locale)`.
 
 ---
 
@@ -117,25 +117,25 @@ A `YnzString` is exactly 24 bytes with 8-byte alignment. The tag byte lives at o
 
 ## String Ownership and Release
 
-Current layout (the 24-byte layout above is not built): a `String` value is one `ptr` to NUL-terminated UTF-8 bytes. A `u64` header sits in front of the first byte (`STRING_HEADER_BYTES = 8`, `STATIC_STRING_HEADER = 0`, `crates/ynz-abi/src/lib.rs:204-216`):
+Current layout (the 24-byte layout above is not built): a `String` value is one `ptr` to NUL-terminated UTF-8 bytes. A 16-byte header sits in front of the first byte: a capacity word, then the code-point count (see "Code-Point Count in the String Header"; `STRING_HEADER_BYTES = 16`, `STATIC_STRING_HEADER = 0`, `crates/ynz-abi/src/lib.rs:209-222`). The capacity word says who owns the bytes:
 
-| Header | Bytes are | Source |
+| Capacity word | Bytes are | Source |
 |---|---|---|
 | `STATIC_STRING_HEADER` (0) | static, never freed (a static string is the only kind never freed; every heap string is released by its owner) | literals, `true`/`false`, options display names, the `none`/placeholder debug text, error-message literals, `[REDACTED]` |
 | any other value | heap, owned; the value is the byte capacity (length + NUL, never 0) | every string the runtime allocates: Interpolation, string methods, `Int`/`Float`/`Number` `.toString()`, bignum results |
 
 Rules:
 
-- Every string source that can reach Yinz code carries the header: codegen emits static strings as `{ i64 0, [N x i8] }` (`build_static_string`, `crates/ynz-codegen/src/emit.rs:35909-35942`), and `heap_string_buffer` (`crates/ynz-runtime/src/lib.rs:642-655`, the one string allocator, counted by `YNZ_ALLOC_COUNTER`) writes the capacity. Compiler-internal C strings (panic text, file names, debug-print fragments) are not `String` values and have no header.
-- `ynz_string_release(ptr)` (`crates/ynz-runtime/src/lib.rs:657-689`) is the one release entry point: null and static bytes are no-ops; heap bytes are freed and counted. It accepts any string, so a caller never needs to know where one came from. Codegen calls it from the one release helper (`Cg::release_fn`, `emit.rs:29334-29345`; the string arm of `release_step`, `emit.rs:28990-29053`) at every scope exit that releases a string (`IMP-ownership.md` "The one release helper").
+- Every string source that can reach Yinz code carries the header: codegen emits static strings as `{ i64 0, i64 count, [N x i8] }` (`build_static_string` in `crates/ynz-codegen/src/emit.rs`), and `heap_string_buffer` (`crates/ynz-runtime/src/lib.rs`, the one string allocator, counted by `YNZ_ALLOC_COUNTER`) writes the capacity and the count. Compiler-internal C strings (panic text, file names, debug-print fragments) are not `String` values and have no header. Every header producer takes its offsets from `ynz_abi`: codegen's `build_static_string`, the runtime's `heap_string_buffer` (heap), `StaticString` (a Rust `static`), and `leaked_static_string` (static bytes built at run time: the task-failure message `interned_static_string` hands to `ynz_error_new`, and the runtime tests' string helper). A new producer goes through one of these, never a hand-laid header.
+- `ynz_string_release(ptr)` (`crates/ynz-runtime/src/lib.rs`) is the one release entry point: null and static bytes are no-ops; heap bytes are freed and counted. It accepts any string, so a caller never needs to know where one came from. Codegen calls it from the one release helper (`Cg::release_fn`, `emit.rs:29334-29345`; the string arm of `release_step`, `emit.rs:28990-29053`) at every scope exit that releases a string (`IMP-ownership.md` "The one release helper").
 - A heap string has exactly one owner when it is released. A store guarantees that with the rule in "Storing a string" below.
 - A conversion result is never shared: two `.toString()` results alive together are two strings.
 - `print(n)` and `${n}` of an `Int`, `Float` or `Number` build no string: the text is read once and dropped, so codegen calls a runtime entry that formats and writes (`ynz_{int,float,decimal}_print`) or appends to the string builder (`ynz_{int,float,decimal}_append`; `crates/ynz-runtime/src/lib.rs:288-360`), with nothing to release. `Int` formats into a stack buffer owned by that call (never shared across calls or threads); `Float` prints from one and appends by formatting straight into the builder; `Number` keeps the one `String` the numerics crate returns (the only allocation left). Only `.toString()` returns an owned heap string. Test: `v03_m9_string_ownership` counts heap strings for each case.
-- Cost: 8 header bytes per string, one 8-byte store per allocation, one load and compare per release, no atomics.
+- Cost: 16 header bytes per string, two 8-byte stores per allocation, one load and compare per release, no atomics.
 
 ### Storing a string
 
-One rule, applied at every place that keeps a string: **a store takes a string by move when typeck's record says nothing else can reach it, and otherwise by an owned copy.** The record is `TypedModule::string_moves` (`StringMoves`, `crates/ynz-typeck/src/string_ownership.rs:46-52`, filled by the one liveness walk `record_moves_and_reads`, `:96-118`); codegen reads it and decides nothing itself. The copy is `OwnedCopy::StringClone` (`owned_copy_plan`, `crates/ynz-typeck/src/owned_copy.rs:147-332`; the runtime entry `ynz_string_clone`, `crates/ynz-runtime/src/lib.rs:691-708`, a fresh counted heap string with the same bytes), made through the one `emit_owned_copy` seam (`crates/ynz-codegen/src/emit.rs:28103-28387`). Codegen reaches that seam through one function, `own_string_for_store` (`emit.rs:22446-22464`: a string remembered as movable is taken as it is, any other is copied); there is no second copy routine. A string missing from the record is copied, so a gap in the record costs an allocation, never a double free.
+One rule, applied at every place that keeps a string: **a store takes a string by move when typeck's record says nothing else can reach it, and otherwise by an owned copy.** The record is `TypedModule::string_moves` (`StringMoves`, `crates/ynz-typeck/src/string_ownership.rs:46-52`, filled by the one liveness walk `record_moves_and_reads`, `:96-118`); codegen reads it and decides nothing itself. The copy is `OwnedCopy::StringClone` (`owned_copy_plan`, `crates/ynz-typeck/src/owned_copy.rs:147-332`; the runtime entry `ynz_string_clone`, `crates/ynz-runtime/src/lib.rs:751`, a fresh counted heap string with the same bytes and count), made through the one `emit_owned_copy` seam (`crates/ynz-codegen/src/emit.rs:28103-28387`). Codegen reaches that seam through one function, `own_string_for_store` (`emit.rs:22446-22464`: a string remembered as movable is taken as it is, any other is copied); there is no second copy routine. A string missing from the record is copied, so a gap in the record costs an allocation, never a double free.
 
 The stores that take the rule: a `let`/`const` binding and an assignment, a shape field, an array literal element, `add` and index assignment, a `fixed` element, a map key (stored by raw pointer) and a map value, a channel `send`, a `background` argument, a value entering a union slot (`let`, field, argument, `.or()` fallback), a `return`, and the payload of a `Maybe<String>` that is bound, stored or returned.
 
@@ -163,6 +163,64 @@ Cost: a store clones only a borrowed string (a literal, a field or parameter rea
 Test: `v03_m9_c3b_string_store` counts heap strings for each store kind and runs each under AddressSanitizer at both optimization levels.
 
 Under the 24-byte layout above, the rules carry over unchanged. What changes is where the "static" marker lives: inline strings (23 bytes or fewer) own nothing, so releasing one is a no-op; for the heap form the marker moves from the pre-header into the value (`len` bit 0, which this layout reserves, is the proposed "static, not owned" bit), the header word and the 8-byte allocation prefix go away, and `ynz_string_release` takes the 24-byte value.
+
+---
+
+## Code-Point Count in the String Header
+
+**Decision**: every `String` carries its code-point count in a second header word, written once when the string is created. `.count()` reads that word and runs no code. Card #4211.
+
+**Why**: `ynz_string_count` validated and walked the whole string on every call, 9.8 ns per call on a 5-byte string, about 70-78% of `typed_members`' gap to Rust and about 31% of `string_cycle`'s (spike #4206). A read of a word an owner wrote once is a load LLVM can hoist out of a loop; a call into the runtime is not.
+
+### Layout
+
+`STRING_HEADER_BYTES` is 16. The header sits in front of the first byte:
+
+| Offset from the first byte | Word | Holds |
+|---|---|---|
+| -16 | capacity | `STATIC_STRING_HEADER` (0) for static bytes, else the byte capacity (length + NUL, never 0) |
+| -8 | code-point count | the number of Unicode code points before the NUL, as an `i64` |
+
+Both offsets are `ynz-abi` constants (`STRING_CAPACITY_BACK_OFFSET`, `STRING_COUNT_BACK_OFFSET`) that the runtime and codegen both read. The runtime's `StaticString` and codegen's static global are tied to them by compile-time asserts, so the two sides cannot disagree on the layout. A heap string's bytes are 16-aligned after a 16-aligned `malloc`; a static string global is 16-aligned.
+
+### Who writes the count
+
+| Producer | Count |
+|---|---|
+| Static string (codegen, `build_static_string`) | counted at compile time and emitted in the global: `{ i64 0, i64 count, [N x i8] }` |
+| Runtime static (`StaticString::new`, a `const fn`) | counted at compile time |
+| `heap_string_buffer(size, code_point_count)`, the one heap allocator | the caller passes the count, so no caller can forget it |
+| `ynz_string_concat` | the sum of the two operands' counts: O(1) |
+| `ynz_string_clone` | copied from the source |
+| `ynz_string_codepoint_at` | 1 |
+| `Int` `.toString()` | the digit count: ASCII, no scan |
+| string builder (`${}`, debug text), finalized | the builder sums as it appends: `ynz_string_builder_append_string` adds a Yinz string's header count, `ynz_int_append`/`ynz_float_append`/`ynz_decimal_append` add their ASCII length, and `ynz_string_builder_append_text` (a compiler fragment with no header) scans. Interpolation literals and debug fragments are static strings, so they take the header path |
+| every other producer (from-static, `heap_string_from_bytes`, so toUpperCase, trim, substring, replace, split, grapheme_at) | one scan of the bytes: count the bytes that are not UTF-8 continuation bytes, which the compiler vectorizes |
+
+The count is final when the string exists. No runtime string entry edits a string in place (each returns a new string or a non-string value), so nothing updates it.
+
+### Why written at creation, not cached on first read
+
+A lazy cache would write into the string from `.count()`. That contradicts the `noalias readonly` attribute codegen already puts on a string parameter (`emit.rs:1803-1884`), and a write into a static string's read-only global would fault. Writing once at creation keeps the string immutable after it is built, so the attribute stays true and LLVM can hoist the load.
+
+### What `.count()` compiles to
+
+Codegen emits a load of the count word, `load i64, ptr (first byte - 8)`, in place of the call (`load_string_count` in `crates/ynz-codegen/src/emit.rs`, used by the `.count()` arm and the `for (c in s)` count). `ynz_string_count` stays an exported runtime function that reads the same word. `ynz_string_byte_count` is unchanged.
+
+### Contract
+
+- Every `String` that reaches Yinz code is valid UTF-8 (the compiler's source read rejects invalid UTF-8, and every runtime producer builds from a Rust `&str`, a `char` or ASCII digits; no entry turns outside bytes into a `String`), so the count equals the old `chars().count()`. The old `unwrap_or("")` branch (count 0 for invalid bytes) was unreachable and is gone; card #4211 lists every producer.
+- The runtime functions that take a string (`ynz_string_count`, `ynz_string_concat`, `ynz_string_clone`) read its header, so they take only strings with one, as `ynz_string_release` already does. Runtime tests build their inputs with `StaticString` or `leaked_static_string`, never a bare C string.
+
+### Cost
+
+- One more `u64` per string: 8 bytes in the binary per static string, 8 per heap allocation, one more 8-byte store per allocation.
+- One scan of the bytes at creation for the producers in the table that scan; none for concat, clone, `codepoint_at` and `Int` `.toString()`.
+- `.count()` becomes one load, 0 instructions in a loop when LLVM hoists it.
+
+### Proof
+
+Tests: `crates/ynz-driver/tests/v03_m9_string_count_header.rs` (every kind of string at `-O0` and `-O2`, ASan and leak clean, alloc/free counts balanced; the loop's `.count()` is a load, not a call), and the runtime unit table `string_count_case!` in `crates/ynz-runtime/src/lib.rs` (every producer writes its code-point count).
 
 ---
 

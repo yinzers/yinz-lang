@@ -206,16 +206,13 @@ pub const fn bg_arg_kind_is_releasable_payload(kind: u64) -> bool {
         && kind != BG_ARG_KIND_ARC_BLOCK
 }
 
-// ── String ownership header ──────────────────────────────────────────────────
-//
-// A `string` is a pointer to NUL-terminated UTF-8 bytes. STRING_HEADER_BYTES bytes in front of
-// those bytes hold one u64 that tells `ynz_string_release` whether the bytes are owned.
-// Codegen emits it in front of every static string (`{ i64, [N x i8] }`); the runtime writes it
-// in front of every heap string. One home here so the two sides cannot drift on the layout.
+pub const STRING_HEADER_BYTES: u64 = 16;
+pub const STRING_CAPACITY_BACK_OFFSET: u64 = 16;
+pub const STRING_COUNT_BACK_OFFSET: u64 = 8;
 
-/// Bytes of header in front of a string's first byte. A multiple of 8 so the string bytes stay
-/// 8-aligned after a 16-aligned `malloc`.
-pub const STRING_HEADER_BYTES: u64 = 8;
+const _: () = assert!(STRING_HEADER_BYTES == STRING_CAPACITY_BACK_OFFSET);
+const _: () = assert!(STRING_COUNT_BACK_OFFSET < STRING_CAPACITY_BACK_OFFSET);
+
 pub const ARRAY_HEADER_BYTES: u64 = 32;
 pub const MAP_HEADER_BYTES: u64 = 72;
 
