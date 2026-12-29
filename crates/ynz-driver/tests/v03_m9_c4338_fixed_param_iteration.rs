@@ -25,4 +25,5 @@ fixed_param_iteration_case! {
     medium_for_over_unsized_fixed_string_parameter_lists_each_length => assert_balanced("v0_3_m9_c4338_fixed_param_for_string.ynz", "A\nbb\n2\nx\nY\nzz\n3\n");
     medium_for_over_unsized_fixed_shape_parameter_reads_each_length => assert_balanced("v0_3_m9_c4338_fixed_param_for_shape.ynz", "A\nbb\n3\nC\ndd\ne\n28\n");
     medium_shape_loop_variable_of_fixed_parameter_read_after_wait_is_not_garbage_or_segfault => assert_balanced("v0_3_m9_c4338_fixed_param_for_shape_after_wait.ynz", "A\nbb\n3\n");
+    medium_shape_loop_variable_of_local_fixed_read_after_wait_is_not_garbage_or_segfault => assert_balanced("v0_3_m9_c4338_fixed_local_for_shape_after_wait.ynz", "A\nbb\n3\n");
 }
