@@ -163,7 +163,7 @@ if (figure is Circle && figure.radius > 4.0) {
 
 The right side of `||` knows the opposite: in `!(figure is Square) || figure.side > 2.0`, the `figure.side` part runs only when `figure` is a `Square`.
 
-While the compiler knows the type, you cannot give the value a new one: `figure = other` inside `if (figure is Circle) { ... }` is an error, because `other` could be a `Square`. Put the new value in a new variable, or change `figure` after the check ends.
+While the compiler knows the type, you can give the value a new one, but you cannot read it again before the check ends: after `figure = other` inside `if (figure is Circle) { ... }`, `other` could be a `Square`, so `figure.radius` is an error. Make the change the last thing you do with `figure` in the check, or put the new value in a new variable. An assignment inside a loop in the check is an error too.
 
 `is` narrows only when the check alone decides the type. `figure is Circle || other is Circle` does not, because either side could be the one that is true, so `figure.radius` is still refused inside it.
 

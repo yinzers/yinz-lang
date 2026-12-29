@@ -151,25 +151,25 @@ union_condition_narrowing_high_case! {
             &["until you know which type they hold", "if (value is Circle)"],
         );
     }
-    high_an_assignment_to_a_binding_inside_its_is_arm_reads_the_old_payload_slot => {
+    high_a_read_after_an_assignment_inside_its_is_arm_reads_the_old_payload_slot => {
         assert_refused_with(
             "v0_3_m9_union_assign_in_arm_refused.ynz",
-            &["cannot be changed here", "checked that it is a `Circle`"],
+            &["was changed above", "no longer be a `Circle`"],
         );
     }
-    high_an_assignment_to_a_binding_inside_its_is_condition_body_reads_the_old_payload_slot => {
+    high_a_read_after_an_assignment_inside_its_is_condition_body_reads_the_old_payload_slot => {
         assert_refused_with(
             "v0_3_m9_union_assign_in_if_body_refused.ynz",
-            &["cannot be changed here", "checked that it is a `Circle`"],
+            &["was changed above", "no longer be a `Circle`"],
         );
     }
-    high_an_assignment_to_a_binding_after_its_early_return_check_reads_the_old_payload_slot => {
+    high_a_read_after_an_assignment_in_the_early_return_tail_reads_the_old_payload_slot => {
         assert_refused_with(
             "v0_3_m9_union_assign_after_early_return_refused.ynz",
-            &["cannot be changed here", "checked that it is a `Circle`"],
+            &["was changed above", "no longer be a `Circle`"],
         );
     }
-    high_an_assignment_outside_every_check_or_to_a_shadowing_binding_is_refused_wrongly => {
+    high_an_assignment_outside_every_check_or_to_a_shadowing_binding_must_still_compile => {
         at_both_optimization_levels(|no_optimize| {
             assert_fixture_prints(
                 "v0_3_m9_union_assign_outside_the_check.ynz",
@@ -178,5 +178,23 @@ union_condition_narrowing_high_case! {
                 CONDITION_READS_THE_PAYLOAD,
             );
         });
+    }
+    high_an_assignment_inside_a_loop_in_the_narrowed_region_reads_the_old_payload_slot_next_pass => {
+        assert_refused_with(
+            "v0_3_m9_union_assign_in_loop_refused.ynz",
+            &["cannot be changed inside a loop here", "checked that it is a `Circle`"],
+        );
+    }
+    high_an_assignment_that_is_the_last_use_in_a_narrowed_region_must_still_replace_and_release_the_union => {
+        at_both_optimization_levels(|no_optimize| {
+            let program = build("v0_3_m9_union_assign_as_last_use.ynz", no_optimize);
+            let (run, counters) = run_counted(&program);
+            assert_eq!(run.stdout, "1.0\ncircle2\nsquare5\nend\n", "no_optimize={no_optimize}");
+            assert_strings_balanced("assign as last use", &counters, no_optimize);
+        });
+        assert_asan_clean_and_prints_at_both_levels(
+            "v0_3_m9_union_assign_as_last_use.ynz",
+            "1.0\ncircle2\nsquare5\nend\n",
+        );
     }
 }

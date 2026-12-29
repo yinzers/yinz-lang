@@ -925,7 +925,14 @@ pub struct ArcLoopHoist {
 
 struct UnionNarrowing {
     name: String,
-    enclosing: Option<(Type, SourceSpan)>,
+    enclosing: Option<NarrowedBinding>,
+}
+
+struct NarrowedBinding {
+    variant: Type,
+    defined_at: SourceSpan,
+    loop_depth: usize,
+    assigned: bool,
 }
 
 /// The type-annotated view of a module.
@@ -1927,10 +1934,10 @@ struct Checker<'b> {
     /// Flow-sensitive tracking: binding names known to be non-none inside an `.exists()` guard.
     maybe_non_none: HashSet<String>,
     /// M6: binding names narrowed to a specific union variant inside an `is`-arm body.
-    /// Maps binding name → (narrowed variant type, the narrowed binding's `defined_at`). The
-    /// overlay applies only while the name still resolves to that binding: a `let` in the arm
-    /// that reuses the name is a different binding (`active_union_narrowing`).
-    union_narrowed: HashMap<String, (Type, SourceSpan)>,
+    /// Maps binding name → its narrowing (`NarrowedBinding`). The overlay applies only while the
+    /// name still resolves to the narrowed binding: a `let` in the arm that reuses the name is a
+    /// different binding (`active_union_narrowing`).
+    union_narrowed: HashMap<String, NarrowedBinding>,
     /// Flow-sensitive: binding IDENTITIES (`ScopeEntry::alias_class`, not names) known to be
     /// in the success state after a `.failed() == false` check or after auto-propagation
     /// fired. These bindings have narrowed from `ErrorsCapable<T>` to `T`.
@@ -4706,6 +4713,7 @@ impl<'b> Checker<'b> {
     ) {
         self.note_binding_use(target, target_span);
         let value_ty = self.infer_expr(value, None);
+        self.note_assignment_to_narrowed_union(target, target_span);
 
         match self.scope.lookup(target) {
             None => {
@@ -4733,17 +4741,6 @@ impl<'b> Checker<'b> {
                     format!("`{target}` is the loop variable — it cannot be changed inside the loop body."),
                     format!("Declare a separate variable if you need a counter: `let count = {target}`"),
                     "The loop variable steps through values automatically each iteration. Changing it inside the body would cause confusing behavior.",
-                ));
-            }
-            Some(_) if self.active_union_narrowing(target).is_some() => {
-                let narrowed_name = self
-                    .active_union_narrowing(target)
-                    .map_or_else(String::new, |ty| type_name(&ty));
-                self.diags.push(Diagnostic::error(
-                    target_span.clone(),
-                    format!("`{target}` cannot be changed here: the code above checked that it is a `{narrowed_name}`."),
-                    format!("Put the new value in a new variable (`let next = ...`), or change `{target}` outside this check."),
-                    format!("Inside this check the compiler reads `{target}` as a `{narrowed_name}`. A new value could be another type in the union, and reading it as a `{narrowed_name}` would give garbage."),
                 ));
             }
             Some(entry) if entry.is_const => {
@@ -4808,12 +4805,14 @@ impl<'b> Checker<'b> {
         let defined_at = self.scope.lookup(name)?.defined_at.clone();
         let enclosing = self.union_narrowed.insert(
             name.to_string(),
-            (
-                Type::Shape {
+            NarrowedBinding {
+                variant: Type::Shape {
                     name: variant.to_string(),
                 },
                 defined_at,
-            ),
+                loop_depth: self.loop_body_frames.len(),
+                assigned: false,
+            },
         );
         Some(UnionNarrowing {
             name: name.to_string(),
@@ -7161,9 +7160,51 @@ impl<'b> Checker<'b> {
     ///
     /// Time: O(s) for s scopes searched by `scope.lookup`  Space: O(1)
     fn active_union_narrowing(&self, name: &str) -> Option<Type> {
-        let (narrowed_ty, narrowed_binding) = self.union_narrowed.get(name)?;
+        let narrowed = self.union_narrowed.get(name)?;
         let current = self.scope.lookup(name)?;
-        (current.defined_at == *narrowed_binding).then(|| narrowed_ty.clone())
+        (current.defined_at == narrowed.defined_at).then(|| narrowed.variant.clone())
+    }
+
+    fn note_assignment_to_narrowed_union(&mut self, target: &str, target_span: &SourceSpan) {
+        let Some(narrowed_ty) = self.active_union_narrowing(target) else {
+            return;
+        };
+        let narrowed_name = type_name(&narrowed_ty);
+        let loop_depth_now = self.loop_body_frames.len();
+        let Some(narrowed) = self.union_narrowed.get_mut(target) else {
+            return;
+        };
+        if loop_depth_now > narrowed.loop_depth {
+            self.diags.push(Diagnostic::error(
+                target_span.clone(),
+                format!("`{target}` cannot be changed inside a loop here: the code above checked that it is a `{narrowed_name}`."),
+                format!("Change `{target}` after the loop, or put the new value in a new variable (`let next = ...`)."),
+                format!("The loop runs again after the change, and the next pass would still read `{target}` as a `{narrowed_name}`. The new value could be another type in the union, and reading it as a `{narrowed_name}` would give garbage."),
+            ));
+            return;
+        }
+        narrowed.assigned = true;
+    }
+
+    fn report_read_of_changed_narrowed_union(&mut self, name: &str, span: &SourceSpan) -> bool {
+        let Some(narrowed_ty) = self.active_union_narrowing(name) else {
+            return false;
+        };
+        if !self
+            .union_narrowed
+            .get(name)
+            .is_some_and(|narrowed| narrowed.assigned)
+        {
+            return false;
+        }
+        let narrowed_name = type_name(&narrowed_ty);
+        self.diags.push(Diagnostic::error(
+            span.clone(),
+            format!("`{name}` was changed above, so it may no longer be a `{narrowed_name}`."),
+            format!("Read `{name}` only before the change, or make the change after this check ends."),
+            format!("The check that made `{name}` a `{narrowed_name}` ran before the new value was stored. The new value could be another type in the union, and reading it as a `{narrowed_name}` would give garbage."),
+        ));
+        true
     }
 
     /// Report the read of `name` at `span` when its binding is consumed (given, sent or stored);
@@ -7207,6 +7248,9 @@ impl<'b> Checker<'b> {
         // source); only the narrowed case returns here — the un-narrowed path continues
         // below to the ErrorsCapable narrowing the overlay window bypasses.
         if self.active_union_narrowing(name).is_some() {
+            if self.report_read_of_changed_narrowed_union(name, span) {
+                return Type::Error;
+            }
             if let Some(narrowed_ty) = self.binding_ty_narrowed(name) {
                 return narrowed_ty;
             }
