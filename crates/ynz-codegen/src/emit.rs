@@ -851,6 +851,7 @@ pub fn emit_artifact(
     // (shape-type emission + padded-alloca alignment); ZERO consumers of
     // `layout.arrays` exist until Phase 5's SoA lowering lands.
     layout: &ynz_typeck::soa::LayoutDecisions,
+    int_ranges: &ynz_typeck::int_ranges::IntRangeFacts,
     // The transitive effective-ownership fixpoint from `check_query` (v0.3-M7 Phase 2,
     // FRAGO 002). `declare_function` consults THIS — never the raw AST ownership
     // modifier — when emitting `readonly`/`noalias` parameter attributes
@@ -923,6 +924,7 @@ pub fn emit_artifact(
         no_auto_parallel,
         m3d_spike,
         layout,
+        int_ranges,
         effective_ownership,
     )?;
 
@@ -1005,6 +1007,7 @@ fn build_module<'ctx, 'g>(
     no_auto_parallel: bool,
     m3d_spike: bool,
     layout: &'g ynz_typeck::soa::LayoutDecisions,
+    int_ranges: &'g ynz_typeck::int_ranges::IntRangeFacts,
     effective_ownership: &'g ynz_typeck::EffectiveOwnershipReport,
 ) -> Result<(), String> {
     // v0.3-M5 P5 step 3 — belt-verify the ONE Phase 4 entry gate (never a second
@@ -1434,6 +1437,7 @@ fn build_module<'ctx, 'g>(
                         no_auto_parallel,
                         m3d_spike,
                         layout,
+                        int_ranges,
                         version,
                     )?;
                 }
@@ -1471,6 +1475,7 @@ fn build_module<'ctx, 'g>(
             sig_table,
             m3d_spike,
             layout,
+            int_ranges,
         )?;
     }
 
@@ -1525,6 +1530,7 @@ fn build_module<'ctx, 'g>(
                 true,
                 false,
                 layout,
+                int_ranges,
                 Some(instance),
             )?;
             continue;
@@ -1546,6 +1552,7 @@ fn build_module<'ctx, 'g>(
             mono_sig,
             &options_table,
             layout,
+            int_ranges,
         )?;
     }
 
@@ -1732,6 +1739,7 @@ fn lower_generic_function<'ctx>(
     mono_sig: &ynz_typeck::generics::MonoSignature,
     options_table: &'_ ynz_typeck::options_table::OptionsTable,
     layout: &'_ ynz_typeck::soa::LayoutDecisions,
+    int_ranges: &'_ ynz_typeck::int_ranges::IntRangeFacts,
 ) -> Result<(), String> {
     let ret_ty = mono_sig.ret_type.clone();
     let ret_is_nothing = matches!(ret_ty, Type::Nothing);
@@ -1755,6 +1763,7 @@ fn lower_generic_function<'ctx>(
         shape_abi_sizes,
         shape_field_abi,
         layout,
+        int_ranges,
         options_table,
         empty_wait_cache(),
         empty_suspend_set(),
@@ -2308,6 +2317,7 @@ struct Cg<'ctx, 'g> {
     // through this field (P4: `padded_shapes` only; P5 adds `arrays` for SoA),
     // never through `typed` directly.
     layout: &'g ynz_typeck::soa::LayoutDecisions,
+    int_ranges: &'g ynz_typeck::int_ranges::IntRangeFacts,
     // M5 P4a: type-param substitution for the current monomorphized instance.
     // Empty for non-generic functions.
     type_subst: HashMap<String, Type>,
@@ -8769,6 +8779,7 @@ fn lower_function<'ctx, 'g>(
     no_auto_parallel: bool,
     m3d_spike: bool,
     layout: &'g ynz_typeck::soa::LayoutDecisions,
+    int_ranges: &'g ynz_typeck::int_ranges::IntRangeFacts,
     version: Option<&ynz_typeck::fixed_length::InstanceKey>,
 ) -> Result<(), String> {
     // v0.3-M2 P7 path selection: functions in the transitive suspend_set get the
@@ -8798,6 +8809,7 @@ fn lower_function<'ctx, 'g>(
             no_auto_parallel,
             m3d_spike,
             layout,
+            int_ranges,
             None,
         );
     }
@@ -8836,6 +8848,7 @@ fn lower_function<'ctx, 'g>(
         shape_abi_sizes,
         shape_field_abi,
         layout,
+        int_ranges,
         options_table,
         wait_cache,
         suspend_set,
@@ -8978,6 +8991,7 @@ fn lower_shape_defaults_initializer<'ctx, 'g>(
     sig_table: &'g SignatureTable,
     m3d_spike: bool,
     layout: &'g ynz_typeck::soa::LayoutDecisions,
+    int_ranges: &'g ynz_typeck::int_ranges::IntRangeFacts,
 ) -> Result<(), String> {
     let shape_name = declaration.name.as_str();
     let shape_def = shape_table
@@ -9004,6 +9018,7 @@ fn lower_shape_defaults_initializer<'ctx, 'g>(
         shape_abi_sizes,
         shape_field_abi,
         layout,
+        int_ranges,
         options_table,
         wait_cache,
         suspend_set,
@@ -9122,6 +9137,7 @@ fn plain_cg<'ctx, 'g>(
     shape_abi_sizes: &'g HashMap<String, u64>,
     shape_field_abi: &'g HashMap<String, Vec<(u64, u64)>>,
     layout: &'g ynz_typeck::soa::LayoutDecisions,
+    int_ranges: &'g ynz_typeck::int_ranges::IntRangeFacts,
     options_table: &'g ynz_typeck::options_table::OptionsTable,
     wait_cache: &'g WaitCache,
     suspend_set: &'g SuspendSet,
@@ -9149,6 +9165,7 @@ fn plain_cg<'ctx, 'g>(
         shape_field_abi,
         soa_bindings: HashMap::new(),
         layout,
+        int_ranges,
         type_subst: HashMap::new(),
         length_subst: HashMap::new(),
         instance_lengths: Vec::new(),
@@ -9312,6 +9329,7 @@ fn lower_function_with_waits<'ctx, 'g>(
     no_auto_parallel: bool,
     m3d_spike: bool,
     layout: &'g ynz_typeck::soa::LayoutDecisions,
+    int_ranges: &'g ynz_typeck::int_ranges::IntRangeFacts,
     instance: Option<&SuspendingInstance>,
 ) -> Result<(), String> {
     let record_name = instance.map_or(f.name.as_str(), |instance| instance.generic_name.as_str());
@@ -9643,6 +9661,7 @@ fn lower_function_with_waits<'ctx, 'g>(
         shape_field_abi,
         soa_bindings: HashMap::new(),
         layout,
+        int_ranges,
         type_subst: instance
             .map(|instance| instance.type_subst.clone())
             .unwrap_or_default(),
@@ -24429,10 +24448,11 @@ fn lower_expr_node<'ctx>(
             Ok(loaded)
         }
 
-        Expr::BinOp { op, lhs, rhs, .. } => {
+        Expr::BinOp { op, lhs, rhs, span } => {
             let lhs_ty = cg.expr_type(lhs);
             let rhs_ty = cg.expr_type(rhs);
-            lower_binop(cg, op, lhs, rhs, &lhs_ty, &rhs_ty)
+            let overflow_is_impossible = cg.int_ranges.is_proven(span);
+            lower_binop(cg, op, lhs, rhs, overflow_is_impossible, &lhs_ty, &rhs_ty)
         }
 
         Expr::UnaryOp { op, operand, .. } => {
@@ -27424,6 +27444,7 @@ fn lower_binop<'ctx>(
     op: &BinOpKind,
     lhs_e: &Expr,
     rhs_e: &Expr,
+    overflow_is_impossible: bool,
     lhs_ty: &Type,
     rhs_ty: &Type,
 ) -> Result<BasicValueEnum<'ctx>, String> {
@@ -27459,7 +27480,15 @@ fn lower_binop<'ctx>(
         }
         _ => operand_ty,
     };
-    let result = lower_binop_operands(cg, op, lhs, rhs, lhs_e.span().start as u32, operand_ty)?;
+    let result = lower_binop_operands(
+        cg,
+        op,
+        lhs,
+        rhs,
+        lhs_e.span().start as u32,
+        overflow_is_impossible,
+        operand_ty,
+    )?;
     for converted in converted_operands {
         cg.builder
             .build_call(cg.rt.ynz_string_release, &[converted.into()], "")
@@ -27475,6 +27504,7 @@ fn lower_binop_operands<'ctx>(
     lhs: BasicValueEnum<'ctx>,
     rhs: BasicValueEnum<'ctx>,
     lhs_start: u32,
+    overflow_is_impossible: bool,
     lhs_ty: &Type,
 ) -> Result<BasicValueEnum<'ctx>, String> {
     use BinOpKind::*;
@@ -27485,6 +27515,7 @@ fn lower_binop_operands<'ctx>(
             rhs.into_int_value(),
             op,
             lhs_start,
+            overflow_is_impossible,
         ),
         (Sub, Type::Int) => int_arith_overflow(
             cg,
@@ -27492,6 +27523,7 @@ fn lower_binop_operands<'ctx>(
             rhs.into_int_value(),
             op,
             lhs_start,
+            overflow_is_impossible,
         ),
         (Mul, Type::Int) => int_arith_overflow(
             cg,
@@ -27499,6 +27531,7 @@ fn lower_binop_operands<'ctx>(
             rhs.into_int_value(),
             op,
             lhs_start,
+            overflow_is_impossible,
         ),
         (Div, Type::Int) => int_divrem(
             cg,
@@ -27751,7 +27784,17 @@ fn int_arith_overflow<'ctx>(
     rhs: inkwell::values::IntValue<'ctx>,
     op: &BinOpKind,
     span_start: u32,
+    overflow_is_impossible: bool,
 ) -> Result<BasicValueEnum<'ctx>, String> {
+    if overflow_is_impossible {
+        let result = match op {
+            BinOpKind::Add => cg.builder.build_int_nsw_add(lhs, rhs, "nsw_add"),
+            BinOpKind::Sub => cg.builder.build_int_nsw_sub(lhs, rhs, "nsw_sub"),
+            BinOpKind::Mul => cg.builder.build_int_nsw_mul(lhs, rhs, "nsw_mul"),
+            _ => unreachable!(),
+        };
+        return result.map(Into::into).map_err(|e| format!("{e}"));
+    }
     let (intrinsic, msg_g) = match op {
         BinOpKind::Add => (cg.rt.sadd_overflow, cg.globals.panic_int_add),
         BinOpKind::Sub => (cg.rt.ssub_overflow, cg.globals.panic_int_sub),

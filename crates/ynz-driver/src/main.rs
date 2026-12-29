@@ -82,6 +82,8 @@ enum Command {
         /// channel-synchronization semantics, not from thread suppression.
         #[arg(long, hide = true)]
         no_auto_parallel: bool,
+        #[arg(long, hide = true)]
+        keep_all_overflow_checks: bool,
         #[arg(
             long,
             help = "Build for a target with no scheduler: auto-parallelization off, and wait, background, sleep and channels rejected"
@@ -125,6 +127,8 @@ enum Command {
         reveal_sensitive: bool,
         #[arg(long, hide = true)]
         no_auto_parallel: bool,
+        #[arg(long, hide = true)]
+        keep_all_overflow_checks: bool,
     },
     /// Format a Yinz source file or project in canonical style.
     ///
@@ -226,12 +230,14 @@ fn main() {
             emit_ir,
             json,
             no_auto_parallel,
+            keep_all_overflow_checks,
             kernel,
             no_optimize,
         } => {
             let build_mode = ynz_parser::BuildModeFlags {
                 no_auto_parallel,
                 kernel,
+                keep_all_overflow_checks,
             };
             if json {
                 // --json mode: run check_query only (no codegen/link); emit NDJSON to stdout.
@@ -286,10 +292,12 @@ fn main() {
             emit_ir,
             reveal_sensitive,
             no_auto_parallel,
+            keep_all_overflow_checks,
         } => {
             let build_mode = ynz_parser::BuildModeFlags {
                 no_auto_parallel,
                 kernel: false,
+                keep_all_overflow_checks,
             };
             let code = run::run(&file, keep, emit_ir, reveal_sensitive, build_mode);
             process::exit(code);

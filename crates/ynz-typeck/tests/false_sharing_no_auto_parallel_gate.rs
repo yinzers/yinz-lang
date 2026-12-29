@@ -38,6 +38,7 @@ fn no_auto_parallel_empties_the_padded_set_and_silences_the_lint() {
     db.set_build_mode(BuildModeFlags {
         no_auto_parallel: true,
         kernel: false,
+        ..BuildModeFlags::default()
     });
     let off = (*check_query(&db, sf)).clone();
 

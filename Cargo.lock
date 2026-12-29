@@ -2640,6 +2640,7 @@ name = "ynz-typeck"
 version = "0.3.4"
 dependencies = [
  "insta",
+ "proptest",
  "salsa",
  "tempfile",
  "ynz-abi",
