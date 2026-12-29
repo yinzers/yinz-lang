@@ -2080,3 +2080,80 @@ fn walked_list_written_in_loop_names_a_string_walk_a_string_suggestion_compiles(
         "let textCopy = holder.text.copy()",
     ));
 }
+
+fn walked_array_remove_program(loop_header: &str, before_loop: &str) -> String {
+    format!(
+        "function entrypoint() -> Nothing {{\n\
+           let names: Array<String> = [`Alice`, `Bob`, `Carol`]\n\
+           {before_loop}\n\
+           for ({loop_header}) {{\n\
+             names.remove(0)\n\
+             print(name)\n\
+           }}\n\
+         }}"
+    )
+}
+
+#[test]
+fn low_array_remove_inside_a_loop_over_the_same_array_is_refused_with_the_registry_text_or_skips_items_silently(
+) {
+    assert_rendered(
+        DiagnosticKind::WalkedCollectionRemovedFromInLoop,
+        &walked_array_remove_program("name in names", ""),
+        &[
+            ("loopVariable", "name"),
+            ("walked", "names"),
+            ("walkedKind", "list"),
+            ("call", "names.remove(0)"),
+            ("copyName", "namesCopy"),
+        ],
+    );
+}
+
+#[test]
+fn low_array_remove_suggestion_walk_a_copy_does_not_compile_or_refuses_removing_from_another_place()
+{
+    assert_compiles(&walked_array_remove_program(
+        "name in namesCopy",
+        "let namesCopy = names.copy()",
+    ));
+}
+
+fn walked_map_remove_program(loop_header: &str, before_loop: &str) -> String {
+    format!(
+        "shape Holder {{ table: Map<String, Int> }}\n\
+         function entrypoint() -> Nothing {{\n\
+           let holder: Holder = {{ table: {{ `p`: 1, `q`: 2 }} }}\n\
+           {before_loop}\n\
+           for ({loop_header}) {{\n\
+             if (entry.value > 1) {{\n\
+               holder.table.remove(entry.key)\n\
+             }}\n\
+           }}\n\
+         }}"
+    )
+}
+
+#[test]
+fn low_map_remove_inside_a_loop_over_the_same_map_field_is_refused_with_the_registry_text_or_skips_entries_silently(
+) {
+    assert_rendered(
+        DiagnosticKind::WalkedCollectionRemovedFromInLoop,
+        &walked_map_remove_program("entry in holder.table", ""),
+        &[
+            ("loopVariable", "entry"),
+            ("walked", "holder.table"),
+            ("walkedKind", "map"),
+            ("call", "holder.table.remove(entry.key)"),
+            ("copyName", "tableCopy"),
+        ],
+    );
+}
+
+#[test]
+fn low_map_remove_suggestion_walk_a_copy_does_not_compile_or_refuses_removing_from_another_place() {
+    assert_compiles(&walked_map_remove_program(
+        "entry in tableCopy",
+        "let tableCopy = holder.table.copy()",
+    ));
+}

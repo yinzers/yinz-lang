@@ -571,7 +571,26 @@ Carol
 
 The position must exist. A position past the end, or below 0, stops your task with an error that names the position and how many items the array holds. Check `.count()` first when you are not sure.
 
-If a `for` loop is walking the array while you remove from it, the loop carries on with the items that are left, so it skips the item after each one you removed. Remove after the loop when every item must be visited.
+A `for` loop cannot call `.remove` on the array it is walking. The compiler refuses it, because the items after a removed one move up and the loop would skip the next item without telling you. Walk a copy and remove from the original:
+
+```ynz
+function entrypoint() -> Nothing {
+  let names: Array<String> = [`Alice`, `Bob`, `Carol`]
+  let namesCopy = names.copy()
+  for (name in namesCopy) {
+    if (name == `Bob`) {
+      names.remove(1)
+    }
+  }
+  print(names.count())
+}
+```
+
+Output:
+
+```text
+2
+```
 
 ---
 
@@ -630,7 +649,9 @@ false
 1
 ```
 
-The entries that are left keep the order they were added in. If a `for` loop is walking the map while you remove from it, the loop carries on with the entries that are left, so it skips the entry after each one you removed.
+The entries that are left keep the order they were added in.
+
+A `for` loop cannot call `.remove` on the map it is walking. The compiler refuses it for the same reason as on an array, and the fix is the same: walk a copy with `.copy()` and remove from the original.
 
 **Brackets work on maps too:**
 

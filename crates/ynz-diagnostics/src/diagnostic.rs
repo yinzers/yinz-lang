@@ -114,6 +114,7 @@ pub enum DiagnosticKind {
     /// the walked place, an element it walks through, or calls a function that does: the
     /// assignment frees the list the loop is still reading. v0.3-M9 C10 (#387), plan #17.
     WalkedListWrittenInLoop,
+    WalkedCollectionRemovedFromInLoop,
     /// A generic call whose declared return union (`nothing | T`, `Tiny | T`) has a type parameter
     /// the call binds to a union that would not be first in the instance's flat union: the value the
     /// instance returns keeps its own tags, which would name other variants. v0.3-M9 C1n (#387).
@@ -217,6 +218,9 @@ impl DiagnosticKind {
                 "BackgroundUnionToGenericParameter"
             }
             DiagnosticKind::WalkedListWrittenInLoop => "WalkedListWrittenInLoop",
+            DiagnosticKind::WalkedCollectionRemovedFromInLoop => {
+                "WalkedCollectionRemovedFromInLoop"
+            }
             DiagnosticKind::GenericUnionBoundOutOfOrder => "GenericUnionBoundOutOfOrder",
             DiagnosticKind::CopyNotIndependent => "CopyNotIndependent",
             DiagnosticKind::SpawnArgNotIndependent => "SpawnArgNotIndependent",
@@ -267,6 +271,7 @@ impl DiagnosticKind {
         "FixedLengthMissingInTaskFunction",
         "BackgroundUnionToGenericParameter",
         "WalkedListWrittenInLoop",
+        "WalkedCollectionRemovedFromInLoop",
         "GenericUnionBoundOutOfOrder",
         "CopyNotIndependent",
         "SpawnArgNotIndependent",
@@ -323,6 +328,7 @@ impl DiagnosticKind {
                 "declare the union type".to_string()
             }
             DiagnosticKind::WalkedListWrittenInLoop => "walk a copy".to_string(),
+            DiagnosticKind::WalkedCollectionRemovedFromInLoop => "walk a copy".to_string(),
             DiagnosticKind::GenericUnionBoundOutOfOrder => {
                 "put the type parameter first".to_string()
             }

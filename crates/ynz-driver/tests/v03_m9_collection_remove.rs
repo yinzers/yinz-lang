@@ -71,12 +71,15 @@ function entrypoint() -> Nothing {
             "3\n1\n",
         ),
         source_case(
-            "high_array_remove_in_a_loop_over_the_array_reads_a_removed_position_or_fails_on_a_stale_count",
+            "high_array_remove_through_a_function_in_a_loop_over_the_array_reads_a_removed_position_or_fails_on_a_stale_count",
             "
+function dropFirst(lend names: Array<String>) -> Nothing {
+  names.remove(0)
+}
 function entrypoint() -> Nothing {
   let names: Array<String> = [`a`, `b`, `c`, `d`]
   for (name in names) {
-    names.remove(0)
+    dropFirst(names)
   }
   print(names.count())
 }
@@ -84,13 +87,16 @@ function entrypoint() -> Nothing {
             "2\n",
         ),
         source_case(
-            "high_array_remove_in_a_loop_that_waits_reads_a_removed_position_or_fails_on_a_stale_count",
+            "high_array_remove_through_a_function_in_a_loop_that_waits_reads_a_removed_position_or_fails_on_a_stale_count",
             "
+function dropFirst(lend names: Array<String>) -> Nothing {
+  names.remove(0)
+}
 function entrypoint() -> Nothing {
   let names: Array<String> = [`a`, `b`, `c`, `d`]
   for (name in names) {
     wait sleep(1)
-    names.remove(0)
+    dropFirst(names)
   }
   print(names.count())
 }
@@ -206,7 +212,7 @@ function entrypoint() -> Nothing {
             "3\n0\n",
         ),
         source_case(
-            "high_map_remove_of_a_shape_value_or_during_a_loop_over_the_map_is_freed_twice_or_leaked",
+            "high_map_remove_of_a_shape_value_is_freed_twice_or_leaked",
             "
 shape Player {
   name: String
@@ -223,12 +229,15 @@ function entrypoint() -> Nothing {
             "Bob\n1\n",
         ),
         source_case(
-            "high_map_remove_in_a_loop_over_the_map_reads_a_removed_position_or_a_null_key",
+            "high_map_remove_through_a_function_in_a_loop_over_the_map_reads_a_removed_position_or_a_null_key",
             "
+function dropKey(lend marks: Map<String, Int>, key: String) -> Nothing {
+  marks.remove(key)
+}
 function entrypoint() -> Nothing {
   let marks: Map<String, Int> = { `p`: 1, `q`: 2, `r`: 3 }
   for (entry in marks) {
-    marks.remove(entry.key)
+    dropKey(marks, entry.key)
   }
   print(marks.count())
 }
@@ -236,12 +245,15 @@ function entrypoint() -> Nothing {
             "1\n",
         ),
         source_case(
-            "high_map_remove_in_a_loop_that_waits_reads_a_removed_position_or_a_null_key",
+            "high_map_remove_through_a_function_in_a_loop_that_waits_reads_a_removed_position_or_a_null_key",
             "
+function dropKey(lend marks: Map<String, Int>, key: String) -> Nothing {
+  marks.remove(key)
+}
 function entrypoint() -> Nothing {
   let marks: Map<String, Int> = { `p`: 1, `q`: 2, `r`: 3 }
   for (entry in marks) {
-    marks.remove(entry.key)
+    dropKey(marks, entry.key)
     wait sleep(1)
   }
   print(marks.count())

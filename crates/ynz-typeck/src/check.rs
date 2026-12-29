@@ -5280,6 +5280,7 @@ impl<'b> Checker<'b> {
         self.check_stmts(&body.stmts);
         // After the body, so the receiver types of its method calls are known.
         self.check_walked_list_kept(var, iter, &iter_ty, body);
+        self.check_walked_collection_not_removed_from(var, iter, &iter_ty, body);
         self.end_loop_body(loop_mark, None, body);
         self.end_branch_arm(body);
         self.scope.pop();
@@ -5347,6 +5348,69 @@ impl<'b> Checker<'b> {
                 ("walkedKind", walked_kind),
                 ("write", write.as_str()),
                 ("released", released.as_str()),
+                ("copyName", copy_name.as_str()),
+            ],
+        ));
+    }
+
+    fn check_walked_collection_not_removed_from(
+        &mut self,
+        loop_variable: &str,
+        iter: &Expr,
+        iter_ty: &Type,
+        body: &Block,
+    ) {
+        let walked_kind = match iter_ty {
+            Type::BuiltinArray { .. } => "list",
+            Type::BuiltinMap { .. } => "map",
+            _ => return,
+        };
+        let Some(walked) = crate::walked_place::walked_place_steps(iter) else {
+            return;
+        };
+        let mut removal = None;
+        for stmt in &body.stmts {
+            crate::walked_place::visit_calls_in_stmt(stmt, &mut |site| {
+                if removal.is_some() || !site.is_method_form || site.callee != "remove" {
+                    return;
+                }
+                let receiver = site.arguments[0];
+                let receiver_span = receiver.span();
+                let on_a_collection = matches!(
+                    self.expr_types
+                        .get(&(receiver_span.start, receiver_span.end)),
+                    Some(Type::BuiltinArray { .. } | Type::BuiltinMap { .. })
+                );
+                if on_a_collection
+                    && crate::walked_place::place_steps(receiver).as_deref() == Some(&walked[..])
+                {
+                    removal = Some(site.call);
+                }
+            });
+            if removal.is_some() {
+                break;
+            }
+        }
+        let Some(call) = removal else {
+            return;
+        };
+        let walked_text = expr_source_text(iter);
+        let call_text = expr_source_text(call);
+        let copy_name = match walked.last() {
+            Some(
+                crate::walked_place::PlaceStep::Field(name)
+                | crate::walked_place::PlaceStep::Root(name),
+            ) => format!("{name}Copy"),
+            _ => "walkedCopy".to_string(),
+        };
+        self.diags.push(registry_diag(
+            call.span().clone(),
+            DiagnosticKind::WalkedCollectionRemovedFromInLoop,
+            &[
+                ("loopVariable", loop_variable),
+                ("walked", walked_text.as_str()),
+                ("walkedKind", walked_kind),
+                ("call", call_text.as_str()),
                 ("copyName", copy_name.as_str()),
             ],
         ));

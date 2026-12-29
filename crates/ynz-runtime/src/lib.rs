@@ -173,6 +173,39 @@ fn source_file_name(file: *const u8) -> &'static str {
     unsafe { cstr_to_str(file) }
 }
 
+fn array_holds_text(count: i64) -> String {
+    match count {
+        0 => "the array is empty".to_owned(),
+        1 => "the array holds 1 item (position 0)".to_owned(),
+        _ => format!(
+            "the array holds {count} items (positions 0 to {})",
+            count - 1
+        ),
+    }
+}
+
+#[no_mangle]
+pub extern "C-unwind" fn ynz_panic_array_remove_out_of_range(
+    index: i64,
+    count: i64,
+    file: *const u8,
+    line: u32,
+    col: u32,
+) -> ! {
+    let src = source_file_name(file);
+    let what = format!("array remove out of range (index {index}, count {count})");
+    let held = array_holds_text(count);
+    eprintln!(
+        "RUNTIME ERROR: {what} at {src}:{line}:{col}\n\n  \
+         Check that the position exists before removing it:\n    \
+         if (position < items.count()) {{ let removed = items.remove(position) }}\n\n  \
+         Why: Removing takes an item out and gives it back to you, so there has to be an item at that \
+         position. Position {index} has no item, because {held}. Yinz stops here instead of \
+         inventing a value."
+    );
+    task_failure::raise(format!("{what} at {src}:{line}:{col}"));
+}
+
 #[no_mangle]
 pub extern "C-unwind" fn ynz_panic_array_write_out_of_range(
     index: i64,
@@ -183,14 +216,7 @@ pub extern "C-unwind" fn ynz_panic_array_write_out_of_range(
 ) -> ! {
     let src = source_file_name(file);
     let what = format!("array write out of range (index {index}, count {count})");
-    let held = match count {
-        0 => "the array is empty".to_owned(),
-        1 => "the array holds 1 item (position 0)".to_owned(),
-        _ => format!(
-            "the array holds {count} items (positions 0 to {})",
-            count - 1
-        ),
-    };
+    let held = array_holds_text(count);
     eprintln!(
         "RUNTIME ERROR: {what} at {src}:{line}:{col}\n\n  \
          To add an item at the end, use .add(value). To replace an item, check the position first:\n    \
