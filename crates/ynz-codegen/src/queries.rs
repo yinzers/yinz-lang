@@ -411,6 +411,7 @@ pub fn codegen_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Cod
 
     match emit_artifact(
         source_path.as_str(),
+        source.text(db).as_str(),
         &codegen_typed,
         &sig_output.shape_table,
         &sig_output.sig_table,

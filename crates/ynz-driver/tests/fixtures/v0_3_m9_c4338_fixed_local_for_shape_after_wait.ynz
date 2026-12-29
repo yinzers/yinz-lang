@@ -1,0 +1,15 @@
+shape Part {
+  name: String
+  weight: Int
+}
+
+function entrypoint() -> Nothing {
+  let parts: Fixed<Part> = [{ name: `a`.toUpperCase(), weight: 1 }, { name: `bb`, weight: 2 }]
+  let sum: Int = 0
+  for (part in parts) {
+    wait sleep(1)
+    print(part.name)
+    sum = sum + part.weight
+  }
+  print(sum)
+}
