@@ -1,0 +1,18 @@
+// card #4338: a `for` over an unsized `Fixed<String>` parameter, called with lists of two lengths.
+// Expected output: each list's items, then its count.
+
+function listAll(share values: Fixed<String>) -> Int {
+  let seen: Int = 0
+  for (value in values) {
+    print(value)
+    seen = seen + 1
+  }
+  return seen
+}
+
+function entrypoint() -> Nothing {
+  let pair: Fixed<String> = [`a`.toUpperCase(), `bb`]
+  let triple: Fixed<String> = [`x`, `y`.toUpperCase(), `zz`]
+  print(listAll(pair))
+  print(listAll(triple))
+}

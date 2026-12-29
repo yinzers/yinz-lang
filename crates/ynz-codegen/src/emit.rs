@@ -14135,15 +14135,40 @@ fn lower_sm_for<'ctx, 'g>(
             s
         };
         let body_suspends = body.stmts.iter().any(|stmt| stmt_needs_sm_walker(cg, stmt));
-        let owned_elem = own_loop_element(cg, iter, elem_val, &elem, "sm_ff_elem")?;
-        let held_copy =
-            body_suspends && owned_elem.copied && hold_loop_copy(cg, owned_elem.value, &elem)?;
-        store(cg, owned_elem.value, &elem, var_slot)?;
-        flush_for_loop_var(cg, var, var_slot, frame_ptr)?;
+        let mut owned_elem: Option<OwnedRead<'ctx>> = None;
+        let mut embed_copy = false;
+        let mut held_copy = false;
+        if cg.sm_crossing_shape_embed_set.contains(var) {
+            let Type::Shape { name: shape_name } = cg.resolve_type(&elem) else {
+                return Err(format!(
+                    "codegen: crossing loop variable `{var}` is embedded in the frame as a \
+                     shape, but its fixed list holds `{elem:?}`; the classification of crossing \
+                     locals and the lowering disagree, a compiler bug"
+                ));
+            };
+            let size = cg.shape_abi_size_const(&shape_name, "sm_ff_embed")?;
+            let dest_ptr = cg.embed_dest(var, var_slot)?;
+            cg.builder
+                .build_memcpy(dest_ptr, 1, elem_val.into_pointer_value(), 1, size)
+                .map_err(|err| format!("sm fixed loop shape memcpy {var}: {err}"))?;
+            if !read_may_point_at_place(cg, iter, None) && cg.shape_needs_deepen(&shape_name) {
+                cg.deepen_shape_fields(dest_ptr, &shape_name)?;
+                embed_copy = true;
+            }
+        } else {
+            let owned = own_loop_element(cg, iter, elem_val, &elem, "sm_ff_elem")?;
+            held_copy = body_suspends && owned.copied && hold_loop_copy(cg, owned.value, &elem)?;
+            store(cg, owned.value, &elem, var_slot)?;
+            flush_for_loop_var(cg, var, var_slot, frame_ptr)?;
+            owned_elem = Some(owned);
+        }
 
         let open_copies = cg.open_loop_copies.len();
-        if !body_suspends {
-            cg.open_loop_copy(&owned_elem, &elem);
+        if embed_copy {
+            cg.open_embed_region_copy(var_slot, &elem);
+        }
+        if let Some(owned) = owned_elem.as_ref().filter(|_| !body_suspends) {
+            cg.open_loop_copy(owned, &elem);
         }
         lower_sm_block(
             cg,
@@ -14166,9 +14191,9 @@ fn lower_sm_for<'ctx, 'g>(
                 var,
                 var_slot,
                 &elem,
-                Some(&owned_elem),
+                owned_elem.as_ref(),
                 SmLoopCopy {
-                    embed_copy: false,
+                    embed_copy,
                     body_suspends,
                     held: held_copy,
                 },
