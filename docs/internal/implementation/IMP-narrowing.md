@@ -4,7 +4,7 @@ description: "Design decisions for Yinz's compile-time type narrowing — the fl
 tags:
   - "yinz-compiler"
 created_at: "2026-05-18"
-updated_at: "2026-07-01"
+updated_at: "2026-12-29"
 status: "active"
 author: "patrick"
 metadata:
@@ -41,15 +41,15 @@ Full rules table — every form the compiler tracks in M6.
 | `if (m.exists()) { panic("...") } m.value` | **Designed, not built** — only `return` is a recognized exit today | `panic` has no registry entry and the exit check (`return_paths.rs`) counts only `return`. Designed to behave like `return`. |
 | `if (m.exists()) { loop { ... } } m.value` | **Designed, not built** — only `return` is a recognized exit today | Designed: only `loop { }` with no `break` counts, because the compiler proves no exit from the body. |
 | `if (m.exists()) { someFn() } m.value` | **NO** — non-recognized exit | `someFn()` returning `Nothing` does NOT prove exit. See "recognized-exit set" below. |
-| `if (x is Foo) { x.bar }` (x: `Foo \| Bar`) | YES — `x` is narrowed to `Foo` inside then-block | M6 union narrowing. |
-| `if (!(x is Foo)) { ... } else { x.bar }` (x: `Foo \| Bar`) | YES — `x` is narrowed to `Foo` inside else-block | Negative union narrowing. |
-| `if (!(x is Foo)) { return } x.bar` (x: `Foo \| Bar`) | YES — early-return narrows to `Foo` after the if | Combines early-return with union narrowing. |
+| `if (x is Foo) { x.bar }` (x: `Foo \| Bar`) | **Designed, not built** — `x` is narrowed to `Foo` inside then-block | Parses today; typeck types it `Boolean` and records no narrowing, so `x.bar` is refused; codegen has no lowering for `x is Foo` yet. Built by the shared analysis below. Only the `is Foo =>` arm form narrows today. |
+| `if (!(x is Foo)) { ... } else { x.bar }` | **Not writable** — Yinz has no `else` block | `!(x is Foo)` is the early-return form on the next row; the parser does not accept `!(x is Foo)` in a condition today. |
+| `if (!(x is Foo)) { return } x.bar` (x: `Foo \| Bar`) | **Designed, not built** — early-return narrows `x` to `Foo` for the rest of the enclosing block | Combines the exit rule (recognized-exit set) with union narrowing. Same analysis as the row above. |
 | `if (m.exists()) { m = newMaybe(); m.value }` | **NO** — reassignment invalidates the narrowing flag | Any assignment to `m` clears the fact. |
-| `if (x is Foo) { x = other; x.bar }` (x: `Foo \| Bar`) | **NO** — reassignment invalidates | Same rule for union narrowing. |
+| `if (x is Foo) { x = other; x.bar }` (x: `Foo \| Bar`) | **NO** — reassignment invalidates | Same rule for union narrowing. **Not built for the `is Foo =>` arm either:** the arm keeps `x` typed `Foo` after the assignment and reads the payload slot, so `x.bar` returns wrong data. |
 | `if (m.exists()) { mutatingFn(m.lend); m.value }` | **NO** — `lend` call invalidates | Passing `m` as `lend self` may invalidate the field backing the exists check. Conservative: the compiler always invalidates on `lend`. |
 | `if (m.exists()) { immutableFn(m.share); m.value }` | YES — `share` does NOT invalidate | Read-only access cannot change whether `m` has a value. |
 | `if (m.exists()) { () => m.value }` | **NO** — closures don't carry narrowing flags | Forward-defensive. Closures ship v0.3+; this rule is documented here to prevent drift when closures land. |
-| `if (x is Foo) { ... }` where `x: Foo` (not a union) | INFO diagnostic (non-blocking) — check is always true | Precursor to v0.4 Tier 3 lint `prefer-no-redundant-is`. Compilation succeeds. |
+| `if (x is Foo) { ... }` where `x: Foo` (not a union) | **Designed, not built** — INFO diagnostic (non-blocking), check is always true | Today it is a compile error ("not a union type"). Precursor to v0.4 Tier 3 lint `prefer-no-redundant-is`. |
 | `m.value` with no surrounding proof | **NO** — compile error | Base case. Suggests `.exists()` check or `.or(default)`. |
 
 ---
@@ -220,6 +220,56 @@ M7 extends the narrowing table with `errors`-capable values (parallel to `Maybe<
 
 ---
 
+## Shared Flow Analysis — "What Is Known After This Condition" (union facts)
+
+**Status: designed, not built.** One pure analysis in `crates/ynz-typeck/src/narrow.rs` answers what a condition proves, and what an `if` proves for the code after it. Union narrowing consumes it; the flow lint rules (dead code, code after `return`, always-false condition, ignored `.failed()`) read the same answers. `.exists()` and `.failed()` keep their own paths today and are not moved onto it. It replaces nothing built: the `is Foo =>` arm keeps its own overlay, and the new forms install that same overlay.
+
+### Interface
+
+```rust
+pub enum VariantFact { Is(String), IsNot(Vec<String>) }   // what is known about one binding
+pub struct Known { /* binding name -> VariantFact, at most one entry per binding */ }
+pub struct ConditionFacts { pub when_true: Known, pub when_false: Known }
+
+pub fn facts_of_condition(cond: &Expr) -> ConditionFacts;
+pub fn facts_after_if(cond: &Expr, body: &Block) -> Known;          // facts for the code after the `if`
+impl Known { pub fn remaining(&self, name: &str, variants: &[String]) -> Remaining; }  // None | One(v) | Many
+```
+
+- **The facts, per binding.** `Is(V)` means the binding holds variant `V`; `IsNot(set)` means it holds none of `set`. Only a plain identifier scrutinee gets a fact, the same limit `is` arms have (`simple_ident_name`).
+- **Conditions.** `x is V`: true gives `Is(V)`, false gives `IsNot({V})`. `!c` swaps the two sides. `a && b`: true is both sides' facts combined; false keeps only what both sides' false facts agree on. `a || b`: the mirror image. Any other condition proves nothing.
+- **After an `if`.** `facts_after_if` returns `when_false` when the body always exits (the recognized-exit set, `return_paths.rs`), and nothing otherwise, because a body that can fall through leaves the condition undecided.
+- **For the lint rules.** `remaining` resolves a fact against the union's variants: a condition whose `remaining` set is empty or one variant is decided (always false, always true), which is the always-false-condition rule. The dead-code and code-after-`return` rules read `facts_after_if` plus the exit check; none of them needs more than the table above.
+- **Reassignment and shadowing.** An assignment to the binding drops its fact for the rest of the region. A `let` that reuses the name is a different binding and never inherits it, the identity check `active_union_narrowing` already makes.
+
+### Consumers
+
+- **Typeck (`check_stmt_if`, `check_stmts`).** `when_true` entries of the form `Is(V)` install the `union_narrowed` overlay for the `if` body. `facts_after_if` entries of the form `Is(V)` install it for the rest of the enclosing block and drop it at the block's end, the pattern `early_return_narrowed` uses for `Maybe`. A variant name that is not in the union is rejected by `check_is_expr` before any fact applies.
+- **Codegen.** `x is V` lowers to the tag compare the arms use, through one shared helper. A `Stmt::If` calls `narrow_union_local_to_variant` for each `Is(V)` fact on entry to the body (and after the `if` for `facts_after_if`), and `restore_narrowed_local` where typeck drops it. The same facts come from the same function over the same condition, so typeck and codegen cannot disagree. A suspending function re-derives the payload after a `wait` through `renarrow_union_locals`, which already walks every active narrowing.
+- **Condition forms narrowed.** The condition is `x is V`, `!(x is V)`, or either joined by `&&` (the body sees every fact). A read of `x` on the right of the `&&` that proves it is not narrowed and is refused as today.
+- **Parser.** `is` becomes a binary operator at comparison precedence, so `!(x is V)` and `a && x is V` parse. `if (x is V)` keeps parsing as it does today.
+
+### Cost
+
+- **Compile time:** O(size of the condition) per `if`, run inside the existing per-module typeck pass: no new pass, nothing runs for a function whose `if` conditions hold no `is`, and an unchanged module is not re-checked (the typeck query is already incremental). `facts_of_condition` allocates at most one small entry per binding named in the condition.
+- **Run time:** a tag load and compare (the same two instructions an `is` arm emits) plus, inside the narrowed region, the payload-pointer load an arm emits. The generated code for `if (x is V) { body }` equals the arm form `if (x) { is V => { body } else => {} }`.
+- **`--kernel`:** needs no runtime; the tag compare and the payload load are plain loads, as for the arm.
+- **Registry:** no new keyword (`is` exists), no feature-registry entry.
+
+### Auto-promotion checklist
+
+- **Stricter or faster form the compiler can prove fits:** no. The condition form is another way to write the proof the arm form already expresses; both produce the same code.
+- **Surfaces:** none. There is no promotion, so no IDE hint or Tier 3 lint applies.
+- **Teaching error when the proof fails:** the existing "`Circle | Square` values do not have fields" error, and the `is` errors `check_is_expr` already gives (a name that is not a variant, `is` on a non-union).
+- **Overrides:** force the narrowing off: not offered, because reading the whole union is the un-narrowed code. Force it on where the compiler declines (an `||`, a reassignment, a non-identifier scrutinee): not possible, since the compiler cannot manufacture the proof; the user writes an `is` arm or re-checks.
+
+### Not covered
+
+- `IsNot` narrowing, such as `if (x is Circle) { return } x.side` on a two-variant union, is representable in `Known` and read by `remaining`, but no consumer narrows with it; `x.side` stays refused as today.
+- An `is` read on the right of `&&` (`x is V && x.field > 0`), and narrowing through `||`.
+
+---
+
 ## Cross-References
 
 - [`docs/reference/REF-maybe.md`](../../reference/REF-maybe.md) — user-facing `.value` narrowing surface
@@ -229,5 +279,5 @@ M7 extends the narrowing table with `errors`-capable values (parallel to `Maybe<
 - [`docs/internal/implementation/IMP-options.md`](IMP-options.md) — options type multi-case (exhaustiveness, not narrowing)
 - [`docs/internal/implementation/IMP-control-flow.md`](IMP-control-flow.md) — early-return path analysis (M3's `return_paths.rs` is the substrate M6 extends)
 - [`.claude/rules/inference.md`](../../../.claude/rules/inference.md) — muted-hint protocol for the v0.2 LSP surfaces
-- `crates/ynz-typeck/src/narrow.rs` — flow-narrowing analysis implementation (M6)
+- `crates/ynz-typeck/src/narrow.rs` — the shared flow analysis (designed, not built; `.exists()`/`.failed()` narrowing lives in `check.rs` today)
 - `crates/ynz-typeck/src/return_paths.rs` — return-path analysis (M3 substrate, extended in M6)
