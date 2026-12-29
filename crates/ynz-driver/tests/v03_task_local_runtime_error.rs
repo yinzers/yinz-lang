@@ -84,18 +84,20 @@ function overwriteAt(position: Int) -> Int {
 ",
 };
 
-const FIXED_WRITE_OUT_OF_RANGE: RuntimeError = RuntimeError {
-    name: "fixed write out of range",
-    raising_expression: "overwriteAt(seed)",
-    seed: "9",
-    message_start: "array write out of range (index 9, count 5) at ",
-    helper_functions: "
+const FIXED_INT_OVERWRITE: &str = "
 function overwriteAt(position: Int) -> Int {
   let scores: Fixed<Int> = [1, 2, 3, 4, 5]
   scores[position] = 7
   return position
 }
-",
+";
+
+const FIXED_WRITE_OUT_OF_RANGE: RuntimeError = RuntimeError {
+    name: "fixed write out of range",
+    raising_expression: "overwriteAt(seed)",
+    seed: "9",
+    message_start: "array write out of range (index 9, count 5) at ",
+    helper_functions: FIXED_INT_OVERWRITE,
 };
 
 const FIXED_NEGATIVE_WRITE_OUT_OF_RANGE: RuntimeError = RuntimeError {
@@ -103,13 +105,7 @@ const FIXED_NEGATIVE_WRITE_OUT_OF_RANGE: RuntimeError = RuntimeError {
     raising_expression: "overwriteAt(seed)",
     seed: "0 - 1",
     message_start: "array write out of range (index -1, count 5) at ",
-    helper_functions: "
-function overwriteAt(position: Int) -> Int {
-  let scores: Fixed<Int> = [1, 2, 3, 4, 5]
-  scores[position] = 7
-  return position
-}
-",
+    helper_functions: FIXED_INT_OVERWRITE,
 };
 
 const FIXED_STRING_WRITE_OUT_OF_RANGE: RuntimeError = RuntimeError {
