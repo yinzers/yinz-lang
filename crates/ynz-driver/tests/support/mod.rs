@@ -1227,9 +1227,7 @@ pub fn ir_allocas_outside_entry(ir: &str) -> Vec<String> {
     let mut stray = Vec::new();
     let mut in_entry_block = false;
     for line in ir.lines() {
-        if line.starts_with("define ") {
-            in_entry_block = true;
-        } else if line.starts_with("entry:") {
+        if line.starts_with("define ") || line.starts_with("entry:") {
             in_entry_block = true;
         } else if !line.starts_with(' ') && line.contains(':') && !line.starts_with(';') {
             in_entry_block = false;
