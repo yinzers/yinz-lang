@@ -2742,8 +2742,9 @@ hover_why = "The collection is about to be freed, so copying its element only to
 # [[lint_rule]] — Tier 3 lint rules per docs/internal/implementation/IMP-linting.md.
 # Required fields: name, severity, description, what_template,
 #                  what_instead_template, why_template, since, design_doc
-# severity: "suggestion" (Tier 3 default, dismissable) | "warning" — NEVER "error"
-#           (build.rs rejects "error": a lint is a teaching surface, not a gate).
+# severity: "suggestion" (Tier 3) | "warning" (Tier 2) | "error" (Tier 1, only the five
+#           rules in TIER_1_ERROR_RULES in crates/ynz-registry/build.rs; the build rejects
+#           any other rule set to "error").
 # Templates support {placeholder} substitution (rendered by the firing site via
 # ynz_registry::lint_rule_diagnostic_parts); {{ and }} are literal braces.
 # The rule name is the LSP Diagnostic.code (kebab-case), so editors can group and
@@ -2803,6 +2804,19 @@ what_instead_template = "Nothing to change — there is no source form for this 
 why_template = "The hot loops over `{array}` ({len} `{shape}` values) read only {fields}, so grouping each field's values together lets those loops load just the bytes they use. Honest measurement: under the optimizer the compiler now runs by default, this layout measured about 1.49x faster on a comparable large loop of this shape — a real, shipped speedup, not a projected one. The layout costs nothing in correctness, and the speedup is already in the binaries `ynz build` produces today."
 since = "v0.3-M5"
 design_doc = "docs/internal/implementation/IMP-collections.md"
+
+# v0.4 lint system: the sample rule that proves the registry -> CLI -> LSP path. Fires on
+# a function with PARAMETER_COUNT_THRESHOLD (5) or more parameters; code quality only, so
+# no codegen promotion applies. The threshold is a constant in the rule's pass, not config.
+[[lint_rule]]
+name = "long-parameter-list"
+severity = "suggestion"
+description = "A function with five or more parameters: a call has to line up that many values by position. Suggests grouping them into a shape."
+what_template = "`{function}` takes {count} parameters, so every call has to line up {count} values in the right order."
+what_instead_template = "Group the parameters into a shape and take one value of it instead, for example `shape {shape_name} {{ {fields} }}`."
+why_template = "A call to `{function}` passes {count} values by position, and two values of the same kind can be swapped without anything noticing. A shape's fields are written by name where the value is built, so each value is labeled at the call and a swap shows up on the page."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
 
 # v0.3-M9 C1h (card #433): `Fixed<T, N>` in function signatures. A `Fixed` list costs what Rust's
 # `[T; N]` costs, so its length is a compile-time number. Six refusals; each text is rendered by
