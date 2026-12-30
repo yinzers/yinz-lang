@@ -674,6 +674,10 @@ pub fn no_auto_parallel_input(db: &dyn SourceFileRegistry) -> bool {
     ynz_parser::BuildMode::get(db).no_auto_parallel(db)
 }
 
+pub fn keep_all_overflow_checks_input(db: &dyn SourceFileRegistry) -> bool {
+    ynz_parser::BuildMode::get(db).keep_all_overflow_checks(db)
+}
+
 /// The `--kernel` build mode, read from the tracked [`ynz_parser::BuildMode`] input.
 pub fn kernel_mode_input(db: &dyn SourceFileRegistry) -> bool {
     ynz_parser::BuildMode::get(db).kernel(db)
@@ -887,6 +891,21 @@ pub fn layout_decisions_query(
         &candidates,
         &sig_output.shape_table,
     ))
+}
+
+#[salsa::tracked(lru = 64)]
+pub fn int_range_query(
+    db: &dyn SourceFileRegistry,
+    source: SourceFile,
+) -> Arc<crate::int_ranges::IntRangeFacts> {
+    if keep_all_overflow_checks_input(db) {
+        return Arc::new(crate::int_ranges::IntRangeFacts::default());
+    }
+    let check_out = check_query(db, source);
+    if check_out.diagnostics.has_errors() {
+        return Arc::new(crate::int_ranges::IntRangeFacts::default());
+    }
+    Arc::new(crate::int_ranges::analyze_module(&check_out.typed_module))
 }
 
 pub fn soa_layout_lints(

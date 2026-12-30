@@ -12,6 +12,6 @@ mod walker;
 pub use context::{LintAnalyses, LintContext};
 pub use dispatch::{builtin_dispatch, Dispatch};
 pub use node::*;
-pub use pass::LintPass;
+pub use pass::{FunctionLintPass, LintPass};
 pub use passes::builtin_passes;
 pub use query::lint_query;

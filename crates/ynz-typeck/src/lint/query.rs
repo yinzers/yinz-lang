@@ -9,7 +9,7 @@ use super::{
     references::ReferenceIndex,
     walker::walk_module,
 };
-use crate::queries::{check_query, layout_decisions_query, soa_layout_lints};
+use crate::queries::{check_query, int_range_query, layout_decisions_query, soa_layout_lints};
 
 #[salsa::tracked(lru = 64)]
 pub fn lint_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Vec<Diagnostic>> {
@@ -19,6 +19,7 @@ pub fn lint_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Vec<Di
     }
     let parse = parse_query(db, source);
     let layout = layout_decisions_query(db, source);
+    let int_ranges = int_range_query(db, source);
     let source_text = source.text(db);
 
     let mut diagnostics = soa_layout_lints(db, source);
@@ -28,6 +29,7 @@ pub fn lint_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Vec<Di
         effective_ownership: &check.effective_ownership,
         suspends_set: &check.suspends_set,
         layout: &layout,
+        int_ranges: &int_ranges,
         references: &references,
         referenced_names: &check.referenced_names,
         contract_methods: &check.contract_methods,

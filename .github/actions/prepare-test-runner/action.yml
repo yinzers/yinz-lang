@@ -45,7 +45,12 @@ runs:
         sudo mount -t tmpfs -o size=8g,mode=1777,exec,nosuid,nodev tmpfs /tmp
         mount | grep ' /tmp '
 
+    # Not actions/download-artifact: it cannot be bounded here, and on PR #217 it hung for the
+    # whole 90-minute job timeout on a 1.97 GB archive that a sibling job fetched in 184 s.
+    # The script aborts a transfer that stalls and retries it; the caller job needs `actions: read`.
     - name: Download the test archive
-      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-      with:
-        name: nextest-archive
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        ARCHIVE_DESTINATION: ${{ github.workspace }}
+      run: .github/scripts/download-run-artifact.sh nextest-archive "${ARCHIVE_DESTINATION}"
