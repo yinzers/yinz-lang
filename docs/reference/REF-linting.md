@@ -255,6 +255,103 @@ function entrypoint() -> Nothing {
 
 Remove the name from the import, or use it.
 
+**Unused variable:**
+
+```ynz
+function entrypoint() -> Nothing {
+  let leftover = 5
+  print(`done`)
+}
+```
+
+```
+`leftover` is created here, but nothing ever reads its value.
+```
+
+Delete the line. When the value comes from a call, such as `let result = fetch()`, keep just `fetch()`, because the call still has to run.
+
+**Unused function:**
+
+```ynz
+function neverCalled() -> Int {
+  return 1
+}
+
+function entrypoint() -> Nothing {
+  print(`done`)
+}
+```
+
+```
+`neverCalled` is never called in this file, and it is not exported, so no other file can call it.
+```
+
+Delete the function, call it, or write `export` before it if other files should use it. `entrypoint`, and functions that a contract names, are never reported.
+
+**Unused shape or options:**
+
+```ynz
+shape Leftover {
+  size: Int
+}
+
+function entrypoint() -> Nothing {
+  print(`done`)
+}
+```
+
+```
+The shape `Leftover` is never used in this file, and it is not exported, so no other file can use it.
+```
+
+Delete it, use it, or write `export` before it if other files should use it.
+
+**Unused function parameter:**
+
+```ynz
+function addUp(first: Int, second: Int, ignored: Int) -> Int {
+  return first + second
+}
+
+function entrypoint() -> Nothing {
+  let total = addUp(1, 2, 3)
+  print(total.toString())
+}
+```
+
+```
+`ignored` is a parameter of `addUp`, but `addUp` never reads it.
+```
+
+Remove the parameter from the function and from every call. Exported functions, functions that a contract names, and `self` are never reported, because other code depends on their parameter lists.
+
+**Unused `follows`:**
+
+```ynz
+shape Greeter {
+  greet(share self) -> String
+}
+
+shape English follows Greeter {
+  name: String
+}
+
+function greet(share self: English) -> String {
+  return self.name
+}
+
+function entrypoint() -> Nothing {
+  let english: English = { name: `hi` }
+  print(english.name)
+}
+```
+
+```
+`English` says it follows `Greeter`, but nothing in this file uses `English` as a `Greeter`.
+```
+
+Delete `follows Greeter`, or use the contract: call `greet`, or take a `dynamic Greeter` parameter. An exported shape is never reported, because other files may use it.
+
 **A banned keyword:**
 
 ```ynz

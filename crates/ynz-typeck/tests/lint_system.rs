@@ -21,9 +21,17 @@ fn program_with_parameters(parameter_count: usize) -> String {
     let parameters: Vec<String> = (0..parameter_count)
         .map(|index| format!("value{index}: Int"))
         .collect();
+    let sum: Vec<String> = (0..parameter_count)
+        .map(|index| format!("value{index}"))
+        .collect();
+    let arguments: Vec<String> = (0..parameter_count)
+        .map(|index| index.to_string())
+        .collect();
     format!(
-        "function combine({}) -> Int {{\n  return value0\n}}\n\nfunction entrypoint() -> Nothing {{\n  print(`ok`)\n}}\n",
-        parameters.join(", ")
+        "function combine({}) -> Int {{\n  return {}\n}}\n\nfunction entrypoint() -> Nothing {{\n  print(`${{combine({})}}`)\n}}\n",
+        parameters.join(", "),
+        sum.join(" + "),
+        arguments.join(", ")
     )
 }
 

@@ -49,9 +49,14 @@ pub fn code_action_response(
         .unwrap_or(text.len());
 
     let check_output = ynz_typeck::queries::check_query(&state.db, sf);
+    let lint_diagnostics = ynz_typeck::lint_query(&state.db, sf);
     let mut actions: Vec<CodeActionOrCommand> = vec![];
 
-    for diag in check_output.diagnostics.iter() {
+    for diag in check_output
+        .diagnostics
+        .iter()
+        .chain(lint_diagnostics.iter())
+    {
         // Only consider diagnostics that overlap the requested range.
         if !ranges_overlap(&(diag.span.start..diag.span.end), &(start_byte..end_byte)) {
             continue;
