@@ -210,6 +210,14 @@ pub fn build_source(program: &str, label: &str, no_optimize: bool) -> Built {
     build_source_with_arguments(program, label, no_optimize, &[])
 }
 
+pub fn build_source_keeping_all_overflow_checks(
+    program: &str,
+    label: &str,
+    no_optimize: bool,
+) -> Built {
+    build_source_with_arguments(program, label, no_optimize, &["--keep-all-overflow-checks"])
+}
+
 pub fn build_source_no_auto_parallel(program: &str, label: &str, no_optimize: bool) -> Built {
     build_source_with_arguments(program, label, no_optimize, &["--no-auto-parallel"])
 }
@@ -1354,7 +1362,7 @@ macro_rules! shared_block_high_cases {
 
 pub fn spike_host_trampoline_count(ir: &str) -> usize {
     ir.lines()
-        .filter(|line| line.starts_with("define") && line.contains("@__ynz_spike_trampoline_"))
+        .filter(|line| line.starts_with("define") && line.contains("@\"__ynz_spike_trampoline_"))
         .count()
 }
 

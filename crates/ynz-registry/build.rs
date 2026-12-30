@@ -443,13 +443,19 @@ fn emit_lint_rules(table: &TomlTable, out: &mut String) {
     for entry in &entries {
         let name = get_str(entry, "name", kind, "<unknown>");
         let severity = get_str(entry, "severity", kind, name);
-        // A lint rule is a teaching surface, never a gate: Tier 3 lints are dismissable
-        // suggestions (IMP-linting.md); "error" would let a lint block a compile.
-        if !matches!(severity, "suggestion" | "warning") {
+        if !matches!(severity, "suggestion" | "warning" | "error") {
             panic!(
                 "registry/features.toml: [[{kind}]] entry '{name}': \
-                 severity must be 'suggestion' or 'warning' (a lint is never an error — \
-                 Tier 3 lints are teaching surfaces per IMP-linting.md) — got '{severity}'"
+                 severity must be 'suggestion', 'warning' or 'error' — got '{severity}'"
+            );
+        }
+        if severity == "error" && !TIER_1_ERROR_RULES.contains(&name) {
+            panic!(
+                "registry/features.toml: [[{kind}]] entry '{name}': \
+                 only the Tier 1 rules in TIER_1_ERROR_RULES may have severity 'error'. \
+                 Give '{name}' severity 'warning' or 'suggestion' instead of adding it to \
+                 the list: an error stops the build, and Tier 1 is the language's fixed rules \
+                 (IMP-linting.md)."
             );
         }
         let description = get_str(entry, "description", kind, name);
@@ -518,3 +524,11 @@ fn emit_muted_hint_domains(table: &TomlTable, out: &mut String) {
     }
     writeln!(out, "];").unwrap();
 }
+
+const TIER_1_ERROR_RULES: &[&str] = &[
+    "type-naming",
+    "variable-naming",
+    "duplicate-import-name",
+    "out-of-bounds-literal",
+    "out-of-precision-literal",
+];

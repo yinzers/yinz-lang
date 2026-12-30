@@ -77,6 +77,7 @@ fn function_sig(params: Vec<(&str, Type)>) -> FunctionSig {
         does_real_work: false,
         written_param_places: Vec::new(),
         original_name: None,
+        declaring_module: String::new(),
     }
 }
 

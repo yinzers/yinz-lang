@@ -1,0 +1,4 @@
+export function makeA() -> Nothing {
+  let channelA: Channel<Array<String>> = Channel<Array<String>>(2)
+  print(`a`)
+}

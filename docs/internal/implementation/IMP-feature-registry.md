@@ -88,7 +88,7 @@ A word that must not appear in user-facing compiler diagnostic prose. Enforced b
 [[banned_jargon]]
 name = "infer"
 replacement = "figure out automatically"
-reason = "compiler/type-theory jargon not known to junior developers"
+reason = "compiler/type-theory jargon unknown to someone who has never programmed"
 
 [[banned_jargon]]
 name = "ADT"

@@ -1,0 +1,14 @@
+function describe(name: String, health: Int, mana: Int, level: Int, gold: Int) -> Int {
+  return health + mana + level + gold
+}
+
+function early() -> Int {
+  return 1
+  print(`never printed`)
+}
+
+function entrypoint() -> Nothing {
+  let total: Int = describe(`Ana`, 1, 2, 3, 4)
+  print(total)
+  print(early())
+}

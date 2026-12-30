@@ -83,7 +83,7 @@ backedge_output_parity_case! {
 }
 
 fn function_body<'ir>(ir: &'ir str, function_name: &str) -> &'ir str {
-    let header = format!("@{function_name}(");
+    let header = format!("@\"{function_name}@");
     let start = ir
         .lines()
         .position(|line| line.starts_with("define ") && line.contains(&header))

@@ -66,6 +66,7 @@ pub struct FunctionSig {
     /// import alias differs. Used by codegen to declare the correct LLVM external symbol
     /// so the linker resolves the reference to the exporting module's definition.
     pub original_name: Option<String>,
+    pub declaring_module: String,
 }
 
 /// All user-defined function signatures collected from a module.
@@ -129,6 +130,7 @@ pub fn collect_signatures(
 ) -> SignatureTable {
     let mut table = SignatureTable::empty();
     let mut main_checked = false;
+    let mut declaring_module: Option<String> = None;
 
     for item in &module.items {
         match item {
@@ -211,6 +213,11 @@ pub fn collect_signatures(
                         // Functions from the local module are never aliased from the
                         // module's own perspective — their local name IS their symbol name.
                         original_name: None,
+                        declaring_module: declaring_module
+                            .get_or_insert_with(|| {
+                                crate::resolve_import::module_symbol_name(&f.span.file)
+                            })
+                            .clone(),
                     },
                 );
             }
