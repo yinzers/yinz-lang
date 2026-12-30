@@ -621,6 +621,52 @@ Adding to the array inside the loop is allowed. The loop visits the items the ar
 
 ---
 
+## Methods that are not built yet
+
+Yinz plans more collection methods than it can run today. If you write one, the compiler stops with a "not built yet" error that shows what to write instead:
+
+```ynz error
+function entrypoint() -> Nothing {
+  let scores: Array<Int> = [30, 10, 20]
+  let topTwo = scores.limit(2)
+  print(topTwo.count())
+}
+```
+
+The compiler stops with:
+
+```text
+Error: `limit` is not built yet on `Array<Int>`.
+   ╭─[ main.ynz:3:23 ]
+   │
+ 3 │   let topTwo = scores.limit(2)
+   │                       ──┬──
+   │                         ╰──── Loop over the items and add to a new `Array` only while it holds fewer than the number you want. For example:
+let scores: Array<Int> = [30, 10, 20]
+let topScores: Array<Int> = []
+for (score in scores) {
+  if (topScores.count() < 2) {
+    topScores.add(score)
+  }
+}
+print(topScores.count())
+   │
+   │ Note: Yinz plans `limit` for `Array<Int>`, but the working version has not been written yet, so a program that used it could never be turned into something you can run. Stopping here tells you now, before more of your code depends on it. It ships in a later version.
+───╯
+```
+
+The methods you can use today:
+
+| Type | Built |
+|---|---|
+| `Array<T>` | `count`, `add`, `get`, `first`, `last`, `set`, `contains`, `copy` |
+| `Fixed<T>` | `count`, `get`, `first`, `last`, `set`, `copy` |
+| `Map<K, V>` | `count`, `has`, `get`, `set` |
+
+These are not built yet: on `Array<T>`, `removeFirst`, `removeLast`, `clear`, `sort`, `sortFast`, `sortStrict`, `filter`, `unique`, `limit`, `map`, `concat`, `append`, `prepend` and `find`; on `Fixed<T>`, `contains`, `sort`, `sortFast`, `sortStrict`, `filter`, `unique`, `limit`, `find`, `concat`, `append` and `prepend`; on `Map<K, V>`, `clear` and `find`. For a map, `.get(key)` does what `.find(key)` would.
+
+---
+
 ## Map<K, V> — key-value pairs
 
 Use maps when you don't know the keys until the program runs. For fields you know in advance, define a `shape` — it's faster.

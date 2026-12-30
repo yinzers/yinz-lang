@@ -43,6 +43,9 @@ use crate::fixed_length::{close_instances, length_parameters, FixedCalls, FixedI
 use crate::release_plan::{
     heap_class_of, slot_held_type, EdgeKind, HeapClass, Moved, RawEntry, ReleaseReads, TypeTables,
 };
+use crate::unbuilt_collection_methods::{
+    unbuilt_collection_method, unbuilt_collection_method_diagnostic,
+};
 use crate::walked_place::ParamEffect;
 
 /// One give made while a loop body was being checked: where it happened, why the entries it
@@ -9811,6 +9814,15 @@ impl<'b> Checker<'b> {
             return ret_ty;
         }
 
+        if let Some(entry) = unbuilt_collection_method(receiver_ty, method) {
+            self.diags.push(unbuilt_collection_method_diagnostic(
+                method_span,
+                receiver_ty,
+                entry,
+            ));
+            return Type::Error;
+        }
+
         // Every typed argument of a built-in method against its parameter, with the plain call
         // form's two checks in its order: an int literal into a `number` slot (codegen has no
         // int→`number` conversion yet — Future-Req #14), then the argument's type
@@ -17608,7 +17620,8 @@ fn suggest_conversion(lhs: &Type, rhs: &Type) -> String {
         (Type::Number { .. }, Type::Float) | (Type::Float, Type::Number { .. }) => {
             "Converting between `Number` and `Float` can lose precision either way. \
              Use `.toFloat()` to convert `Number` → `Float` (loses decimal precision), \
-             or `.toNumber()` to convert `Float` → `Number` (may lose binary precision)."
+             or `.toNumber()` to convert `Float` → `Number` (keeps the digits the `Float` prints, \
+             rounding it already has included)."
                 .to_string()
         }
         _ => "Check that both sides have the same type.".to_string(),

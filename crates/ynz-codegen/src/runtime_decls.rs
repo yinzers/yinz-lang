@@ -416,7 +416,10 @@ impl<'ctx> RuntimeDecls<'ctx> {
             decimal_from_float: declare_fn(
                 module,
                 "ynz_decimal_from_float",
-                void.fn_type(&[f64.into(), ptr.into()], false),
+                void.fn_type(
+                    &[f64.into(), ptr.into(), ptr.into(), i32.into(), i32.into()],
+                    false,
+                ),
             ),
             // Format shims: value → ptr to a fresh heap string the caller owns (release it with
             // `ynz_string_release`).

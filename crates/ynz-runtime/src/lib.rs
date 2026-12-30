@@ -109,6 +109,43 @@ pub extern "C" fn ynz_decimal_from_int(x: i64, out: *mut D128) {
     store(out, bits);
 }
 
+#[no_mangle]
+pub extern "C-unwind" fn ynz_decimal_from_float(
+    x: f64,
+    out: *mut D128,
+    file: *const u8,
+    line: u32,
+    col: u32,
+) {
+    if !x.is_finite() {
+        let src = source_file_name(file);
+        let (what, kind) = if x.is_nan() {
+            ("NaN", "a value that is not a number (NaN)")
+        } else if x > 0.0 {
+            ("infinity", "positive infinity")
+        } else {
+            ("negative infinity", "negative infinity")
+        };
+        let what = format!("Float.toNumber() cannot convert {what}");
+        eprintln!(
+            "RUNTIME ERROR: {what} at {src}:{line}:{col}\n\n  \
+             Check that the Float holds a real value before converting it:\n    \
+             if (value >= Float.min && value <= Float.max) {{ let converted = value.toNumber() }}\n\n  \
+             Why: A `Number` always holds a real value, and this Float holds {kind}. \
+             Yinz stops here instead of inventing a `Number` for it."
+        );
+        task_failure::raise(format!("{what} at {src}:{line}:{col}"));
+    }
+    let shortest = if x == 0.0 {
+        "0".to_owned()
+    } else {
+        format!("{x:e}")
+    };
+    let bits =
+        parse(&shortest).expect("a finite f64 in exponent form always parses as a decimal128");
+    store(out, bits);
+}
+
 /// Convert a decimal128 to its string representation.
 ///
 /// Returns a fresh heap string the caller owns (`ynz_string_release` frees it).

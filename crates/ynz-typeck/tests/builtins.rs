@@ -122,22 +122,22 @@ function entrypoint() -> Nothing {
 }
 "#
         => clean;
-    array_sort_is_an_array_and_is_clean:
+    array_sort_is_refused_as_not_built_yet:
         r#"
 function entrypoint() -> Nothing {
     let arr: Array<Int> = [3, 1, 2]
     let sorted: Array<Int> = arr.sort()
 }
 "#
-        => clean;
-    array_filter_is_an_array_and_is_clean:
+        => 1;
+    array_filter_is_refused_as_not_built_yet:
         r#"
 function entrypoint() -> Nothing {
     let arr: Array<Int> = [1, 2, 3]
     let filtered: Array<Int> = arr.filter()
 }
 "#
-        => clean;
+        => 1;
     array_add_is_clean:
         r#"
 function entrypoint() -> Nothing {
@@ -223,22 +223,22 @@ function entrypoint() -> Nothing {
 }
 "#
         => clean;
-    fixed_contains_is_a_boolean_and_is_clean:
+    fixed_contains_is_refused_as_not_built_yet:
         r#"
 function entrypoint() -> Nothing {
     let f: Fixed<Int> = [1, 2, 3]
     let found: Boolean = f.contains(2)
 }
 "#
-        => clean;
-    fixed_sort_is_a_fixed_and_is_clean:
+        => 1;
+    fixed_sort_is_refused_as_not_built_yet:
         r#"
 function entrypoint() -> Nothing {
     let f: Fixed<Int> = [3, 1, 2]
     let sorted: Fixed<Int> = f.sort()
 }
 "#
-        => clean;
+        => 1;
     fixed_add_is_one_diagnostic:
         r#"
 function entrypoint() -> Nothing {
