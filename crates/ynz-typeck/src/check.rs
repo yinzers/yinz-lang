@@ -40,6 +40,7 @@ mod fixed_lengths;
 
 use crate::binding_names::{decl_key, DeclKey};
 use crate::fixed_length::{close_instances, length_parameters, FixedCalls, FixedInstances};
+use crate::out_of_bounds_literal::{out_of_bounds_literal_error, IndexAccessKind};
 use crate::release_plan::{
     heap_class_of, slot_held_type, EdgeKind, HeapClass, Moved, RawEntry, ReleaseReads, TypeTables,
 };
@@ -5871,6 +5872,11 @@ impl<'b> Checker<'b> {
             } => {
                 let recv_ty = self.infer_expr(receiver, None);
                 let _idx_ty = self.infer_expr(index, Some(&Type::Int));
+                if let Some(diagnostic) =
+                    out_of_bounds_literal_error(&recv_ty, index, IndexAccessKind::Read)
+                {
+                    self.diags.push(diagnostic);
+                }
                 match &recv_ty {
                     Type::BuiltinArray { elem } | Type::BuiltinFixed { elem, .. } => Type::Maybe {
                         inner: elem.clone(),
@@ -12174,6 +12180,11 @@ impl<'b> Checker<'b> {
 
         let recv_ty = self.infer_expr(receiver, None);
         let _idx_ty = self.infer_expr(index, Some(&Type::Int));
+        if let Some(diagnostic) =
+            out_of_bounds_literal_error(&recv_ty, index, IndexAccessKind::Write)
+        {
+            self.diags.push(diagnostic);
+        }
         match &recv_ty {
             Type::BuiltinArray { elem } => {
                 let expected = elem.as_ref().clone();

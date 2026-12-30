@@ -12,6 +12,7 @@ use ynz_diagnostics::{Diagnostic, DiagnosticBucket, SourceSpan};
 use ynz_parser::{parse_query, SourceFileRegistry};
 
 use crate::{
+    duplicate_import_name::{duplicate_import_name_error, DuplicateImport},
     exports::{collect_exports, ExportTable},
     options_table::{collect_options, OptionsEntry},
     queries::{check_query, module_signatures_query},
@@ -235,11 +236,12 @@ pub fn resolve_imports(
             } => {
                 let local = local_name;
                 if !bound_names.insert(local.clone()) {
-                    diags.push(Diagnostic::error(
+                    diags.push(duplicate_import_name_error(
                         local_name_span.clone(),
-                        format!("Import name `{local}` is already bound by a previous import."),
-                        "Use a different local name with `import ns as otherName from `...``",
-                        "Each imported name must be unique in the local scope.",
+                        local,
+                        module_str,
+                        DuplicateImport::Namespace,
+                        &bound_names,
                     ));
                 }
                 // Store namespace imports — all exports are accessible via the namespace.
@@ -306,13 +308,12 @@ fn bind_named_import(
 
     // Check duplicate local binding.
     if !bound_names.insert(local.clone()) {
-        diags.push(Diagnostic::error(
+        diags.push(duplicate_import_name_error(
             span,
-            format!("Import name `{local}` is already bound by a previous import."),
-            format!(
-                "Use a different local name: `import {{ {exported} as otherName }} from `...``"
-            ),
-            "Each imported name must be unique in the local scope.",
+            local,
+            module_str,
+            DuplicateImport::Named { exported },
+            bound_names,
         ));
         return;
     }

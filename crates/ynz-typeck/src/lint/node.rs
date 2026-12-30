@@ -175,6 +175,7 @@ pub struct ImportNode<'a> {
     pub source: &'a str,
     pub names: Vec<ImportedName<'a>>,
     pub namespace_name: Option<&'a str>,
+    pub namespace_name_span: Option<&'a SourceSpan>,
     pub span: &'a SourceSpan,
 }
 

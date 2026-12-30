@@ -527,3 +527,38 @@ fn low_v0_3_m9_gallery_loses_union_store_or_map_key_refusal() {
         );
     }
 }
+
+#[test]
+fn low_v0_4_tier1_lint_gallery_loses_an_out_of_bounds_or_out_of_precision_error() {
+    let (stderr, code) = compile_gallery(&gallery("v0_4_tier1_lint_errors.ynz"));
+    assert_ne!(code, 0, "v0_4 tier 1 gallery must exit non-zero");
+
+    let error_count = count_errors(&stderr);
+    assert_eq!(
+        error_count, 3,
+        "v0_4 tier 1 gallery must produce exactly 3 errors, one per trigger; got \
+         {error_count}.\nstderr:\n{stderr}"
+    );
+
+    for (label, phrase) in [
+        (
+            "read past the last item",
+            "The index 3 is past the end of this list, which holds 3 items.",
+        ),
+        (
+            "write past the last item",
+            "The index 5 is past the end of this list, which holds 3 items.",
+        ),
+        (
+            "precision above the cap",
+            "`Number<5000>` asks for 5000 digits of precision",
+        ),
+        ("what-instead", "Use an index inside the list: `0` to `2`."),
+        ("why", "Stopping N at 4096 keeps each value to about 1.7 KB"),
+    ] {
+        assert!(
+            stderr.contains(phrase),
+            "v0_4 tier 1 gallery must include the {label} diagnostic (`{phrase}`); got:\n{stderr}"
+        );
+    }
+}

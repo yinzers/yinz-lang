@@ -195,13 +195,13 @@ Plugin loading, custom rules and config are v1.x. v0.4 ships the in-compiler hal
 
 **Placement.** `LintNode`, `LintPass`, `LintContext`, the walker and the dispatch table live in a `lint/` module of `ynz-typeck`, one file per concern. `LintContext` reads typeck-internal analyses (effective ownership, suspends set, layout decisions), and a separate crate would force those public and add dependency edges to every consumer. Split into a crate when the plugin API ships.
 
-**One entry plus one check.** A rule is a `[[lint_rule]]` entry in `registry/features.toml` plus one `LintPass` implementation in `lint/passes/`, listed once in `builtin_passes()`; the sample rule `long-parameter-list` is the worked example. A test fails if a registry rule has neither a pass nor a legacy firing site (`soa.rs`, `false_sharing.rs` and the `prefer-yielding-sleep` site in `check.rs` keep calling `lint_diagnostic`; moving them onto passes is separate work), or if a pass names a rule the registry lacks.
+**One entry plus one check.** A rule is a `[[lint_rule]]` entry in `registry/features.toml` plus one `LintPass` implementation in `lint/passes/`, listed once in `builtin_passes()`; the sample rule `long-parameter-list` is the worked example. A test fails if a registry rule has neither a pass nor a legacy firing site (`soa.rs`, `false_sharing.rs` and the `prefer-yielding-sleep` site in `check.rs` keep calling `lint_diagnostic`; moving them onto passes is separate work). The Tier 1 rules `duplicate-import-name`, `out-of-bounds-literal` and `out-of-precision-literal` are also firing sites, not passes, because they need cross-file resolution, the receiver's type, or the parser; `lint_diagnostic` lives in `ynz-diagnostics` so the parser can call it, or if a pass names a rule the registry lacks.
 
 **LintNode.** A concept-named enum covering every AST item (6), statement (10) and expression (22) kind, translated from `ynz-ast` in one file, so a rule never matches `ynz_ast` variants itself. `LintPass::interested_in()` returns kinds, the walker builds the dispatch table once and walks each file once.
 
 **LintContext.** Holds the file's `CheckOutput`, the layout decisions, and a `LintAnalyses` struct of derived facts (ownership, suspension, and later the shared flow analysis). A rule reads a fact through `ctx.analyses()`; adding a fact adds a field to `LintAnalyses` and changes no `LintPass`. A rule never re-derives a fact an existing pass computes (Authoritative Derivation): `prefer-fixed-when-immutable` and `mutable-when-const-suffices` read the analysis the IDE hint already uses.
 
-**Tier 1 and the registry.** The registry accepts `severity = "error"` for a `[[lint_rule]]` entry only for the five Tier 1 rules (`TIER_1_ERROR_RULES` in `crates/ynz-registry/build.rs`); `lint_diagnostic` maps it to `Severity::Error` through `effective_severity`.
+**Tier 1 and the registry.** The registry accepts `severity = "error"` for a `[[lint_rule]]` entry only for the five Tier 1 rules (`TIER_1_ERROR_RULES` in `crates/ynz-registry/build.rs`); `lint_diagnostic` maps it to `Severity::Error` through `effective_severity`. `type-naming` and `variable-naming` are passes, so like every pass they report only after the file's other errors are fixed; the other three stop the build at their own firing site.
 
 **Scope.** Per-file passes only. A rule that needs facts from other files (`unused-exports`) needs a project-level pass, which v0.4 does not build.
 
@@ -211,11 +211,11 @@ Rows marked *pending Chief* are proposals that wait for Chief's confirmation; th
 
 | Rule | On main today | Verdict |
 |------|---------------|---------|
-| `type-naming` | parser errors: `type` keyword refused with the `shape` lesson (`lexer.rs`), shape name must be capitalized (`parser.rs`) | ships; register existing sites; the example is `shape player`, not `type player` |
-| `variable-naming` | missing | ships; the fix is the renamed identifier |
-| `duplicate-import-name` | error, `resolve_import.rs` | ships; register existing site |
-| `out-of-bounds-literal` | not found in typeck; a runtime comment claims typeck rejects it | ships; the rule card first confirms nothing rejects it today |
-| `out-of-precision-literal` | parse error, `parser.rs` (1..=4096) | ships; register existing site |
+| `type-naming` | shipped (v0.4, `lint/passes/type_naming.rs`): a `LintPass` on shape and options names. The `type` keyword refusal (`lexer.rs`) and the missing-name parse error (`parser.rs`) are separate errors and stay | shipped; the example is `shape player`, not `type player` |
+| `variable-naming` | shipped (v0.4, `lint/passes/variable_naming.rs`): a `LintPass` on function, parameter, `let`/`const`, `for` and namespace-import names; top-level `const` names are included, so `MAX_ORDERS` is an error | shipped; the fix is the renamed identifier |
+| `duplicate-import-name` | shipped (v0.4): the two firing sites in `resolve_import.rs` render the registry entry through `lint_diagnostic` (`duplicate_import_name.rs`); it needs the importing file's other files, so it is not a `LintPass` | shipped |
+| `out-of-bounds-literal` | shipped (v0.4): `check.rs` reports a literal index at or past the known length of a `Fixed` list, for reads and for index assignment (`out_of_bounds_literal.rs`); it needs the receiver's type, which a `LintPass` does not have. A parameter written `Fixed<T>` with no length is not checked, because its length differs per caller. `Array` lengths are not known at compile time, so `ynz_array_set`'s runtime comment holds only for `Fixed` | shipped |
+| `out-of-precision-literal` | shipped (v0.4): the parser reports a `Number<N>` literal outside 1 to 4096 through `lint_diagnostic` (`out_of_precision_literal.rs`); a non-literal `N` keeps the older parse error | shipped |
 | `unused-imports` | warning, `queries.rs` unused-import emitter, with a code action | ships; move the emitter to the registry and keep its `UnusedImport` kind for the code action |
 | `unused-variables`, `unused-private-functions`, `unused-private-types` | missing | ship; Yinz has no `_` convention, so the fix is "remove it", keeping a call that has side effects |
 | `unused-exports` | missing | not in v0.4: needs a project-level pass (pending Chief) |

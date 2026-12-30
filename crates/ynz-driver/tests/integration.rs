@@ -3048,8 +3048,8 @@ fn duplicate_import_hint_suggests_backtick_path() {
     let (_stdout, stderr, code) = ynz_run_stdout(&project_root);
     assert_ne!(code, 0, "duplicate import must fail to build");
     assert!(
-        stderr.contains("Use a different local name: `import { Player as otherName } from `...``"),
-        "hint must suggest a backtick path; got:\n{stderr}"
+        stderr.contains("`import { Player as Player2 } from `legacy``"),
+        "hint must suggest a renamed import with its path; got:\n{stderr}"
     );
 }
 
