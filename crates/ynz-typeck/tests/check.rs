@@ -66,6 +66,8 @@ fn kernel_check(db: &CompilerDb, sf: SourceFile) -> CheckOutput {
         written_param_places: std::collections::HashMap::new(),
         removed_param_places: std::collections::HashMap::new(),
         effective_ownership: ynz_typeck::effective_ownership::EffectiveOwnershipReport::empty(),
+        referenced_names: Default::default(),
+        contract_methods: Default::default(),
     }
 }
 

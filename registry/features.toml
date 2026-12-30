@@ -1915,12 +1915,6 @@ what_template = "`{keyword}` is not a Yinz keyword."
 what_instead_template = "{what_instead}"
 why_template = "{why}"
 
-[[diagnostic_template]]
-kind_name = "UnusedImport"
-what_template = "`{name}` is imported but never used."
-what_instead_template = "Remove `{name}` from the import list, or use it somewhere in this file."
-why_template = "Unused imports add noise — every import signals to readers that this file depends on that symbol."
-
 # --- v0.2-M4 watch diagnostic templates ---
 
 [[diagnostic_template]]
@@ -2927,7 +2921,7 @@ placement_category = "Replacement"
 description = "Marks the `Array` in an `Array<T>` annotation with a dotted underline when the compiler stores the value as a fixed-size `Fixed<T>` because nothing ever grows it"
 example_source = "let nums: Array<Int> = [1, 2, 3]"
 example_hint_rendered = "`Array` carries a dotted underline; hover shows why, and the rewrite action turns it into `Fixed<Int>`"
-hover_what = "The compiler stores this value as a fixed-size `Fixed<T>` instead of a growable `Array<T>`, because nothing in this function ever grows it."
+hover_what = "The compiler stores this value as a fixed-size `Fixed<T>` instead of a growable `Array<T>`, because this function only reads it, counts it, writes its items in place or loops over it, and never grows it or hands it to anything that expects an `Array`."
 hover_what_instead = "Write `Fixed` instead of `Array` in the annotation, for example `let nums: Fixed<Int> = [1, 2, 3]`, or use the \"Write 'Fixed' instead of 'Array'\" action on the underlined word. If you do need to add items later, keep `Array`."
 hover_why = "A fixed-size list never has to grow, so it is cheaper to create and use than a growable `Array`, and writing `Fixed` tells readers its size will not change."
 
@@ -3080,6 +3074,68 @@ why_template = "A call to `{function}` passes {count} values by position, and tw
 since = "v0.4"
 design_doc = "docs/internal/implementation/IMP-linting.md"
 
+# v0.4 Tier 2 "unused" warnings (card #4356). `unused-exports` is not here: it needs the
+# whole project, and its place in v0.4 waits on Chief (IMP-linting.md "v0.4 Rule Audit").
+[[lint_rule]]
+name = "unused-imports"
+severity = "warning"
+description = "A name brought in with `import` that nothing in the file uses."
+what_template = "`{name}` is imported but never used."
+what_instead_template = "Remove `{name}` from the import list, or use it somewhere in this file."
+why_template = "Unused imports add noise — every import signals to readers that this file depends on that symbol."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "unused-variables"
+severity = "warning"
+description = "A `let` or `const` variable whose value is never read."
+what_template = "`{name}` is created here, but nothing ever reads its value."
+what_instead_template = "{removal}"
+why_template = "Nothing reads `{name}`, so whoever reads this code has to stop and work out whether a later line was forgotten. Removing it leaves only lines that do something."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "unused-private-functions"
+severity = "warning"
+description = "A function that is not exported and is never called in its own file."
+what_template = "`{name}` is never called in this file, and it is not exported, so no other file can call it."
+what_instead_template = "Delete `function {name}`, or call it where it was meant to be used. If other files should use it, write `export function {name}`."
+why_template = "A function that nothing calls never runs, but it still has to be read, kept compiling and kept up to date whenever the code around it changes."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "unused-private-types"
+severity = "warning"
+description = "A shape or options declaration that is not exported and is never used in its own file."
+what_template = "The {kind} `{name}` is never used in this file, and it is not exported, so no other file can use it."
+what_instead_template = "Delete `{name}`, use it where a value of it was meant to go, or write `export` before it if other files should use it."
+why_template = "No value of `{name}` is ever made or named anywhere, so it only adds something to read and to keep in step with the code around it."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "unused-function-parameters"
+severity = "warning"
+description = "A parameter that its function never reads, in a function that is not exported and follows no contract."
+what_template = "`{name}` is a parameter of `{function}`, but `{function}` never reads it."
+what_instead_template = "Remove `{name}` from the parameter list of `{function}`, and remove the matching value from every call to `{function}`."
+why_template = "Every call to `{function}` has to work out and pass a value for `{name}`, and whoever reads a call has to wonder what that value changes. `{function}` is not exported and follows no contract, so nothing outside this file depends on its parameter list."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "unused-follows"
+severity = "warning"
+description = "A shape that says it follows a contract, in a file where nothing uses that contract: no contract method is called and no `dynamic` value of the contract is taken."
+what_template = "`{shape}` says it follows `{contract}`, but nothing in this file uses `{shape}` as a `{contract}`."
+what_instead_template = "Delete `follows {contract}` from `{shape}`, or use the contract where it matters, for example a parameter written `dynamic {contract}`."
+why_template = "`follows {contract}` makes the compiler check that `{shape}` has a function for every `{contract}` method, so you keep those functions in step. That only pays off when something calls those methods or takes a `dynamic {contract}`, and nothing here does."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
 # Card #4342: fires once per function that has at least one Int `+`, `-` or `*` whose
 # overflow check `int_range_query` proved cannot fire and codegen therefore left out;
 # anchored on the first such calculation. Deliberately NO [[muted_hint_domain]] sibling:
@@ -3094,6 +3150,16 @@ what_instead_template = "Nothing is needed: the program behaves the same, and a 
 why_template = "The compiler worked out the smallest and largest value each of these calculations can have, from the numbers in it: loop counters with a fixed limit, amounts added on each turn of a loop, and `%` by a fixed number. Every one of them fits in an `Int`, so a check could never stop the program, and leaving it out makes the loop faster. A value passed in from a caller, or a limit only known while the program runs, can be any `Int`, so calculations that use one keep their check."
 since = "v0.3-M9"
 design_doc = "docs/internal/implementation/IMP-numeric-types.md"
+
+[[lint_rule]]
+name = "prefer-fixed-when-immutable"
+severity = "suggestion"
+description = "An `Array<T>` of `Int`, `Float` or `Boolean` that is never grown, which the compiler already stores as a fixed-size `Fixed<T>`. Suggests writing `Fixed` yourself."
+what_template = "The compiler stores this value as a fixed-size `Fixed<T>` instead of a growable `Array<T>`, because this function only reads it, counts it, writes its items in place or loops over it, and never grows it or hands it to anything that expects an `Array`."
+what_instead_template = "Write `Fixed` instead of `Array` in the annotation: `{rewritten_annotation}`. If you do need to add items later, keep `Array`."
+why_template = "A fixed-size list never has to grow, so it is cheaper to create and use than a growable `Array`, and writing `Fixed` tells readers its size will not change."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-collections.md"
 
 # v0.3-M9 C1h (card #433): `Fixed<T, N>` in function signatures. A `Fixed` list costs what Rust's
 # `[T; N]` costs, so its length is a compile-time number. Six refusals; each text is rendered by

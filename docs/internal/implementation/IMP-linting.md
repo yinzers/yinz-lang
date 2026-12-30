@@ -191,7 +191,7 @@ Plugin loading, custom rules and config are v1.x. v0.4 ships the in-compiler hal
 
 **Display switch.** `ynz build` prints warnings and suggestions through one filter, `PRINT_SUGGESTIONS_IN_BUILD_OUTPUT` in `crates/ynz-driver/src/build.rs`.
 
-**Compile-time cost.** The lint pass is one walk of the file's tree, O(N) in the node count, plus the work of each pass on the nodes it asked for; adding a rule adds no walk. It reads the memoized `check_query` and `layout_decisions_query` results and recomputes only when the file or those results change, so an unchanged file costs a cache lookup. No lint needs whole-program work, so nothing is deferred to release builds. A rule that needs more than one walk's worth of work must say so in its registry entry's design doc.
+**Compile-time cost.** The lint pass is one walk of the file's tree, O(N) in the node count, plus the work of each pass on the nodes it asked for; adding a rule adds no walk. It reads the memoized `check_query` and `layout_decisions_query` results and recomputes only when the file or those results change, so an unchanged file costs a cache lookup. The six `unused-*` rules share one `ReferenceIndex` (`lint/references.rs`), built once per file in a single O(N) walk with a scope stack, so they add that one walk and no more; the index is rebuilt only when `lint_query` reruns. None of the shipped rules needs whole-program work, so nothing is deferred to release builds. A rule that needs more than one walk's worth of work must say so in its registry entry's design doc.
 
 **Placement.** `LintNode`, `LintPass`, `LintContext`, the walker and the dispatch table live in a `lint/` module of `ynz-typeck`, one file per concern. `LintContext` reads typeck-internal analyses (effective ownership, suspends set, layout decisions, `Int` range facts), and a separate crate would force those public and add dependency edges to every consumer. Split into a crate when the plugin API ships.
 
@@ -199,7 +199,7 @@ Plugin loading, custom rules and config are v1.x. v0.4 ships the in-compiler hal
 
 **LintNode.** A concept-named enum covering every AST item (6), statement (10) and expression (22) kind, translated from `ynz-ast` in one file, so a rule never matches `ynz_ast` variants itself. `LintPass::interested_in()` returns kinds, the walker builds the dispatch table once and walks each file once.
 
-**LintContext.** Holds the file's `CheckOutput`, the layout decisions, and a `LintAnalyses` struct of derived facts (ownership, suspension, and later the shared flow analysis). A rule reads a fact through `ctx.analyses()`; adding a fact adds a field to `LintAnalyses` and changes no `LintPass`. A rule never re-derives a fact an existing pass computes (Authoritative Derivation): `prefer-fixed-when-immutable` and `mutable-when-const-suffices` read the analysis the IDE hint already uses.
+**LintContext.** Holds the file's `CheckOutput`, the layout decisions, and a `LintAnalyses` struct of derived facts (ownership, suspension, and later the shared flow analysis). A rule reads a fact through `ctx.analyses()`; adding a fact adds a field to `LintAnalyses` and changes no `LintPass`. `LintAnalyses` also carries the file's `ReferenceIndex` (names used as values or in type positions, `dynamic` contracts, names in exported signatures, never-read `let` bindings and parameters), `CheckOutput::referenced_names` (the check pass's own record of which names an import is used for, the only source `unused-imports` reads) and `CheckOutput::contract_methods` (every contract's method names, imported contracts included). A rule never re-derives a fact an existing pass computes (Authoritative Derivation): `prefer-fixed-when-immutable` and `mutable-when-const-suffices` read the analysis the IDE hint already uses.
 
 **Tier 1 and the registry.** The registry accepts `severity = "error"` for a `[[lint_rule]]` entry only for the five Tier 1 rules (`TIER_1_ERROR_RULES` in `crates/ynz-registry/build.rs`); `lint_diagnostic` maps it to `Severity::Error` through `effective_severity`.
 
@@ -216,14 +216,14 @@ Rows marked *pending Chief* are proposals that wait for Chief's confirmation; th
 | `duplicate-import-name` | error, `resolve_import.rs` | ships; register existing site |
 | `out-of-bounds-literal` | not found in typeck; a runtime comment claims typeck rejects it | ships; the rule card first confirms nothing rejects it today |
 | `out-of-precision-literal` | parse error, `parser.rs` (1..=4096) | ships; register existing site |
-| `unused-imports` | warning, `queries.rs` unused-import emitter, with a code action | ships; move the emitter to the registry and keep its `UnusedImport` kind for the code action |
-| `unused-variables`, `unused-private-functions`, `unused-private-types` | missing | ship; Yinz has no `_` convention, so the fix is "remove it", keeping a call that has side effects |
-| `unused-exports` | missing | not in v0.4: needs a project-level pass (pending Chief) |
-| `unused-function-parameters` | missing | ships for private functions that follow no contract; an exported or contract-bound parameter is part of an interface and is not flagged |
+| `unused-imports` | registry pass `unused_imports.rs`; reads `CheckOutput::referenced_names`; keeps the `UnusedImport` kind (its `kind_name` is the rule name, so the LSP code is `unused-imports`) for the quick fix that removes the import line | ships |
+| `unused-variables`, `unused-private-functions`, `unused-private-types` | registry passes. `unused-variables` reports a `let` or `const` that no read reaches (an assignment is not a read; loop variables are not reported); `unused-private-functions` skips exported functions, `entrypoint` and functions a contract names; `unused-private-types` reports shapes and options never named anywhere in the file | ship; Yinz has no `_` convention, so the fix is "remove it", keeping a call that has side effects |
+| `unused-exports` | missing, not built | held on card #4421 (pending Chief): needs a project-level pass. Compile cost if built: one project-wide query over every file's import list and export list, O(files + imports), recomputed only when a file's imports or exports change and never part of the per-file `lint_query`; it would run in release builds and `ynz check`, not on each edit |
+| `unused-function-parameters` | registry pass; skips exported functions, functions a contract names, and `self` | ships for private functions that follow no contract; an exported or contract-bound parameter is part of an interface and is not flagged |
 | `dead-code` / `unreachable-after-return` | one warning for code after `return` (`check.rs`) | ship as two rules: the existing emitter is `unreachable-after-return`; `dead-code` covers other provable paths |
 | `shadowed-variables` | shadowing allowed (codegen relies on it) | ships |
 | `mutable-when-const-suffices` | muted Replacement hint `let_to_const_promotion` | ships as Tier 3 (it is a suggestion, as its own text says); promotion, hint and lint all exist once the lint reads the hint's analysis (pending Chief) |
-| `unused-follows` | missing | ships; says "shape", not "type" |
+| `unused-follows` | registry pass; a shape's `follows X` counts as used when a `dynamic X` or a `<T follows X>` appears in the file, or one of `X`'s methods is called; skips exported shapes and shapes named in an exported signature | ships; says "shape", not "type" |
 | `assignment-in-condition` | `Assign` is a statement, so `if (x = 5)` already stops the parser at "Expected `)`" | not a lint: becomes a better parse error (WHAT: `=` assigns, WHAT INSTEAD: `==`) (pending Chief) |
 | `empty-error-handling`, `identical-branches`, `constant-condition` | missing | ship; `constant-condition` skips `while (true)` |
 | `unnecessary-wait` | warnings when the awaited call cannot suspend (`check.rs`) | ships with that meaning (the doc's old meaning, a `wait` whose result feeds the next step, is the normal use); codegen already ignores such a `wait` (pending Chief) |
@@ -231,7 +231,7 @@ Rows marked *pending Chief* are proposals that wait for Chief's confirmation; th
 | `use-int-for-whole-numbers` | missing | not in v0.4 unless range facts exist: `Number` to `Int` changes overflow behavior, so only a proof of range allows the promotion, and without one the lint is banned (pending Chief) |
 | `avoid-float-for-finance` | missing | ships once its trigger is fixed (a `Float` annotated or named for money); no promotion is possible because the values differ |
 | `use-shape-for-static-keys` | missing | not in v0.4: needs a codegen promotion for a never-grown `Map` read only by literal keys; none exists (pending Chief) |
-| `prefer-fixed-when-immutable` | muted Replacement hint plus codegen promotion | ships; the lint reads the hint's analysis |
+| `prefer-fixed-when-immutable` | muted Replacement hint plus codegen promotion (both built) | ships, built: the lint reads the hint's analysis, `promoted_array_lets`, through one function (`promoted_array_lets_of_function`), so it never fires where the compiler does not promote |
 | `max-function-length`, `max-nesting-depth` | missing | ship; the fix names the specific block to extract or the condition to invert, never just "split"; `max-nesting-depth` stays below the parser's hard nesting error |
 | `long-parameter-list` | missing | ships; the fix is a `shape` holding the parameters (not an "options object") |
 | `single-letter-variables` | missing | ships; fires only when a name can be taken from the initializer |
@@ -291,7 +291,7 @@ The "compiler-as-teacher" tier. About code quality, performance, and pedagogy, n
 | `use-int-for-whole-numbers` | `let count: Number = 0` for a counter — suggest `Int` (faster) |
 | `avoid-float-for-finance` | `let price: Float = 19.99` — suggest `Number` (exact decimal) |
 | `use-shape-for-static-keys` | `Map<String, V>` literal with all-string-literal keys — suggest a `shape` |
-| `prefer-fixed-when-immutable` | `Array<T>` that never calls `.add()` or `.remove()` — compiler auto-promotes to `Fixed<T>` codegen silently; lint suggests writing `Fixed<T>` explicitly for source clarity. Hybrid model — see [`docs/internal/implementation/IMP-collections.md`](IMP-collections.md) "Auto-promotion" section |
+| `prefer-fixed-when-immutable` | `Array<T>` that `promoted_array_lets` proves never grown — the compiler already promotes it to `Fixed<T>` codegen; the lint suggests writing `Fixed<T>` explicitly for source clarity. Hybrid model — see [`docs/internal/implementation/IMP-collections.md`](IMP-collections.md) "Auto-promotion" section |
 | `mutable-when-const-suffices` | `let x = ...` where `x` is never reassigned, mutated or lent — the compiler already treats the binding as read-only; the lint suggests writing `const` for source clarity. Same hybrid model as `prefer-fixed-when-immutable` |
 | `max-function-length` | Functions over 50 lines (default, configurable) — suggest splitting |
 | `max-nesting-depth` | More than 4 levels of nesting (configurable) — suggest restructuring |

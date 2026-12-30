@@ -1288,6 +1288,7 @@ fn check_one_pass(
         inside_background: false,
         current_fn_suspends: false,
         current_fn_reassigned_names: HashSet::new(),
+        promoted_array_lengths: HashMap::new(),
         may_pause_after_promotion: crate::cpu_hosts::may_pause_after_promotion(
             module,
             sig_table,
@@ -1471,6 +1472,7 @@ pub fn check_with_kernel_mode(
         inside_background: false,
         current_fn_suspends: false,
         current_fn_reassigned_names: HashSet::new(),
+        promoted_array_lengths: HashMap::new(),
         may_pause_after_promotion: HashSet::new(),
         bg_inferred: HashMap::new(),
         arc_loop_hoists: HashMap::new(),
@@ -2005,6 +2007,7 @@ struct Checker<'b> {
     /// ships in M3).
     current_fn_suspends: bool,
     current_fn_reassigned_names: HashSet<String>,
+    promoted_array_lengths: HashMap<(usize, usize), usize>,
     /// The functions that may be state machines although they do not suspend: CPU-promotion
     /// candidates and their callers (`queries::may_pause_after_promotion`).
     may_pause_after_promotion: HashSet<String>,
@@ -2276,6 +2279,15 @@ impl<'b> Checker<'b> {
 
         self.current_fn_reassigned_names.clear();
         collect_reassigned_names(&f.body.stmts, &mut self.current_fn_reassigned_names);
+        self.promoted_array_lengths = crate::array_promotion::promoted_array_lets(&f.body)
+            .into_iter()
+            .map(|promoted| {
+                (
+                    (promoted.name_span.start, promoted.name_span.end),
+                    promoted.length,
+                )
+            })
+            .collect();
 
         self.scope.push();
 
@@ -2890,6 +2902,7 @@ impl<'b> Checker<'b> {
     /// Generic bodies are checked with TypeParam types in scope. No return-path
     /// analysis at P3a — the generic signature is trusted; codegen verifies per-instantiation.
     fn check_generic_function_body(&mut self, f: &FunctionDecl) {
+        self.promoted_array_lengths.clear();
         self.binding_names.begin_function(&f.span);
         self.transfers.begin_function(&f.name);
         self.release.begin_function(&f.name, &f.body.span);
@@ -3785,6 +3798,26 @@ impl<'b> Checker<'b> {
         }
     }
 
+    fn promote_array_annotation(
+        &self,
+        name_span: &SourceSpan,
+        annotated_ty: Option<Type>,
+    ) -> Option<Type> {
+        let Some(length) = self
+            .promoted_array_lengths
+            .get(&(name_span.start, name_span.end))
+        else {
+            return annotated_ty;
+        };
+        match annotated_ty {
+            Some(Type::BuiltinArray { elem }) => Some(Type::BuiltinFixed {
+                elem,
+                size: crate::types::FixedLength::Known(*length),
+            }),
+            other => other,
+        }
+    }
+
     fn check_let(
         &mut self,
         is_const: bool,
@@ -3833,6 +3866,7 @@ impl<'b> Checker<'b> {
         }
         self.fixed_length_site = "on a local variable";
         let annotated_ty = annotation.map(|t| self.ast_type_to_type(t));
+        let annotated_ty = self.promote_array_annotation(name_span, annotated_ty);
         self.fixed_length_site = "here";
         let value_ty = self.infer_expr(value, annotated_ty.as_ref());
 
