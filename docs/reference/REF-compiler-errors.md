@@ -72,7 +72,7 @@ These words must NEVER appear in messages the user reads. They need computer-sci
 | precondition / postcondition | "must be true before", "must be true after" |
 | invariant violation | "this assumption was broken" |
 
-**When in doubt, use the plain-English form even if it is a little longer.** A junior developer who has to look up "monomorphize" will close the compiler output and ask someone else. That is a failure.
+**When in doubt, use the plain-English form even if it is a little longer.** Someone who has never programmed and has to look up "monomorphize" will close the compiler output and ask someone else. That is a failure.
 
 **Math words that help teaching are NOT jargon.** `remainder`, `quotient` and `divisor` are easier for a newcomer than the symbols `%` and `/`. Only words from inside compilers (`monomorphize`, `propagate`) belong on this list. If a word helps a non-programmer understand what an operation does, it is welcome in a message.
 
