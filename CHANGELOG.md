@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- Six style suggestions that the editor shows as hints and `ynz build` prints as `SUGGESTION:` lines: `max-function-length` (over 50 lines), `max-nesting-depth` (more than 4 levels of blocks), `single-letter-variables`, `magic-numbers`, `duplicate-code` (two functions in one file that differ only in the names of their values) and `long-parameter-list`. Each message says what to change and why. The limits are fixed until config files arrive in v1.x.
+- `ynz build --release` prints warnings but no `SUGGESTION:` lines. The editor and `--json` still show them.
+
 ### Changed (breaking)
 
 - Every built-in type now starts with a capital letter: `Int`, `Float`, `Number` (and `Number<N>`), `Boolean`, `String`, `Range`, `Maybe<T>`, `Array<T>`, `Fixed<T>`, `Map<K, V>`, `Channel<T>` and `Nothing`. Functions, modules, methods and variables stay lowercase, so `range(a, b)` still creates a `Range` and `.map(...)` is still a method. Type constants follow the type name: `Int.max`.

@@ -189,7 +189,7 @@ Plugin loading, custom rules and config are v1.x. v0.4 ships the in-compiler hal
 
 **One query, one stream.** `lint_query(db, source)` in `ynz-typeck` returns every suggestion, warning and error a lint rule produced for a file, and includes the `array-using-soa-layout` lint. It runs after `check_query` and `layout_decisions_query` (a lint that reads layout cannot run inside `check_query`: salsa cycle) and returns nothing when the file has errors. `codegen_query` (so `ynz build`, `ynz run` and watch), `ynz build --json` and the LSP each read `lint_query` and merge nothing else. A lint error stops the build like any other error.
 
-**Display switch.** `ynz build` prints warnings and suggestions through one filter, `PRINT_SUGGESTIONS_IN_BUILD_OUTPUT` in `crates/ynz-driver/src/build.rs`.
+**Display switch.** `ynz build` prints warnings and suggestions through one filter, `PRINT_SUGGESTIONS_IN_BUILD_OUTPUT` in `crates/ynz-driver/src/build.rs`. Under `--release` the filter drops every suggestion from the printed output (the v0.4 checklist in `REF-mvp-scope.md` says `--release` "must suppress or adjust hint output"; a release build is the last step, so it prints only what needs fixing). The editor and `ynz build --json` still carry every suggestion.
 
 **Compile-time cost.** The lint pass is one walk of the file's tree, O(N) in the node count, plus the work of each pass on the nodes it asked for; adding a rule adds no walk. It reads the memoized `check_query` and `layout_decisions_query` results and recomputes only when the file or those results change, so an unchanged file costs a cache lookup. No lint needs whole-program work, so nothing is deferred to release builds. A rule that needs more than one walk's worth of work must say so in its registry entry's design doc.
 
@@ -199,7 +199,7 @@ Plugin loading, custom rules and config are v1.x. v0.4 ships the in-compiler hal
 
 **LintNode.** A concept-named enum covering every AST item (6), statement (10) and expression (22) kind, translated from `ynz-ast` in one file, so a rule never matches `ynz_ast` variants itself. `LintPass::interested_in()` returns kinds, the walker builds the dispatch table once and walks each file once.
 
-**LintContext.** Holds the file's `CheckOutput`, the layout decisions, and a `LintAnalyses` struct of derived facts (ownership, suspension, and later the shared flow analysis). A rule reads a fact through `ctx.analyses()`; adding a fact adds a field to `LintAnalyses` and changes no `LintPass`. A rule never re-derives a fact an existing pass computes (Authoritative Derivation): `prefer-fixed-when-immutable` and `mutable-when-const-suffices` read the analysis the IDE hint already uses.
+**LintContext.** Holds the file's `CheckOutput`, the layout decisions, per-file state for a rule that must compare nodes across the file (`with_file_state`, one value per type, used by `duplicate-code`), and a `LintAnalyses` struct of derived facts (ownership, suspension, and later the shared flow analysis). A rule reads a fact through `ctx.analyses()`; adding a fact adds a field to `LintAnalyses` and changes no `LintPass`. A rule never re-derives a fact an existing pass computes (Authoritative Derivation): `prefer-fixed-when-immutable` and `mutable-when-const-suffices` read the analysis the IDE hint already uses.
 
 **Tier 1 and the registry.** The registry accepts `severity = "error"` for a `[[lint_rule]]` entry only for the five Tier 1 rules (`TIER_1_ERROR_RULES` in `crates/ynz-registry/build.rs`); `lint_diagnostic` maps it to `Severity::Error` through `effective_severity`.
 
@@ -232,12 +232,12 @@ Rows marked *pending Chief* are proposals that wait for Chief's confirmation; th
 | `avoid-float-for-finance` | missing | ships once its trigger is fixed (a `Float` annotated or named for money); no promotion is possible because the values differ |
 | `use-shape-for-static-keys` | missing | not in v0.4: needs a codegen promotion for a never-grown `Map` read only by literal keys; none exists (pending Chief) |
 | `prefer-fixed-when-immutable` | muted Replacement hint plus codegen promotion | ships; the lint reads the hint's analysis |
-| `max-function-length`, `max-nesting-depth` | missing | ship; the fix names the specific block to extract or the condition to invert, never just "split"; `max-nesting-depth` stays below the parser's hard nesting error |
+| `max-function-length`, `max-nesting-depth` | passes `max_function_length.rs`, `max_nesting_depth.rs` | ship; no promotion applies (the compiler cannot pick a better split). The fix names the specific block to extract, never just "split": for length, the biggest `if`/`while`/`for`/`match` block of the function (at least 5 lines), else the step in the middle; for depth, the block that opens level 5 (fires once, on the block with 4 blocks around it). The limits, 50 lines and 4 levels, sit well below the parser's hard nesting error (256) |
 | `long-parameter-list` | missing | ships; the fix is a `shape` holding the parameters (not an "options object") |
-| `single-letter-variables` | missing | ships; fires only when a name can be taken from the initializer |
-| `magic-numbers` | missing | ships; exempts `const` initializers and literal data |
-| `duplicate-code` | missing | ships per file: structurally equal functions after renaming locals, above a minimum size |
-| `debug-prints-in-production` | missing | not in v0.4: the `log` module ships in v0.11, which names the rule `prefer-log-over-print` (pending Chief) |
+| `single-letter-variables` | pass `single_letter_variables.rs` | ships; no promotion applies. Fires on a one-letter `let` or `const` only when a name can be taken from the initializer: a field read, a call or a method call (a leading `get`, `fetch`, `load`, `read`, `find`, `compute`, `calculate`, `make`, `create` or `build` is dropped; a method on a plain variable is named `variableMethod`). `let i = 0` stays quiet |
+| `magic-numbers` | pass `magic_numbers.rs` | ships; no promotion applies (a named `const` and a bare number compile to the same program). Fires on a number other than 0, 1 and -1 that is an operand of a binary operation (a calculation or a comparison). Exempt, because something already names the number: a `let`/`const` initializer, an `export const` (Yinz has no top-level `const` without `export`, so the fix is a local `const` on the line above), array, map and shape literal data, a call argument (the parameter it fills names it) and a `return` value (the function names it). Narrowed from call arguments after the first build: `describe(`Ana`, 1, 2, 3, 4)` is ordinary code and would print three suggestions |
+| `duplicate-code` | passes `duplicate_code.rs`, `function_fingerprint.rs` | ships per file: functions with equal signatures (parameter types, ownership, return text) and equal bodies after renaming parameters and locals, at least 5 statements (nested ones count). Literals, operators, called names and field names must match. Runs incrementally: inside the per-file cached `lint_query`, so an unchanged file costs a cache lookup, and nothing waits for a release build. Cost: one extra walk over each function body to build its fingerprint, plus one hash-table lookup per function, O(N) in the file's statements. The first function with a fingerprint is kept, each later one fires. No promotion applies |
+| `debug-prints-in-production` | missing | not in v0.4: the `log` module ships in v0.11, which names the rule `prefer-log-over-print`; held on card #4421 (pending Chief) |
 | `large-background-copy` | warnings, `check.rs` (explicit `.copy()` and compiler-chosen copy) | ships as a warning (the code's tier); register existing sites (pending Chief) |
 
 Lint rule IDs are fixed once a rule ships. No rule above has shipped, so the changes in this table are free now.
@@ -299,7 +299,7 @@ The "compiler-as-teacher" tier. About code quality, performance, and pedagogy, n
 | `single-letter-variables` | `let x = ...` outside `for (i in ...)` — suggest descriptive name |
 | `magic-numbers` | Numeric literals other than 0, 1, -1 — suggest named constant |
 | `duplicate-code` | Two functions/blocks with identical logic — suggest extraction |
-| `debug-prints-in-production` | Not in v0.4 — ships as `prefer-log-over-print` with the `log` module (v0.11) |
+| `debug-prints-in-production` | Not in v0.4 — ships as `prefer-log-over-print` with the `log` module (v0.11); held on card #4421 |
 
 **Module-specific rules ship with each module's version** (v0.5 file system rules, v0.6 math rules, etc.). They're not in the v0.4 launch set; they expand the suggestion tier as the stdlib grows.
 

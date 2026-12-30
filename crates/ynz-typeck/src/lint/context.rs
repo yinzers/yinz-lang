@@ -1,4 +1,10 @@
-use std::{cell::Cell, cell::RefCell, collections::HashMap, collections::HashSet};
+use std::{
+    any::{Any, TypeId},
+    cell::Cell,
+    cell::RefCell,
+    collections::HashMap,
+    collections::HashSet,
+};
 
 use ynz_diagnostics::{Diagnostic, SourceSpan};
 
@@ -16,6 +22,7 @@ pub struct LintContext<'a> {
     reported: RefCell<Vec<Diagnostic>>,
     current_function: Cell<Option<&'a str>>,
     block_depth: Cell<u32>,
+    file_state: RefCell<HashMap<TypeId, Box<dyn Any>>>,
 }
 
 impl<'a> LintContext<'a> {
@@ -26,6 +33,7 @@ impl<'a> LintContext<'a> {
             reported: RefCell::new(Vec::new()),
             current_function: Cell::new(None),
             block_depth: Cell::new(0),
+            file_state: RefCell::new(HashMap::new()),
         }
     }
 
@@ -43,6 +51,19 @@ impl<'a> LintContext<'a> {
 
     pub fn block_depth(&self) -> u32 {
         self.block_depth.get()
+    }
+
+    pub fn with_file_state<State: Default + 'static, Output>(
+        &self,
+        use_state: impl FnOnce(&mut State) -> Output,
+    ) -> Output {
+        let mut all_states = self.file_state.borrow_mut();
+        let state = all_states
+            .entry(TypeId::of::<State>())
+            .or_insert_with(|| Box::new(State::default()))
+            .downcast_mut::<State>()
+            .expect("file state is stored under the TypeId of its own type");
+        use_state(state)
     }
 
     pub fn report(&self, rule: &str, span: &SourceSpan, vars: &HashMap<&str, &str>) {
