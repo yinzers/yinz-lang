@@ -178,6 +178,25 @@ Subtract and multiply work the same way:
 
 Wrapping is rare (it is mostly for hashing and encryption), so you ask for it by name where you need it.
 
+### Overflow checks the compiler leaves out
+
+When the compiler can show that an `Int` `+`, `-` or `*` can never overflow, it leaves that calculation's overflow check out and the program runs faster. It can show this when every number in the calculation has known limits, for example a loop counter that stops at a limit written in the code, or a `let` you never change:
+
+```ynz
+function entrypoint() -> Nothing {
+  let reps: Int = 1000
+  let i: Int = 0
+  let total: Int = 0
+  while (i < reps) {
+    total = total + (i % 7) + 1
+    i = i + 1
+  }
+  print(total.toString())
+}
+```
+
+This prints `3997`. Here `total` can never get near `Int.max`, so none of the three additions is checked. If `reps` is only known while the program runs, such as a function parameter, the additions that use it keep their check. The program prints the same output and stops with the same error either way. The suggestion `int-overflow-checks-removed` tells you when a loop limit you wrote made this possible. There is nothing to change.
+
 ---
 
 ## When to use which
