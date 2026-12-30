@@ -1,0 +1,4 @@
+export function speak() -> Int {
+  wait sleep(5)
+  return 2
+}

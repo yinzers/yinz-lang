@@ -16,6 +16,7 @@ fn function_text<'ir>(ir: &'ir str, name: &str) -> &'ir str {
     let start = ir
         .find(&format!("define internal void @\"{name}\""))
         .or_else(|| ir.find(&format!("define void @\"{name}\"")))
+        .or_else(|| ir.find(&format!("define void @\"{name}@")))
         .or_else(|| ir.find(&format!("define internal void @{name}(")))
         .or_else(|| ir.find(&format!("define void @{name}(")))
         .unwrap_or_else(|| panic!("`{name}` is not defined in the emitted IR"));

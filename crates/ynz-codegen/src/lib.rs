@@ -28,6 +28,7 @@
 pub mod artifact;
 pub mod budget_local;
 pub mod emit;
+mod function_symbols;
 mod io_group_slots;
 mod loop_peeling;
 pub mod queries;

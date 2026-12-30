@@ -126,7 +126,7 @@ pub struct LintRuleEntry {
     /// The kebab-case rule id (e.g. `"prefer-yielding-sleep"`). Used as the LSP
     /// `Diagnostic.code` so editors can group/dismiss by rule.
     pub name: &'static str,
-    /// `"suggestion"` (Tier 3 default, dismissable) | `"warning"`. Never `"error"`.
+    /// `"suggestion"` | `"warning"` | `"error"` (only the five Tier 1 rules).
     pub severity: &'static str,
     /// One-sentence description of what the rule teaches (LSP hover/documentation).
     pub description: &'static str,

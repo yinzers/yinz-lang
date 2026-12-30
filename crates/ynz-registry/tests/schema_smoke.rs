@@ -196,19 +196,27 @@ fn lint_rule_lookup_by_name() {
     assert!(ynz_registry::lint_rule_lookup("definitely-not-a-rule").is_none());
 }
 
-// A lint is a teaching surface, never a gate: build.rs rejects "error" at parse time; this
-// locks the invariant against a build.rs regression. Registry consistency keep (rubric 4); a
-// runtime list over registry entries, kept as a loop because `parallel_sweep` lives in
-// ynz-driver (rubric 11.9).
-// bug: a [[lint_rule]] with severity error slips past build.rs, so a lint blocks builds | tier: Medium
+// bug: a [[lint_rule]] outside the five Tier 1 rules gets severity error, so a suggestion or warning blocks builds | tier: Medium
 #[test]
-fn lint_rule_severity_is_never_error() {
+fn lint_rule_error_severity_is_only_for_tier_1_rules() {
+    const TIER_1_RULES: [&str; 5] = [
+        "type-naming",
+        "variable-naming",
+        "duplicate-import-name",
+        "out-of-bounds-literal",
+        "out-of-precision-literal",
+    ];
     for entry in ynz_registry::lint_rules() {
         assert!(
-            matches!(entry.severity, "suggestion" | "warning"),
-            "lint_rule '{}' has severity '{}' — a lint may never be an error",
+            matches!(entry.severity, "suggestion" | "warning" | "error"),
+            "lint_rule '{}' has unknown severity '{}'",
             entry.name,
             entry.severity
+        );
+        assert!(
+            entry.severity != "error" || TIER_1_RULES.contains(&entry.name),
+            "lint_rule '{}' has severity error but is not a Tier 1 rule",
+            entry.name
         );
     }
 }

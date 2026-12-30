@@ -1,0 +1,6 @@
+import { makeA } from `a`
+import { makeB } from `b`
+function entrypoint() -> Nothing {
+  makeA()
+  makeB()
+}

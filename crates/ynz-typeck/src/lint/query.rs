@@ -1,0 +1,34 @@
+use std::sync::Arc;
+
+use ynz_diagnostics::Diagnostic;
+use ynz_parser::{parse_query, SourceFile, SourceFileRegistry};
+
+use super::{
+    context::{LintAnalyses, LintContext},
+    dispatch::builtin_dispatch,
+    walker::walk_module,
+};
+use crate::queries::{check_query, layout_decisions_query, soa_layout_lints};
+
+#[salsa::tracked(lru = 64)]
+pub fn lint_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Vec<Diagnostic>> {
+    let check = check_query(db, source);
+    if check.diagnostics.has_errors() {
+        return Arc::new(Vec::new());
+    }
+    let parse = parse_query(db, source);
+    let layout = layout_decisions_query(db, source);
+    let source_text = source.text(db);
+
+    let mut diagnostics = soa_layout_lints(db, source);
+
+    let analyses = LintAnalyses {
+        effective_ownership: &check.effective_ownership,
+        suspends_set: &check.suspends_set,
+        layout: &layout,
+    };
+    let ctx = LintContext::new(analyses, source_text.as_str());
+    walk_module(&parse.module, builtin_dispatch(), &ctx);
+    diagnostics.extend(ctx.into_diagnostics());
+    Arc::new(diagnostics)
+}

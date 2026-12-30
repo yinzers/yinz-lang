@@ -1,0 +1,50 @@
+shape Circle {
+  radius: Float
+  label: String
+}
+
+shape Square {
+  side: Float
+}
+
+shape Figure = Circle | Square
+
+function buildFigures() -> Map<Int, Figure> {
+  let circle: Circle = { radius: 3.0, label: `round` }
+  let square: Square = { side: 4.0 }
+  let circleFigure: Figure = circle
+  let squareFigure: Figure = square
+  let figures: Map<Int, Figure> = {}
+  figures.set(1, circleFigure)
+  figures.set(2, squareFigure)
+  return figures
+}
+
+function overwriteStack() -> Int {
+  let circle: Circle = { radius: 99.0, label: `junk` }
+  let square: Square = { side: 77.0 }
+  return 1
+}
+
+function describe(figure: Figure) -> Nothing {
+  if (figure) {
+    is Circle => print(`circle ${figure.radius} ${figure.label}`)
+    is Square => print(`square ${figure.side}`)
+  }
+}
+
+function entrypoint() -> Nothing {
+  let figures = buildFigures()
+  let overwritten = overwriteStack()
+  let circleFound = figures.get(1)
+  if (circleFound.exists()) {
+    let figure: Figure = circleFound.value
+    describe(figure)
+  }
+  let squareFound = figures.get(2)
+  if (squareFound.exists()) {
+    let figure: Figure = squareFound.value
+    describe(figure)
+  }
+  print(`${overwritten}`)
+}
