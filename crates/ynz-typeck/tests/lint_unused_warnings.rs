@@ -263,3 +263,67 @@ fn medium_unused_follows_fire_only_when_no_contract_method_is_called_or_taken_dy
         ["Counter"]
     );
 }
+
+fn assert_applying_the_fix_builds_and_clears_the_rule(before: &str, after: &str, rule: &str) {
+    assert!(
+        !lints_for_rule(before, rule).is_empty(),
+        "{rule} must fire on the program before the fix"
+    );
+    let mut db = CompilerDb::default();
+    let sf = SourceFile::new(&db, "fixed.ynz".to_string(), after.to_string());
+    db.register_source(sf);
+    let errors: Vec<_> = ynz_typeck::check_query(&db, sf)
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+        .cloned()
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "{rule}: fixed program must build: {errors:#?}"
+    );
+    assert!(
+        lints_for_rule(after, rule).is_empty(),
+        "{rule}: the fix must clear the warning"
+    );
+}
+
+#[test]
+fn medium_each_unused_rules_suggested_fix_builds_and_clears_its_warning() {
+    let fixed_variables = VARIABLES_PROGRAM
+        .replace("  let neverRead = 5\n", "")
+        .replace("let resultDropped = fetch()", "fetch()")
+        .replace("  let reassignedOnly = 1\n  reassignedOnly = 2\n", "");
+    let fixed_functions =
+        FUNCTIONS_PROGRAM.replace("function neverCalled() -> Int {\n  return 1\n}\n\n", "");
+    let fixed_types = TYPES_PROGRAM
+        .replace("shape NeverMade {\n  size: Int\n}\n\n", "")
+        .replace("options NeverPicked { first, second }\n\n", "");
+    let fixed_parameters = PARAMETERS_PROGRAM
+        .replace("second: Int, ignored: Int)", "second: Int)")
+        .replace("addUp(1, 2, 3)", "addUp(1, 2)");
+    let fixed_follows = FOLLOWS_PROGRAM
+        .replace("shape Never follows Counter", "shape Never")
+        .replace("shape English follows Greeter", "shape English");
+    for (before, after, rule) in [
+        (
+            VARIABLES_PROGRAM,
+            fixed_variables.as_str(),
+            "unused-variables",
+        ),
+        (
+            FUNCTIONS_PROGRAM,
+            fixed_functions.as_str(),
+            "unused-private-functions",
+        ),
+        (TYPES_PROGRAM, fixed_types.as_str(), "unused-private-types"),
+        (
+            PARAMETERS_PROGRAM,
+            fixed_parameters.as_str(),
+            "unused-function-parameters",
+        ),
+        (FOLLOWS_PROGRAM, fixed_follows.as_str(), "unused-follows"),
+    ] {
+        assert_applying_the_fix_builds_and_clears_the_rule(before, after, rule);
+    }
+}
