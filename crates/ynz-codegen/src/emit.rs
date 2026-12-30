@@ -39197,7 +39197,7 @@ mod errors_capable_release_tests {
         static OUTCOME: RefCell<Option<Result<bool, String>>> = const { RefCell::new(None) };
     }
 
-    const PROGRAM: &str = "shape Tag {\n  name: String\n  id: Int\n}\nfunction entrypoint() -> Nothing {\n  print(`x`)\n}\n";
+    const PROGRAM: &str = "export shape Tag {\n  name: String\n  id: Int\n}\nfunction entrypoint() -> Nothing {\n  print(`x`)\n}\n";
 
     fn probe(cg: &Cg<'_, '_>) {
         let payload = PAYLOAD

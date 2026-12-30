@@ -328,19 +328,32 @@ code_action_case!(
         assert!(imports.is_empty(), "got {imports:?}");
     }
 );
-code_action_case!(
-    unused_import_gets_a_fix_deleting_its_line,
+fn importer_project_on_disk(root: &str, importer_source: &str) -> Scenario {
+    let root = std::path::Path::new(root);
+    std::fs::create_dir_all(root.join("utils")).unwrap();
+    std::fs::write(root.join("utils/greeting.ynz"), GREET_EXPORTER).unwrap();
+    std::fs::write(root.join("entrypoint.ynz"), importer_source).unwrap();
+    std::fs::write(
+        root.join("yinz.toml"),
+        "[project]\nname = \"test\"\nentry = \"entrypoint.ynz\"\n",
+    )
+    .unwrap();
     open_in_project(
-        std::path::Path::new("/tmp/ynz_unused_import_action"),
+        root,
         &[
             ("utils/greeting.ynz", GREET_EXPORTER),
-            (
-                "entrypoint.ynz",
-                "import { greet } from `utils/greeting`\n\nfunction main() -> Nothing {\n  let x = 1\n}\n"
-            ),
+            ("entrypoint.ynz", importer_source),
         ],
         "entrypoint.ynz",
-        |src| range_at(src, "greet")
+        |src| range_at(src, "greet"),
+    )
+}
+
+code_action_case!(
+    unused_import_gets_a_fix_deleting_its_line,
+    importer_project_on_disk(
+        "/tmp/ynz_unused_import_action",
+        "import { greet } from `utils/greeting`\n\nfunction entrypoint() -> Nothing {\n  print(`hi`)\n}\n"
     ),
     |actions, uri| {
         let removal = actions
@@ -353,30 +366,12 @@ code_action_case!(
         assert_eq!(edits[0].range.start.line, 0);
     }
 );
-// Real files on disk so import resolution finds the use of `greet`.
 code_action_case!(
     used_import_gets_no_remove_fix,
-    {
-        let root = std::path::Path::new("/tmp/ynz_used_import_no_action");
-        let importer_source = "import { greet } from `utils/greeting`\n\nfunction main() -> Nothing {\n  greet(`world`)\n}\n";
-        std::fs::create_dir_all(root.join("utils")).unwrap();
-        std::fs::write(root.join("utils/greeting.ynz"), GREET_EXPORTER).unwrap();
-        std::fs::write(root.join("entrypoint.ynz"), importer_source).unwrap();
-        std::fs::write(
-            root.join("yinz.toml"),
-            "[project]\nname = \"test\"\nentry = \"entrypoint.ynz\"\n",
-        )
-        .unwrap();
-        open_in_project(
-            root,
-            &[
-                ("utils/greeting.ynz", GREET_EXPORTER),
-                ("entrypoint.ynz", importer_source),
-            ],
-            "entrypoint.ynz",
-            |src| range_at(src, "greet"),
-        )
-    },
+    importer_project_on_disk(
+        "/tmp/ynz_used_import_no_action",
+        "import { greet } from `utils/greeting`\n\nfunction entrypoint() -> Nothing {\n  print(greet(`world`))\n}\n"
+    ),
     |actions, _uri| {
         let removals: Vec<&&CodeAction> = actions
             .iter()
