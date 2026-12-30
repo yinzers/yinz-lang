@@ -1249,10 +1249,7 @@ pub fn array_to_fixed_promotion_hints(
     let mut hints = Vec::new();
     for item in &parse.module.items {
         if let Item::Function(f) = item {
-            if !f.generics.is_empty() {
-                continue;
-            }
-            for promoted in crate::array_promotion::promoted_array_lets(&f.body) {
+            for promoted in crate::array_promotion::promoted_array_lets_of_function(f) {
                 hints.push(PromotionHint {
                     position: hint_position_end_of_stmt_or_before_comment(
                         &text,

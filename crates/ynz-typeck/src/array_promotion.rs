@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use ynz_ast::nodes::{Block, Expr, Stmt, Type as AstType};
+use ynz_ast::nodes::{Block, Expr, FunctionDecl, Stmt, Type as AstType};
 use ynz_diagnostics::SourceSpan;
 
 use crate::release_plan::{nested_blocks, stmt_own_exprs};
@@ -14,6 +14,14 @@ pub struct PromotedArrayLet {
     pub name_span: SourceSpan,
     pub array_keyword_span: SourceSpan,
     pub length: usize,
+}
+
+pub fn promoted_array_lets_of_function(function: &FunctionDecl) -> Vec<PromotedArrayLet> {
+    if function.generics.is_empty() {
+        promoted_array_lets(&function.body)
+    } else {
+        Vec::new()
+    }
 }
 
 pub fn promoted_array_lets(body: &Block) -> Vec<PromotedArrayLet> {

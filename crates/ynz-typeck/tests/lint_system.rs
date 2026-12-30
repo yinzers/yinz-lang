@@ -134,3 +134,151 @@ fn medium_suggested_shape_text_builds_instead_of_failing_on_commas() {
         check.diagnostics
     );
 }
+
+const PREFER_FIXED: &str = "prefer-fixed-when-immutable";
+
+fn prefer_fixed_lints(source: &str) -> Vec<Diagnostic> {
+    let mut db = CompilerDb::default();
+    let sf = SourceFile::new(
+        &db,
+        "prefer_fixed_check.ynz".to_string(),
+        source.to_string(),
+    );
+    db.register_source(sf);
+    let check = ynz_typeck::check_query(&db, sf);
+    assert!(
+        !check.diagnostics.has_errors(),
+        "the lint is silent on a file with errors, so a quiet case proves nothing; source:\n{source}\n{:#?}",
+        check.diagnostics
+    );
+    lints_for(source)
+        .into_iter()
+        .filter(|lint| matches!(&lint.kind, Some(DiagnosticKind::LintRule { rule }) if *rule == PREFER_FIXED))
+        .collect()
+}
+
+fn array_to_fixed_hint_count(source: &str) -> usize {
+    let mut db = CompilerDb::default();
+    let sf = SourceFile::new(&db, "prefer_fixed_hint.ynz".to_string(), source.to_string());
+    db.register_source(sf);
+    ynz_typeck::array_to_fixed_promotion_hints(&db, sf).len()
+}
+
+const NEVER_GROWN: &str =
+    "function entrypoint() -> Nothing {\n  let nums: Array<Int> = [1, 2, 3]\n  print(nums[0].or(0))\n}\n";
+
+macro_rules! prefer_fixed_matches_the_hint_case {
+    ($($name:ident: $source:expr, $lints:expr;)+) => {
+        $(
+            #[test]
+            fn $name() {
+                let source: &str = $source;
+                assert_eq!(prefer_fixed_lints(source).len(), $lints, "lint count for:\n{source}");
+                assert_eq!(
+                    array_to_fixed_hint_count(source),
+                    $lints,
+                    "the hint and the lint read one analysis, so their counts must agree for:\n{source}"
+                );
+            }
+        )+
+    };
+}
+
+prefer_fixed_matches_the_hint_case! {
+    medium_prefer_fixed_fires_on_a_never_grown_array: NEVER_GROWN, 1;
+    medium_prefer_fixed_fires_once_per_promoted_array_of_each_scalar_kind:
+        "function entrypoint() -> Nothing {\n  let ints: Array<Int> = [1]\n  let floats: Array<Float> = [1.5]\n  let flags: Array<Boolean> = [true]\n  print(ints.count() + floats.count() + flags.count())\n}\n", 3;
+    medium_prefer_fixed_is_quiet_on_a_grown_array:
+        "function entrypoint() -> Nothing {\n  let nums: Array<Int> = [1, 2, 3]\n  nums.add(4)\n}\n", 0;
+    medium_prefer_fixed_is_quiet_when_the_array_is_passed_on:
+        "function total(share xs: Array<Int>) -> Int { return 0 }\n\nfunction entrypoint() -> Nothing {\n  let nums: Array<Int> = [1, 2, 3]\n  print(total(nums))\n}\n", 0;
+    medium_prefer_fixed_is_quiet_on_an_array_of_strings:
+        "function entrypoint() -> Nothing {\n  let names: Array<String> = [`a`, `b`]\n  print(names.count())\n}\n", 0;
+    medium_prefer_fixed_is_quiet_on_an_empty_array:
+        "function entrypoint() -> Nothing {\n  let nums: Array<Int> = []\n  nums.add(1)\n}\n", 0;
+    medium_prefer_fixed_is_quiet_in_a_generic_function:
+        "function firstOr<T>(share value: T) -> Int {\n  let nums: Array<Int> = [1, 2, 3]\n  return nums.first().or(0)\n}\n\nfunction entrypoint() -> Nothing {\n  print(firstOr(1))\n}\n", 0;
+    medium_prefer_fixed_is_quiet_on_an_array_already_written_as_fixed:
+        "function entrypoint() -> Nothing {\n  let nums: Fixed<Int> = [1, 2, 3]\n  print(nums[0].or(0))\n}\n", 0;
+}
+
+fn apply_suggested_annotation(source: &str, lint: &Diagnostic) -> String {
+    let (_, after_open) = lint
+        .what_instead
+        .split_once("annotation: `")
+        .expect("the suggestion quotes the rewritten annotation after `annotation: `");
+    let (rewritten, _) = after_open
+        .split_once("`.")
+        .expect("the rewritten annotation ends at the closing backtick and full stop");
+    let (name, _) = rewritten
+        .split_once(':')
+        .expect("the rewritten annotation starts with the binding name");
+    let original_start = source
+        .find(&format!("{name}: Array<"))
+        .expect("the source writes the annotation the lint rewrites");
+    let original_end = original_start
+        + source[original_start..]
+            .find('>')
+            .expect("the original annotation closes")
+        + 1;
+    format!(
+        "{}{rewritten}{}",
+        &source[..original_start],
+        &source[original_end..]
+    )
+}
+
+#[test]
+fn medium_prefer_fixed_suggestion_builds_and_silences_the_lint() {
+    let lints = prefer_fixed_lints(NEVER_GROWN);
+    let applied = apply_suggested_annotation(NEVER_GROWN, &lints[0]);
+    assert!(
+        applied.contains("let nums: Fixed<Int> = [1, 2, 3]"),
+        "got:\n{applied}"
+    );
+    let mut db = CompilerDb::default();
+    let sf = SourceFile::new(&db, "applied_fixed.ynz".to_string(), applied.clone());
+    db.register_source(sf);
+    let check = ynz_typeck::check_query(&db, sf);
+    assert!(
+        !check.diagnostics.has_errors(),
+        "the suggested text must build; program:\n{applied}\ndiagnostics: {:#?}",
+        check.diagnostics
+    );
+    assert!(prefer_fixed_lints(&applied).is_empty());
+}
+
+#[test]
+fn medium_prefer_fixed_says_the_same_words_as_the_hint_hover() {
+    let hover = ynz_registry::muted_hint_domain_lookup("array_to_fixed_promotion")
+        .expect("the array_to_fixed_promotion hint domain is registered");
+    let lint = ynz_registry::lint_rule_lookup(PREFER_FIXED).expect("the rule is registered");
+    assert_eq!(
+        lint.what_template,
+        hover
+            .hover_what
+            .expect("the hint domain has its own hover WHAT")
+    );
+    assert_eq!(
+        lint.why_template,
+        hover
+            .hover_why
+            .expect("the hint domain has its own hover WHY")
+    );
+    for shared in [
+        "Write `Fixed` instead of `Array` in the annotation",
+        "If you do need to add items later, keep `Array`.",
+    ] {
+        assert!(
+            lint.what_instead_template.contains(shared),
+            "lint lacks: {shared}"
+        );
+        assert!(
+            hover
+                .hover_what_instead
+                .expect("the hint domain has its own hover WHAT INSTEAD")
+                .contains(shared),
+            "hover lacks: {shared}"
+        );
+    }
+}
