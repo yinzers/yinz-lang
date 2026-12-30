@@ -26,7 +26,7 @@ Three distinct numeric types:
 
 **Why `Number` as the default**: Eliminates the single most common JavaScript gotcha — floating point imprecision in financial and general math. `0.1 + 0.2 = 0.30000000000000004` is a JavaScript meme for a reason. The safe, correct path is the default path (Golden Rule 7).
 
-**Why `Float` is explicit opt-in**: Performance-sensitive code (graphics, physics, ML) needs binary floats. These developers know they need `Float` and why. Junior developers who don't know the difference default to `Number`, which is correct for 95% of use cases.
+**Why `Float` is explicit opt-in**: Performance-sensitive code (graphics, physics, ML) needs binary floats. These developers know they need `Float` and why. Someone who has never programmed does not know the difference and defaults to `Number`, which is correct for 95% of use cases.
 
 **Why `Int`**: Whole-number operations (array indices, loop counters, counts) are faster with integer arithmetic than decimal. The IDE suggests `Int` when it sees `Number` used for clearly whole-number values.
 
