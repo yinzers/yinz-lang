@@ -336,3 +336,5 @@ function entrypoint() -> Nothing {
 ```
 
 Group the parameters into a shape and take one value of it instead. The message writes the shape out for you, using your parameter names and types.
+
+**Overflow checks the compiler left out.** The rule `int-overflow-checks-removed` fires once for each function where the compiler proved from a loop's fixed limit that some `Int` additions, subtractions or multiplications in the loop can never overflow, so it left out their overflow check. There is nothing to change. To keep the speed when you change the loop, write its limit as a number or as a `let` you never change; a limit only known while the program runs gives its calculations their check back.

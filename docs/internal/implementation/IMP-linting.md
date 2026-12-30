@@ -193,7 +193,7 @@ Plugin loading, custom rules and config are v1.x. v0.4 ships the in-compiler hal
 
 **Compile-time cost.** The lint pass is one walk of the file's tree, O(N) in the node count, plus the work of each pass on the nodes it asked for; adding a rule adds no walk. It reads the memoized `check_query` and `layout_decisions_query` results and recomputes only when the file or those results change, so an unchanged file costs a cache lookup. No lint needs whole-program work, so nothing is deferred to release builds. A rule that needs more than one walk's worth of work must say so in its registry entry's design doc.
 
-**Placement.** `LintNode`, `LintPass`, `LintContext`, the walker and the dispatch table live in a `lint/` module of `ynz-typeck`, one file per concern. `LintContext` reads typeck-internal analyses (effective ownership, suspends set, layout decisions), and a separate crate would force those public and add dependency edges to every consumer. Split into a crate when the plugin API ships.
+**Placement.** `LintNode`, `LintPass`, `LintContext`, the walker and the dispatch table live in a `lint/` module of `ynz-typeck`, one file per concern. `LintContext` reads typeck-internal analyses (effective ownership, suspends set, layout decisions, `Int` range facts), and a separate crate would force those public and add dependency edges to every consumer. Split into a crate when the plugin API ships.
 
 **One entry plus one check.** A rule is a `[[lint_rule]]` entry in `registry/features.toml` plus one `LintPass` implementation in `lint/passes/`, listed once in `builtin_passes()`; the sample rule `long-parameter-list` is the worked example. A test fails if a registry rule has neither a pass nor a legacy firing site (`soa.rs`, `false_sharing.rs` and the `prefer-yielding-sleep` site in `check.rs` keep calling `lint_diagnostic`; moving them onto passes is separate work), or if a pass names a rule the registry lacks.
 
@@ -299,6 +299,7 @@ The "compiler-as-teacher" tier. About code quality, performance, and pedagogy, n
 | `single-letter-variables` | `let x = ...` outside `for (i in ...)` — suggest descriptive name |
 | `magic-numbers` | Numeric literals other than 0, 1, -1 — suggest named constant |
 | `duplicate-code` | Two functions/blocks with identical logic — suggest extraction |
+| `int-overflow-checks-removed` | One per function where a loop with an exactly known limit let `int_range_query` prove an accumulator's `Int` `+`, `-` or `*` cannot overflow, and codegen left out its check. Codegen promotion plus lint, no IDE hint (no typeable form). A `LintPass` in `lint/passes/` reading the range facts through `LintAnalyses`. See [`IMP-numeric-types.md`](IMP-numeric-types.md) "`Int` Overflow-Check Removal by Range Proofs" |
 | `debug-prints-in-production` | Not in v0.4 — ships as `prefer-log-over-print` with the `log` module (v0.11) |
 
 **Module-specific rules ship with each module's version** (v0.5 file system rules, v0.6 math rules, etc.). They're not in the v0.4 launch set; they expand the suggestion tier as the stdlib grows.

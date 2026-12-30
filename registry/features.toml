@@ -3080,6 +3080,21 @@ why_template = "A call to `{function}` passes {count} values by position, and tw
 since = "v0.4"
 design_doc = "docs/internal/implementation/IMP-linting.md"
 
+# Card #4342: fires once per function that has at least one Int `+`, `-` or `*` whose
+# overflow check `int_range_query` proved cannot fire and codegen therefore left out;
+# anchored on the first such calculation. Deliberately NO [[muted_hint_domain]] sibling:
+# the plain form has no typeable source (the language has no unchecked add), so per
+# auto-promotion.md the lint alone is the teaching surface.
+[[lint_rule]]
+name = "int-overflow-checks-removed"
+severity = "suggestion"
+description = "The compiler proved that some `Int` additions, subtractions or multiplications in a function can never overflow, so it left out their overflow check. A compiler choice with no typeable source form; program behavior is identical."
+what_template = "{described} in `{function}` can never overflow, so the compiler left out their overflow check."
+what_instead_template = "Nothing is needed: the program behaves the same, and a calculation that could overflow still stops the program with an error. To keep this speed when you change the loop, write its limit as a number or as a `let` you never change afterwards. With a limit that is only known while the program runs, the calculations in the loop get their check back."
+why_template = "The compiler worked out the smallest and largest value each of these calculations can have, from the numbers in it: loop counters with a fixed limit, amounts added on each turn of a loop, and `%` by a fixed number. Every one of them fits in an `Int`, so a check could never stop the program, and leaving it out makes the loop faster. A value passed in from a caller, or a limit only known while the program runs, can be any `Int`, so calculations that use one keep their check."
+since = "v0.3-M9"
+design_doc = "docs/internal/implementation/IMP-numeric-types.md"
+
 # v0.3-M9 C1h (card #433): `Fixed<T, N>` in function signatures. A `Fixed` list costs what Rust's
 # `[T; N]` costs, so its length is a compile-time number. Six refusals; each text is rendered by
 # the emit sites in check.rs through `registry_diag`. Slot names are per template below.
