@@ -2,12 +2,15 @@ use std::{cell::Cell, cell::RefCell, collections::HashMap, collections::HashSet}
 
 use ynz_diagnostics::{Diagnostic, SourceSpan};
 
-use crate::{effective_ownership::EffectiveOwnershipReport, soa::LayoutDecisions};
+use crate::{
+    effective_ownership::EffectiveOwnershipReport, int_ranges::IntRangeFacts, soa::LayoutDecisions,
+};
 
 pub struct LintAnalyses<'a> {
     pub effective_ownership: &'a EffectiveOwnershipReport,
     pub suspends_set: &'a HashSet<String>,
     pub layout: &'a LayoutDecisions,
+    pub int_ranges: &'a IntRangeFacts,
 }
 
 pub struct LintContext<'a> {
@@ -35,6 +38,10 @@ impl<'a> LintContext<'a> {
 
     pub fn source_text(&self, span: &SourceSpan) -> Option<&'a str> {
         self.source_text.get(span.start..span.end)
+    }
+
+    pub fn full_source_text(&self) -> &'a str {
+        self.source_text
     }
 
     pub fn current_function(&self) -> Option<&'a str> {
