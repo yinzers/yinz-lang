@@ -255,6 +255,103 @@ function entrypoint() -> Nothing {
 
 Remove the name from the import, or use it.
 
+**Unused variable:**
+
+```ynz
+function entrypoint() -> Nothing {
+  let leftover = 5
+  print(`done`)
+}
+```
+
+```
+`leftover` is created here, but nothing ever reads its value.
+```
+
+Delete the line. When the value comes from a call, such as `let result = fetch()`, keep just `fetch()`, because the call still has to run.
+
+**Unused function:**
+
+```ynz
+function neverCalled() -> Int {
+  return 1
+}
+
+function entrypoint() -> Nothing {
+  print(`done`)
+}
+```
+
+```
+`neverCalled` is never called in this file, and it is not exported, so no other file can call it.
+```
+
+Delete the function, call it, or write `export` before it if other files should use it. `entrypoint`, and functions that a contract names, are never reported.
+
+**Unused shape or options:**
+
+```ynz
+shape Leftover {
+  size: Int
+}
+
+function entrypoint() -> Nothing {
+  print(`done`)
+}
+```
+
+```
+The shape `Leftover` is never used in this file, and it is not exported, so no other file can use it.
+```
+
+Delete it, use it, or write `export` before it if other files should use it.
+
+**Unused function parameter:**
+
+```ynz
+function addUp(first: Int, second: Int, ignored: Int) -> Int {
+  return first + second
+}
+
+function entrypoint() -> Nothing {
+  let total = addUp(1, 2, 3)
+  print(total.toString())
+}
+```
+
+```
+`ignored` is a parameter of `addUp`, but `addUp` never reads it.
+```
+
+Remove the parameter from the function and from every call. Exported functions, functions that a contract names, and `self` are never reported, because other code depends on their parameter lists.
+
+**Unused `follows`:**
+
+```ynz
+shape Greeter {
+  greet(share self) -> String
+}
+
+shape English follows Greeter {
+  name: String
+}
+
+function greet(share self: English) -> String {
+  return self.name
+}
+
+function entrypoint() -> Nothing {
+  let english: English = { name: `hi` }
+  print(english.name)
+}
+```
+
+```
+`English` says it follows `Greeter`, but nothing in this file uses `English` as a `Greeter`.
+```
+
+Delete `follows Greeter`, or use the contract: call `greet`, or take a `dynamic Greeter` parameter. An exported shape is never reported, because other files may use it.
+
 **A banned keyword:**
 
 ```ynz
@@ -276,7 +373,7 @@ The compiler warns each time the word appears, then reads it as an ordinary name
 
 Suggestions are informational. The IDE shows all of them as hints. `ynz build` prints the ones that come from a lint rule as `SUGGESTION:` lines, and the build still succeeds. `ynz build --release` leaves them out. The hint about an `Array` that could be `Fixed`, or a `let` that could be `const`, shows in the IDE only.
 
-**An array that never grows, and a variable that never changes.** When nothing grows an `Array<T>` after it is created, the compiler stores it as `Fixed<T>`. When nothing reassigns a `let`, the compiler treats it as `const`. The IDE underlines the `Array` or the `let` you wrote with a dotted line. Hover for the explanation. The lightbulb action rewrites the word for you. See [REF-ide-hints.md](REF-ide-hints.md).
+**An array that never grows, and a variable that never changes.** When a function only reads, counts, writes the items of or loops over an `Array<T>` of `Int`, `Float` or `Boolean` that it creates from a list like `[1, 2, 3]`, and never grows it or passes it on, the compiler stores it as `Fixed<T>`. When nothing reassigns a `let`, the compiler treats it as `const`. The IDE underlines the `Array` or the `let` you wrote with a dotted line. Hover for the explanation. The lightbulb action rewrites the word for you. See [REF-ide-hints.md](REF-ide-hints.md).
 
 **Blocking sleep.** The rule `prefer-yielding-sleep` fires on `sleepBlocking` in programs that have a scheduler:
 
@@ -424,3 +521,5 @@ Write `const healthLimit = 25` on the line above and use `healthLimit` where the
 ```
 
 Keep one function and call it from both places. The rule compares functions within one file only. A function that differs in a number, a word or an operator is not a copy.
+
+**Overflow checks the compiler left out.** The rule `int-overflow-checks-removed` fires once for each function where the compiler proved from a loop's fixed limit that some `Int` additions, subtractions or multiplications in the loop can never overflow, so it left out their overflow check. There is nothing to change. To keep the speed when you change the loop, write its limit as a number or as a `let` you never change; a limit only known while the program runs gives its calculations their check back.

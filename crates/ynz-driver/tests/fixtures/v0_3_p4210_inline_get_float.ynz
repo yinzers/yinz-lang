@@ -4,7 +4,8 @@ function entrypoint() -> Nothing {
   let one: Float = seed.toFloat()
   let negative: Int = 0 - seed
   let missing: Float = negative.toFloat()
-  let values: Array<Float> = [one, one + one, one + one + one]
+  let values: Array<Float> = [one, one + one]
+  values.add(one + one + one)
   let past: Int = seed * 3
   let before: Int = 0 - seed
   print(values[0].or(missing))

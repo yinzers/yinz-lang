@@ -257,11 +257,6 @@ fn copy_size_text(ty: &Type) -> &'static str {
     }
 }
 
-/// Check whether the AST type annotation (`ynz_ast::nodes::Type`) is `array<T>`.
-fn ast_ty_is_array(ty: &ynz_ast::nodes::Type) -> bool {
-    matches!(ty, ynz_ast::nodes::Type::Generic { name, .. } if name == "Array")
-}
-
 /// Compute the byte offset where a Replacement-category promotion hint should be
 /// placed for a `let` statement — just before any trailing `//` line comment, or
 /// at end-of-line when no trailing comment exists.
@@ -1244,40 +1239,30 @@ fn collect_copy_hints_expr(
     }
 }
 
-/// Emit `// promoted to fixed` decorations on `array<T>` bindings never grown.
-///
-/// A binding is considered mutated only when it appears in an assignment target, a
-/// method-call receiver, or an argument to a `lend`/`give` parameter.  `share` params
-/// do not count.  Unresolvable callees are treated conservatively (mark mutated).
-///
-/// Time: O(n × sig-lookup).  Space: O(hints).
 #[salsa::tracked]
 pub fn array_to_fixed_promotion_hints(
     db: &dyn SourceFileRegistry,
     source: SourceFile,
 ) -> Vec<PromotionHint> {
     let parse = parse_query(db, source);
-    let sigs = module_signatures_query(db, source);
-
     let text = source.text(db);
     let mut hints = Vec::new();
     for item in &parse.module.items {
         if let Item::Function(f) = item {
-            let mut mutated = HashSet::new();
-            collect_maybe_mutated(
-                &f.body,
-                &sigs.sig_table,
-                &sigs.imported_fns,
-                &sigs.generic_fn_table,
-                &mut mutated,
-            );
-            collect_promotion_hints_block(
-                &f.body,
-                &mutated,
-                &text,
-                array_to_fixed_hint_for_stmt,
-                &mut hints,
-            );
+            if !f.generics.is_empty() {
+                continue;
+            }
+            for promoted in crate::array_promotion::promoted_array_lets(&f.body) {
+                hints.push(PromotionHint {
+                    position: hint_position_end_of_stmt_or_before_comment(
+                        &text,
+                        promoted.let_span.start,
+                    ),
+                    kind: PromotionKind::ArrayToFixed,
+                    label: "// promoted to fixed — never grown".to_string(),
+                    keyword_span: Some(promoted.array_keyword_span),
+                });
+            }
         }
     }
     hints
@@ -1293,40 +1278,6 @@ fn collect_promotion_hints_block(
     for_each_stmt_deep(block, &mut |stmt| {
         out.extend(promotion_hint_for_stmt(stmt, mutated, text));
     });
-}
-
-fn array_to_fixed_hint_for_stmt(
-    stmt: &Stmt,
-    mutated: &HashSet<String>,
-    text: &str,
-) -> Option<PromotionHint> {
-    let Stmt::Let {
-        ty: Some(ty_ann),
-        name,
-        span,
-        ..
-    } = stmt
-    else {
-        return None;
-    };
-    if !ast_ty_is_array(ty_ann) || mutated.contains(name) {
-        return None;
-    }
-    // Extract the span of `array` keyword from the type annotation.
-    // `Type::Generic { name_span, .. }` carries the span of the type
-    // constructor name (e.g. `array` in `array<int>`), which is exactly
-    // the byte range the TextEdit must replace with `fixed`.
-    let keyword_span = if let ynz_ast::nodes::Type::Generic { name_span, .. } = ty_ann {
-        Some(name_span.clone())
-    } else {
-        None
-    };
-    Some(PromotionHint {
-        position: hint_position_end_of_stmt_or_before_comment(text, span.start),
-        kind: PromotionKind::ArrayToFixed,
-        label: "// promoted to fixed — never grown".to_string(),
-        keyword_span,
-    })
 }
 
 /// Emit `// effectively const` decorations on `let` bindings never reassigned/mutated.

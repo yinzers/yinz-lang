@@ -1,13 +1,20 @@
 mod duplicate_code;
 mod function_fingerprint;
+mod int_overflow_checks_removed;
 mod long_parameter_list;
 mod magic_numbers;
 mod max_function_length;
 mod max_nesting_depth;
 mod single_letter_variables;
 mod source_view;
+mod unused_follows;
+mod unused_function_parameters;
+mod unused_imports;
+mod unused_private_functions;
+mod unused_private_types;
+mod unused_variables;
 
-use super::pass::LintPass;
+use super::{context::LintAnalyses, pass::LintPass};
 
 pub fn builtin_passes() -> Vec<Box<dyn LintPass>> {
     vec![
@@ -17,5 +24,19 @@ pub fn builtin_passes() -> Vec<Box<dyn LintPass>> {
         Box::new(single_letter_variables::SingleLetterVariables),
         Box::new(magic_numbers::MagicNumbers),
         Box::new(duplicate_code::DuplicateCode),
+        Box::new(int_overflow_checks_removed::IntOverflowChecksRemoved),
+        Box::new(unused_imports::UnusedImports),
+        Box::new(unused_variables::UnusedVariables),
+        Box::new(unused_private_functions::UnusedPrivateFunctions),
+        Box::new(unused_private_types::UnusedPrivateTypes),
+        Box::new(unused_function_parameters::UnusedFunctionParameters),
+        Box::new(unused_follows::UnusedFollows),
     ]
+}
+
+fn is_contract_method(analyses: &LintAnalyses, function_name: &str) -> bool {
+    analyses
+        .contract_methods
+        .values()
+        .any(|methods| methods.iter().any(|method| method == function_name))
 }

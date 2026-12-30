@@ -5,8 +5,8 @@ use ynz_ast::nodes::{ImportKind, Item};
 use ynz_diagnostics::{Diagnostic, DiagnosticBucket};
 use ynz_parser::{parse_query, SourceFile, SourceFileRegistry};
 use ynz_typeck::{
-    build_effective_suspend_set, check_query, cpu_promotion_query, layout_decisions_query,
-    module_signatures_query,
+    build_effective_suspend_set, check_query, cpu_promotion_query, int_range_query,
+    layout_decisions_query, module_signatures_query,
 };
 
 use crate::{
@@ -399,6 +399,7 @@ pub fn codegen_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Cod
     let suspends_with_promotions = promotion.pausing.clone();
 
     let layout = layout_decisions_query(db, source);
+    let int_ranges = int_range_query(db, source);
 
     match emit_artifact(
         source_path.as_str(),
@@ -416,6 +417,7 @@ pub fn codegen_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Cod
         &layouts_arc,
         &promotion.hosts,
         &layout,
+        &int_ranges,
         &check.effective_ownership,
         auto_parallel_disabled(db),
         ynz_typeck::release_mode_input(db),

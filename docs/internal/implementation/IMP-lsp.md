@@ -334,7 +334,7 @@ See [`.claude/rules/inference.md`](../../../.claude/rules/inference.md) for the 
 | `variable_type` | Firing | Addition | `: Int (from 42)` after `x` in `let x = 42` | Always — every unannotated `let` | Today |
 | `ownership_call_site` | Firing | Informational | `share (matches foo's signature)` after arg | Every call site where callee signature has `share`/`lend`/`give` | Today |
 | `copy_points` | Firing | Informational | `.copy() (8 bytes, trivially copyable)` | Trivially-copyable arg passed while binding still live afterward | Today |
-| `array_to_fixed_promotion` | Firing | Replacement | Dotted underline on the `Array` of the annotation (token marker, no inlay hint) | `let x: Array<T> = [...]` where no `.add()` / `.lend` found in scope | Today |
+| `array_to_fixed_promotion` | Firing | Replacement | Dotted underline on the `Array` of the annotation (token marker, no inlay hint) | `let x: Array<Int|Float|Boolean> = [...]` that `promoted_array_lets` proves never grown and used only as a `Fixed<T>` can be (IMP-collections.md) | Today |
 | `let_to_const_promotion` | Firing | Replacement | Dotted underline on the `let` keyword (token marker, no inlay hint) | `let x = ...` where no reassignment / `.lend` / `.give` found in scope | Today |
 | `function_param_type` | Protocol-only | Addition | (empty — awaiting lambdas) | N/A until lambdas ship | v0.3+ (lambdas milestone) |
 | `wait_points` | Protocol-only | Addition | (empty — awaiting I/O suspension analysis) | N/A until `wait`-auto-insertion analysis ships | v0.3 (concurrency milestone) |

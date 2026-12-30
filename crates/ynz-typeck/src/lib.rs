@@ -38,6 +38,7 @@
 //! - `builtins` — built-in shape type helper (`Frame`, `SourceLoc`).
 //! - `types` — the [`Type`] enum: all types the type checker knows.
 
+pub mod array_promotion;
 pub mod ast_offset;
 pub mod binding_names;
 pub mod builtins;
@@ -55,6 +56,7 @@ pub mod generics;
 pub mod heap_moves;
 pub mod independence;
 pub mod inlay_hint_passes;
+pub mod int_ranges;
 pub mod intrinsics;
 pub mod lint;
 pub mod lints;
@@ -80,6 +82,7 @@ pub mod transfer_record;
 pub mod type_at_offset;
 pub mod type_variant_sampler;
 pub mod types;
+pub mod unbuilt_collection_methods;
 pub mod walked_place;
 
 pub use check::{
@@ -113,7 +116,8 @@ pub use lint::{builtin_dispatch, lint_query};
 pub use lints::{effective_severity, lint_diagnostic, severity_for_registry_value};
 pub use may_block::suspends_set_for_test as may_block_suspends_set;
 pub use queries::{
-    check_query, cpu_promotion_query, exports_query, kernel_mode_input, layout_decisions_query,
+    check_query, cpu_promotion_query, exports_query, int_range_query,
+    keep_all_overflow_checks_input, kernel_mode_input, layout_decisions_query,
     module_signatures_query, no_auto_parallel_input, release_mode_input, soa_candidate_query,
     soa_force_env, soa_layout_lints, CheckOutput, SignatureOutput,
 };
