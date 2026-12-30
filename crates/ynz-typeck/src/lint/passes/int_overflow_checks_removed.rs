@@ -4,7 +4,7 @@ use ynz_diagnostics::SourceSpan;
 
 use crate::{
     int_ranges::FunctionProofs,
-    lint::{LintContext, LintNode, LintPass, NodeKind},
+    lint::{FunctionDefNode, FunctionLintPass, LintContext},
 };
 
 const INT_OVERFLOW_CHECKS_REMOVED: &str = "int-overflow-checks-removed";
@@ -13,19 +13,12 @@ const CALCULATION_WHEN_NOT_QUOTABLE: &str = "a calculation";
 
 pub(super) struct IntOverflowChecksRemoved;
 
-impl LintPass for IntOverflowChecksRemoved {
-    fn rule(&self) -> &'static str {
+impl FunctionLintPass for IntOverflowChecksRemoved {
+    fn function_rule(&self) -> &'static str {
         INT_OVERFLOW_CHECKS_REMOVED
     }
 
-    fn interested_in(&self) -> &'static [NodeKind] {
-        &[NodeKind::FunctionDef]
-    }
-
-    fn visit(&self, ctx: &LintContext, node: &LintNode) {
-        let LintNode::FunctionDef(function) = node else {
-            return;
-        };
+    fn visit_function(&self, ctx: &LintContext, function: &FunctionDefNode) {
         let Some(proofs) = ctx
             .analyses()
             .int_ranges
