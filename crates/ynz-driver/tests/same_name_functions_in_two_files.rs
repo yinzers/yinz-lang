@@ -29,7 +29,7 @@ fn assert_project_prints(
 }
 
 #[test]
-fn medium_two_files_each_defining_speak_and_describe_fail_with_the_linker_failed() {
+fn medium_two_files_each_defining_speak_and_describe_each_call_reaches_its_own_file() {
     at_both_optimization_levels(|no_optimize| {
         assert_project_prints(
             "same_name_function_in_two_files",
@@ -41,7 +41,7 @@ fn medium_two_files_each_defining_speak_and_describe_fail_with_the_linker_failed
 }
 
 #[test]
-fn medium_a_local_speak_and_an_imported_speak_fail_with_the_linker_failed() {
+fn medium_a_local_speak_and_an_imported_speak_each_call_reaches_its_own_file() {
     at_both_optimization_levels(|no_optimize| {
         assert_project_prints(
             "same_name_function_local_and_imported",
@@ -53,7 +53,7 @@ fn medium_a_local_speak_and_an_imported_speak_fail_with_the_linker_failed() {
 }
 
 #[test]
-fn medium_two_files_each_defining_a_suspending_speak_fail_with_the_linker_failed() {
+fn medium_two_files_each_defining_a_suspending_speak_each_call_reaches_its_own_file() {
     at_both_optimization_levels(|no_optimize| {
         assert_project_prints(
             "same_name_suspending_function_in_two_files",
@@ -65,7 +65,7 @@ fn medium_two_files_each_defining_a_suspending_speak_fail_with_the_linker_failed
 }
 
 #[test]
-fn medium_two_files_each_creating_a_channel_of_the_same_type_fail_with_the_linker_failed() {
+fn medium_two_files_each_creating_a_channel_of_the_same_type_each_call_reaches_its_own_file() {
     at_both_optimization_levels(|no_optimize| {
         assert_project_prints(
             "same_channel_type_in_two_files",
@@ -77,7 +77,7 @@ fn medium_two_files_each_creating_a_channel_of_the_same_type_fail_with_the_linke
 }
 
 #[test]
-fn medium_a_function_symbol_names_the_absolute_path_of_the_builders_checkout() {
+fn medium_a_function_symbol_names_its_file_relative_to_the_project_root() {
     let built = build_with_arguments("same_name_function_in_two_files", true, &[]);
     let ir = std::fs::read_to_string(&built.ir).expect("read emitted IR");
     for expected_symbol in ["@\"speak@a.ynz\"(", "@\"speak@b.ynz\"("] {

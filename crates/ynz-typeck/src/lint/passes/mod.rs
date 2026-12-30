@@ -1,11 +1,34 @@
 mod avoid_float_for_finance;
+mod int_overflow_checks_removed;
 mod long_parameter_list;
+mod prefer_fixed_when_immutable;
+mod unused_follows;
+mod unused_function_parameters;
+mod unused_imports;
+mod unused_private_functions;
+mod unused_private_types;
+mod unused_variables;
 
-use super::pass::LintPass;
+use super::{context::LintAnalyses, pass::LintPass};
 
 pub fn builtin_passes() -> Vec<Box<dyn LintPass>> {
     vec![
         Box::new(long_parameter_list::LongParameterList),
         Box::new(avoid_float_for_finance::AvoidFloatForFinance),
+        Box::new(int_overflow_checks_removed::IntOverflowChecksRemoved),
+        Box::new(prefer_fixed_when_immutable::PreferFixedWhenImmutable),
+        Box::new(unused_imports::UnusedImports),
+        Box::new(unused_variables::UnusedVariables),
+        Box::new(unused_private_functions::UnusedPrivateFunctions),
+        Box::new(unused_private_types::UnusedPrivateTypes),
+        Box::new(unused_function_parameters::UnusedFunctionParameters),
+        Box::new(unused_follows::UnusedFollows),
     ]
+}
+
+fn is_contract_method(analyses: &LintAnalyses, function_name: &str) -> bool {
+    analyses
+        .contract_methods
+        .values()
+        .any(|methods| methods.iter().any(|method| method == function_name))
 }

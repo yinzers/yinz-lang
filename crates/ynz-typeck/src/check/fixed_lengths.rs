@@ -588,7 +588,7 @@ impl<'b> Checker<'b> {
             self.diags.push(fixed_return_length_unknown_diag(
                 unknown.span.clone(),
                 &function.name,
-                "a `return` gives a list whose length is not known, for example one that comes from a shape field, from `filter`, or from a function whose own length cannot be worked out",
+                "a `return` gives a list whose length is not known, for example one that comes from a shape field or from a function whose own length cannot be worked out",
                 &element,
             ));
             return;

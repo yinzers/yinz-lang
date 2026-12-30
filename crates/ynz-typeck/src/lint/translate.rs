@@ -50,6 +50,7 @@ fn function_def(function: &FunctionDecl) -> FunctionDefNode<'_> {
         parameters: function.params.iter().map(parameter).collect(),
         can_fail: function.errors_capable,
         is_exported: function.is_exported,
+        declaration: function,
         body: BlockRef(&function.body),
         span: &function.span,
     }

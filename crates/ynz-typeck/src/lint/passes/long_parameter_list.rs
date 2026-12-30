@@ -1,29 +1,18 @@
 use std::collections::HashMap;
 
-use crate::lint::{
-    context::LintContext,
-    node::{LintNode, NodeKind},
-    pass::LintPass,
-};
+use crate::lint::{context::LintContext, node::FunctionDefNode, pass::FunctionLintPass};
 
 const LONG_PARAMETER_LIST: &str = "long-parameter-list";
 const PARAMETER_COUNT_THRESHOLD: usize = 5;
 
 pub(super) struct LongParameterList;
 
-impl LintPass for LongParameterList {
-    fn rule(&self) -> &'static str {
+impl FunctionLintPass for LongParameterList {
+    fn function_rule(&self) -> &'static str {
         LONG_PARAMETER_LIST
     }
 
-    fn interested_in(&self) -> &'static [NodeKind] {
-        &[NodeKind::FunctionDef]
-    }
-
-    fn visit(&self, ctx: &LintContext, node: &LintNode) {
-        let LintNode::FunctionDef(function) = node else {
-            return;
-        };
+    fn visit_function(&self, ctx: &LintContext, function: &FunctionDefNode) {
         if function.parameters.len() < PARAMETER_COUNT_THRESHOLD {
             return;
         }
