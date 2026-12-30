@@ -1,0 +1,11 @@
+import { speak as speakFromA } from `a`
+
+function speak() -> String {
+  return `entrypoint speaks`
+}
+
+function entrypoint() -> Nothing {
+  print(speak())
+  print(speakFromA())
+  print(speak())
+}
