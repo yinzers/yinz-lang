@@ -5,6 +5,7 @@ mod long_parameter_list;
 mod magic_numbers;
 mod max_function_length;
 mod max_nesting_depth;
+mod prefer_fixed_when_immutable;
 mod single_letter_variables;
 mod source_view;
 mod unused_follows;
@@ -25,6 +26,7 @@ pub fn builtin_passes() -> Vec<Box<dyn LintPass>> {
         Box::new(magic_numbers::MagicNumbers),
         Box::new(duplicate_code::DuplicateCode),
         Box::new(int_overflow_checks_removed::IntOverflowChecksRemoved),
+        Box::new(prefer_fixed_when_immutable::PreferFixedWhenImmutable),
         Box::new(unused_imports::UnusedImports),
         Box::new(unused_variables::UnusedVariables),
         Box::new(unused_private_functions::UnusedPrivateFunctions),

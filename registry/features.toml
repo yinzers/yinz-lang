@@ -3151,6 +3151,16 @@ why_template = "The compiler worked out the smallest and largest value each of t
 since = "v0.3-M9"
 design_doc = "docs/internal/implementation/IMP-numeric-types.md"
 
+[[lint_rule]]
+name = "prefer-fixed-when-immutable"
+severity = "suggestion"
+description = "An `Array<T>` of `Int`, `Float` or `Boolean` that is never grown, which the compiler already stores as a fixed-size `Fixed<T>`. Suggests writing `Fixed` yourself."
+what_template = "The compiler stores this value as a fixed-size `Fixed<T>` instead of a growable `Array<T>`, because this function only reads it, counts it, writes its items in place or loops over it, and never grows it or hands it to anything that expects an `Array`."
+what_instead_template = "Write `Fixed` instead of `Array` in the annotation: `{rewritten_annotation}`. If you do need to add items later, keep `Array`."
+why_template = "A fixed-size list never has to grow, so it is cheaper to create and use than a growable `Array`, and writing `Fixed` tells readers its size will not change."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-collections.md"
+
 # v0.3-M9 C1h (card #433): `Fixed<T, N>` in function signatures. A `Fixed` list costs what Rust's
 # `[T; N]` costs, so its length is a compile-time number. Six refusals; each text is rendered by
 # the emit sites in check.rs through `registry_diag`. Slot names are per template below.
