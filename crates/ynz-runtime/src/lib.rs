@@ -1,4 +1,7 @@
 #![allow(clippy::undocumented_unsafe_blocks)]
+#[used]
+static RUNTIME_SOURCE_STAMP: &str = env!("YNZ_RUNTIME_STAMP_TEXT");
+
 pub mod arc;
 pub mod channel;
 pub mod handle;
@@ -106,6 +109,43 @@ pub extern "C" fn ynz_decimal_from_int(x: i64, out: *mut D128) {
     store(out, bits);
 }
 
+#[no_mangle]
+pub extern "C-unwind" fn ynz_decimal_from_float(
+    x: f64,
+    out: *mut D128,
+    file: *const u8,
+    line: u32,
+    col: u32,
+) {
+    if !x.is_finite() {
+        let src = source_file_name(file);
+        let (what, kind) = if x.is_nan() {
+            ("NaN", "a value that is not a number (NaN)")
+        } else if x > 0.0 {
+            ("infinity", "positive infinity")
+        } else {
+            ("negative infinity", "negative infinity")
+        };
+        let what = format!("Float.toNumber() cannot convert {what}");
+        eprintln!(
+            "RUNTIME ERROR: {what} at {src}:{line}:{col}\n\n  \
+             Check that the Float holds a real value before converting it:\n    \
+             if (value >= Float.min && value <= Float.max) {{ let converted = value.toNumber() }}\n\n  \
+             Why: A `Number` always holds a real value, and this Float holds {kind}. \
+             Yinz stops here instead of inventing a `Number` for it."
+        );
+        task_failure::raise(format!("{what} at {src}:{line}:{col}"));
+    }
+    let shortest = if x == 0.0 {
+        "0".to_owned()
+    } else {
+        format!("{x:e}")
+    };
+    let bits =
+        parse(&shortest).expect("a finite f64 in exponent form always parses as a decimal128");
+    store(out, bits);
+}
+
 /// Convert a decimal128 to its string representation.
 ///
 /// Returns a fresh heap string the caller owns (`ynz_string_release` frees it).
@@ -166,6 +206,39 @@ pub unsafe extern "C-unwind" fn ynz_panic_div_by_zero(
          than silently producing garbage."
     );
     task_failure::raise(format!("{msg} at {src}:{line}:{col}"));
+}
+
+fn source_file_name(file: *const u8) -> &'static str {
+    // SAFETY: compiled code passes the module's null-terminated source path global, or null.
+    unsafe { cstr_to_str(file) }
+}
+
+#[no_mangle]
+pub extern "C-unwind" fn ynz_panic_array_write_out_of_range(
+    index: i64,
+    count: i64,
+    file: *const u8,
+    line: u32,
+    col: u32,
+) -> ! {
+    let src = source_file_name(file);
+    let what = format!("array write out of range (index {index}, count {count})");
+    let held = match count {
+        0 => "the array is empty".to_owned(),
+        1 => "the array holds 1 item (position 0)".to_owned(),
+        _ => format!(
+            "the array holds {count} items (positions 0 to {})",
+            count - 1
+        ),
+    };
+    eprintln!(
+        "RUNTIME ERROR: {what} at {src}:{line}:{col}\n\n  \
+         To add an item at the end, use .add(value). To replace an item, check the position first:\n    \
+         if (position < items.count()) {{ items[position] = value }}\n\n  \
+         Why: Writing by position replaces an item that is already there. Position {index} has no item, \
+         because {held}. Yinz stops here instead of guessing where the value should go."
+    );
+    task_failure::raise(format!("{what} at {src}:{line}:{col}"));
 }
 
 /// Write `x`'s decimal digits at the end of `buffer`, with a NUL after them, and return the
@@ -434,6 +507,11 @@ pub unsafe extern "C" fn ynz_sensitive_to_string(raw_ptr: *const u8) -> *const u
     } else {
         REDACTED_TEXT.string_pointer()
     }
+}
+
+#[no_mangle]
+pub extern "C" fn ynz_sensitive_redacted(_raw_ptr: *const u8) -> *const u8 {
+    REDACTED_TEXT.string_pointer()
 }
 
 unsafe fn cstr_to_str<'a>(p: *const u8) -> &'a str {
@@ -951,25 +1029,63 @@ use std::sync::OnceLock;
 
 static SIPHASH_KEY: OnceLock<[u8; 16]> = OnceLock::new();
 
+fn read_os_entropy(key: &mut [u8; 16]) -> std::io::Result<()> {
+    // Linux, macOS, and the BSDs all expose /dev/urandom. Using `unix` (not just
+    // `linux`) means macOS gets a real entropy-seeded key instead of all-zeros.
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        std::fs::File::open("/dev/urandom")?.read_exact(key)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = key;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "no entropy source on this platform",
+        ))
+    }
+}
+
 /// Initialize the per-process SipHash key from OS entropy.
 /// Must be called before any map operation. Idempotent.
 #[no_mangle]
 pub extern "C" fn ynz_siphash_init() {
     SIPHASH_KEY.get_or_init(|| {
         let mut key = [0u8; 16];
-        // Linux, macOS, and the BSDs all expose /dev/urandom. Using `unix` (not just
-        // `linux`) means macOS gets a real entropy-seeded key instead of all-zeros —
-        // and keeps `mut key` used on every CI target, so clippy stays clean cross-platform.
-        #[cfg(unix)]
-        {
-            use std::fs::File;
-            use std::io::Read;
-            if let Ok(mut f) = File::open("/dev/urandom") {
-                let _ = f.read_exact(&mut key);
-            }
-        }
+        let _ = read_os_entropy(&mut key);
         key
     });
+}
+
+fn draw_siphash_key(
+    read_entropy: impl FnOnce(&mut [u8; 16]) -> std::io::Result<()>,
+) -> Result<[u8; 16], String> {
+    let mut key = [0u8; 16];
+    read_entropy(&mut key).map_err(|reason| {
+        format!(
+            "This program stopped before it began: the computer did not give it a random number ({reason}).\n\
+             Make sure the program is allowed to read `/dev/urandom` (some sandboxes and containers block it), then run it again.\n\
+             Why: a release program mixes a random number into its maps so that nobody can send it data picked to make it slow, and it refuses to run without one."
+        )
+    })?;
+    Ok(key)
+}
+
+#[no_mangle]
+pub extern "C" fn ynz_siphash_init_release() {
+    if SIPHASH_KEY.get().is_some() {
+        return;
+    }
+    match draw_siphash_key(read_os_entropy) {
+        Ok(key) => {
+            let _ = SIPHASH_KEY.set(key);
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            std::process::exit(1);
+        }
+    }
 }
 
 fn siphash_key() -> (u64, u64) {
@@ -6295,5 +6411,29 @@ mod drop_entry_contract {
             drop(future);
             assert_eq!(UNWOUND_ENTERED.load(Ordering::SeqCst), 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod release_entry_points {
+    use super::*;
+
+    #[test]
+    fn high_release_siphash_key_is_refused_instead_of_zero_when_no_entropy() {
+        let outcome = draw_siphash_key(|_| Err(std::io::Error::other("permission denied")));
+
+        let message = outcome.expect_err("an unreadable entropy source must not give a key");
+        assert!(message.contains("permission denied"), "message: {message}");
+        assert!(message.contains("/dev/urandom"), "message: {message}");
+    }
+
+    #[test]
+    fn high_release_siphash_key_is_what_the_entropy_source_gave() {
+        let outcome = draw_siphash_key(|key| {
+            key.fill(7);
+            Ok(())
+        });
+
+        assert_eq!(outcome, Ok([7u8; 16]));
     }
 }

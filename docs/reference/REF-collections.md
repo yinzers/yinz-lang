@@ -343,7 +343,27 @@ Dana
 75
 ```
 
-`.set()` replaces an element that already exists. Writing past the end of an `Array<T>` stops the program when it runs; use `.add()` to put an item at the end.
+`.set()` replaces an element that already exists; use `.add()` to put an item at the end.
+
+Writing to a position the `Array<T>` or `Fixed<T>` does not hold (past the end, or below 0) is a runtime error, for both `items[position] = value` and `.set(position, value)`. The program stops with a message that names the position, how many items the list holds, and the line of the write:
+
+```ynz
+function entrypoint() -> Nothing {
+  let scores: Array<Int> = [10, 20, 30]
+  scores[5] = 99
+}
+```
+
+```text
+RUNTIME ERROR: array write out of range (index 5, count 3) at main.ynz:3:3
+
+  To add an item at the end, use .add(value). To replace an item, check the position first:
+    if (position < items.count()) { items[position] = value }
+
+  Why: Writing by position replaces an item that is already there. Position 5 has no item, because the array holds 3 items (positions 0 to 2). Yinz stops here instead of guessing where the value should go.
+```
+
+Inside a `background` task, only that task stops (see "When the task fails" in the concurrency reference).
 
 ---
 
@@ -525,6 +545,52 @@ true
 This one changes the array itself, so it only works on a list that can change size:
 
 - `.add(item)` — add an item at the end.
+
+---
+
+## Methods that are not built yet
+
+Yinz plans more collection methods than it can run today. If you write one, the compiler stops with a "not built yet" error that shows what to write instead:
+
+```ynz error
+function entrypoint() -> Nothing {
+  let scores: Array<Int> = [30, 10, 20]
+  let topTwo = scores.limit(2)
+  print(topTwo.count())
+}
+```
+
+The compiler stops with:
+
+```text
+Error: `limit` is not built yet on `Array<Int>`.
+   ╭─[ main.ynz:3:23 ]
+   │
+ 3 │   let topTwo = scores.limit(2)
+   │                       ──┬──
+   │                         ╰──── Loop over the items and add to a new `Array` only while it holds fewer than the number you want. For example:
+let scores: Array<Int> = [30, 10, 20]
+let topScores: Array<Int> = []
+for (score in scores) {
+  if (topScores.count() < 2) {
+    topScores.add(score)
+  }
+}
+print(topScores.count())
+   │
+   │ Note: Yinz plans `limit` for `Array<Int>`, but the working version has not been written yet, so a program that used it could never be turned into something you can run. Stopping here tells you now, before more of your code depends on it. It ships in a later version.
+───╯
+```
+
+The methods you can use today:
+
+| Type | Built |
+|---|---|
+| `Array<T>` | `count`, `add`, `get`, `first`, `last`, `set`, `contains`, `copy` |
+| `Fixed<T>` | `count`, `get`, `first`, `last`, `set`, `copy` |
+| `Map<K, V>` | `count`, `has`, `get`, `set` |
+
+These are not built yet: on `Array<T>`, `removeFirst`, `removeLast`, `clear`, `sort`, `sortFast`, `sortStrict`, `filter`, `unique`, `limit`, `map`, `concat`, `append`, `prepend` and `find`; on `Fixed<T>`, `contains`, `sort`, `sortFast`, `sortStrict`, `filter`, `unique`, `limit`, `find`, `concat`, `append` and `prepend`; on `Map<K, V>`, `clear` and `find`. For a map, `.get(key)` does what `.find(key)` would.
 
 ---
 

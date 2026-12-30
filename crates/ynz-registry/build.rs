@@ -294,9 +294,39 @@ fn emit_primitive_intrinsics(table: &TomlTable, out: &mut String) {
             None => "None".to_string(),
         };
 
+        let built = get_bool(entry, "built", kind, name, true);
+        let not_built_instead = entry.get("not_built_instead").and_then(|v| v.as_str());
+        let not_built_example = entry.get("not_built_example").and_then(|v| v.as_str());
+        if built {
+            if not_built_instead.is_some() || not_built_example.is_some() {
+                panic!(
+                    "registry/features.toml: [[{kind}]] entry '{name}': not_built_instead / not_built_example belong only on an entry with built = false"
+                );
+            }
+        } else {
+            if !matches!(receiver_type, Some("Array" | "Fixed" | "Map")) {
+                panic!(
+                    "registry/features.toml: [[{kind}]] entry '{name}': built = false is only for Array, Fixed and Map methods"
+                );
+            }
+            if not_built_instead.is_none() {
+                panic!(
+                    "registry/features.toml: [[{kind}]] entry '{name}': built = false needs not_built_instead (the WHAT INSTEAD of the refusal)"
+                );
+            }
+        }
+        let not_built_instead_expr = match not_built_instead {
+            Some(text) => format!("Some({text:?})"),
+            None => "None".to_string(),
+        };
+        let not_built_example_expr = match not_built_example {
+            Some(text) => format!("Some({text:?})"),
+            None => "None".to_string(),
+        };
+
         writeln!(
             out,
-            "    crate::PrimitiveIntrinsicEntry {{ name: {name:?}, kind: {intr_kind:?}, receiver_type: {receiver_expr}, param_types: {params_expr}, param_ownership: {ownership_expr}, return_type: {return_type:?}, since: {since:?}, doc: {doc_expr} }},",
+            "    crate::PrimitiveIntrinsicEntry {{ name: {name:?}, kind: {intr_kind:?}, receiver_type: {receiver_expr}, param_types: {params_expr}, param_ownership: {ownership_expr}, return_type: {return_type:?}, since: {since:?}, doc: {doc_expr}, built: {built}, not_built_instead: {not_built_instead_expr}, not_built_example: {not_built_example_expr} }},",
         )
         .unwrap();
     }
@@ -443,13 +473,19 @@ fn emit_lint_rules(table: &TomlTable, out: &mut String) {
     for entry in &entries {
         let name = get_str(entry, "name", kind, "<unknown>");
         let severity = get_str(entry, "severity", kind, name);
-        // A lint rule is a teaching surface, never a gate: Tier 3 lints are dismissable
-        // suggestions (IMP-linting.md); "error" would let a lint block a compile.
-        if !matches!(severity, "suggestion" | "warning") {
+        if !matches!(severity, "suggestion" | "warning" | "error") {
             panic!(
                 "registry/features.toml: [[{kind}]] entry '{name}': \
-                 severity must be 'suggestion' or 'warning' (a lint is never an error — \
-                 Tier 3 lints are teaching surfaces per IMP-linting.md) — got '{severity}'"
+                 severity must be 'suggestion', 'warning' or 'error' — got '{severity}'"
+            );
+        }
+        if severity == "error" && !TIER_1_ERROR_RULES.contains(&name) {
+            panic!(
+                "registry/features.toml: [[{kind}]] entry '{name}': \
+                 only the Tier 1 rules in TIER_1_ERROR_RULES may have severity 'error'. \
+                 Give '{name}' severity 'warning' or 'suggestion' instead of adding it to \
+                 the list: an error stops the build, and Tier 1 is the language's fixed rules \
+                 (IMP-linting.md)."
             );
         }
         let description = get_str(entry, "description", kind, name);
@@ -518,3 +554,11 @@ fn emit_muted_hint_domains(table: &TomlTable, out: &mut String) {
     }
     writeln!(out, "];").unwrap();
 }
+
+const TIER_1_ERROR_RULES: &[&str] = &[
+    "type-naming",
+    "variable-naming",
+    "duplicate-import-name",
+    "out-of-bounds-literal",
+    "out-of-precision-literal",
+];

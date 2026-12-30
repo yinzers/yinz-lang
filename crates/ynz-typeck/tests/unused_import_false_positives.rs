@@ -3,7 +3,7 @@
 
 use ynz_diagnostics::DiagnosticKind;
 use ynz_parser::{CompilerDb, SourceFile};
-use ynz_typeck::check_query;
+use ynz_typeck::lint_query;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers
@@ -49,9 +49,8 @@ fn two_file_db(
 
 /// Assert that the given name does NOT appear in an UnusedImport warning.
 fn assert_no_unused_import_warning(db: &CompilerDb, sf: SourceFile, name: &str) {
-    let output = check_query(db, sf);
-    let spurious: Vec<_> = output
-        .diagnostics
+    let diagnostics = lint_query(db, sf);
+    let spurious: Vec<_> = diagnostics
         .iter()
         .filter(|d| {
             matches!(
@@ -64,15 +63,14 @@ fn assert_no_unused_import_warning(db: &CompilerDb, sf: SourceFile, name: &str) 
         spurious.is_empty(),
         "Expected NO UnusedImport warning for `{name}`, but got one.\n\
          All diagnostics: {:#?}",
-        output.diagnostics
+        diagnostics
     );
 }
 
 /// Assert that the given name DOES appear in an UnusedImport warning (control test).
 fn assert_has_unused_import_warning(db: &CompilerDb, sf: SourceFile, name: &str) {
-    let output = check_query(db, sf);
-    let found: Vec<_> = output
-        .diagnostics
+    let diagnostics = lint_query(db, sf);
+    let found: Vec<_> = diagnostics
         .iter()
         .filter(|d| {
             matches!(
@@ -85,7 +83,7 @@ fn assert_has_unused_import_warning(db: &CompilerDb, sf: SourceFile, name: &str)
         !found.is_empty(),
         "Expected an UnusedImport warning for `{name}`, but none was emitted.\n\
          All diagnostics: {:#?}",
-        output.diagnostics
+        diagnostics
     );
 }
 
@@ -240,10 +238,7 @@ export options Rarity { common: `Common`, rare: `Rare` }
 "#, r#"
 import { Entity } from `world`
 import { Rarity } from `world`
-shape Warrior extends Entity {
-    weapon: String
-    baseEntity: Entity
-}
+function pair(first: Entity, second: Entity) -> Nothing { }
 function entrypoint() -> Nothing { }
 "#, not_flagged: ["Entity"], flagged: ["Rarity"];
 }

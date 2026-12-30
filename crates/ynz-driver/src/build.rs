@@ -15,24 +15,26 @@ use crate::{
     load::{find_project_root, load_project, load_project_config, load_source},
 };
 
-/// Filter `diags` to non-error diagnostics and render them as a string.
-///
-/// Returns an empty string when there are no warnings or suggestions.
+const PRINT_SUGGESTIONS_IN_BUILD_OUTPUT: bool = true;
+
+fn printed_in_build_output(diagnostic: &ynz_diagnostics::Diagnostic) -> bool {
+    match diagnostic.severity {
+        ynz_diagnostics::Severity::Error => false,
+        ynz_diagnostics::Severity::Warning => true,
+        ynz_diagnostics::Severity::Suggestion => PRINT_SUGGESTIONS_IN_BUILD_OUTPUT,
+    }
+}
+
 fn render_warnings(
     diags: &DiagnosticBucket,
     sources: &std::collections::HashMap<String, String>,
 ) -> String {
-    let has_warnings = diags
-        .iter()
-        .any(|d| d.severity != ynz_diagnostics::Severity::Error);
-    if !has_warnings {
-        return String::new();
-    }
     let mut bucket = DiagnosticBucket::new();
-    for d in diags.iter() {
-        if d.severity != ynz_diagnostics::Severity::Error {
-            bucket.push(d.clone());
-        }
+    for d in diags.iter().filter(|d| printed_in_build_output(d)) {
+        bucket.push(d.clone());
+    }
+    if bucket.is_empty() {
+        return String::new();
     }
     render(&bucket, sources, false)
 }
@@ -361,6 +363,7 @@ fn build_project(root: &Path, output_dir: Option<&Path>, mode: BuildModeFlags) -
         &binary_path,
         &mut diags,
         root.display().to_string(),
+        mode.release,
     );
 
     match result {
@@ -393,6 +396,7 @@ fn link_objects(
     binary_path: &Path,
     diags: &mut DiagnosticBucket,
     file_name: String,
+    release: bool,
 ) -> Result<(), ()> {
     // Extract the runtime library to a NamedTempFile with a random name.
     // NamedTempFile uses O_CREAT|O_EXCL internally — no predictable-PID race.
@@ -446,7 +450,8 @@ fn link_objects(
         .arg("-lpthread")
         .arg("-ldl")
         .arg("-lm")
-        .arg("-lrt");
+        .arg("-lrt")
+        .args(crate::release::extra_link_arguments(release));
     let cc_result = cmd.output();
     // rt_lib_tmp dropped here — linker has already finished reading it.
 
@@ -633,6 +638,7 @@ fn build_single_file(
         .arg("-ldl")
         .arg("-lm")
         .arg("-lrt")
+        .args(crate::release::extra_link_arguments(mode.release))
         .output();
     // rt_lib_tmp dropped here — linker has already read it.
 

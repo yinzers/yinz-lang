@@ -255,6 +255,103 @@ function entrypoint() -> Nothing {
 
 Remove the name from the import, or use it.
 
+**Unused variable:**
+
+```ynz
+function entrypoint() -> Nothing {
+  let leftover = 5
+  print(`done`)
+}
+```
+
+```
+`leftover` is created here, but nothing ever reads its value.
+```
+
+Delete the line. When the value comes from a call, such as `let result = fetch()`, keep just `fetch()`, because the call still has to run.
+
+**Unused function:**
+
+```ynz
+function neverCalled() -> Int {
+  return 1
+}
+
+function entrypoint() -> Nothing {
+  print(`done`)
+}
+```
+
+```
+`neverCalled` is never called in this file, and it is not exported, so no other file can call it.
+```
+
+Delete the function, call it, or write `export` before it if other files should use it. `entrypoint`, and functions that a contract names, are never reported.
+
+**Unused shape or options:**
+
+```ynz
+shape Leftover {
+  size: Int
+}
+
+function entrypoint() -> Nothing {
+  print(`done`)
+}
+```
+
+```
+The shape `Leftover` is never used in this file, and it is not exported, so no other file can use it.
+```
+
+Delete it, use it, or write `export` before it if other files should use it.
+
+**Unused function parameter:**
+
+```ynz
+function addUp(first: Int, second: Int, ignored: Int) -> Int {
+  return first + second
+}
+
+function entrypoint() -> Nothing {
+  let total = addUp(1, 2, 3)
+  print(total.toString())
+}
+```
+
+```
+`ignored` is a parameter of `addUp`, but `addUp` never reads it.
+```
+
+Remove the parameter from the function and from every call. Exported functions, functions that a contract names, and `self` are never reported, because other code depends on their parameter lists.
+
+**Unused `follows`:**
+
+```ynz
+shape Greeter {
+  greet(share self) -> String
+}
+
+shape English follows Greeter {
+  name: String
+}
+
+function greet(share self: English) -> String {
+  return self.name
+}
+
+function entrypoint() -> Nothing {
+  let english: English = { name: `hi` }
+  print(english.name)
+}
+```
+
+```
+`English` says it follows `Greeter`, but nothing in this file uses `English` as a `Greeter`.
+```
+
+Delete `follows Greeter`, or use the contract: call `greet`, or take a `dynamic Greeter` parameter. An exported shape is never reported, because other files may use it.
+
 **A banned keyword:**
 
 ```ynz
@@ -274,9 +371,22 @@ The compiler warns each time the word appears, then reads it as an ordinary name
 
 ## Suggestions — informational, the build still succeeds
 
-Suggestions are informational. The IDE shows all of them. `ynz build` prints the ones that come from a lint rule as `SUGGESTION:` lines, and the build still succeeds. The hint about an `Array` that could be `Fixed`, or a `let` that could be `const`, shows in the IDE only.
+Suggestions are informational. The IDE shows all of them as hints. `ynz build` prints the ones that come from a lint rule as `SUGGESTION:` lines, and the build still succeeds. The hint about a `let` that could be `const` shows in the IDE only.
 
-**An array that never grows, and a variable that never changes.** When nothing grows an `Array<T>` after it is created, the compiler stores it as `Fixed<T>`. When nothing reassigns a `let`, the compiler treats it as `const`. The IDE underlines the `Array` or the `let` you wrote with a dotted line. Hover for the explanation. The lightbulb action rewrites the word for you. See [REF-ide-hints.md](REF-ide-hints.md).
+**An array that never grows, and a variable that never changes.** When a function only reads, counts, writes the items of or loops over an `Array<T>` of `Int`, `Float` or `Boolean` that it creates from a list like `[1, 2, 3]`, and never grows it or passes it on, the compiler stores it as `Fixed<T>`. When nothing reassigns a `let`, the compiler treats it as `const`. The IDE underlines the `Array` or the `let` you wrote with a dotted line. Hover for the explanation. The lightbulb action rewrites the word for you. See [REF-ide-hints.md](REF-ide-hints.md). For the `Array`, the rule `prefer-fixed-when-immutable` also prints a suggestion that says the same thing and shows what to write:
+
+```ynz
+function entrypoint() -> Nothing {
+  let scores: Array<Int> = [10, 20, 30]
+  print(scores[1].or(0))
+}
+```
+
+```
+Write `Fixed` instead of `Array` in the annotation: `scores: Fixed<Int>`. If you do need to add items later, keep `Array`.
+```
+
+The rule fires only where the compiler already stores the list as `Fixed<T>`, so it never asks you to give up a list that grows.
 
 **Blocking sleep.** The rule `prefer-yielding-sleep` fires on `sleepBlocking` in programs that have a scheduler:
 
@@ -318,3 +428,23 @@ Fields of `Counters` are used by different background tasks, but the compiler co
 Keep hot cross-task state in a shape declared in the same file and not exported. The compiler pads that kind of shape automatically.
 
 **Arrays stored as separate per-field arrays.** The rule `array-using-soa-layout` tells you when the compiler stores a large, never-grown `Array` of shape values as one block of memory per field because your loops read at most two fields. There is nothing to change. The program behaves the same either way.
+
+**A function with many parameters.** The rule `long-parameter-list` fires on a function with five or more parameters:
+
+```ynz
+function describe(name: String, health: Int, mana: Int, level: Int, gold: Int) -> Int {
+  return health + mana + level + gold
+}
+
+function entrypoint() -> Nothing {
+  print(describe(`Ana`, 1, 2, 3, 4))
+}
+```
+
+```
+`describe` takes 5 parameters, so every call has to line up 5 values in the right order.
+```
+
+Group the parameters into a shape and take one value of it instead. The message writes the shape out for you, using your parameter names and types.
+
+**Overflow checks the compiler left out.** The rule `int-overflow-checks-removed` fires once for each function where the compiler proved from a loop's fixed limit that some `Int` additions, subtractions or multiplications in the loop can never overflow, so it left out their overflow check. There is nothing to change. To keep the speed when you change the loop, write its limit as a number or as a `let` you never change; a limit only known while the program runs gives its calculations their check back.

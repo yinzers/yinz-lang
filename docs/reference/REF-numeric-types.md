@@ -178,6 +178,25 @@ Subtract and multiply work the same way:
 
 Wrapping is rare (it is mostly for hashing and encryption), so you ask for it by name where you need it.
 
+### Overflow checks the compiler leaves out
+
+When the compiler can show that an `Int` `+`, `-` or `*` can never overflow, it leaves that calculation's overflow check out and the program runs faster. It can show this when every number in the calculation has known limits, for example a loop counter that stops at a limit written in the code, or a `let` you never change:
+
+```ynz
+function entrypoint() -> Nothing {
+  let reps: Int = 1000
+  let i: Int = 0
+  let total: Int = 0
+  while (i < reps) {
+    total = total + (i % 7) + 1
+    i = i + 1
+  }
+  print(total.toString())
+}
+```
+
+This prints `3997`. Here `total` can never get near `Int.max`, so none of the three additions is checked. If `reps` is only known while the program runs, such as a function parameter, the additions that use it keep their check. The program prints the same output and stops with the same error either way. The suggestion `int-overflow-checks-removed` tells you when a loop limit you wrote made this possible. There is nothing to change.
+
 ---
 
 ## When to use which
@@ -231,3 +250,15 @@ print(c)                   // 43.5
 ```
 
 Because every conversion is written out, you never lose precision or change how a number behaves without seeing it.
+
+To go the other way, from a `Float` to a `Number`, write `.toNumber()` on the `Float`. The `Number` holds the digits the `Float` prints, so `0.1` stays `0.1`, and a `Float` that already rounded keeps its rounding:
+
+```
+let first: Float = 0.1
+let second: Float = 0.2
+let total: Float = first + second
+let exact = total.toNumber()   // Number
+print(exact)                   // 0.30000000000000004
+```
+
+A `Float` that holds no real value (not a number, or infinity) stops the task with an error when you call `.toNumber()` on it. See `REF-type-conversion` for how to check first.

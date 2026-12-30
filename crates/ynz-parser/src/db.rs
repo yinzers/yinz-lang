@@ -37,12 +37,16 @@ pub struct SourceFile {
 pub struct BuildMode {
     pub no_auto_parallel: bool,
     pub kernel: bool,
+    pub keep_all_overflow_checks: bool,
+    pub release: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BuildModeFlags {
     pub no_auto_parallel: bool,
     pub kernel: bool,
+    pub keep_all_overflow_checks: bool,
+    pub release: bool,
 }
 
 /// The concrete salsa Database for the ynz compiler.
@@ -67,7 +71,7 @@ impl Default for CompilerDb {
             storage: salsa::Storage::default(),
             source_registry: HashMap::new(),
         };
-        BuildMode::new(&db, false, false);
+        BuildMode::new(&db, false, false, false, false);
         db
     }
 }
@@ -78,6 +82,8 @@ impl CompilerDb {
         BuildModeFlags {
             no_auto_parallel: mode.no_auto_parallel(self),
             kernel: mode.kernel(self),
+            keep_all_overflow_checks: mode.keep_all_overflow_checks(self),
+            release: mode.release(self),
         }
     }
 
@@ -89,6 +95,13 @@ impl CompilerDb {
         }
         if current.kernel != flags.kernel {
             mode.set_kernel(self).to(flags.kernel);
+        }
+        if current.keep_all_overflow_checks != flags.keep_all_overflow_checks {
+            mode.set_keep_all_overflow_checks(self)
+                .to(flags.keep_all_overflow_checks);
+        }
+        if current.release != flags.release {
+            mode.set_release(self).to(flags.release);
         }
     }
 

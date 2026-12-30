@@ -374,7 +374,7 @@ The same two shapes apply to **parameters**: a parameter `p` occupies a frame sl
 
 ### A shape holding shapes across a `wait`
 
-A `shape` whose fields are shapes crosses a `wait` like any shape: its whole ABI size (nested bytes included) is embedded in the composed frame, and a read after the `wait` sees the nested field. The frame home of every crossing type comes from `frame_home` in `crates/ynz-typeck/src/frame_home.rs`, which typeck staging, the frame layout, the slot counts and the drop entry all read. Pinned by `v03_w6_wait_crossing_types`.
+A `shape` whose fields are shapes crosses a `wait` like any shape: its whole ABI size (nested bytes included) is embedded in the composed frame, and a read after the `wait` sees the nested field. The same holds for the loop variable of a `for` over a `Fixed<Shape>` whose body waits: the element's bytes are copied into the variable's frame region at the top of each iteration, as for an `Array`, and released at its end (pinned by `v03_m9_c4338_fixed_param_iteration`). The frame home of every crossing type comes from `frame_home` in `crates/ynz-typeck/src/frame_home.rs`, which typeck staging, the frame layout, the slot counts and the drop entry all read. Pinned by `v03_w6_wait_crossing_types`.
 
 ### A suspending function returning a shape by value
 
@@ -1190,7 +1190,7 @@ Decided: auto-close on last-producer drop is deferred (four fields below); it ne
 
 The name is checked against [`vocabulary.md`](../../../.claude/rules/vocabulary.md), [`dot-postfix.md`](../../../.claude/rules/dot-postfix.md), and Golden Rule 5:
 
-- **`.close()`.** An 18-year-old JS developer reads `wire.close()` as "close the wire, nothing more is coming" with no lookup. It takes parens because it is an ACTION (dot-postfix rule), and it is not banned jargon. The runtime, codegen and every existing error string already call this state **closed** (`CHANNEL_CLOSED`, "The channel is closed - the receiving side is gone…"), so the action and the error text use the same word. A future `file.close()` will mean the same thing.
+- **`.close()`.** Someone who has never programmed reads `wire.close()` as "close the wire, nothing more is coming" with no lookup. It takes parens because it is an ACTION (dot-postfix rule), and it is not banned jargon. The runtime, codegen and every existing error string already call this state **closed** (`CHANNEL_CLOSED`, "The channel is closed - the receiving side is gone…"), so the action and the error text use the same word. A future `file.close()` will mean the same thing.
 
 ### The contract (what the tests lock)
 

@@ -47,7 +47,7 @@ use ynz_typeck::{
 
 use crate::{
     artifact::{sha256, CompiledArtifact},
-    io_group_slots,
+    function_symbols, io_group_slots,
     runtime_decls::RuntimeDecls,
     shape_types::{emit_shape_types, ShapeLlvmTypes, UnionLayout, UNION_NONE_TAG},
     state_machine,
@@ -834,6 +834,7 @@ pub fn module_identifier(source_path: &str) -> String {
 #[allow(clippy::too_many_arguments)]
 pub fn emit_artifact(
     source_path: &str,
+    source_text: &str,
     typed_module: &TypedModule,
     shape_table: &ShapeTable,
     sig_table: &SignatureTable,
@@ -851,12 +852,14 @@ pub fn emit_artifact(
     // (shape-type emission + padded-alloca alignment); ZERO consumers of
     // `layout.arrays` exist until Phase 5's SoA lowering lands.
     layout: &ynz_typeck::soa::LayoutDecisions,
+    int_ranges: &ynz_typeck::int_ranges::IntRangeFacts,
     // The transitive effective-ownership fixpoint from `check_query` (v0.3-M7 Phase 2,
     // FRAGO 002). `declare_function` consults THIS — never the raw AST ownership
     // modifier — when emitting `readonly`/`noalias` parameter attributes
     // (authoritative-derivation: consume the computed answer downstream).
     effective_ownership: &ynz_typeck::EffectiveOwnershipReport,
     no_auto_parallel: bool,
+    release: bool,
 ) -> Result<CompiledArtifact, String> {
     let context = Context::create();
     let module_id = module_identifier(source_path);
@@ -873,7 +876,11 @@ pub fn emit_artifact(
     // (set by `ynz build --no-optimize` before the first salsa call) selects the exact pre-M7 O0 path;
     // `YNZ_OPT_FORCE` is the dev/bench harness override. One env read, one config,
     // driving BOTH the backend level here and the mid-end `run_passes` stage below.
-    let pipeline_config = crate::state_machine::pipeline_config_from_env();
+    let pipeline_config = if release {
+        crate::state_machine::PipelineConfig::optimized()
+    } else {
+        crate::state_machine::pipeline_config_from_env()
+    };
     let machine = crate::state_machine::default_target_machine(target_triple, pipeline_config)?;
     // Always set triple and data-layout from the machine (covers both triple paths).
     module.set_triple(&machine.get_triple());
@@ -909,6 +916,7 @@ pub fn emit_artifact(
         &context,
         &module,
         source_path,
+        source_text,
         typed_module,
         shape_table,
         sig_table,
@@ -923,8 +931,12 @@ pub fn emit_artifact(
         no_auto_parallel,
         m3d_spike,
         layout,
+        int_ranges,
         effective_ownership,
+        release,
     )?;
+
+    function_symbols::qualify_defined_functions(&module, source_path);
 
     crate::budget_local::localize_preempt_budget(&context, &module)?;
 
@@ -954,6 +966,7 @@ pub fn emit_artifact(
 }
 
 struct ModuleGlobals<'ctx> {
+    source_text: String,
     str_true: StaticString<'ctx>,
     str_false: StaticString<'ctx>,
     dec_zero: GlobalValue<'ctx>,
@@ -991,6 +1004,7 @@ fn build_module<'ctx, 'g>(
     ctx: &'ctx Context,
     module: &'g Module<'ctx>,
     source_path: &str,
+    source_text: &str,
     typed: &'g TypedModule,
     shape_table: &'g ShapeTable,
     sig_table: &'g SignatureTable,
@@ -1005,7 +1019,9 @@ fn build_module<'ctx, 'g>(
     no_auto_parallel: bool,
     m3d_spike: bool,
     layout: &'g ynz_typeck::soa::LayoutDecisions,
+    int_ranges: &'g ynz_typeck::int_ranges::IntRangeFacts,
     effective_ownership: &'g ynz_typeck::EffectiveOwnershipReport,
+    release: bool,
 ) -> Result<(), String> {
     // v0.3-M5 P5 step 3 — belt-verify the ONE Phase 4 entry gate (never a second
     // derivation, E3): under `--no-auto-parallel` the analysis core is bypassed
@@ -1028,7 +1044,7 @@ fn build_module<'ctx, 'g>(
         );
     }
 
-    let rt = RuntimeDecls::declare(ctx, module);
+    let rt = RuntimeDecls::declare(ctx, module, release);
     let suspending_generic_instances = suspending_instances(typed, suspend_set, mono_table)?;
 
     // M6: collect options table for variant tag lookups during codegen.
@@ -1046,6 +1062,7 @@ fn build_module<'ctx, 'g>(
 
     let zero_bits = ynz_numerics::parse("0").expect("decimal zero parse");
     let globals = ModuleGlobals {
+        source_text: source_text.to_owned(),
         str_true: build_string_global(ctx, module, "true", ".str.true"),
         str_false: build_string_global(ctx, module, "false", ".str.false"),
         dec_zero: build_decimal_global(ctx, module, zero_bits, ".dec.zero"),
@@ -1115,13 +1132,8 @@ fn build_module<'ctx, 'g>(
         imported_fns.iter().collect();
     imported_fns_ordered.sort_by_key(|(local_name, _)| local_name.as_str());
     for (local_name, sig) in imported_fns_ordered {
-        // Use the exported symbol name for the LLVM declaration. When the import is aliased
-        // (`import { getValue as fetchVal }`), the exporting module compiled and exported
-        // `getValue` — the LLVM external declaration must use that name so the linker
-        // resolves the reference to the exporting module's object file. The local alias
-        // name is used only by the call-site name lookup (sig_table key, frame_layouts key).
-        let llvm_name = sig.original_name.as_deref().unwrap_or(local_name.as_str());
-        if module.get_function(llvm_name).is_none() {
+        let llvm_name = function_symbols::imported_function_symbol(local_name, sig);
+        if module.get_function(&llvm_name).is_none() {
             let ptr = ctx.ptr_type(AddressSpace::default());
             let param_types: Vec<BasicMetadataTypeEnum<'ctx>> = sig
                 .params
@@ -1144,17 +1156,11 @@ fn build_module<'ctx, 'g>(
                 None => ctx.void_type().fn_type(&param_types, false),
                 Some(t) => t.fn_type(&param_types, false),
             };
-            module.add_function(llvm_name, fn_ty, None);
+            module.add_function(&llvm_name, fn_ty, None);
         }
 
-        // For suspending imported functions, also declare the resume function.
-        // SM callers call `ynz_sm_<name>_resume` for inline poll-yield rather than
-        // the wrapper — without this declaration, `emit_suspending_call` panics with
-        // "resume fn not declared". The resume function uses the original exported name
-        // (not the alias) because state_machine::resume_fn_name derives from the LLVM
-        // symbol, which is the original name in the exporting module's object file.
         if sig.suspends {
-            let resume_name = state_machine::resume_fn_name(llvm_name);
+            let resume_name = function_symbols::imported_resume_symbol(local_name, sig);
             if module.get_function(&resume_name).is_none() {
                 state_machine::declare_resume_fn(ctx, module, &resume_name);
             }
@@ -1434,6 +1440,7 @@ fn build_module<'ctx, 'g>(
                         no_auto_parallel,
                         m3d_spike,
                         layout,
+                        int_ranges,
                         version,
                     )?;
                 }
@@ -1471,6 +1478,7 @@ fn build_module<'ctx, 'g>(
             sig_table,
             m3d_spike,
             layout,
+            int_ranges,
         )?;
     }
 
@@ -1525,6 +1533,7 @@ fn build_module<'ctx, 'g>(
                 true,
                 false,
                 layout,
+                int_ranges,
                 Some(instance),
             )?;
             continue;
@@ -1546,6 +1555,7 @@ fn build_module<'ctx, 'g>(
             mono_sig,
             &options_table,
             layout,
+            int_ranges,
         )?;
     }
 
@@ -1732,6 +1742,7 @@ fn lower_generic_function<'ctx>(
     mono_sig: &ynz_typeck::generics::MonoSignature,
     options_table: &'_ ynz_typeck::options_table::OptionsTable,
     layout: &'_ ynz_typeck::soa::LayoutDecisions,
+    int_ranges: &'_ ynz_typeck::int_ranges::IntRangeFacts,
 ) -> Result<(), String> {
     let ret_ty = mono_sig.ret_type.clone();
     let ret_is_nothing = matches!(ret_ty, Type::Nothing);
@@ -1755,6 +1766,7 @@ fn lower_generic_function<'ctx>(
         shape_abi_sizes,
         shape_field_abi,
         layout,
+        int_ranges,
         options_table,
         empty_wait_cache(),
         empty_suspend_set(),
@@ -2308,6 +2320,7 @@ struct Cg<'ctx, 'g> {
     // through this field (P4: `padded_shapes` only; P5 adds `arrays` for SoA),
     // never through `typed` directly.
     layout: &'g ynz_typeck::soa::LayoutDecisions,
+    int_ranges: &'g ynz_typeck::int_ranges::IntRangeFacts,
     // M5 P4a: type-param substitution for the current monomorphized instance.
     // Empty for non-generic functions.
     type_subst: HashMap<String, Type>,
@@ -3942,6 +3955,78 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         Ok(())
     }
 
+    fn raise_unless_array_position_exists(
+        &mut self,
+        arr: PointerValue<'ctx>,
+        idx: inkwell::values::IntValue<'ctx>,
+        soa: Option<&SoaArrayInfo<'ctx>>,
+        source_offset: usize,
+        site: &str,
+    ) -> Result<(), String> {
+        let count = match soa {
+            Some(info) => self.i64().const_int(info.cap, false),
+            None => self.inline_array_count(arr, &format!("{site}_bound"))?,
+        };
+        self.raise_unless_position_below_count(idx, count, source_offset, site)
+    }
+
+    fn raise_unless_fixed_position_exists(
+        &mut self,
+        idx: inkwell::values::IntValue<'ctx>,
+        item_count: usize,
+        source_offset: usize,
+        site: &str,
+    ) -> Result<(), String> {
+        let count = self.i64().const_int(item_count as u64, false);
+        if idx
+            .get_zero_extended_constant()
+            .is_some_and(|position| position < item_count as u64)
+        {
+            return Ok(());
+        }
+        self.raise_unless_position_below_count(idx, count, source_offset, site)
+    }
+
+    fn raise_unless_position_below_count(
+        &mut self,
+        idx: inkwell::values::IntValue<'ctx>,
+        count: inkwell::values::IntValue<'ctx>,
+        source_offset: usize,
+        site: &str,
+    ) -> Result<(), String> {
+        let position_exists = self
+            .builder
+            .build_int_compare(IntPredicate::ULT, idx, count, &format!("{site}_exists"))
+            .map_err(|e| format!("array write bound compare: {e}"))?;
+        let write_bb = self.append_block(&format!("{site}_write"));
+        let raise_bb = self.append_block(&format!("{site}_out_of_range"));
+        self.builder
+            .build_conditional_branch(position_exists, write_bb, raise_bb)
+            .map_err(|e| format!("array write bound branch: {e}"))?;
+
+        self.builder.position_at_end(raise_bb);
+        let (line, column) = line_and_column(&self.globals.source_text, source_offset);
+        let raise_arguments: [BasicValueEnum<'ctx>; 5] = [
+            idx.into(),
+            count.into(),
+            self.globals.source_file.as_pointer_value().into(),
+            self.i32().const_int(line, false).into(),
+            self.i32().const_int(column, false).into(),
+        ];
+        self.call_that_may_raise(
+            self.rt.panic_array_write_out_of_range,
+            &raise_arguments,
+            &Vec::new(),
+            &format!("{site}_raise"),
+        )?;
+        self.builder
+            .build_unreachable()
+            .map_err(|e| format!("array write raise unreachable: {e}"))?;
+
+        self.builder.position_at_end(write_bb);
+        Ok(())
+    }
+
     /// Set one element (the ONLY ynz_array_set call site in codegen).
     /// SoA receivers scatter all fields at the segment slots instead (same
     /// staging semantics: for shape values `array_elem_src_ptr` IS the value
@@ -5205,6 +5290,19 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             call_span,
             |symbol| self.module.get_function(symbol).is_some(),
         )
+    }
+
+    fn imported_function_symbol(&self, callee: &str) -> Option<String> {
+        self.imported_fns
+            .get(callee)
+            .map(|signature| function_symbols::imported_function_symbol(callee, signature))
+    }
+
+    fn resume_function_symbol(&self, callee: &str) -> String {
+        match self.imported_fns.get(callee) {
+            Some(signature) => function_symbols::imported_resume_symbol(callee, signature),
+            None => state_machine::resume_fn_name(callee),
+        }
     }
 
     /// The declared type of parameter `index` of `callee`, resolved. A generic function is not
@@ -8809,6 +8907,7 @@ fn lower_function<'ctx, 'g>(
     no_auto_parallel: bool,
     m3d_spike: bool,
     layout: &'g ynz_typeck::soa::LayoutDecisions,
+    int_ranges: &'g ynz_typeck::int_ranges::IntRangeFacts,
     version: Option<&ynz_typeck::fixed_length::InstanceKey>,
 ) -> Result<(), String> {
     // v0.3-M2 P7 path selection: functions in the transitive suspend_set get the
@@ -8838,6 +8937,7 @@ fn lower_function<'ctx, 'g>(
             no_auto_parallel,
             m3d_spike,
             layout,
+            int_ranges,
             None,
         );
     }
@@ -8876,6 +8976,7 @@ fn lower_function<'ctx, 'g>(
         shape_abi_sizes,
         shape_field_abi,
         layout,
+        int_ranges,
         options_table,
         wait_cache,
         suspend_set,
@@ -9018,6 +9119,7 @@ fn lower_shape_defaults_initializer<'ctx, 'g>(
     sig_table: &'g SignatureTable,
     m3d_spike: bool,
     layout: &'g ynz_typeck::soa::LayoutDecisions,
+    int_ranges: &'g ynz_typeck::int_ranges::IntRangeFacts,
 ) -> Result<(), String> {
     let shape_name = declaration.name.as_str();
     let shape_def = shape_table
@@ -9044,6 +9146,7 @@ fn lower_shape_defaults_initializer<'ctx, 'g>(
         shape_abi_sizes,
         shape_field_abi,
         layout,
+        int_ranges,
         options_table,
         wait_cache,
         suspend_set,
@@ -9162,6 +9265,7 @@ fn plain_cg<'ctx, 'g>(
     shape_abi_sizes: &'g HashMap<String, u64>,
     shape_field_abi: &'g HashMap<String, Vec<(u64, u64)>>,
     layout: &'g ynz_typeck::soa::LayoutDecisions,
+    int_ranges: &'g ynz_typeck::int_ranges::IntRangeFacts,
     options_table: &'g ynz_typeck::options_table::OptionsTable,
     wait_cache: &'g WaitCache,
     suspend_set: &'g SuspendSet,
@@ -9189,6 +9293,7 @@ fn plain_cg<'ctx, 'g>(
         shape_field_abi,
         soa_bindings: HashMap::new(),
         layout,
+        int_ranges,
         type_subst: HashMap::new(),
         length_subst: HashMap::new(),
         instance_lengths: Vec::new(),
@@ -9352,6 +9457,7 @@ fn lower_function_with_waits<'ctx, 'g>(
     no_auto_parallel: bool,
     m3d_spike: bool,
     layout: &'g ynz_typeck::soa::LayoutDecisions,
+    int_ranges: &'g ynz_typeck::int_ranges::IntRangeFacts,
     instance: Option<&SuspendingInstance>,
 ) -> Result<(), String> {
     let record_name = instance.map_or(f.name.as_str(), |instance| instance.generic_name.as_str());
@@ -9683,6 +9789,7 @@ fn lower_function_with_waits<'ctx, 'g>(
         shape_field_abi,
         soa_bindings: HashMap::new(),
         layout,
+        int_ranges,
         type_subst: instance
             .map(|instance| instance.type_subst.clone())
             .unwrap_or_default(),
@@ -14168,15 +14275,40 @@ fn lower_sm_for<'ctx, 'g>(
             s
         };
         let body_suspends = body.stmts.iter().any(|stmt| stmt_needs_sm_walker(cg, stmt));
-        let owned_elem = own_loop_element(cg, iter, elem_val, &elem, "sm_ff_elem")?;
-        let held_copy =
-            body_suspends && owned_elem.copied && hold_loop_copy(cg, owned_elem.value, &elem)?;
-        store(cg, owned_elem.value, &elem, var_slot)?;
-        flush_for_loop_var(cg, var, var_slot, frame_ptr)?;
+        let mut owned_elem: Option<OwnedRead<'ctx>> = None;
+        let mut embed_copy = false;
+        let mut held_copy = false;
+        if cg.sm_crossing_shape_embed_set.contains(var) {
+            let Type::Shape { name: shape_name } = cg.resolve_type(&elem) else {
+                return Err(format!(
+                    "codegen: crossing loop variable `{var}` is embedded in the frame as a \
+                     shape, but its fixed list holds `{elem:?}`; the classification of crossing \
+                     locals and the lowering disagree, a compiler bug"
+                ));
+            };
+            let size = cg.shape_abi_size_const(&shape_name, "sm_ff_embed")?;
+            let dest_ptr = cg.embed_dest(var, var_slot)?;
+            cg.builder
+                .build_memcpy(dest_ptr, 1, elem_val.into_pointer_value(), 1, size)
+                .map_err(|err| format!("sm fixed loop shape memcpy {var}: {err}"))?;
+            if !read_may_point_at_place(cg, iter, None) && cg.shape_needs_deepen(&shape_name) {
+                cg.deepen_shape_fields(dest_ptr, &shape_name)?;
+                embed_copy = true;
+            }
+        } else {
+            let owned = own_loop_element(cg, iter, elem_val, &elem, "sm_ff_elem")?;
+            held_copy = body_suspends && owned.copied && hold_loop_copy(cg, owned.value, &elem)?;
+            store(cg, owned.value, &elem, var_slot)?;
+            flush_for_loop_var(cg, var, var_slot, frame_ptr)?;
+            owned_elem = Some(owned);
+        }
 
         let open_copies = cg.open_loop_copies.len();
-        if !body_suspends {
-            cg.open_loop_copy(&owned_elem, &elem);
+        if embed_copy {
+            cg.open_embed_region_copy(var_slot, &elem);
+        }
+        if let Some(owned) = owned_elem.as_ref().filter(|_| !body_suspends) {
+            cg.open_loop_copy(owned, &elem);
         }
         lower_sm_block(
             cg,
@@ -14199,9 +14331,9 @@ fn lower_sm_for<'ctx, 'g>(
                 var,
                 var_slot,
                 &elem,
-                Some(&owned_elem),
+                owned_elem.as_ref(),
                 SmLoopCopy {
-                    embed_copy: false,
+                    embed_copy,
                     body_suspends,
                     held: held_copy,
                 },
@@ -16711,10 +16843,13 @@ fn fill_cpu_trampoline<'ctx, 'g>(
         }
     }
 
+    let callee_symbol = cg
+        .imported_function_symbol(callee)
+        .unwrap_or_else(|| callee.to_string());
     let callee_fn = cg
         .module
-        .get_function(callee)
-        .ok_or_else(|| format!("spike: callee `{callee}` not declared"))?;
+        .get_function(&callee_symbol)
+        .ok_or_else(|| format!("spike: callee `{callee_symbol}` not declared"))?;
     let call_site = emit_task_call(
         cg,
         trampoline_fn,
@@ -17187,12 +17322,7 @@ fn emit_io_member_init<'ctx, 'g>(
         &format!("{frame_label}{callee_name}"),
     )?;
 
-    let callee_llvm_name = cg
-        .imported_fns
-        .get(callee_name)
-        .and_then(|sig| sig.original_name.as_deref())
-        .unwrap_or(callee_name);
-    let resume_name = state_machine::resume_fn_name(callee_llvm_name);
+    let resume_name = cg.resume_function_symbol(callee_name);
     let resume_fn = cg.module.get_function(&resume_name).ok_or_else(|| {
         format!("{err_prefix}: resume fn `{resume_name}` not declared for `{callee_name}`")
     })?;
@@ -18781,16 +18911,7 @@ fn emit_suspending_call_inline_poll<'ctx, 'g>(
         &format!("cf_{callee_name}"),
     )?;
 
-    // Find the child's resume function. When the callee was imported under an alias
-    // (`import { getValue as fetchVal }`), the LLVM symbol was forward-declared using the
-    // original exported name (`ynz_sm_getValue_resume`), not the alias. Look up the
-    // effective name via FunctionSig.original_name so the module lookup succeeds.
-    let callee_llvm_name = cg
-        .imported_fns
-        .get(callee_name.as_str())
-        .and_then(|sig| sig.original_name.as_deref())
-        .unwrap_or(callee_name.as_str());
-    let resume_name = state_machine::resume_fn_name(callee_llvm_name);
+    let resume_name = cg.resume_function_symbol(callee_name.as_str());
     let child_resume_fn = cg
         .module
         .get_function(&resume_name)
@@ -19168,14 +19289,7 @@ fn emit_suspending_call_heap_boxed<'ctx, 'g>(
 ) -> Result<inkwell::values::BasicValueEnum<'ctx>, String> {
     let ctx = cg.ctx;
 
-    // When the callee was imported under an alias, the LLVM resume fn uses the original
-    // exported symbol name. Resolve via FunctionSig.original_name so the lookup succeeds.
-    let callee_llvm_name = cg
-        .imported_fns
-        .get(callee_name)
-        .and_then(|sig| sig.original_name.as_deref())
-        .unwrap_or(callee_name);
-    let resume_name = state_machine::resume_fn_name(callee_llvm_name);
+    let resume_name = cg.resume_function_symbol(callee_name);
     let child_resume_fn = match cg.module.get_function(&resume_name) {
         Some(rf) => rf,
         None => {
@@ -20620,9 +20734,10 @@ fn is_block_terminated(cg: &Cg) -> bool {
         .unwrap_or(true)
 }
 
-fn callsite_preempt_checks_enabled() -> bool {
+fn callsite_preempt_checks_enabled(release: bool) -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("YNZ_PREEMPT_CALLSITE_CHECKS").is_ok_and(|v| v == "1"))
+    !release
+        && *ON.get_or_init(|| std::env::var("YNZ_PREEMPT_CALLSITE_CHECKS").is_ok_and(|v| v == "1"))
 }
 
 #[inline]
@@ -21197,10 +21312,40 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
             receiver,
             index,
             value,
-            ..
+            span,
         } => {
             let recv_ty = cg.expr_type(receiver);
             let recv_val = lower_expr(cg, receiver)?;
+            let checked_array_write = if matches!(recv_ty, Type::BuiltinArray { .. }) {
+                let idx_val = lower_expr(cg, index)?.into_int_value();
+                let soa_info = cg.soa_expr_info(receiver);
+                cg.raise_unless_array_position_exists(
+                    recv_val.into_pointer_value(),
+                    idx_val,
+                    soa_info.as_ref(),
+                    span.start,
+                    "arr_set",
+                )?;
+                Some((idx_val, soa_info))
+            } else {
+                None
+            };
+            let checked_fixed_index = match &recv_ty {
+                Type::BuiltinFixed { size, .. } => {
+                    let idx_val = lower_expr(cg, index)?.into_int_value();
+                    let item_count = size.known().ok_or_else(|| {
+                        format!(
+                            "internal: write to a Fixed list of unknown length at byte {}",
+                            span.start
+                        )
+                    })?;
+                    cg.raise_unless_fixed_position_exists(
+                        idx_val, item_count, span.start, "fixed_ia",
+                    )?;
+                    Some(idx_val)
+                }
+                _ => None,
+            };
             let elem_val = lower_expr(cg, value)?;
             let elem_ty = cg.expr_type(value);
 
@@ -21224,22 +21369,19 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                     &val_ty,
                     "mia",
                 )?;
+            } else if let Some((idx_val, soa_info)) = checked_array_write {
+                cg.array_elem_set(
+                    recv_val.into_pointer_value(),
+                    idx_val,
+                    elem_val,
+                    &elem_ty,
+                    "arr_set",
+                    soa_info.as_ref(),
+                )?;
             } else {
-                let idx_val = lower_expr(cg, index)?.into_int_value();
+                let idx_val = checked_fixed_index
+                    .ok_or_else(|| format!("IndexAssign on unsupported type: {:?}", recv_ty))?;
                 match &recv_ty {
-                    Type::BuiltinArray { .. } => {
-                        // v0.3-M5 P5: owned SoA lookup AFTER lowering receiver +
-                        // index (borrow hygiene) — SoA receivers scatter.
-                        let soa_info = cg.soa_expr_info(receiver);
-                        cg.array_elem_set(
-                            recv_val.into_pointer_value(),
-                            idx_val,
-                            elem_val,
-                            &elem_ty,
-                            "arr_set",
-                            soa_info.as_ref(),
-                        )?;
-                    }
                     Type::BuiltinFixed { .. } if cg.is_inline_decimal(&elem_ty) => {
                         // A `fixed<number>` cell is the 16-byte decimal itself: copy it in, so
                         // the slot the value came from can be reused by the next statement.
@@ -21250,7 +21392,7 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                             "fixed_ia_decimal",
                         )?;
                     }
-                    Type::BuiltinFixed { size, .. } => {
+                    Type::BuiltinFixed { .. } => {
                         // fixed<T> keeps its stack [N x i64] uniform-slot layout — the
                         // by-value heap-array ABI does not apply here. The slot PERSISTS
                         // past the producing site's next execution, so the bits must be
@@ -21270,7 +21412,6 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                         cg.builder
                             .build_store(gep, bits)
                             .map_err(|e| format!("{e}"))?;
-                        let _ = size;
                     }
                     _ => return Err(format!("IndexAssign on unsupported type: {:?}", recv_ty)),
                 }
@@ -24485,10 +24626,11 @@ fn lower_expr_node<'ctx>(
             Ok(loaded)
         }
 
-        Expr::BinOp { op, lhs, rhs, .. } => {
+        Expr::BinOp { op, lhs, rhs, span } => {
             let lhs_ty = cg.expr_type(lhs);
             let rhs_ty = cg.expr_type(rhs);
-            lower_binop(cg, op, lhs, rhs, &lhs_ty, &rhs_ty)
+            let overflow_is_impossible = cg.int_ranges.is_proven(span);
+            lower_binop(cg, op, lhs, rhs, overflow_is_impossible, &lhs_ty, &rhs_ty)
         }
 
         Expr::UnaryOp { op, operand, .. } => {
@@ -24733,23 +24875,13 @@ fn lower_expr_node<'ctx>(
                         ));
                     }
 
-                    // Prefer the direct name. If not found, check for an aliased import
-                    // (`import { getValue as fetchVal }`) — the LLVM module declares the
-                    // function under the original exported name, not the local alias.
-                    // Then a generic call: the instance the type checker recorded for this
-                    // call site, or an internal error (no guess).
+                    let imported_symbol = cg.imported_function_symbol(name);
                     let effective_name = if let Some(symbol) =
                         cg.fixed_version_symbol((call.span.start, call.span.end))?
                     {
                         symbol
-                    } else if cg.module.get_function(name).is_some() {
+                    } else if imported_symbol.is_some() || cg.module.get_function(name).is_some() {
                         name.to_string()
-                    } else if let Some(orig) = cg
-                        .imported_fns
-                        .get(name)
-                        .and_then(|sig| sig.original_name.as_deref())
-                    {
-                        orig.to_string()
                     } else {
                         recorded_generic_instance_name(
                             &cg.typed.generic_call_instances,
@@ -24775,8 +24907,9 @@ fn lower_expr_node<'ctx>(
                     // The program-entry driver lives in the WRAPPER function only; this path
                     // calls the wrapper fn.
 
-                    let fn_val = cg.module.get_function(&effective_name).ok_or_else(|| {
-                        format!("codegen: function `{effective_name}` not found in module")
+                    let callee_symbol = imported_symbol.as_deref().unwrap_or(&effective_name);
+                    let fn_val = cg.module.get_function(callee_symbol).ok_or_else(|| {
+                        format!("codegen: function `{callee_symbol}` not found in module")
                     })?;
                     let mut call_args: Vec<BasicValueEnum<'ctx>> = Vec::new();
                     let mut arg_copies: CallCopies<'ctx> = Vec::new();
@@ -24799,7 +24932,7 @@ fn lower_expr_node<'ctx>(
                     // Phase 6 Step 5 (R6 re-measurement): budget tick before every direct
                     // user call when the experiment toggle is on — see
                     // `callsite_preempt_checks_enabled`.
-                    if callsite_preempt_checks_enabled() {
+                    if callsite_preempt_checks_enabled(cg.rt.release) {
                         emit_loop_preempt(cg)?;
                     }
                     let call_site =
@@ -24897,6 +25030,15 @@ fn lower_expr_node<'ctx>(
                     // dispatch point — threaded into every method lowering.
                     let soa_info = cg.soa_expr_info(receiver);
                     let takes_out = cg.moves_element_out(expr);
+                    if method == "set" {
+                        return lower_array_set(
+                            cg,
+                            recv_val.into_pointer_value(),
+                            args,
+                            soa_info,
+                            expr.span().start,
+                        );
+                    }
                     lower_array_method(
                         cg,
                         recv_val.into_pointer_value(),
@@ -24917,6 +25059,7 @@ fn lower_expr_node<'ctx>(
                         known_length,
                         method,
                         args,
+                        expr.span().start,
                     )
                 }
                 Type::Maybe { inner } => {
@@ -24985,7 +25128,7 @@ fn lower_expr_node<'ctx>(
                         let arg_val = lower_expr(cg, &args[0])?;
                         lower_method_call_1arg(cg, recv_val, &recv_ty, method, arg_val)
                     } else {
-                        lower_method_call(cg, recv_val, &recv_ty, method)
+                        lower_method_call(cg, recv_val, &recv_ty, method, expr.span().start)
                     }
                 }
             }
@@ -26898,12 +27041,8 @@ fn lower_expr_background<'ctx>(
     // the caller wrote `background doWork()` intending the imported callee — the import
     // alias must win. Checking module.get_function first would silently dispatch to the
     // local definition instead, emitting a call to the wrong callee.
-    let effective_name = if let Some(orig) = cg
-        .imported_fns
-        .get(callee_name.as_str())
-        .and_then(|sig| sig.original_name.as_deref())
-    {
-        orig.to_string()
+    let effective_name = if let Some(imported_symbol) = cg.imported_function_symbol(&callee_name) {
+        imported_symbol
     } else if let Some(symbol) = cg.fixed_version_symbol((call.span.start, call.span.end))? {
         symbol
     } else if cg.module.get_function(&callee_name).is_some() {
@@ -27088,17 +27227,7 @@ fn lower_sm_background_spawn<'ctx>(
     }
 
     // Step 4: find the resume function.
-    // When the callee was imported under an alias (`import { getValue as fetchVal }`),
-    // the LLVM resume fn uses the original exported symbol name (`ynz_sm_getValue_resume`),
-    // not the alias. The module forward-declared the resume fn under the original name
-    // (see Pass 0.6 / the imported-fn declaration loop). Using the alias here would
-    // produce a lookup failure at runtime: "ynz_sm_fetchVal_resume not found".
-    let callee_exported = cg
-        .imported_fns
-        .get(callee_name)
-        .and_then(|sig| sig.original_name.as_deref())
-        .unwrap_or(callee_name);
-    let resume_name = state_machine::resume_fn_name(callee_exported);
+    let resume_name = cg.resume_function_symbol(callee_name);
     let resume_fn = cg
         .module
         .get_function(&resume_name)
@@ -27480,6 +27609,7 @@ fn lower_binop<'ctx>(
     op: &BinOpKind,
     lhs_e: &Expr,
     rhs_e: &Expr,
+    overflow_is_impossible: bool,
     lhs_ty: &Type,
     rhs_ty: &Type,
 ) -> Result<BasicValueEnum<'ctx>, String> {
@@ -27515,7 +27645,15 @@ fn lower_binop<'ctx>(
         }
         _ => operand_ty,
     };
-    let result = lower_binop_operands(cg, op, lhs, rhs, lhs_e.span().start as u32, operand_ty)?;
+    let result = lower_binop_operands(
+        cg,
+        op,
+        lhs,
+        rhs,
+        lhs_e.span().start as u32,
+        overflow_is_impossible,
+        operand_ty,
+    )?;
     for converted in converted_operands {
         cg.builder
             .build_call(cg.rt.ynz_string_release, &[converted.into()], "")
@@ -27531,6 +27669,7 @@ fn lower_binop_operands<'ctx>(
     lhs: BasicValueEnum<'ctx>,
     rhs: BasicValueEnum<'ctx>,
     lhs_start: u32,
+    overflow_is_impossible: bool,
     lhs_ty: &Type,
 ) -> Result<BasicValueEnum<'ctx>, String> {
     use BinOpKind::*;
@@ -27541,6 +27680,7 @@ fn lower_binop_operands<'ctx>(
             rhs.into_int_value(),
             op,
             lhs_start,
+            overflow_is_impossible,
         ),
         (Sub, Type::Int) => int_arith_overflow(
             cg,
@@ -27548,6 +27688,7 @@ fn lower_binop_operands<'ctx>(
             rhs.into_int_value(),
             op,
             lhs_start,
+            overflow_is_impossible,
         ),
         (Mul, Type::Int) => int_arith_overflow(
             cg,
@@ -27555,6 +27696,7 @@ fn lower_binop_operands<'ctx>(
             rhs.into_int_value(),
             op,
             lhs_start,
+            overflow_is_impossible,
         ),
         (Div, Type::Int) => int_divrem(
             cg,
@@ -27807,7 +27949,17 @@ fn int_arith_overflow<'ctx>(
     rhs: inkwell::values::IntValue<'ctx>,
     op: &BinOpKind,
     span_start: u32,
+    overflow_is_impossible: bool,
 ) -> Result<BasicValueEnum<'ctx>, String> {
+    if overflow_is_impossible {
+        let result = match op {
+            BinOpKind::Add => cg.builder.build_int_nsw_add(lhs, rhs, "nsw_add"),
+            BinOpKind::Sub => cg.builder.build_int_nsw_sub(lhs, rhs, "nsw_sub"),
+            BinOpKind::Mul => cg.builder.build_int_nsw_mul(lhs, rhs, "nsw_mul"),
+            _ => unreachable!(),
+        };
+        return result.map(Into::into).map_err(|e| format!("{e}"));
+    }
     let (intrinsic, msg_g) = match op {
         BinOpKind::Add => (cg.rt.sadd_overflow, cg.globals.panic_int_add),
         BinOpKind::Sub => (cg.rt.ssub_overflow, cg.globals.panic_int_sub),
@@ -28968,6 +29120,7 @@ fn lower_ufcs_call<'ctx>(
     // A callee with `fixed<T>` length parameters runs the version typeck recorded for this call.
     let symbol = cg
         .fixed_version_symbol((method_span.start, method_span.end))?
+        .or_else(|| cg.imported_function_symbol(method))
         .unwrap_or_else(|| method.to_string());
     let fn_val = cg
         .module
@@ -36299,6 +36452,21 @@ mod recorded_generic_instance_tests {
 
 // ── BuiltinArray method dispatch ─────────────────────────────────────────────
 
+fn lower_array_set<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    arr: PointerValue<'ctx>,
+    args: &[Expr],
+    soa: Option<SoaArrayInfo<'ctx>>,
+    call_offset: usize,
+) -> Result<BasicValueEnum<'ctx>, String> {
+    let idx = lower_expr(cg, &args[0])?.into_int_value();
+    cg.raise_unless_array_position_exists(arr, idx, soa.as_ref(), call_offset, "arr_set_m")?;
+    let val = lower_expr(cg, &args[1])?;
+    let elem_ty = cg.expr_type(&args[1]);
+    cg.array_elem_set(arr, idx, val, &elem_ty, "arr_set_m", soa.as_ref())?;
+    Ok(cg.i64().const_zero().into())
+}
+
 fn lower_array_method<'ctx>(
     cg: &mut Cg<'ctx, '_>,
     arr: PointerValue<'ctx>,
@@ -36365,13 +36533,6 @@ fn lower_array_method<'ctx>(
                 )?;
             }
             Ok(out.into())
-        }
-        "set" => {
-            let idx = lower_expr(cg, &args[0])?.into_int_value();
-            let val = lower_expr(cg, &args[1])?;
-            let elem_ty = cg.expr_type(&args[1]);
-            cg.array_elem_set(arr, idx, val, &elem_ty, "arr_set_m", soa.as_ref())?;
-            Ok(cg.i64().const_zero().into())
         }
         "contains" => {
             // Linear scan: bool result.
@@ -36542,6 +36703,7 @@ fn lower_fixed_method<'ctx>(
     size: Option<usize>,
     method: &str,
     args: &[Expr],
+    call_offset: usize,
 ) -> Result<BasicValueEnum<'ctx>, String> {
     match method {
         "count" => {
@@ -36629,6 +36791,10 @@ fn lower_fixed_method<'ctx>(
         }
         "set" => {
             let idx = lower_expr(cg, &args[0])?.into_int_value();
+            let item_count = size.ok_or_else(|| {
+                format!("internal: write to a Fixed list of unknown length at byte {call_offset}")
+            })?;
+            cg.raise_unless_fixed_position_exists(idx, item_count, call_offset, "fs")?;
             let val = lower_expr(cg, &args[1])?;
             let vty = cg.expr_type(&args[1]);
             if cg.is_inline_decimal(&vty) {
@@ -37946,6 +38112,7 @@ fn lower_method_call<'ctx>(
     recv: BasicValueEnum<'ctx>,
     recv_ty: &Type,
     method: &str,
+    call_offset: usize,
 ) -> Result<BasicValueEnum<'ctx>, String> {
     match (recv_ty, method) {
         (Type::Int, "toNumber") => {
@@ -37971,9 +38138,20 @@ fn lower_method_call<'ctx>(
                 .builder
                 .build_alloca(cg.i128(), "f2n")
                 .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_call(cg.rt.decimal_from_float, &[recv.into(), out.into()], "")
-                .map_err(|e| format!("{e}"))?;
+            let (line, column) = line_and_column(&cg.globals.source_text, call_offset);
+            let arguments: [BasicValueEnum<'ctx>; 5] = [
+                recv,
+                out.into(),
+                cg.globals.source_file.as_pointer_value().into(),
+                cg.i32().const_int(line, false).into(),
+                cg.i32().const_int(column, false).into(),
+            ];
+            cg.call_that_may_raise(
+                cg.rt.decimal_from_float,
+                &arguments,
+                &Vec::new(),
+                "float_to_number",
+            )?;
             Ok(out.into())
         }
         (Type::Float, "toString") => to_c_string(cg, recv, &Type::Float).map(|p| p.into()),
@@ -38455,6 +38633,14 @@ fn build_string_global<'ctx>(
     let mut bytes: Vec<u8> = text.bytes().collect();
     bytes.push(0);
     build_static_string(ctx, module, &bytes, name)
+}
+
+fn line_and_column(source_text: &str, offset: usize) -> (u64, u64) {
+    let before = &source_text[..offset.min(source_text.len())];
+    let line = before.matches('\n').count() + 1;
+    let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
+    let column = before[line_start..].chars().count() + 1;
+    (line as u64, column as u64)
 }
 
 /// A static C string the compiler uses internally (a panic message, a source file name, a
@@ -39051,7 +39237,7 @@ mod errors_capable_release_tests {
         static OUTCOME: RefCell<Option<Result<bool, String>>> = const { RefCell::new(None) };
     }
 
-    const PROGRAM: &str = "shape Tag {\n  name: String\n  id: Int\n}\nfunction entrypoint() -> Nothing {\n  print(`x`)\n}\n";
+    const PROGRAM: &str = "export shape Tag {\n  name: String\n  id: Int\n}\nfunction entrypoint() -> Nothing {\n  print(`x`)\n}\n";
 
     fn probe(cg: &Cg<'_, '_>) {
         let payload = PAYLOAD

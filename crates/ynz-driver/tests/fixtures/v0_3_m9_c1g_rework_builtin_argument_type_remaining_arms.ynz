@@ -19,7 +19,6 @@ function entrypoint() -> Nothing {
   let fs: Fixed<Big> = [big]
   fs.set(`zero`, big)
   let fixedGot = fs.get(`zero`)
-  let fixedHas = fs.contains(tiny)
   let xs: Array<Big> = [big]
   xs.remove(tiny)
   let m: Map<String, Big> = {}
@@ -28,7 +27,6 @@ function entrypoint() -> Nothing {
   let text = `hello world`
   let swapped = text.replace(1, 2)
   print(fixedGot.exists().toString())
-  print(fixedHas.toString())
   print(mapHas.toString())
   print(swapped)
 }

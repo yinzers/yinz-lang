@@ -58,17 +58,17 @@ Several method names chosen for plain-English readability over functional progra
 
 Plain English names are the rule (Golden Rule 5): `.limit`, `.filter`, `.prepend` are instructions anyone can guess.
 
-**Build status**: the registry and type checker list `map`, `filter`, `limit`, `append`, `sort` and `unique` on arrays, but codegen does not lower them yet. `ynz build` fails with "array method `<name>` not yet lowered". Everything in this doc about those methods is a design, not shipped behavior.
+**Build status**: `map`, `filter`, `limit`, `append`, `sort`, `unique` and the other methods in the "Designed, not built" column below are designed, not built. The type checker refuses a call to one with a "not built yet" error that says what to write instead (decided: refuse at the type checker, build the lowerings as later roadmap work). Everything in this doc about those methods is a design, not shipped behavior.
 
 ### Method surface: built and designed
 
-The lowering functions `lower_array_method`, `lower_fixed_method` and `lower_map_method` (`crates/ynz-codegen/src/emit.rs`) handle only these methods; any other name fails with "array method `<name>` not yet lowered in P4a" (a `Fixed<T>`: "fixed method `<name>` not yet lowered in P4a"; a map: "map method `<name>` not yet lowered in P4b").
+The lowering functions `lower_array_method`, `lower_fixed_method` and `lower_map_method` (`crates/ynz-codegen/src/emit.rs`) handle only the methods in the "Built" column. Every other `Array`, `Fixed` and `Map` method the registry lists is marked `built = false` in `registry/features.toml`, and the type checker refuses a call to it (`crates/ynz-typeck/src/unbuilt_collection_methods.rs`). The registry flag is the one source: the refusal reads it, and the parity test `crates/ynz-codegen/tests/collection_method_parity.rs` builds a probe for every method and fails when one is neither lowered nor flagged. Building a lowering means deleting `built = false`, `not_built_instead` and `not_built_example` from its entry. The one exception: `remove` (on `Array` and `Map`) and the `Map` methods `keys`, `values` and `entries` are accepted by the type checker and have no lowering yet; the parity test holds them in `SANCTIONED_GAPS` until their lowerings land, and each one leaves the list when it does.
 
 | Type | Built (`ynz build` compiles) | Designed, not built |
 |---|---|---|
-| `Array<T>` | `count`, `add`, `get`, `first`, `last`, `set`, `contains` | everything in the lists below |
-| `Fixed<T>` | `count`, `get`, `first`, `last`, `set` | `contains`, `concat`, `append`, `prepend`, `filter`, `map`, `sort`, `unique`, `limit`, `find` |
-| `Map<K, V>` | `count`, `has`, `get`, `set` | `remove`, `keys`, `values`, `entries`, `update`, `filter`, `find`, `sort`, `clear` |
+| `Array<T>` | `count`, `add`, `get`, `first`, `last`, `set`, `contains`, `copy`, `freeze` | `removeFirst`, `removeLast`, `clear`, `sort`, `sortFast`, `sortStrict`, `filter`, `unique`, `limit`, `map`, `concat`, `append`, `prepend`, `find` (refused), `remove` (accepted, no lowering yet) |
+| `Fixed<T>` | `count`, `get`, `first`, `last`, `set`, `copy`, `freeze` | `contains`, `concat`, `append`, `prepend`, `filter`, `sort`, `sortFast`, `sortStrict`, `unique`, `limit`, `find` (refused); `map` (not in the registry, so a call is an unknown method) |
+| `Map<K, V>` | `count`, `has`, `get`, `set` | `clear`, `find` (refused); `remove`, `keys`, `values`, `entries` (accepted, no lowering yet); `update`, `filter`, `sort` (not in the registry, so a call is an unknown method) |
 
 Designed array methods that change the array (so only `Array<T>` has them):
 
@@ -121,13 +121,12 @@ Brackets work on all four collection types for read, and on Map/Array/Fixed for 
 ```ynz
 let arr: Array<Number> = [1, 2, 3]
 arr[10] = 99
-// RUNTIME ERROR: index 10 out of bounds (arr.count() == 3).
-//   .set() replaces existing elements only.
-//   To append: use .add(99).
+// RUNTIME ERROR: array write out of range (index 10, count 3) at main.ynz:2:1
+//   To add an item at the end, use .add(value). To replace an item, check the position first.
 //   To grow with defaults: use .resize(newSize, defaultValue).
 ```
 
-Writing past the end never grows the array (no sparse growth); out-of-bounds `.set()` is a runtime error.
+Writing past the end never grows the array (no sparse growth); out-of-bounds `.set()` is a runtime error. Codegen checks the position before every user-written `Array` write (`arr[i] = v` and `.set(i, v)`) and calls `ynz_panic_array_write_out_of_range`, which raises a task failure like the overflow and divide-by-zero panics (`crates/ynz-runtime/src/lib.rs`). `Fixed` writes (`fixed[i] = v` and `.set(i, v)`) take the same check against the compile-time length and the same failure path; a constant position inside the list gets no check. The check runs before the value is built, so a failed write leaves no half-built value to free. The runtime's own `ynz_array_set` and `ynz_array_blank_cell` still abort on a bad index; compiled code only reaches them with a position it has already checked or read from the same list.
 
 ---
 
@@ -177,7 +176,7 @@ Different scenarios get different hashing. The compiler picks based on what it k
 
 ### Default hash function: SipHash-2-4 (safe-by-default)
 
-For the general case (runtime keys, no opt-in), the default is **SipHash-2-4** with a per-process random key, which is DoS-safe against attacker-controlled input. The compile-time tiers already remove the hash cost where DoS-safety does not matter (shape access, perfect hashing for static-key maps, identity hash for `Int` keys), so only `Map<String, V>` with runtime string keys pays it, and those keys usually come from external input (JSON, HTTP headers, query params, config files). Safe is the default so a junior developer is protected from hash-collision attacks before learning they exist; the fast variant is the opt-in for developers who know their threat model.
+For the general case (runtime keys, no opt-in), the default is **SipHash-2-4** with a per-process random key, which is DoS-safe against attacker-controlled input. The compile-time tiers already remove the hash cost where DoS-safety does not matter (shape access, perfect hashing for static-key maps, identity hash for `Int` keys), so only `Map<String, V>` with runtime string keys pays it, and those keys usually come from external input (JSON, HTTP headers, query params, config files). Safe is the default so someone who has never programmed is protected from hash-collision attacks before learning they exist; the fast variant is the opt-in for developers who know their threat model.
 
 ### Fast opt-in: xxhash3 — for explicitly-trusted workloads
 
@@ -240,7 +239,7 @@ A set IS a map with keys only, so it reuses map's locked decisions verbatim:
 
 ### `Array.unique()` companion
 
-The one-time "dedupe this list" case is not a set — it is the `Array` method `array.unique()`, which returns a new array with duplicates removed (insertion order preserved). **Designed but not built:** the registry lists it, but `ynz build` fails with "array method `unique` not yet lowered". Rule of thumb: `.unique()` for one-shot dedup; `Set<T>` when you keep the collection and repeatedly query membership.
+The one-time "dedupe this list" case is not a set — it is the `Array` method `array.unique()`, which returns a new array with duplicates removed (insertion order preserved). **Designed but not built:** the registry lists it as `built = false`, so the type checker refuses a call to it with a "not built yet" error. Rule of thumb: `.unique()` for one-shot dedup; `Set<T>` when you keep the collection and repeatedly query membership.
 
 ### Open questions
 
@@ -420,40 +419,47 @@ When `Array<T>` runs out of capacity, it grows by **1.5×**. Growth that is smal
 
 **`Fixed<T>` covers known-size**: if the user knows the final size, they should use `Fixed<T>` from the start (stack-allocated, size-locked, zero growth). The `Array<T>` growth factor only matters when the size is genuinely dynamic. There is no `array.withCapacity(n)` API — `Fixed<T>` IS the answer for "I know the size."
 
-### Auto-promotion: `Array<T>` → `Fixed<T>` (hybrid model — three things happen)
+### Auto-promotion: `Array<T>` → `Fixed<T>` (codegen promotion, muted IDE hint and lint built)
 
-When the compiler can prove an `Array<T>` declaration is never grown (no `.add()`, `.remove()`, `.resize()`, no call to a function whose signature declares `lend` AND may grow the array), THREE things happen:
+The compiler promotes an `Array<T>` binding when it proves the binding is never grown and a `Fixed<T>` can take its place at every use. The built proof is the list below; the cases after it are designed, not built.
 
-1. **Codegen auto-promotion (silent perf win)**: the compiler emits `Fixed<T>` codegen for the binding — stack-allocated, no heap, no growth tracking. The user gets the perf benefit automatically without rewriting source.
+The proof (`ynz_typeck::array_promotion::promoted_array_lets`, the one producer the hint and the type checker both read) holds for a `let name: Array<T> = [a, b, c]` when:
 
-2. **Muted IDE hint (informational, always-on)**: per [`.claude/rules/inference.md`](../../../.claude/rules/inference.md), the IDE shows a neutral-gray muted hint after the binding (e.g., `// promoted to fixed — never grown`). Click-to-make-explicit converts the source to `Fixed<Int> = [1, 2, 3]`. This surface tells the user the inference happened — they SEE that the compiler made a perf-positive decision, even if they don't act on it. Same protocol as type-inference and ownership-inference muted hints.
+- `T` is `Int`, `Float` or `Boolean`, and the value is a list literal with at least one item (the length is the stack block's size; an empty literal or a value built at run time keeps the heap `Array`).
+- Every use of `name` in the function is one a `Fixed<T>` follows: `count`, `get`, `first`, `last`, `set`, `name[i]`, `name[i] = v`, or `for (x in name)`. Any other use keeps the heap `Array`: an argument (a `Fixed<T>` is not assignable to an `Array<T>` parameter, so promotion would break the call), a returned or stored value, a reassignment, and any call that grows the array (`.add()`, `.remove()`). A call to a function whose parameter is `lend` is one more argument, so it keeps the `Array` whether or not that function grows it.
+- The function is not generic.
 
-3. **Tier 3 lint suggestion (visible teaching surface)**: a Tier 3 lint suggestion (yellow squiggle in IDE, surfaced in compile output) recommends rewriting the source as `Fixed<T>` explicitly for code-review clarity and future-proofing. Per [`docs/internal/implementation/IMP-linting.md`](IMP-linting.md) rule `prefer-fixed-when-immutable`. This surface is the teaching nudge — the lint says "best practice is to write the stricter form yourself."
+**Designed, not built — proof cases** (each keeps the heap `Array`; no design for them exists yet):
 
-```
-let nums: Array<Int> = [1, 2, 3]   // muted hint: // promoted to fixed — never grown
-                                    // yellow squiggle from prefer-fixed-when-immutable
-                                    // (compiler already emitted Fixed<Int> codegen)
-```
+- Items that are `String` or a `shape`. The first build covers items that own no heap. A `Fixed` list of strings or shapes keeps one heap cell per item (see "`Fixed<T, N>` in function signatures"), so the stack form saves less, and that saving was not measured.
+- Generic functions. The promotion is decided in the checker's non-generic body check; the generic body check does not apply it.
+- A value whose length is known only at run time, such as `let rows: Array<Int> = makeRows()`. A stack block needs its length when the program is compiled.
+- Passing a promoted array to a function or returning it. A `Fixed<T>` is not assignable to an `Array<T>` parameter or return type, so this use keeps the `Array`; making it promotable would need a design for the call boundary.
+
+**Built — the Tier 3 lint** `prefer-fixed-when-immutable`: the third surface of the hybrid model, described under "The lint" below.
+
+When the proof holds, THREE things happen:
+
+1. **Codegen auto-promotion (silent perf win)**: the type checker types the binding as `Fixed<T, N>` (`Checker::promote_array_annotation`), so codegen emits the `Fixed<T>` form with no codegen-side special case — stack-allocated (`alloca [N x i64]`), no heap, no growth tracking. The user gets the perf benefit automatically without rewriting source. Cost: one AST walk per function, O(statements + expressions); no whole-program pass.
+
+2. **Muted IDE hint (informational, always-on)**: `array_to_fixed_promotion_hints` returns, for each promoted binding, the label `// promoted to fixed — never grown` and the span of the written `Array` keyword. The editor (`replacement_marker`) draws a dotted underline on that `Array` and offers the rewrite action "Write 'Fixed' instead of 'Array'", which turns the source into `let nums: Fixed<Int> = [1, 2, 3]`; the label text is carried on the hint and is not drawn. The hover text is the `array_to_fixed_promotion` entry in `registry/features.toml`. The user sees that the compiler made a perf-positive decision, even if they don't act on it.
+
+3. **Tier 3 lint (teaching nudge)**: `prefer-fixed-when-immutable`, a registry-path lint pass (`lint/passes/prefer_fixed_when_immutable.rs`, `[[lint_rule]]` in `registry/features.toml`). It walks each function through `FunctionDefNode::promoted_array_lets`, which calls the same `promoted_array_lets_of_function` the hint calls (the one place the generic-function exclusion lives). It cannot fire where the compiler did not promote, and no second analysis exists. It reports on the written `Array` keyword, once per promoted binding, and `ynz build` prints it as a `SUGGESTION:` line.
 
 The three surfaces answer different questions:
-- The **muted hint** answers "what did the compiler decide?" — visible always, click to materialize.
-- The **lint suggestion** answers "what should I write in source?" — actionable, recommends rewrite.
 - The **codegen** answers "what runs at runtime?" — invisible, auto-applied.
+- The **hint** answers "what did the compiler decide?" — visible always, click to materialize.
+- The **lint** answers "what should I write in source?" — actionable, recommends the rewrite so a later `.add()` becomes a compile error instead of a silent return to the heap.
 
-Hover tooltip on the muted hint:
-- **WHAT**: The compiler is treating this `Array<Int>` as `Fixed<Int>` because it proved no growth happens. Stack-allocated, no heap, no growth tracking.
-- **WHAT INSTEAD**: Click to convert the source to `Fixed<Int> = [1, 2, 3]`. Behavior identical.
-- **WHY**: `Fixed<T>` is the stricter form when the size is known. The compiler picks it automatically when it's safe; the explicit source form makes the choice visible in code review and prevents a future `.add()` from silently switching the codegen back.
+One wording serves the hover and the lint. The lint's WHAT and WHY are the hover's WHAT and WHY word for word, and the WHAT INSTEAD shares its two sentences with the hover's: "Write `Fixed` instead of `Array` in the annotation" and "If you do need to add items later, keep `Array`." The lint adds the user's own rewritten annotation after the colon (`scores: Fixed<Int>`), which is the text a test applies to the source and builds. A parity test (`medium_prefer_fixed_says_the_same_words_as_the_hint_hover`) fails if the two registry entries drift.
 
-Hover tooltip on the yellow lint squiggle:
-- **WHAT**: This `Array<Int>` is auto-promoted to `Fixed<Int>` codegen — the perf optimization already happened. This lint is about source-level clarity, not perf.
-- **WHAT INSTEAD**: For explicit code as a best practice, write `Fixed<Int> = [1, 2, 3]` so the choice is visible to readers.
-- **WHY**: Writing `Fixed<T>` explicitly makes the perf characteristic obvious in code review (the next reader sees "stack-allocated, can't grow" without having to trace the access pattern) and prevents a future `.add()` from silently forcing the codegen back to heap allocation — if growth is unintended, the explicit `Fixed<T>` makes that future `.add()` a compile error instead of a silent codegen change.
+Hover on the underlined `Array` (the registry text) and the lint's text:
+- **WHAT**: The compiler stores this value as a fixed-size `Fixed<T>` instead of a growable `Array<T>`, because this function only reads it, counts it, writes its items in place or loops over it, and never grows it or hands it to anything that expects an `Array`.
+- **WHAT INSTEAD** (hover): Write `Fixed` instead of `Array` in the annotation, for example `let nums: Fixed<Int> = [1, 2, 3]`, or use the "Write 'Fixed' instead of 'Array'" action on the underlined word. If you do need to add items later, keep `Array`.
+- **WHAT INSTEAD** (lint): Write `Fixed` instead of `Array` in the annotation: `nums: Fixed<Int>`. If you do need to add items later, keep `Array`.
+- **WHY**: A fixed-size list never has to grow, so it is cheaper to create and use than a growable `Array`, and writing `Fixed` tells readers its size will not change.
 
-This hybrid model — auto-promote for perf, muted hint for visibility, lint suggestion for explicit-form teaching — is the canonical Yinz pattern for "stricter form fits AND explicit form is typeable." Same model used by `mutable-when-const-suffices` for `let → const` ([`docs/internal/implementation/IMP-linting.md`](IMP-linting.md)).
-
-The hybrid keeps all three: perf is automatic, the inference is visible (muted hint), and the explicit form is taught (lint suggestion). Compiler-internal choices such as auto-Arc and auto-`wait` stay silent because the user cannot write an explicit form.
+The compiler's own choices that the user cannot write out, such as auto-Arc and auto-`wait`, stay silent. Same three-surface model as `mutable-when-const-suffices` for `let → const` ([`docs/internal/implementation/IMP-linting.md`](IMP-linting.md)).
 
 For auto-promotions where the explicit form has NO typeable syntax (e.g., auto-SoA, where there's no `soa Array<T>` keyword in v0.3), only the lint-suggestion surface applies — the muted-hint protocol requires click-to-make-explicit to produce real Yinz syntax. See ["Auto-SoA layout (v0.3-M5)"](#auto-soa-layout-v03-m5) below and [`.claude/rules/inference.md`](../../../.claude/rules/inference.md) "Two Surfaces for the Same Decision" section.
 
@@ -504,7 +510,7 @@ of the source stayed visible through the stored reference. By-value storage has 
 to alias, so the snapshot is forced — and it is consistent with D12's value-semantics direction
 (shapes are data, not identities).
 
-**Teaching note (the single most surprising divergence for the target audience):** TypeScript/JS
+**Teaching note (the most surprising divergence for readers who know TypeScript or JavaScript):** TypeScript/JS
 developers expect aliasing here — in TS, objects are references, so push-then-mutate changes what
 the array sees. In Yinz a store hands the source over (`IMP-ownership.md`, "Stores are sinks";
 `git log --grep="hands it over"`), so the source name cannot be read or mutated after the store.
@@ -526,7 +532,7 @@ p.x = 99.0
 ```
 
 The user spec ([`REF-collections.md`](../../reference/REF-collections.md)) must keep carrying this
-in HS-grad wording — it is a spec callout, never a silent divergence.
+in plain words for someone who has never programmed — it is a spec callout, never a silent divergence.
 
 ### FFI suppression check — documented vacuous check (D7)
 
@@ -691,4 +697,4 @@ State in force; the history is in the commits (`git log --grep="Fixed<T, N>"`).
 - **Exports** must write the length of every `Fixed` they take or return (`FixedLengthMissingInExport`): an importer sees only the signature. For an `errors` return the length is written on the whole return type (`-> Fixed<Int, 3> errors`).
 - **Shape fields.** A `Fixed<T, N>` field is stored by value: an `[N x i64]` member (`[N x i128]` for a decimal128 item) of the shape's struct (`shape_types.rs`), so the length is in the type and nothing is stored beside the cells. Reading the field yields the address of its first cell; a store copies the cells and a `Fixed<String>`/`Fixed<Shape>` field gets an item of its own per cell unless the source is moved; the shape's release walks the cells in place; every deep copy (`deepen_shape_fields`) copies each cell's item. A `let` of a field read is judged like an array or shape read (`non_owned_reads`): a view when nothing writes it, else a copy in an entry-block slot.
 - **Background tasks.** A plain `Fixed<T, N>` result rides the moved cell a union result rides (`HANDLE_RET_KIND_UNION`, `handle_cell_bytes`): `receive()` copies the cells and their items into a block of the receiving frame; an unreceived result releases its items and the cell.
-- **Not built / parked.** `freeze`, `filter`, `unique`, `limit` build lists of runtime length and are not lowered in codegen. A list of unknown length (`Unknown`) read from one of them reads `count` 0 as before.
+- **Not built / parked.** `filter`, `unique`, `limit`, `append`, `prepend` and `concat` build lists of runtime length; the type checker refuses them (not built), so no built program has an `Unknown`-length list except through a function whose own length cannot be worked out (`FixedReturnLengthUnknown`).

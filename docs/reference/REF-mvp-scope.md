@@ -57,7 +57,7 @@ The granular model exists because (a) each version has predictable scope, (b) ea
 - [ ] A new gallery file `examples/primantis-orders/<version>_<slug>_errors.ynz`, registered in `crates/ynz-driver/tests/error_galleries.rs` — intentional triggers for every new compile error class, each with `// WHY: <DiagnosticClassName>` comment
 
 ### Spec + design docs
-- [ ] `docs/reference/REF-feature.md` written or updated — audience is an 18-year-old JS dev, examples-heavy, plain English
+- [ ] `docs/reference/REF-feature.md` written or updated — audience is someone who has never programmed, examples-heavy, plain English
 - [ ] `docs/internal/implementation/IMP-feature.md` written or updated — the decision in force plus a one-clause reason (alternatives go in the commit message)
 - [ ] [`docs/reference/REF-language-overview.md`](REF-language-overview.md) table of contents updated if a new spec file was created
 - [ ] [`docs/README.md`](../README.md) index updated if a new design file was created
@@ -245,7 +245,7 @@ The compiler starts emitting the third severity tier — suggestions — during 
 
 No separate `ynz lint` command — the compiler IS the linter. Customization (config file) comes in v1.x.
 
-**Co-shipping candidate: `--release` flag** — LLVM `-O3`, strip debug info, disable dev-only flags. Locked direction; see [`docs/internal/scratchpad/SCRATCH-future-release-mode.md`](../internal/scratchpad/SCRATCH-future-release-mode.md). May ship in v0.4 alongside the linting work, or slip to a later perf-focused slot if scope demands.
+**Shipped: `--release` flag** — dev-only switches left out, stripped link, hardened hash seed; no extra speed-ups (the normal build is already optimized). See [`docs/internal/implementation/IMP-release-mode.md`](../internal/implementation/IMP-release-mode.md).
 
 > **⚠️ DO NOT FORGET** (checklist at top): `[[lint_rule]]` registry entries for every new Tier 3 suggestion rule ; LSP `Diagnostic.severity = hint` wired per rule; hover text for each rule follows WHAT/WHAT-INSTEAD/WHY; `--release` flag (if co-shipping) must suppress or adjust hint output; extension version bump + screenshot showing the suggestion squiggle; `pirates-roster` demo with at least two lint rules; error gallery showing triggered suggestions.
 

@@ -613,10 +613,12 @@ mod tests {
             BuildModeFlags {
                 no_auto_parallel: true,
                 kernel: false,
+                ..Default::default()
             },
             BuildModeFlags {
                 no_auto_parallel: false,
                 kernel: true,
+                ..Default::default()
             },
         ] {
             db.set_build_mode(mode);

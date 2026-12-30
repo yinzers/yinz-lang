@@ -40,7 +40,9 @@ Yinz does NOT ship a separate linter tool. The compiler's third diagnostic tier 
 
 Compiler catches problems at three levels: **errors** (won't compile), **warnings** (compiles, flag the problem), **suggestions** (informational; `ynz build` prints the lint-rule ones as `SUGGESTION:` lines, the rest show in the IDE).
 
-**Configurable severity per rule** in `yinz.toml` (v1.x):
+A rule's tier is its `severity` in its `[[lint_rule]]` entry: `"error"`, `"warning"` or `"suggestion"`. Only the five Tier 1 rules may be `"error"`. Severity is read through one function, `effective_severity(rule)`, which today returns the registry value; the v1.x config overrides below change that one function and nothing else.
+
+**Configurable severity per rule** in `yinz.toml` (v1.x, not built in v0.4):
 
 ```toml
 [lint]
@@ -73,11 +75,13 @@ treat_warnings_as_errors = false
 - **balanced**: errors and warnings in the terminal, suggestions in the IDE only. The default.
 - **strict**: all three tiers in the terminal, warnings treated as errors. For CI and mature codebases.
 
-**Status:** no `[lint]` key is read from `yinz.toml` today (no match in `crates/`), so the per-rule table above and these levels are both designs. The rules that do ship are the `[[lint_rule]]` entries in `registry/features.toml`.
+**Status:** v0.4 reads no `[lint]` key from `yinz.toml`, and has no suppression comment; `[lint]`, the levels, custom rules, plugins and suppression all ship in v1.x (`REF-mvp-scope.md` v0.4 section). Thresholds a rule needs (`max-function-length`'s 50 lines, `long-parameter-list`'s 5) are constants in the rule's own code until then. The rules that ship are the `[[lint_rule]]` entries in `registry/features.toml`.
 
 **Philosophy**: Catch real bugs and enforce code quality. Don't police style preferences. Every rule prevents an actual problem or teaches a pattern. The developer should feel helped, not harassed.
 
 **Why suggestions are IDE-only by default**: Suggestions are the most subjective tier. Showing them in terminal output during CI would be too noisy and push developers to disable the whole system. IDE-only keeps them visible during development without friction in automated pipelines.
+
+**Divergence, pending Chief:** this section says the default level hides suggestions in the terminal, while `REF-linting.md`, `REF-mvp-scope.md` and the code print them in `ynz build` (the line under Three-Tier Linting above). v0.4 prints them. The one switch is `PRINT_SUGGESTIONS_IN_BUILD_OUTPUT` in `crates/ynz-driver/src/build.rs`; the v1.x level setting would replace it.
 
 ---
 
@@ -91,10 +95,10 @@ Each rule declares upfront which node kinds it cares about. At lint startup, the
 
 ```rust
 // built at startup, not per-file
-let mut dispatch: HashMap<NodeKind, Vec<&dyn LintPass>> = HashMap::new();
-for pass in all_passes {   // built-ins + pattern rules + plugins — same list
+let mut dispatch: HashMap<NodeKind, Vec<usize>> = HashMap::new();
+for (index, pass) in all_passes.iter().enumerate() {   // built-ins + pattern rules + plugins — same list
     for kind in pass.interested_in() {
-        dispatch[kind].push(pass);
+        dispatch[kind].push(index);
     }
 }
 ```
@@ -134,7 +138,8 @@ The public API for lint plugins. Versioned separately from compiler internals.
 
 ```rust
 pub trait LintPass: Send + Sync {
-    fn interested_in(&self) -> Vec<NodeKind>;
+    fn rule(&self) -> &'static str;
+    fn interested_in(&self) -> &'static [NodeKind];
     fn visit(&self, ctx: &LintContext, node: &LintNode);
 }
 ```
@@ -146,7 +151,7 @@ Plugins implement `LintPass`, register interest upfront, and get called for matc
 The compiler's internal AST can change freely. `LintNode` is the stable public representation, translated from internal nodes at call time. This decouples plugin authors from compiler internals.
 
 ```rust
-// plugin author sees this — stable, concept-named
+// plugin author sees this — stable, concept-named, one variant per AST kind (38)
 pub enum LintNode<'a> {
     Call(CallNode<'a>),
     LetBinding(LetBindingNode<'a>),
@@ -155,18 +160,20 @@ pub enum LintNode<'a> {
 }
 
 pub struct CallNode<'a> {
-    pub callee: &'a str,
-    pub args: &'a [LintNode<'a>],
-    pub span: Span,
-    // ...type info, ownership info exposed via LintContext
+    pub callee: ExprRef<'a>,
+    pub callee_name: Option<&'a str>,
+    pub arguments: Vec<ExprRef<'a>>,
+    pub span: &'a SourceSpan,
 }
+// a child is an `ExprRef` / `BlockRef` handle: `.node()` / `.statements()` translate it on demand,
+// so translating a node costs its own fields, never its subtree
 ```
 
 Internal struct renamed → update the translation. Plugin author's code: unaffected.
 
 ### Diagnostic format — plugins must follow it too
 
-Plugin diagnostics go through the same `LintContext::report()` and must follow the WHAT / WHAT-INSTEAD / WHY three-part format. The `Diagnostic` constructor enforces this — a diagnostic missing any part is a compile error in the plugin crate.
+Plugin diagnostics go through the same `LintContext::report()` and must follow the WHAT / WHAT-INSTEAD / WHY three-part format. A rule's three templates live in its `[[lint_rule]]` entry; `report()` takes the rule name and the per-site placeholder values and renders them, so a rule cannot report text that is not in the registry. The `Diagnostic` constructor asserts each part is non-empty, and a registry test fails a rule whose template is empty, uses a banned-jargon word, or uses a placeholder the firing site does not supply.
 
 ### Versioning
 
@@ -176,9 +183,68 @@ Plugin diagnostics go through the same `LintContext::report()` and must follow t
 
 ---
 
+## v0.4 System — Where Rules Plug In
+
+Plugin loading, custom rules and config are v1.x. v0.4 ships the in-compiler half of the API so the rule set and the later plugin API share one seam.
+
+**One query, one stream.** `lint_query(db, source)` in `ynz-typeck` returns every suggestion, warning and error a lint rule produced for a file, and includes the `array-using-soa-layout` lint. It runs after `check_query` and `layout_decisions_query` (a lint that reads layout cannot run inside `check_query`: salsa cycle) and returns nothing when the file has errors. `codegen_query` (so `ynz build`, `ynz run` and watch), `ynz build --json` and the LSP each read `lint_query` and merge nothing else. A lint error stops the build like any other error.
+
+**Display switch.** `ynz build` prints warnings and suggestions through one filter, `PRINT_SUGGESTIONS_IN_BUILD_OUTPUT` in `crates/ynz-driver/src/build.rs`.
+
+**Compile-time cost.** The lint pass is one walk of the file's tree, O(N) in the node count, plus the work of each pass on the nodes it asked for; adding a rule adds no walk. It reads the memoized `check_query` and `layout_decisions_query` results and recomputes only when the file or those results change, so an unchanged file costs a cache lookup. The six `unused-*` rules share one `ReferenceIndex` (`lint/references.rs`), built once per file in a single O(N) walk with a scope stack, so they add that one walk and no more; the index is rebuilt only when `lint_query` reruns. None of the shipped rules needs whole-program work, so nothing is deferred to release builds. A rule that needs more than one walk's worth of work must say so in its registry entry's design doc.
+
+**Placement.** `LintNode`, `LintPass`, `LintContext`, the walker and the dispatch table live in a `lint/` module of `ynz-typeck`, one file per concern. `LintContext` reads typeck-internal analyses (effective ownership, suspends set, layout decisions, `Int` range facts), and a separate crate would force those public and add dependency edges to every consumer. Split into a crate when the plugin API ships.
+
+**One entry plus one check.** A rule is a `[[lint_rule]]` entry in `registry/features.toml` plus one `LintPass` implementation in `lint/passes/`, listed once in `builtin_passes()`; the sample rule `long-parameter-list` is the worked example. A test fails if a registry rule has neither a pass nor a legacy firing site (`soa.rs`, `false_sharing.rs` and the `prefer-yielding-sleep` site in `check.rs` keep calling `lint_diagnostic`; moving them onto passes is separate work), or if a pass names a rule the registry lacks.
+
+**LintNode.** A concept-named enum covering every AST item (6), statement (10) and expression (22) kind, translated from `ynz-ast` in one file, so a rule never matches `ynz_ast` variants itself. `LintPass::interested_in()` returns kinds, the walker builds the dispatch table once and walks each file once.
+
+**LintContext.** Holds the file's `CheckOutput`, the layout decisions, and a `LintAnalyses` struct of derived facts (ownership, suspension, and later the shared flow analysis). A rule reads a fact through `ctx.analyses()`; adding a fact adds a field to `LintAnalyses` and changes no `LintPass`. `LintAnalyses` also carries the file's `ReferenceIndex` (names used as values or in type positions, `dynamic` contracts, names in exported signatures, never-read `let` bindings and parameters), `CheckOutput::referenced_names` (the check pass's own record of which names an import is used for, the only source `unused-imports` reads) and `CheckOutput::contract_methods` (every contract's method names, imported contracts included). A rule never re-derives a fact an existing pass computes (Authoritative Derivation): `prefer-fixed-when-immutable` and `mutable-when-const-suffices` read the analysis the IDE hint already uses.
+
+**Tier 1 and the registry.** The registry accepts `severity = "error"` for a `[[lint_rule]]` entry only for the five Tier 1 rules (`TIER_1_ERROR_RULES` in `crates/ynz-registry/build.rs`); `lint_diagnostic` maps it to `Severity::Error` through `effective_severity`.
+
+**Scope.** Per-file passes only. A rule that needs facts from other files (`unused-exports`) needs a project-level pass, which v0.4 does not build.
+
+## v0.4 Rule Audit
+
+Rows marked *pending Chief* are proposals that wait for Chief's confirmation; the system does not depend on them. Each of the 34 rules checked against the auto-promotion rule (a lint suggestion needs a codegen promotion wherever one is possible; the lint alone is banned) and the teaching-surfaces rule (WHAT, a copyable WHAT INSTEAD, a contextual WHY, no jargon). State is on `main`.
+
+| Rule | On main today | Verdict |
+|------|---------------|---------|
+| `type-naming` | parser errors: `type` keyword refused with the `shape` lesson (`lexer.rs`), shape name must be capitalized (`parser.rs`) | ships; register existing sites; the example is `shape player`, not `type player` |
+| `variable-naming` | missing | ships; the fix is the renamed identifier |
+| `duplicate-import-name` | error, `resolve_import.rs` | ships; register existing site |
+| `out-of-bounds-literal` | not found in typeck; a runtime comment claims typeck rejects it | ships; the rule card first confirms nothing rejects it today |
+| `out-of-precision-literal` | parse error, `parser.rs` (1..=4096) | ships; register existing site |
+| `unused-imports` | registry pass `unused_imports.rs`; reads `CheckOutput::referenced_names`; keeps the `UnusedImport` kind (its `kind_name` is the rule name, so the LSP code is `unused-imports`) for the quick fix that removes the import line | ships |
+| `unused-variables`, `unused-private-functions`, `unused-private-types` | registry passes. `unused-variables` reports a `let` or `const` that no read reaches (an assignment is not a read; loop variables are not reported); `unused-private-functions` skips exported functions, `entrypoint` and functions a contract names; `unused-private-types` reports shapes and options never named anywhere in the file | ship; Yinz has no `_` convention, so the fix is "remove it", keeping a call that has side effects |
+| `unused-exports` | missing, not built | held on card #4421 (pending Chief): needs a project-level pass. Compile cost if built: one project-wide query over every file's import list and export list, O(files + imports), recomputed only when a file's imports or exports change and never part of the per-file `lint_query`; it would run in release builds and `ynz check`, not on each edit |
+| `unused-function-parameters` | registry pass; skips exported functions, functions a contract names, and `self` | ships for private functions that follow no contract; an exported or contract-bound parameter is part of an interface and is not flagged |
+| `dead-code` / `unreachable-after-return` | one warning for code after `return` (`check.rs`) | ship as two rules: the existing emitter is `unreachable-after-return`; `dead-code` covers other provable paths |
+| `shadowed-variables` | shadowing allowed (codegen relies on it) | ships |
+| `mutable-when-const-suffices` | muted Replacement hint `let_to_const_promotion` | ships as Tier 3 (it is a suggestion, as its own text says); promotion, hint and lint all exist once the lint reads the hint's analysis (pending Chief) |
+| `unused-follows` | registry pass; a shape's `follows X` counts as used when a `dynamic X` or a `<T follows X>` appears in the file, or one of `X`'s methods is called; skips exported shapes and shapes named in an exported signature | ships; says "shape", not "type" |
+| `assignment-in-condition` | `Assign` is a statement, so `if (x = 5)` already stops the parser at "Expected `)`" | not a lint: becomes a better parse error (WHAT: `=` assigns, WHAT INSTEAD: `==`) (pending Chief) |
+| `empty-error-handling`, `identical-branches`, `constant-condition` | missing | ship; `constant-condition` skips `while (true)` |
+| `unnecessary-wait` | warnings when the awaited call cannot suspend (`check.rs`) | ships with that meaning (the doc's old meaning, a `wait` whose result feeds the next step, is the normal use); codegen already ignores such a `wait` (pending Chief) |
+| `string-concat-in-loop` | missing | not in v0.4: no `strings.builder` exists in the language, so there is no copyable fix, and no codegen promotion exists; needs both (pending Chief) |
+| `use-int-for-whole-numbers` | missing | not in v0.4 unless range facts exist: `Number` to `Int` changes overflow behavior, so only a proof of range allows the promotion, and without one the lint is banned (pending Chief) |
+| `avoid-float-for-finance` | missing | ships once its trigger is fixed (a `Float` annotated or named for money); no promotion is possible because the values differ |
+| `use-shape-for-static-keys` | missing | not in v0.4: needs a codegen promotion for a never-grown `Map` read only by literal keys; none exists (pending Chief) |
+| `prefer-fixed-when-immutable` | muted Replacement hint plus codegen promotion (both built) | ships, built: the lint reads the hint's analysis, `promoted_array_lets`, through one function (`promoted_array_lets_of_function`), so it never fires where the compiler does not promote |
+| `max-function-length`, `max-nesting-depth` | missing | ship; the fix names the specific block to extract or the condition to invert, never just "split"; `max-nesting-depth` stays below the parser's hard nesting error |
+| `long-parameter-list` | missing | ships; the fix is a `shape` holding the parameters (not an "options object") |
+| `single-letter-variables` | missing | ships; fires only when a name can be taken from the initializer |
+| `magic-numbers` | missing | ships; exempts `const` initializers and literal data |
+| `duplicate-code` | missing | ships per file: structurally equal functions after renaming locals, above a minimum size |
+| `debug-prints-in-production` | missing | not in v0.4: the `log` module ships in v0.11, which names the rule `prefer-log-over-print` (pending Chief) |
+| `large-background-copy` | warnings, `check.rs` (explicit `.copy()` and compiler-chosen copy) | ships as a warning (the code's tier); register existing sites (pending Chief) |
+
+Lint rule IDs are fixed once a rule ships. No rule above has shipped, so the changes in this table are free now.
+
 ## Initial Rule Set (v0.4 launch)
 
-The full curated initial set, organized by tier.
+The full curated initial set, organized by tier. The audit above says which rules ship in v0.4. The tier of `mutable-when-const-suffices`, `large-background-copy` and `assignment-in-condition` below is pending Chief (see the audit).
 
 ### Tier 1 — Errors (block compile)
 
@@ -186,7 +252,7 @@ These enforce Yinz language fundamentals. Violating them creates ambiguity that 
 
 | Rule | Catches |
 |------|---------|
-| `type-naming` | Types must start with capital letter (Golden Rule 10). `type player` is an error. |
+| `type-naming` | Types must start with capital letter (Golden Rule 10). `shape player` is an error. |
 | `variable-naming` | Variables/functions/modules must start with lowercase. `function FetchUser` is an error. |
 | `duplicate-import-name` | Same name imported twice without alias. Forces explicit disambiguation. |
 | `out-of-bounds-literal` | `Fixed<T>` of size N, accessed with literal index ≥ N. |
@@ -201,22 +267,22 @@ Real problems that don't break immediately but indicate bugs.
 | `unused-imports` | `import { foo } from `...`` where `foo` isn't used |
 | `unused-variables` | `let x = ...` where `x` is never read |
 | `unused-private-functions` | Functions defined but never called within the file |
-| `unused-private-types` | Types defined but never referenced |
+| `unused-private-types` | Shapes, options and contracts defined but never referenced |
 | `unused-exports` | Exported but never imported anywhere in the project |
 | `unused-function-parameters` | Parameter declared but never used in function body |
 | `dead-code` | Compiler-provable unreachable paths |
 | `unreachable-after-return` | Code after a definite `return` |
 | `shadowed-variables` | Re-declaring a name in nested scope |
-| `mutable-when-const-suffices` | `let x = ...` where `x` is never reassigned/mutated/lent — compiler already treats the binding as read-only for optimization purposes; lint suggests writing `const` explicitly for source clarity. Same hybrid model as `prefer-fixed-when-immutable` |
-| `unused-follows` | Type declares `follows X` but uses no contract methods |
-| `assignment-in-condition` | `if (x = 5)` — almost always a typo for `==` |
+| `unused-follows` | Shape declares `follows X` but uses no contract methods |
+| `assignment-in-condition` | Not a lint — `if (x = 5)` is a parse error, because assignment is a statement. The parser error says `=` assigns and `==` compares |
 | `empty-error-handling` | Catching `.failed()` and doing nothing — silent failure |
 | `identical-branches` | Both `if` arms return the same value — condition has no effect |
 | `constant-condition` | `if (debug)` where `debug` is a known-`false` const — code never runs |
-| `unnecessary-wait` | `wait` on a call whose result feeds the next operation anyway |
-| `string-concat-in-loop` | `result = result + chunk` (or `result += chunk`) inside a `for`/`while` loop — O(n²) allocations. Suggests `strings.builder { ... }`. Per `lockin-cpu-bigo.md` Finding #2: Go benchmark shows 91× perf gap (1,994,038 ns/op with 1000 allocations vs 21,918 ns/op with 15 allocations). Compiler diagnostic: WHAT — "each `+` creates a new string, copying all previous bytes"; WHAT-INSTEAD — "use `strings.builder { ... }` to accumulate into a single buffer"; WHY — "`result` has N bytes at iteration N, so this loop copies 1+2+...+N = O(n²) total bytes." |
+| `unnecessary-wait` | `wait` on a call that cannot suspend — the `wait` has no effect |
+| `large-background-copy` | `background fn(largeData)` where the data is reused after — `.give` or restructure. Ships as a warning, as in the code |
+| `string-concat-in-loop` | Not in v0.4 — needs a codegen promotion and a typeable builder form first. `result = result + chunk` inside a `for`/`while` loop copies all earlier bytes on every pass (O(n²)). |
 
-### Tier 3 — Suggestions (IDE-visible hints, lowest urgency)
+### Tier 3 — Suggestions (lowest urgency)
 
 The "compiler-as-teacher" tier. About code quality, performance, and pedagogy, not strict correctness.
 
@@ -225,15 +291,16 @@ The "compiler-as-teacher" tier. About code quality, performance, and pedagogy, n
 | `use-int-for-whole-numbers` | `let count: Number = 0` for a counter — suggest `Int` (faster) |
 | `avoid-float-for-finance` | `let price: Float = 19.99` — suggest `Number` (exact decimal) |
 | `use-shape-for-static-keys` | `Map<String, V>` literal with all-string-literal keys — suggest a `shape` |
-| `prefer-fixed-when-immutable` | `Array<T>` that never calls `.add()` or `.remove()` — compiler auto-promotes to `Fixed<T>` codegen silently; lint suggests writing `Fixed<T>` explicitly for source clarity. Hybrid model — see [`docs/internal/implementation/IMP-collections.md`](IMP-collections.md) "Auto-promotion" section |
+| `prefer-fixed-when-immutable` | `Array<T>` that `promoted_array_lets` proves never grown — the compiler already promotes it to `Fixed<T>` codegen; the lint suggests writing `Fixed<T>` explicitly for source clarity. Hybrid model — see [`docs/internal/implementation/IMP-collections.md`](IMP-collections.md) "Auto-promotion" section |
+| `mutable-when-const-suffices` | `let x = ...` where `x` is never reassigned, mutated or lent — the compiler already treats the binding as read-only; the lint suggests writing `const` for source clarity. Same hybrid model as `prefer-fixed-when-immutable` |
 | `max-function-length` | Functions over 50 lines (default, configurable) — suggest splitting |
 | `max-nesting-depth` | More than 4 levels of nesting (configurable) — suggest restructuring |
-| `long-parameter-list` | 5+ params (configurable) — suggest options object pattern |
+| `long-parameter-list` | 5+ params (configurable) — suggest grouping them into a `shape` |
 | `single-letter-variables` | `let x = ...` outside `for (i in ...)` — suggest descriptive name |
 | `magic-numbers` | Numeric literals other than 0, 1, -1 — suggest named constant |
 | `duplicate-code` | Two functions/blocks with identical logic — suggest extraction |
-| `debug-prints-in-production` | `print()` calls in non-test code (configurable scope) — suggest `log` module |
-| `large-background-copy` | `background fn(largeData)` where `data` is reused after — `.give` or restructure |
+| `int-overflow-checks-removed` | One per function where a loop with an exactly known limit let `int_range_query` prove an accumulator's `Int` `+`, `-` or `*` cannot overflow, and codegen left out its check. Codegen promotion plus lint, no IDE hint (no typeable form). A `LintPass` in `lint/passes/` reading the range facts through `LintAnalyses`. See [`IMP-numeric-types.md`](IMP-numeric-types.md) "`Int` Overflow-Check Removal by Range Proofs" |
+| `debug-prints-in-production` | Not in v0.4 — ships as `prefer-log-over-print` with the `log` module (v0.11) |
 
 **Module-specific rules ship with each module's version** (v0.5 file system rules, v0.6 math rules, etc.). They're not in the v0.4 launch set; they expand the suggestion tier as the stdlib grows.
 
@@ -276,7 +343,7 @@ Runtime performance is never sacrificed for compile speed. But compile speed is 
 
 **Not a golden rule**: The 13 golden rules describe the language from the user's perspective. Compile speed is a compiler implementation goal. Full design: [`docs/internal/implementation/IMP-compiler.md`](IMP-compiler.md).
 
-**Debug vs release builds**: `ynz build` = minimal LLVM optimization, fast compile. `ynz build --release` = full LLVM optimization, slow compile, maximum runtime speed. Development uses debug. Production uses release. These are different binaries — never deploy a debug build.
+**Debug vs release builds**: `ynz build` = the full optimizer with debug information and every dev-only switch. `ynz build --release` = the same optimizer, stripped, with the dev-only switches left out ([`IMP-release-mode.md`](IMP-release-mode.md)). Development uses the normal build. Production uses release. These are different binaries — never deploy a normal build.
 
 ---
 

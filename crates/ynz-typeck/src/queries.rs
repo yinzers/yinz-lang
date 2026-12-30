@@ -1,7 +1,7 @@
 use std::{collections::HashSet, sync::Arc};
 
-use ynz_ast::nodes::{ImportDecl, ImportKind, Item, Module};
-use ynz_diagnostics::{Diagnostic, DiagnosticBucket, DiagnosticKind};
+use ynz_ast::nodes::{ImportDecl, Item, Module};
+use ynz_diagnostics::{Diagnostic, DiagnosticBucket};
 use ynz_parser::{parse_query, SourceFile, SourceFileRegistry};
 
 use crate::{
@@ -74,6 +74,8 @@ pub struct CheckOutput {
     /// codegen emitted a FALSE `readonly` the optimizer exploited into a silent
     /// miscompile (RED fixture `v0_3_m7_p1_bare_param_mutation.ynz`).
     pub effective_ownership: crate::effective_ownership::EffectiveOwnershipReport,
+    pub referenced_names: std::collections::HashSet<String>,
+    pub contract_methods: std::collections::HashMap<String, Vec<String>>,
 }
 
 /// Cycle-initial placeholder returned by salsa when `module_signatures_query` is the
@@ -294,6 +296,8 @@ fn check_query_cycle_initial(
         does_real_work_set: std::collections::HashSet::new(),
         written_param_places: std::collections::HashMap::new(),
         effective_ownership: crate::effective_ownership::EffectiveOwnershipReport::empty(),
+        referenced_names: Default::default(),
+        contract_methods: Default::default(),
     })
 }
 
@@ -542,37 +546,6 @@ pub fn check_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Check
         all_diags.push(d);
     }
 
-    // Emit UnusedImport warnings for named imports whose local name was never
-    // resolved during the check pass. Namespace imports (`import ns from "..."`)
-    // are excluded — their dotted references (`ns.Shape`) require separate tracking
-    // that is not yet implemented.
-    for item in &parse.module.items {
-        let Item::ImportDecl(decl) = item else {
-            continue;
-        };
-        let ImportKind::Named(import_items) = &decl.kind else {
-            continue;
-        };
-        for import_item in import_items {
-            if !referenced_names.contains(&import_item.local_name) {
-                all_diags.push(
-                    Diagnostic::warning(
-                        import_item.local_name_span.clone(),
-                        format!("`{}` is imported but never used.", import_item.local_name),
-                        format!(
-                            "Remove `{}` from the import list, or use it somewhere in this file.",
-                            import_item.local_name
-                        ),
-                        "Unused imports add noise — every import signals to readers that this file depends on that symbol.",
-                    )
-                    .with_kind(DiagnosticKind::UnusedImport {
-                        name: import_item.local_name.clone(),
-                    }),
-                );
-            }
-        }
-    }
-
     // Part 2 — reject `share` params written TRANSITIVELY through a callee (full
     // `design/concurrency.md` line 651 enforcement). The DIRECT cases (a `share` body that
     // field-assigns the param, or passes it to an explicit `lend`/`give` position) are
@@ -669,6 +642,8 @@ pub fn check_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Check
         does_real_work_set: does_real_work_result,
         written_param_places,
         effective_ownership: effective_ownership_report,
+        referenced_names,
+        contract_methods: sig_output.shape_table.contract_methods(),
     })
 }
 
@@ -699,9 +674,17 @@ pub fn no_auto_parallel_input(db: &dyn SourceFileRegistry) -> bool {
     ynz_parser::BuildMode::get(db).no_auto_parallel(db)
 }
 
+pub fn keep_all_overflow_checks_input(db: &dyn SourceFileRegistry) -> bool {
+    ynz_parser::BuildMode::get(db).keep_all_overflow_checks(db)
+}
+
 /// The `--kernel` build mode, read from the tracked [`ynz_parser::BuildMode`] input.
 pub fn kernel_mode_input(db: &dyn SourceFileRegistry) -> bool {
     ynz_parser::BuildMode::get(db).kernel(db)
+}
+
+pub fn release_mode_input(db: &dyn SourceFileRegistry) -> bool {
+    ynz_parser::BuildMode::get(db).release(db)
 }
 
 /// Read the harness-only `YNZ_SOA_FORCE` layout override (recorded decision D8).
@@ -840,7 +823,11 @@ pub fn soa_candidate_query(
         &sig_output.shape_table,
         kernel_mode,
         no_auto_parallel,
-        soa_force_env(),
+        if release_mode_input(db) {
+            None
+        } else {
+            soa_force_env()
+        },
     ))
 }
 
@@ -906,23 +893,21 @@ pub fn layout_decisions_query(
     ))
 }
 
-/// The `array-using-soa-layout` lint diagnostics for this module (v0.3-M5 Phase 7
-/// step 2) — a thin NON-salsa wrapper over the two memoized inputs.
-///
-/// The lint cannot fire inside `check_query`: `layout_decisions_query` →
-/// `soa_candidate_query` → `check_query`, so pushing it there would close a salsa
-/// cycle — and re-running the SoA analysis inside `check_query` instead would be the
-/// E3 twin-derivation corpse (authoritative-derivation.md). So the three diagnostic
-/// consumers that today read only `check_query` merge THIS wrapper's output on top:
-/// `ynz-codegen::codegen_query` (driver stderr — both `ynz build` paths render its
-/// bucket), the LSP's `run_and_publish_diagnostics`, and the driver's `--json`
-/// `collect_diagnostics`. Both inputs are salsa-memoized and the pairing walk is
-/// trivial, so no tracked query (and no cycle_fn boilerplate) is needed here.
-///
-/// Empty on type errors and under the kernel / `--no-auto-parallel` gates —
-/// `soa_candidate_query` (and therefore `arrays`) is already empty there.
-///
-/// Time: O(A · C) on memoized inputs.  Space: O(A).
+#[salsa::tracked(lru = 64)]
+pub fn int_range_query(
+    db: &dyn SourceFileRegistry,
+    source: SourceFile,
+) -> Arc<crate::int_ranges::IntRangeFacts> {
+    if keep_all_overflow_checks_input(db) {
+        return Arc::new(crate::int_ranges::IntRangeFacts::default());
+    }
+    let check_out = check_query(db, source);
+    if check_out.diagnostics.has_errors() {
+        return Arc::new(crate::int_ranges::IntRangeFacts::default());
+    }
+    Arc::new(crate::int_ranges::analyze_module(&check_out.typed_module))
+}
+
 pub fn soa_layout_lints(
     db: &dyn SourceFileRegistry,
     source: SourceFile,
@@ -1154,6 +1139,7 @@ function tick() -> Int {
                 BuildModeFlags {
                     no_auto_parallel: true,
                     kernel: false,
+                    ..Default::default()
                 },
             ),
             (
@@ -1161,6 +1147,7 @@ function tick() -> Int {
                 BuildModeFlags {
                     no_auto_parallel: false,
                     kernel: true,
+                    ..Default::default()
                 },
             ),
         ] {

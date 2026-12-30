@@ -1428,7 +1428,7 @@ fn cpu_member_names_the_binary_spawns(ir: &str) -> Vec<String> {
         .filter(|line| line.starts_with("define"))
         .filter_map(|line| {
             let after_at = line.split('@').nth(1)?;
-            let symbol = after_at.split('(').next()?;
+            let symbol = after_at.trim_start_matches('"').split('(').next()?;
             let tail = symbol
                 .strip_prefix("__ynz_spike_trampoline_")
                 .or_else(|| symbol.strip_prefix("__ynz_fused_trampoline_"))?;
@@ -1466,6 +1466,16 @@ fn cpu_group_hint_set_equals_spawned_set_over_the_corpus() {
         let gated = output
             .diagnostics
             .iter()
+            .filter(|diagnostic| {
+                diagnostic.severity != ynz_diagnostics::Severity::Warning
+                    || !matches!(
+                        diagnostic.kind,
+                        Some(
+                            ynz_diagnostics::DiagnosticKind::LintRule { .. }
+                                | ynz_diagnostics::DiagnosticKind::UnusedImport { .. }
+                        )
+                    )
+            })
             .any(|diagnostic| diagnostic.severity != ynz_diagnostics::Severity::Suggestion);
         if gated || output.artifact.object_bytes.is_empty() {
             return Vec::new();

@@ -67,7 +67,6 @@ const HAND_WRITTEN_RATCHET: &[&str] = &[
     "MissingReturn",
     "BannedKeyword",
     "BannedJargon",
-    "UnusedImport",
 ];
 
 fn check_rs_source() -> String {
@@ -1694,9 +1693,10 @@ fn fixed_return_length_unknown_is_rendered_from_the_registry() {
     assert_rendered(
         DiagnosticKind::FixedReturnLengthUnknown,
         "function frozen() -> Fixed<Int> {\n\
-           let items: Fixed<Int> = [1, 2]\n\
-           let longer = items.append(3)\n\
-           return longer\n\
+           return other()\n\
+         }\n\
+         function other() -> Fixed<Int> {\n\
+           return frozen()\n\
          }\n\
          function entrypoint() -> Nothing { print(1) }",
         &[
@@ -1704,8 +1704,7 @@ fn fixed_return_length_unknown_is_rendered_from_the_registry() {
             (
                 "reason",
                 "a `return` gives a list whose length is not known, for example one that comes \
-                 from a shape field, from `filter`, or from a function whose own length cannot \
-                 be worked out",
+                 from a shape field or from a function whose own length cannot be worked out",
             ),
             ("element", "Int"),
         ],
