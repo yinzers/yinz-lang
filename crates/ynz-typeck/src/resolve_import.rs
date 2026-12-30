@@ -102,6 +102,23 @@ pub fn module_path_has_traversal_segments(module_str: &str) -> bool {
     module_str.split('/').any(|seg| seg == ".." || seg == ".")
 }
 
+pub fn module_symbol_name(file: &str) -> String {
+    let path = std::fs::canonicalize(file).unwrap_or_else(|_| PathBuf::from(file));
+    let project_root = path
+        .parent()
+        .and_then(find_project_root)
+        .map(|root| std::fs::canonicalize(&root).unwrap_or(root));
+    let named_from_root = project_root
+        .as_deref()
+        .and_then(|root| path.strip_prefix(root).ok())
+        .unwrap_or_else(|| path.file_name().map_or(Path::new(file), Path::new));
+    named_from_root
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 fn find_project_root(start: &Path) -> Option<PathBuf> {
     let mut dir = start;
     loop {

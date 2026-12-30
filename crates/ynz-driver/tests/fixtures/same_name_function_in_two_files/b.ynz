@@ -1,0 +1,7 @@
+function describe() -> String {
+  return `b describes`
+}
+
+export function speak() -> String {
+  return `b speaks, ${describe()}`
+}

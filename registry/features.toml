@@ -460,7 +460,7 @@ reason = "C/Rust jargon — the Yinz term is `shape`"
 [[banned_jargon]]
 name = "monad"
 replacement = "(no direct replacement — describe what the operation does instead)"
-reason = "functional programming jargon not known to junior developers"
+reason = "functional programming jargon unknown to someone who has never programmed"
 
 [[banned_jargon]]
 name = "lift"

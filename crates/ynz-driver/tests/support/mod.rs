@@ -1354,7 +1354,7 @@ macro_rules! shared_block_high_cases {
 
 pub fn spike_host_trampoline_count(ir: &str) -> usize {
     ir.lines()
-        .filter(|line| line.starts_with("define") && line.contains("@__ynz_spike_trampoline_"))
+        .filter(|line| line.starts_with("define") && line.contains("@\"__ynz_spike_trampoline_"))
         .count()
 }
 

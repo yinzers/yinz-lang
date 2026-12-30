@@ -105,7 +105,7 @@ fn measure(fixture: &str) -> Result<Outcome, &'static str> {
         std::panic::catch_unwind(|| support::build(fixture, false)).map_err(|_| "no-build")?;
     let ir = std::fs::read_to_string(&built.ir).unwrap_or_default();
     let has_state_machine = ir.lines().any(|line| {
-        line.starts_with("define ") && line.contains("@ynz_sm_") && line.contains("_resume(")
+        line.starts_with("define ") && line.contains("@\"ynz_sm_") && line.contains("_resume@")
     });
     let (_, counters) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         support::run_counted(&built)

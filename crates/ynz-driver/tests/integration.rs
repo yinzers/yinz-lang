@@ -6720,6 +6720,14 @@ fn v03_m3d_return_class_maybe_declines_and_ir_inert() {
                     && !l.contains("source_filename")
                     && !l.contains("@.source.file")
             })
+            .map(|line| {
+                let mut pieces = line.split("@/");
+                let mut stripped = pieces.next().unwrap_or_default().to_string();
+                for piece in pieces {
+                    stripped.push_str(piece.split_once('"').map_or("", |(_, rest)| rest));
+                }
+                stripped
+            })
             .collect::<Vec<_>>()
             .join("\n")
     };
