@@ -58,17 +58,17 @@ Several method names chosen for plain-English readability over functional progra
 
 Plain English names are the rule (Golden Rule 5): `.limit`, `.filter`, `.prepend` are instructions anyone can guess.
 
-**Build status**: the registry and type checker list `map`, `filter`, `limit`, `append`, `sort` and `unique` on arrays, but codegen does not lower them yet. `ynz build` fails with "array method `<name>` not yet lowered". Everything in this doc about those methods is a design, not shipped behavior.
+**Build status**: `map`, `filter`, `limit`, `append`, `sort`, `unique` and the other methods in the "Designed, not built" column below are designed, not built. The type checker refuses a call to one with a "not built yet" error that says what to write instead (decided: refuse at the type checker, build the lowerings as later roadmap work). Everything in this doc about those methods is a design, not shipped behavior.
 
 ### Method surface: built and designed
 
-The lowering functions `lower_array_method`, `lower_fixed_method` and `lower_map_method` (`crates/ynz-codegen/src/emit.rs`) handle only these methods; any other name fails with "array method `<name>` not yet lowered in P4a" (a `Fixed<T>`: "fixed method `<name>` not yet lowered in P4a"; a map: "map method `<name>` not yet lowered in P4b").
+The lowering functions `lower_array_method`, `lower_fixed_method` and `lower_map_method` (`crates/ynz-codegen/src/emit.rs`) handle only the methods in the "Built" column. Every other `Array`, `Fixed` and `Map` method the registry lists is marked `built = false` in `registry/features.toml`, and the type checker refuses a call to it (`crates/ynz-typeck/src/unbuilt_collection_methods.rs`). The registry flag is the one source: the refusal reads it, and the parity test `crates/ynz-codegen/tests/collection_method_parity.rs` builds a probe for every method and fails when one is neither lowered nor flagged. Building a lowering means deleting `built = false`, `not_built_instead` and `not_built_example` from its entry. The one exception: `remove` (on `Array` and `Map`) and the `Map` methods `keys`, `values` and `entries` are accepted by the type checker and have no lowering yet; the parity test holds them in `SANCTIONED_GAPS` until their lowerings land, and each one leaves the list when it does.
 
 | Type | Built (`ynz build` compiles) | Designed, not built |
 |---|---|---|
-| `Array<T>` | `count`, `add`, `get`, `first`, `last`, `set`, `contains` | everything in the lists below |
-| `Fixed<T>` | `count`, `get`, `first`, `last`, `set` | `contains`, `concat`, `append`, `prepend`, `filter`, `map`, `sort`, `unique`, `limit`, `find` |
-| `Map<K, V>` | `count`, `has`, `get`, `set` | `remove`, `keys`, `values`, `entries`, `update`, `filter`, `find`, `sort`, `clear` |
+| `Array<T>` | `count`, `add`, `get`, `first`, `last`, `set`, `contains`, `copy`, `freeze` | `removeFirst`, `removeLast`, `clear`, `sort`, `sortFast`, `sortStrict`, `filter`, `unique`, `limit`, `map`, `concat`, `append`, `prepend`, `find` (refused), `remove` (accepted, no lowering yet) |
+| `Fixed<T>` | `count`, `get`, `first`, `last`, `set`, `copy`, `freeze` | `contains`, `concat`, `append`, `prepend`, `filter`, `sort`, `sortFast`, `sortStrict`, `unique`, `limit`, `find` (refused); `map` (not in the registry, so a call is an unknown method) |
+| `Map<K, V>` | `count`, `has`, `get`, `set` | `clear`, `find` (refused); `remove`, `keys`, `values`, `entries` (accepted, no lowering yet); `update`, `filter`, `sort` (not in the registry, so a call is an unknown method) |
 
 Designed array methods that change the array (so only `Array<T>` has them):
 
@@ -239,7 +239,7 @@ A set IS a map with keys only, so it reuses map's locked decisions verbatim:
 
 ### `Array.unique()` companion
 
-The one-time "dedupe this list" case is not a set — it is the `Array` method `array.unique()`, which returns a new array with duplicates removed (insertion order preserved). **Designed but not built:** the registry lists it, but `ynz build` fails with "array method `unique` not yet lowered". Rule of thumb: `.unique()` for one-shot dedup; `Set<T>` when you keep the collection and repeatedly query membership.
+The one-time "dedupe this list" case is not a set — it is the `Array` method `array.unique()`, which returns a new array with duplicates removed (insertion order preserved). **Designed but not built:** the registry lists it as `built = false`, so the type checker refuses a call to it with a "not built yet" error. Rule of thumb: `.unique()` for one-shot dedup; `Set<T>` when you keep the collection and repeatedly query membership.
 
 ### Open questions
 
@@ -679,4 +679,4 @@ State in force; the history is in the commits (`git log --grep="Fixed<T, N>"`).
 - **Exports** must write the length of every `Fixed` they take or return (`FixedLengthMissingInExport`): an importer sees only the signature. For an `errors` return the length is written on the whole return type (`-> Fixed<Int, 3> errors`).
 - **Shape fields.** A `Fixed<T, N>` field is stored by value: an `[N x i64]` member (`[N x i128]` for a decimal128 item) of the shape's struct (`shape_types.rs`), so the length is in the type and nothing is stored beside the cells. Reading the field yields the address of its first cell; a store copies the cells and a `Fixed<String>`/`Fixed<Shape>` field gets an item of its own per cell unless the source is moved; the shape's release walks the cells in place; every deep copy (`deepen_shape_fields`) copies each cell's item. A `let` of a field read is judged like an array or shape read (`non_owned_reads`): a view when nothing writes it, else a copy in an entry-block slot.
 - **Background tasks.** A plain `Fixed<T, N>` result rides the moved cell a union result rides (`HANDLE_RET_KIND_UNION`, `handle_cell_bytes`): `receive()` copies the cells and their items into a block of the receiving frame; an unreceived result releases its items and the cell.
-- **Not built / parked.** `freeze`, `filter`, `unique`, `limit` build lists of runtime length and are not lowered in codegen. A list of unknown length (`Unknown`) read from one of them reads `count` 0 as before.
+- **Not built / parked.** `filter`, `unique`, `limit`, `append`, `prepend` and `concat` build lists of runtime length; the type checker refuses them (not built), so no built program has an `Unknown`-length list except through a function whose own length cannot be worked out (`FixedReturnLengthUnknown`).

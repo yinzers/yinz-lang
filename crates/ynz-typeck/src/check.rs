@@ -43,6 +43,9 @@ use crate::fixed_length::{close_instances, length_parameters, FixedCalls, FixedI
 use crate::release_plan::{
     heap_class_of, slot_held_type, EdgeKind, HeapClass, Moved, RawEntry, ReleaseReads, TypeTables,
 };
+use crate::unbuilt_collection_methods::{
+    unbuilt_collection_method, unbuilt_collection_method_diagnostic,
+};
 
 /// One give made while a loop body was being checked: where it happened, why the entries it
 /// reached are gone, and which entries those are. At the loop's end each is checked against the
@@ -9666,6 +9669,15 @@ impl<'b> Checker<'b> {
         // Primitive intrinsic methods (M2/M3 — toString, toFloat, etc.)
         if let Some(ret_ty) = self.intrinsics.lookup_method(receiver_ty, method) {
             return ret_ty;
+        }
+
+        if let Some(entry) = unbuilt_collection_method(receiver_ty, method) {
+            self.diags.push(unbuilt_collection_method_diagnostic(
+                method_span,
+                receiver_ty,
+                entry,
+            ));
+            return Type::Error;
         }
 
         // Every typed argument of a built-in method against its parameter, with the plain call
