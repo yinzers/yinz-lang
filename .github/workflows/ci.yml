@@ -16,7 +16,9 @@ env:
 
 # Least-privilege GITHUB_TOKEN for every job in this workflow: no job needs anything beyond
 # read-only repo access (checkout, plus actions/cache and the artifact actions, which
-# authenticate with the runtime token, not GITHUB_TOKEN). No PR comments, no releases, no pushes.
+# authenticate with the runtime token, not GITHUB_TOKEN). The two jobs that download the test
+# archive through prepare-test-runner add `actions: read`, to list the run's artifacts.
+# No PR comments, no releases, no pushes.
 # Workflow-level so it covers every job without duplicating the block per job.
 permissions:
   contents: read
@@ -196,6 +198,9 @@ jobs:
   test:
     name: Tests, partition ${{ matrix.partition }}/4
     needs: archive
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -272,6 +277,9 @@ jobs:
   sweep:
     name: Sweep ${{ matrix.test }}
     needs: archive
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:

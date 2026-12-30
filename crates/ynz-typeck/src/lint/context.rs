@@ -1,13 +1,20 @@
 use std::{cell::Cell, cell::RefCell, collections::HashMap, collections::HashSet};
 
-use ynz_diagnostics::{Diagnostic, SourceSpan};
+use ynz_diagnostics::{Diagnostic, DiagnosticKind, SourceSpan};
 
-use crate::{effective_ownership::EffectiveOwnershipReport, soa::LayoutDecisions};
+use super::references::ReferenceIndex;
+use crate::{
+    effective_ownership::EffectiveOwnershipReport, int_ranges::IntRangeFacts, soa::LayoutDecisions,
+};
 
 pub struct LintAnalyses<'a> {
     pub effective_ownership: &'a EffectiveOwnershipReport,
     pub suspends_set: &'a HashSet<String>,
     pub layout: &'a LayoutDecisions,
+    pub int_ranges: &'a IntRangeFacts,
+    pub references: &'a ReferenceIndex,
+    pub referenced_names: &'a HashSet<String>,
+    pub contract_methods: &'a HashMap<String, Vec<String>>,
 }
 
 pub struct LintContext<'a> {
@@ -37,6 +44,10 @@ impl<'a> LintContext<'a> {
         self.source_text.get(span.start..span.end)
     }
 
+    pub fn full_source_text(&self) -> &'a str {
+        self.source_text
+    }
+
     pub fn current_function(&self) -> Option<&'a str> {
         self.current_function.get()
     }
@@ -47,6 +58,17 @@ impl<'a> LintContext<'a> {
 
     pub fn report(&self, rule: &str, span: &SourceSpan, vars: &HashMap<&str, &str>) {
         let diagnostic = super::report::rule_diagnostic(rule, span, vars);
+        self.reported.borrow_mut().push(diagnostic);
+    }
+
+    pub fn report_as(
+        &self,
+        rule: &str,
+        span: &SourceSpan,
+        vars: &HashMap<&str, &str>,
+        kind: DiagnosticKind,
+    ) {
+        let diagnostic = super::report::rule_diagnostic(rule, span, vars).with_kind(kind);
         self.reported.borrow_mut().push(diagnostic);
     }
 

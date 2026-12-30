@@ -228,7 +228,7 @@ impl DiagnosticKind {
             DiagnosticKind::BannedKeyword { .. } => "BannedKeyword",
             DiagnosticKind::BannedJargon { .. } => "BannedJargon",
             DiagnosticKind::OldBuiltinTypeName { .. } => "OldBuiltinTypeName",
-            DiagnosticKind::UnusedImport { .. } => "UnusedImport",
+            DiagnosticKind::UnusedImport { .. } => "unused-imports",
             DiagnosticKind::LintRule { rule } => rule,
         }
     }
@@ -277,7 +277,6 @@ impl DiagnosticKind {
         "MissingReturn",
         "BannedKeyword",
         "BannedJargon",
-        "UnusedImport",
     ];
 
     /// Generate the terse caret tag shown inline at the error site.

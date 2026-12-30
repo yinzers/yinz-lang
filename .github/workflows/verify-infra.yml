@@ -83,3 +83,6 @@ jobs:
           done < <(git ls-files -z -- '.github/actions/*/action.yml' '.github/actions/*/action.yaml')
           find "${scratch}" -name '*.sh' -print0 | xargs -0 -r shellcheck --external-sources \
             || { echo "::error::Fix the shell step of the composite action named in the file above (<action>-step-<n>.sh is its n-th step). Do not add a 'shellcheck disable' to get green: each code names a quoting, word-splitting or exit-status bug."; exit 1; }
+
+      - name: Test the artifact download script (a stall aborts and retries)
+        run: script/test-download-run-artifact.sh

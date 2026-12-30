@@ -44,6 +44,9 @@ use crate::out_of_bounds_literal::{out_of_bounds_literal_error, IndexAccessKind}
 use crate::release_plan::{
     heap_class_of, slot_held_type, EdgeKind, HeapClass, Moved, RawEntry, ReleaseReads, TypeTables,
 };
+use crate::unbuilt_collection_methods::{
+    unbuilt_collection_method, unbuilt_collection_method_diagnostic,
+};
 
 /// One give made while a loop body was being checked: where it happened, why the entries it
 /// reached are gone, and which entries those are. At the loop's end each is checked against the
@@ -1268,6 +1271,7 @@ fn check_one_pass(
         inside_background: false,
         current_fn_suspends: false,
         current_fn_reassigned_names: HashSet::new(),
+        promoted_array_lengths: HashMap::new(),
         may_pause_after_promotion: crate::cpu_hosts::may_pause_after_promotion(
             module,
             sig_table,
@@ -1451,6 +1455,7 @@ pub fn check_with_kernel_mode(
         inside_background: false,
         current_fn_suspends: false,
         current_fn_reassigned_names: HashSet::new(),
+        promoted_array_lengths: HashMap::new(),
         may_pause_after_promotion: HashSet::new(),
         bg_inferred: HashMap::new(),
         arc_loop_hoists: HashMap::new(),
@@ -1985,6 +1990,7 @@ struct Checker<'b> {
     /// ships in M3).
     current_fn_suspends: bool,
     current_fn_reassigned_names: HashSet<String>,
+    promoted_array_lengths: HashMap<(usize, usize), usize>,
     /// The functions that may be state machines although they do not suspend: CPU-promotion
     /// candidates and their callers (`queries::may_pause_after_promotion`).
     may_pause_after_promotion: HashSet<String>,
@@ -2256,6 +2262,15 @@ impl<'b> Checker<'b> {
 
         self.current_fn_reassigned_names.clear();
         collect_reassigned_names(&f.body.stmts, &mut self.current_fn_reassigned_names);
+        self.promoted_array_lengths = crate::array_promotion::promoted_array_lets(&f.body)
+            .into_iter()
+            .map(|promoted| {
+                (
+                    (promoted.name_span.start, promoted.name_span.end),
+                    promoted.length,
+                )
+            })
+            .collect();
 
         self.scope.push();
 
@@ -2870,6 +2885,7 @@ impl<'b> Checker<'b> {
     /// Generic bodies are checked with TypeParam types in scope. No return-path
     /// analysis at P3a — the generic signature is trusted; codegen verifies per-instantiation.
     fn check_generic_function_body(&mut self, f: &FunctionDecl) {
+        self.promoted_array_lengths.clear();
         self.binding_names.begin_function(&f.span);
         self.transfers.begin_function(&f.name);
         self.release.begin_function(&f.name, &f.body.span);
@@ -3765,6 +3781,26 @@ impl<'b> Checker<'b> {
         }
     }
 
+    fn promote_array_annotation(
+        &self,
+        name_span: &SourceSpan,
+        annotated_ty: Option<Type>,
+    ) -> Option<Type> {
+        let Some(length) = self
+            .promoted_array_lengths
+            .get(&(name_span.start, name_span.end))
+        else {
+            return annotated_ty;
+        };
+        match annotated_ty {
+            Some(Type::BuiltinArray { elem }) => Some(Type::BuiltinFixed {
+                elem,
+                size: crate::types::FixedLength::Known(*length),
+            }),
+            other => other,
+        }
+    }
+
     fn check_let(
         &mut self,
         is_const: bool,
@@ -3813,6 +3849,7 @@ impl<'b> Checker<'b> {
         }
         self.fixed_length_site = "on a local variable";
         let annotated_ty = annotation.map(|t| self.ast_type_to_type(t));
+        let annotated_ty = self.promote_array_annotation(name_span, annotated_ty);
         self.fixed_length_site = "here";
         let value_ty = self.infer_expr(value, annotated_ty.as_ref());
 
@@ -9672,6 +9709,15 @@ impl<'b> Checker<'b> {
         // Primitive intrinsic methods (M2/M3 — toString, toFloat, etc.)
         if let Some(ret_ty) = self.intrinsics.lookup_method(receiver_ty, method) {
             return ret_ty;
+        }
+
+        if let Some(entry) = unbuilt_collection_method(receiver_ty, method) {
+            self.diags.push(unbuilt_collection_method_diagnostic(
+                method_span,
+                receiver_ty,
+                entry,
+            ));
+            return Type::Error;
         }
 
         // Every typed argument of a built-in method against its parameter, with the plain call
@@ -17476,7 +17522,8 @@ fn suggest_conversion(lhs: &Type, rhs: &Type) -> String {
         (Type::Number { .. }, Type::Float) | (Type::Float, Type::Number { .. }) => {
             "Converting between `Number` and `Float` can lose precision either way. \
              Use `.toFloat()` to convert `Number` → `Float` (loses decimal precision), \
-             or `.toNumber()` to convert `Float` → `Number` (may lose binary precision)."
+             or `.toNumber()` to convert `Float` → `Number` (keeps the digits the `Float` prints, \
+             rounding it already has included)."
                 .to_string()
         }
         _ => "Check that both sides have the same type.".to_string(),

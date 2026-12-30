@@ -1062,15 +1062,6 @@ function underTest() -> Int {
             .class_of("found")
             .is_some_and(|class| class.members[0].copy_owner));
     }, "(High) a builtin method's result can be an ARGUMENT: `cache.first().or(fallback)` returns `fallback` when the cache is empty; returned, typeck judges it a copy, so `found` owns a value of its own and joins nothing";
-    a_builtin_concat_result_holds_the_elements_of_both_arguments: run("function both() -> Array<Array<Int>> {
-  let left: Array<Array<Int>> = [[1]]
-  let right: Array<Array<Int>> = [[2]]
-  let joined: Array<Array<Int>> = left.concat(right)
-  return joined
-}"), "both", |transfers| {
-        assert!(transfers.same_class("left", "right"), "{transfers:#?}");
-        assert_eq!(escapes_of(&transfers, "right"), vec![Escape::Returned]);
-    }, "(High) `left.concat(right)` holds the elements of both arguments: returned, `right` must escape with it";
     a_field_of_a_call_result_is_a_piece_of_the_calls_arguments: run(&format!(
         "{FIRST_BAG}function underTest() -> Int {{
   let bags: Array<Bag> = [{{ items: [1] }}]
@@ -1108,17 +1099,17 @@ function underTest() -> Int {
         );
     }, "(High) a store whose PLACE is a call result (`firstBag(bags, empty).items = numbers`) hands `numbers` over to the place, whatever the place is; it was recorded as a store into a temporary";
     a_loop_cell_joins_everything_the_iterated_value_reaches: run("function underTest() -> Int {
-  let rows: Array<Array<Int>> = [[1]]
+  let rows: Array<Array<Array<Int>>> = [[[1]]]
   let extra: Array<Array<Int>> = [[2]]
   let total: Int = 0
-  for (row in rows.concat(extra)) {
-    total = total + row.count()
+  for (cell in rows.first().or(extra)) {
+    total = total + cell.count()
   }
   return total
 }"), "underTest", |transfers| {
         assert!(transfers.same_class("rows", "extra"), "{transfers:#?}");
-        assert!(transfers.same_class("rows", "row"), "{transfers:#?}");
-    }, "(High) `for (row in rows.concat(extra))` joined the loop cell to nothing (the iterated expression is a method call, not a name), so `row` was free to outlive `rows` and `extra`";
+        assert!(transfers.same_class("rows", "cell"), "{transfers:#?}");
+    }, "(High) `for (cell in rows.first().or(extra))` joined the loop cell to nothing (the iterated expression is a method call, not a name), so `cell` was free to outlive `rows` and `extra`";
     a_given_then_revived_binding_keeps_its_given_escape: run(&format!(
         "{EAT}function underTest(condition: Boolean) -> Int {{
   let numbers: Array<Int> = [1, 2, 3]

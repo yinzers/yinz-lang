@@ -1,4 +1,5 @@
 function describe(name: String, health: Int, mana: Int, level: Int, gold: Int) -> Int {
+  print(name)
   return health + mana + level + gold
 }
 

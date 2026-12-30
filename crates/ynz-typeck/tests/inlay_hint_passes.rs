@@ -63,7 +63,7 @@ array_to_fixed_cases! {
             r#"
 function entrypoint() -> Nothing {
   let nums: Array<Int> = [1, 2, 3]
-  if (nums) {
+  if (nums.count()) {
     1 => {}
     else => {
       nums.add(4)
@@ -78,7 +78,7 @@ function entrypoint() -> Nothing {
             r#"
 function entrypoint() -> Nothing {
   let nums: Array<Int> = [1, 2, 3]
-  if (nums) {
+  if (nums.count()) {
     1 => {}
     else => {
       let x = 5
@@ -87,6 +87,41 @@ function entrypoint() -> Nothing {
 }
 "#),
         "visiting the `else =>` arm over-suppresses the hint when the arm does not grow the array";
+
+    array_only_read_and_written_in_place_fires:
+        assert_array_to_fixed_fires(
+            "function entrypoint() -> Nothing {\n  let nums: Array<Int> = [1, 2, 3]\n  nums[0] = 7\n  nums.set(1, 8)\n  let first = nums[0].or(0)\n  for (n in nums) {\n    print(n)\n  }\n}\n"),
+        "the hint is suppressed for an array that is only read and written in place, so the promotion misses the common case";
+
+    array_passed_to_a_function_is_suppressed:
+        assert_array_to_fixed_suppressed(
+            "function total(share xs: Array<Int>) -> Int { return 0 }\n\nfunction entrypoint() -> Nothing {\n  let nums: Array<Int> = [1, 2, 3]\n  print(total(nums))\n}\n"),
+        "a `Fixed` list is not an `Array` argument, so promoting a list that is passed to an `Array` parameter breaks the call";
+
+    array_returned_from_its_function_is_suppressed:
+        assert_array_to_fixed_suppressed(
+            "function make() -> Array<Int> {\n  let nums: Array<Int> = [1, 2, 3]\n  return nums\n}\n"),
+        "a returned list must stay an `Array` because the declared return type is an `Array`";
+
+    array_that_grows_is_suppressed:
+        assert_array_to_fixed_suppressed(
+            "function entrypoint() -> Nothing {\n  let nums: Array<Int> = [1, 2, 3]\n  nums.add(4)\n}\n"),
+        "an array that is grown is promoted to a list that cannot grow";
+
+    array_of_strings_is_suppressed:
+        assert_array_to_fixed_suppressed(
+            "function entrypoint() -> Nothing {\n  let names: Array<String> = [`a`, `b`]\n}\n"),
+        "an array of strings is promoted though only numbers and true/false lists are built as stack blocks";
+
+    empty_array_literal_is_suppressed:
+        assert_array_to_fixed_suppressed(
+            "function entrypoint() -> Nothing {\n  let nums: Array<Int> = []\n}\n"),
+        "an empty list literal is promoted to a stack block of no items";
+
+    array_filled_by_a_call_is_suppressed:
+        assert_array_to_fixed_suppressed(
+            "function make() -> Array<Int> { return [1] }\n\nfunction entrypoint() -> Nothing {\n  let nums: Array<Int> = make()\n}\n"),
+        "an array whose length is only known at run time is promoted to a stack block of unknown size";
 
     wait_wrapped_lend_call_on_an_array_is_suppressed:
         assert_array_to_fixed_suppressed(
