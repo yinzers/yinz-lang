@@ -17,12 +17,12 @@ pub(super) struct DuplicateCode;
 struct FirstFunctionByFingerprint(HashMap<String, String>);
 
 impl LintPass for DuplicateCode {
-    fn rule(&self) -> &'static str {
-        DUPLICATE_CODE
-    }
-
     fn interested_in(&self) -> &'static [NodeKind] {
         &[NodeKind::FunctionDef]
+    }
+
+    fn rule(&self) -> &'static str {
+        DUPLICATE_CODE
     }
 
     fn visit(&self, context: &LintContext, node: &LintNode) {

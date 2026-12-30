@@ -15,12 +15,12 @@ const MAGIC_NUMBERS: &str = "magic-numbers";
 pub(super) struct MagicNumbers;
 
 impl LintPass for MagicNumbers {
-    fn rule(&self) -> &'static str {
-        MAGIC_NUMBERS
-    }
-
     fn interested_in(&self) -> &'static [NodeKind] {
         &[NodeKind::BinaryOp]
+    }
+
+    fn rule(&self) -> &'static str {
+        MAGIC_NUMBERS
     }
 
     fn visit(&self, context: &LintContext, node: &LintNode) {

@@ -17,12 +17,12 @@ const SMALLEST_EXTRACTABLE_BLOCK_LINES: usize = 5;
 pub(super) struct MaxFunctionLength;
 
 impl LintPass for MaxFunctionLength {
-    fn rule(&self) -> &'static str {
-        MAX_FUNCTION_LENGTH
-    }
-
     fn interested_in(&self) -> &'static [NodeKind] {
         &[NodeKind::FunctionDef]
+    }
+
+    fn rule(&self) -> &'static str {
+        MAX_FUNCTION_LENGTH
     }
 
     fn visit(&self, context: &LintContext, node: &LintNode) {

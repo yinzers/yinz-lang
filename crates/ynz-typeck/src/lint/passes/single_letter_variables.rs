@@ -25,12 +25,12 @@ const VERBS_THAT_ONLY_FETCH: [&str; 10] = [
 pub(super) struct SingleLetterVariables;
 
 impl LintPass for SingleLetterVariables {
-    fn rule(&self) -> &'static str {
-        SINGLE_LETTER_VARIABLES
-    }
-
     fn interested_in(&self) -> &'static [NodeKind] {
         &[NodeKind::LetBinding]
+    }
+
+    fn rule(&self) -> &'static str {
+        SINGLE_LETTER_VARIABLES
     }
 
     fn visit(&self, context: &LintContext, node: &LintNode) {

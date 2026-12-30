@@ -14,10 +14,6 @@ const MAX_NESTING_LEVELS: u32 = 4;
 pub(super) struct MaxNestingDepth;
 
 impl LintPass for MaxNestingDepth {
-    fn rule(&self) -> &'static str {
-        MAX_NESTING_DEPTH
-    }
-
     fn interested_in(&self) -> &'static [NodeKind] {
         &[
             NodeKind::If,
@@ -25,6 +21,10 @@ impl LintPass for MaxNestingDepth {
             NodeKind::For,
             NodeKind::Match,
         ]
+    }
+
+    fn rule(&self) -> &'static str {
+        MAX_NESTING_DEPTH
     }
 
     fn visit(&self, context: &LintContext, node: &LintNode) {
