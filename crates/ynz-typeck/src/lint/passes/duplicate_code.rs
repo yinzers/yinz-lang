@@ -1,10 +1,6 @@
 use std::collections::HashMap;
 
-use crate::lint::{
-    context::LintContext,
-    node::{FunctionDefNode, LintNode, NodeKind},
-    pass::LintPass,
-};
+use crate::lint::{context::LintContext, node::FunctionDefNode, pass::FunctionLintPass};
 
 use super::function_fingerprint::fingerprint_of;
 
@@ -16,19 +12,13 @@ pub(super) struct DuplicateCode;
 #[derive(Default)]
 struct FirstFunctionByFingerprint(HashMap<String, String>);
 
-impl LintPass for DuplicateCode {
-    fn interested_in(&self) -> &'static [NodeKind] {
-        &[NodeKind::FunctionDef]
-    }
-
-    fn rule(&self) -> &'static str {
+impl FunctionLintPass for DuplicateCode {
+    fn function_rule(&self) -> &'static str {
         DUPLICATE_CODE
     }
 
-    fn visit(&self, context: &LintContext, node: &LintNode) {
-        if let LintNode::FunctionDef(function) = node {
-            report_if_repeated(context, function);
-        }
+    fn visit_function(&self, context: &LintContext, function: &FunctionDefNode) {
+        report_if_repeated(context, function);
     }
 }
 

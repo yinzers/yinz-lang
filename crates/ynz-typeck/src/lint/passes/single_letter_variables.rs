@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use crate::lint::{
     context::LintContext,
-    node::{ExprRef, LintNode, NodeKind},
-    pass::LintPass,
+    node::{ExprRef, LintNode},
+    pass::node_lint_pass,
 };
 
 use super::source_view::{lowercase_first, uppercase_first};
@@ -24,16 +24,10 @@ const VERBS_THAT_ONLY_FETCH: [&str; 10] = [
 
 pub(super) struct SingleLetterVariables;
 
-impl LintPass for SingleLetterVariables {
-    fn interested_in(&self) -> &'static [NodeKind] {
-        &[NodeKind::LetBinding]
-    }
+node_lint_pass!(SingleLetterVariables, SINGLE_LETTER_VARIABLES, [LetBinding] => visit_node);
 
-    fn rule(&self) -> &'static str {
-        SINGLE_LETTER_VARIABLES
-    }
-
-    fn visit(&self, context: &LintContext, node: &LintNode) {
+impl SingleLetterVariables {
+    fn visit_node(&self, context: &LintContext, node: &LintNode) {
         let LintNode::LetBinding(binding) = node else {
             return;
         };

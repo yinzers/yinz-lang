@@ -4,8 +4,8 @@ use ynz_diagnostics::SourceSpan;
 
 use crate::lint::{
     context::LintContext,
-    node::{ExprRef, LintNode, NodeKind},
-    pass::LintPass,
+    node::{ExprRef, LintNode},
+    pass::node_lint_pass,
 };
 
 use super::source_view::text_between;
@@ -14,16 +14,10 @@ const MAGIC_NUMBERS: &str = "magic-numbers";
 
 pub(super) struct MagicNumbers;
 
-impl LintPass for MagicNumbers {
-    fn interested_in(&self) -> &'static [NodeKind] {
-        &[NodeKind::BinaryOp]
-    }
+node_lint_pass!(MagicNumbers, MAGIC_NUMBERS, [BinaryOp] => visit_node);
 
-    fn rule(&self) -> &'static str {
-        MAGIC_NUMBERS
-    }
-
-    fn visit(&self, context: &LintContext, node: &LintNode) {
+impl MagicNumbers {
+    fn visit_node(&self, context: &LintContext, node: &LintNode) {
         let LintNode::BinaryOp(operation) = node else {
             return;
         };

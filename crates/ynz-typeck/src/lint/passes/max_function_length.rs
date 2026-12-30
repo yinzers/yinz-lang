@@ -1,10 +1,6 @@
 use std::collections::HashMap;
 
-use crate::lint::{
-    context::LintContext,
-    node::{FunctionDefNode, LintNode, NodeKind},
-    pass::LintPass,
-};
+use crate::lint::{context::LintContext, node::FunctionDefNode, pass::FunctionLintPass};
 
 use super::source_view::{
     block_statement, first_line, line_count, statement_span, through_closing_brace,
@@ -16,19 +12,12 @@ const SMALLEST_EXTRACTABLE_BLOCK_LINES: usize = 5;
 
 pub(super) struct MaxFunctionLength;
 
-impl LintPass for MaxFunctionLength {
-    fn interested_in(&self) -> &'static [NodeKind] {
-        &[NodeKind::FunctionDef]
-    }
-
-    fn rule(&self) -> &'static str {
+impl FunctionLintPass for MaxFunctionLength {
+    fn function_rule(&self) -> &'static str {
         MAX_FUNCTION_LENGTH
     }
 
-    fn visit(&self, context: &LintContext, node: &LintNode) {
-        let LintNode::FunctionDef(function) = node else {
-            return;
-        };
+    fn visit_function(&self, context: &LintContext, function: &FunctionDefNode) {
         let written = through_closing_brace(function.span, function.body.span());
         let Some(function_text) = context.source_text(&written) else {
             return;
