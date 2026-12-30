@@ -109,6 +109,11 @@ A built-in function or method available on primitive types. Covers `print`, `ran
 | `param_types` | array of strings | free_fn / method_1arg | List of parameter types in order |
 | `return_type` | string | yes (except print_type) | Return type. Use `"Nothing"` for no value, `"Maybe<Int>"` etc. for maybe |
 | `since` | string | yes | Milestone tag |
+| `built` | boolean | no (default `true`) | `false` marks an `Array`, `Fixed` or `Map` method the type checker lists but codegen has no lowering for; the type checker refuses a call to it |
+| `not_built_instead` | string | when `built = false` | The WHAT INSTEAD sentence of the refusal |
+| `not_built_example` | string | no | Statements that build today and do the same job; the refusal shows them and a test builds them |
+
+**One source for the refusal and its guard**: `built = false` drives both the type checker's "not built yet" error (`crates/ynz-typeck/src/unbuilt_collection_methods.rs`) and the parity test `crates/ynz-codegen/tests/collection_method_parity.rs`, which builds a probe for every `Array`, `Fixed` and `Map` method and fails when one is neither lowered nor marked `built = false`. Building a lowering means deleting the three fields from its entry.
 
 **Example**:
 ```toml

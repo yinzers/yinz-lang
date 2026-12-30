@@ -81,6 +81,7 @@ pub mod transfer_record;
 pub mod type_at_offset;
 pub mod type_variant_sampler;
 pub mod types;
+pub mod unbuilt_collection_methods;
 pub mod walked_place;
 
 pub use check::{

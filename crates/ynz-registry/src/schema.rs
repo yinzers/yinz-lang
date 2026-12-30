@@ -56,6 +56,9 @@ pub struct PrimitiveIntrinsicEntry {
     pub since: &'static str,
     /// Optional teaching note shown in IDE completion documentation.
     pub doc: Option<&'static str>,
+    pub built: bool,
+    pub not_built_instead: Option<&'static str>,
+    pub not_built_example: Option<&'static str>,
 }
 
 /// A constant accessible as `Type.name` (e.g. `Int.max`, `Number.epsilon`).
