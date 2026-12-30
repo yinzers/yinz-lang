@@ -34,6 +34,9 @@ impl LintPass for AvoidFloatForFinance {
         if !is_float || !names_money(binding.name) {
             return;
         }
+        if !matches!(binding.value.node(), LintNode::NumberLiteral(_)) {
+            return;
+        }
         let Some(initializer) = ctx.source_text(binding.value.span()) else {
             return;
         };

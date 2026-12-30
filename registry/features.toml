@@ -2904,15 +2904,16 @@ what_instead_template = "Copy the {walkedKind} into a local before the loop and 
 why_template = "Assigning a place replaces its value and releases the old one. This loop reads `{walked}` straight from the value it started with, so once `{released}` is assigned, the next pass of `{loopVariable}` would read a {walkedKind} that was already released. A copy is a {walkedKind} of its own, so the body can change the original while the loop walks the copy."
 
 # v0.4 lint system: fires on a `let` or `const` annotated `Float` whose name holds a money word
-# (the MONEY_WORDS list in the rule's pass). No codegen promotion exists or can: a `Float` and a
+# (the MONEY_WORDS list in the rule's pass) and whose value is a decimal literal, the one case
+# where the suggested one-line `Number` declaration builds on its own. No codegen promotion exists or can: a `Float` and a
 # `Number` hold different values, so the compiler cannot swap one for the other, and the user
 # chose `Float` in writing.
 [[lint_rule]]
 name = "avoid-float-for-finance"
 severity = "suggestion"
-description = "A `Float` variable named for money (price, cost, tax and similar): suggests `Number`, which keeps decimal amounts exact."
+description = "A `Float` variable named for money (price, cost, tax and similar) and set from a decimal literal such as `19.99`: suggests `Number`, which keeps decimal amounts exact."
 what_template = "`{name}` holds money as a `Float`, which cannot store most decimal amounts exactly."
-what_instead_template = "Declare it as a `Number`, which keeps decimal amounts exact: `{fix}`. If the value comes from other code, make that code produce a `Number` too."
+what_instead_template = "Declare it as a `Number`, which keeps decimal amounts exact: `{fix}`."
 why_template = "A `Float` keeps the closest value it can, which is not always the decimal you wrote: 0.1 + 0.2 comes out as 0.30000000000000004. Each tiny error is invisible alone, but adding or multiplying many prices lets them pile up until a total is off by a cent. A `Number` keeps decimal digits exactly, so amounts add up the way they do on paper."
 since = "v0.4"
 design_doc = "docs/internal/implementation/IMP-linting.md"

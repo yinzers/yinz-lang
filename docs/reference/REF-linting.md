@@ -351,7 +351,7 @@ Keep hot cross-task state in a shape declared in the same file and not exported.
 
 **Arrays stored as separate per-field arrays.** The rule `array-using-soa-layout` tells you when the compiler stores a large, never-grown `Array` of shape values as one block of memory per field because your loops read at most two fields. There is nothing to change. The program behaves the same either way.
 
-**Money stored as a `Float`.** The rule `avoid-float-for-finance` fires on a `let` or `const` annotated `Float` whose name holds a money word such as `price`, `cost`, `tax` or `fee`:
+**Money stored as a `Float`.** The rule `avoid-float-for-finance` fires on a `let` or `const` annotated `Float`, set from a decimal literal, whose name holds a money word such as `price`, `cost`, `tax` or `fee`:
 
 ```ynz
 function entrypoint() -> Nothing {
