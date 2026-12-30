@@ -67,7 +67,6 @@ const HAND_WRITTEN_RATCHET: &[&str] = &[
     "MissingReturn",
     "BannedKeyword",
     "BannedJargon",
-    "UnusedImport",
 ];
 
 fn check_rs_source() -> String {

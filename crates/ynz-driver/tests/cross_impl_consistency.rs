@@ -1466,6 +1466,15 @@ fn cpu_group_hint_set_equals_spawned_set_over_the_corpus() {
         let gated = output
             .diagnostics
             .iter()
+            .filter(|diagnostic| {
+                !matches!(
+                    diagnostic.kind,
+                    Some(
+                        ynz_diagnostics::DiagnosticKind::LintRule { .. }
+                            | ynz_diagnostics::DiagnosticKind::UnusedImport { .. }
+                    )
+                )
+            })
             .any(|diagnostic| diagnostic.severity != ynz_diagnostics::Severity::Suggestion);
         if gated || output.artifact.object_bytes.is_empty() {
             return Vec::new();

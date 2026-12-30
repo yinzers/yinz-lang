@@ -16,7 +16,18 @@ fn gating_diags(bucket: &ynz_diagnostics::DiagnosticBucket) -> Vec<&ynz_diagnost
     bucket
         .iter()
         .filter(|diagnostic| diagnostic.severity != ynz_diagnostics::Severity::Suggestion)
+        .filter(|diagnostic| !is_lint_rule_diagnostic(diagnostic))
         .collect()
+}
+
+fn is_lint_rule_diagnostic(diagnostic: &ynz_diagnostics::Diagnostic) -> bool {
+    matches!(
+        diagnostic.kind,
+        Some(
+            ynz_diagnostics::DiagnosticKind::LintRule { .. }
+                | ynz_diagnostics::DiagnosticKind::UnusedImport { .. }
+        )
+    )
 }
 
 const NON_CROSSING_LOCAL_FILE: &str = "v0_3_m3a_p1_non_crossing_local_not_slotted.ynz";

@@ -4,6 +4,7 @@ mod node;
 mod pass;
 mod passes;
 mod query;
+mod references;
 mod report;
 mod translate;
 mod walker;

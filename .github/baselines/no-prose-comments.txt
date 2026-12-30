@@ -156,7 +156,7 @@
 85 crates/ynz-lsp/src/semantic_tokens.rs
 52 crates/ynz-lsp/src/server.rs
 45 crates/ynz-lsp/src/state.rs
-15 crates/ynz-lsp/tests/code_action.rs
+14 crates/ynz-lsp/tests/code_action.rs
 22 crates/ynz-lsp/tests/completion.rs
 8 crates/ynz-lsp/tests/diagnostic_structured_fields.rs
 6 crates/ynz-lsp/tests/document_link.rs
@@ -268,7 +268,7 @@
 243 crates/ynz-typeck/src/non_owned_reads.rs
 36 crates/ynz-typeck/src/options_table.rs
 221 crates/ynz-typeck/src/owned_copy.rs
-271 crates/ynz-typeck/src/queries.rs
+267 crates/ynz-typeck/src/queries.rs
 306 crates/ynz-typeck/src/release_plan.rs
 118 crates/ynz-typeck/src/resolve_import.rs
 29 crates/ynz-typeck/src/return_paths.rs

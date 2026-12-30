@@ -1915,12 +1915,6 @@ what_template = "`{keyword}` is not a Yinz keyword."
 what_instead_template = "{what_instead}"
 why_template = "{why}"
 
-[[diagnostic_template]]
-kind_name = "UnusedImport"
-what_template = "`{name}` is imported but never used."
-what_instead_template = "Remove `{name}` from the import list, or use it somewhere in this file."
-why_template = "Unused imports add noise — every import signals to readers that this file depends on that symbol."
-
 # --- v0.2-M4 watch diagnostic templates ---
 
 [[diagnostic_template]]
@@ -2815,6 +2809,68 @@ description = "A function with five or more parameters: a call has to line up th
 what_template = "`{function}` takes {count} parameters, so every call has to line up {count} values in the right order."
 what_instead_template = "Group the parameters into a shape and take one value of it instead, for example:\nshape {shape_name} {{\n{fields}\n}}"
 why_template = "A call to `{function}` passes {count} values by position, and two values of the same kind can be swapped without anything noticing. A shape's fields are written by name where the value is built, so each value is labeled at the call and a swap shows up on the page."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+# v0.4 Tier 2 "unused" warnings (card #4356). `unused-exports` is not here: it needs the
+# whole project, and its place in v0.4 waits on Chief (IMP-linting.md "v0.4 Rule Audit").
+[[lint_rule]]
+name = "unused-imports"
+severity = "warning"
+description = "A name brought in with `import` that nothing in the file uses."
+what_template = "`{name}` is imported but never used."
+what_instead_template = "Remove `{name}` from the import list, or use it somewhere in this file."
+why_template = "Unused imports add noise — every import signals to readers that this file depends on that symbol."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "unused-variables"
+severity = "warning"
+description = "A `let` or `const` variable whose value is never read."
+what_template = "`{name}` is created here, but nothing ever reads its value."
+what_instead_template = "{removal}"
+why_template = "Nothing reads `{name}`, so whoever reads this code has to stop and work out whether a later line was forgotten. Removing it leaves only lines that do something."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "unused-private-functions"
+severity = "warning"
+description = "A function that is not exported and is never called in its own file."
+what_template = "`{name}` is never called in this file, and it is not exported, so no other file can call it."
+what_instead_template = "Delete `function {name}`, or call it where it was meant to be used. If other files should use it, write `export function {name}`."
+why_template = "A function that nothing calls never runs, but it still has to be read, kept compiling and kept up to date whenever the code around it changes."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "unused-private-types"
+severity = "warning"
+description = "A shape or options declaration that is not exported and is never used in its own file."
+what_template = "The {kind} `{name}` is never used in this file, and it is not exported, so no other file can use it."
+what_instead_template = "Delete `{name}`, use it where a value of it was meant to go, or write `export` before it if other files should use it."
+why_template = "No value of `{name}` is ever made or named anywhere, so it only adds something to read and to keep in step with the code around it."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "unused-function-parameters"
+severity = "warning"
+description = "A parameter that its function never reads, in a function that is not exported and follows no contract."
+what_template = "`{name}` is a parameter of `{function}`, but `{function}` never reads it."
+what_instead_template = "Remove `{name}` from the parameter list of `{function}`, and remove the matching value from every call to `{function}`."
+why_template = "Every call to `{function}` has to work out and pass a value for `{name}`, and whoever reads a call has to wonder what that value changes. `{function}` is not exported and follows no contract, so nothing outside this file depends on its parameter list."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "unused-follows"
+severity = "warning"
+description = "A shape that says it follows a contract, in a file where nothing uses that contract: no contract method is called and no `dynamic` value of the contract is taken."
+what_template = "`{shape}` says it follows `{contract}`, but nothing in this file uses `{shape}` as a `{contract}`."
+what_instead_template = "Delete `follows {contract}` from `{shape}`, or use the contract where it matters, for example a parameter written `dynamic {contract}`."
+why_template = "`follows {contract}` makes the compiler check that `{shape}` has a function for every `{contract}` method, so you keep those functions in step. That only pays off when something calls those methods or takes a `dynamic {contract}`, and nothing here does."
 since = "v0.4"
 design_doc = "docs/internal/implementation/IMP-linting.md"
 
