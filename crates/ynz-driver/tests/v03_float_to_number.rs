@@ -30,7 +30,7 @@ fn print_converted_float_unsquared(setup: &str) -> String {
 
 #[test]
 fn high_float_to_number_fails_to_link_instead_of_converting_to_the_shortest_decimal() {
-    check_cases_in_parallel(&vec![
+    check_cases_in_parallel(&[
         source_case(
             "tenth squared",
             print_converted_float("  let value: Float = 0.1"),
