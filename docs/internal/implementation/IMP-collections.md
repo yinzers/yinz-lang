@@ -421,13 +421,22 @@ When `Array<T>` runs out of capacity, it grows by **1.5×**. Growth that is smal
 
 ### Auto-promotion: `Array<T>` → `Fixed<T>` (hybrid model — three things happen)
 
-When the compiler can prove an `Array<T>` declaration is never grown (no `.add()`, `.remove()`, `.resize()`, no call to a function whose signature declares `lend` AND may grow the array), THREE things happen:
+The compiler promotes an `Array<T>` binding when it proves the binding is never grown and a `Fixed<T>` can take its place at every use. The built proof is the list below; the cases after it are designed, not built.
 
 The proof (`ynz_typeck::array_promotion::promoted_array_lets`, the one producer the hint and the type checker both read) holds for a `let name: Array<T> = [a, b, c]` when:
 
 - `T` is `Int`, `Float` or `Boolean`, and the value is a list literal with at least one item (the length is the stack block's size; an empty literal or a value built at run time keeps the heap `Array`).
-- Every use of `name` in the function is one a `Fixed<T>` follows: `count`, `get`, `first`, `last`, `set`, `name[i]`, `name[i] = v`, or `for (x in name)`. Any other use keeps the heap `Array`: an argument (a `Fixed<T>` is not assignable to an `Array<T>` parameter, so promotion would break the call), a returned or stored value, a reassignment, `.add()`, `.remove()`.
+- Every use of `name` in the function is one a `Fixed<T>` follows: `count`, `get`, `first`, `last`, `set`, `name[i]`, `name[i] = v`, or `for (x in name)`. Any other use keeps the heap `Array`: an argument (a `Fixed<T>` is not assignable to an `Array<T>` parameter, so promotion would break the call), a returned or stored value, a reassignment, and any call that grows the array (`.add()`, `.remove()`). A call to a function whose parameter is `lend` is one more argument, so it keeps the `Array` whether or not that function grows it.
 - The function is not generic.
+
+**Designed, not built** (each keeps the heap `Array`; no design for them exists yet):
+
+- Items that are `String` or a `shape`. The first build covers items that own no heap. A `Fixed` list of strings or shapes keeps one heap cell per item (see "`Fixed<T, N>` in function signatures"), so the stack form saves less, and that saving was not measured.
+- Generic functions. The promotion is decided in the checker's non-generic body check; the generic body check does not apply it.
+- A value whose length is known only at run time, such as `let rows: Array<Int> = makeRows()`. A stack block needs its length when the program is compiled.
+- Passing a promoted array to a function or returning it. A `Fixed<T>` is not assignable to an `Array<T>` parameter or return type, so this use keeps the `Array`; making it promotable would need a design for the call boundary.
+
+When the proof holds, THREE things happen:
 
 1. **Codegen auto-promotion (silent perf win)**: the type checker types the binding as `Fixed<T, N>` (`Checker::promote_array_annotation`), so codegen emits the `Fixed<T>` form with no codegen-side special case — stack-allocated (`alloca [N x i64]`), no heap, no growth tracking. The user gets the perf benefit automatically without rewriting source. Cost: one AST walk per function, O(statements + expressions); no whole-program pass.
 
