@@ -2905,6 +2905,6 @@ why_template = "Assigning a place replaces its value and releases the old one. T
 
 [[diagnostic_template]]
 kind_name = "WalkedCollectionRemovedFromInLoop"
-what_template = "The `for` loop over `{walked}` calls `{call}`, which removes an item from the {walkedKind} the loop is still walking."
+what_template = "The `for` loop over `{walked}` calls `{call}`, which removes an item from `{removedFrom}`. That changes the {walkedKind} the loop is still walking."
 what_instead_template = "Walk a copy and remove from the original: `let {copyName} = {walked}.copy()`, then `for ({loopVariable} in {copyName})`. The body can then call `{call}` freely."
-why_template = "Removing an item moves the items after it up one place, but the loop keeps counting positions. The item right after each removed one would be skipped, and nothing would tell you. A copy is a {walkedKind} of its own, so the loop visits every item of it while the body removes from the original."
+why_template = "A loop reads how many items the {walkedKind} holds once, before its first pass. Removing an item leaves the {walkedKind} one shorter and moves the items after it up one place, so the loop would skip the item right after each removed one and finally reach places where no item is left. A copy is a {walkedKind} of its own, so the loop visits every item of it while the body removes from the original."

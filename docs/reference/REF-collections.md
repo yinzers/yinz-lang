@@ -571,10 +571,7 @@ Carol
 
 The position must exist. A position past the end, or below 0, stops your task with an error that names the position and how many items the array holds. Check `.count()` first when you are not sure.
 
-A `for` loop cannot remove from the array it is walking, because the items after a removed one move up and the loop would skip the next item without telling you. Two things enforce that:
-
-- The compiler refuses a `.remove` written in the body of a `for` loop over the same array.
-- When a function the loop calls does the removing, the loop stops your task with an error as soon as the next pass would start. The pass that called the function still finishes. If the loop ends right after the call (a `return`), nothing is skipped and nothing stops.
+A `for` loop cannot remove from the array it is walking. The loop counts how many items the array holds once, before it starts. Removing an item leaves the array one shorter and moves the items after it up one place, so the loop would skip the item after each removed one and finally reach places where no item is left. The compiler refuses it, both when the `.remove` is written in the loop and when a function the loop calls does the removing, even through other functions or a generic function.
 
 To remove while you walk, walk a copy and remove from the original:
 
@@ -597,7 +594,7 @@ Output:
 2
 ```
 
-Here is what stopping looks like, when the removing happens inside a function:
+Here is what the refusal looks like, when the removing happens inside a function:
 
 ```ynz
 function dropFirst(lend names: Array<String>) -> Nothing {
@@ -615,10 +612,12 @@ function entrypoint() -> Nothing {
 The error starts with:
 
 ```text
-RUNTIME ERROR: an item was removed from the list a `for` loop is walking at names.ynz:7:16
+Error: The `for` loop over `names` calls `dropFirst(names)`, which removes an item from `names`. That changes the list the loop is still walking.
 ```
 
-The position is the array the loop walks. The error then shows the walk-a-copy fix above and says why the loop stopped.
+It then shows the walk-a-copy fix above and says why.
+
+Adding to the array inside the loop is allowed. The loop visits the items the array held when it started, and the new items are not visited.
 
 ---
 
@@ -679,7 +678,7 @@ false
 
 The entries that are left keep the order they were added in.
 
-A `for` loop cannot remove from the map it is walking, for the same reason as on an array. The compiler refuses a `.remove` written in the loop, and the loop stops your task with an error when a function it calls removes an entry (`an item was removed from the map a `for` loop is walking`). The fix is the same: walk a copy with `.copy()` and remove from the original.
+A `for` loop cannot remove from the map it is walking, for the same reason as on an array. The compiler refuses a `.remove` written in the loop and one made by a function the loop calls. The fix is the same: walk a copy with `.copy()` and remove from the original.
 
 **Brackets work on maps too:**
 

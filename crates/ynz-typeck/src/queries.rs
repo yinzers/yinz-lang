@@ -58,12 +58,14 @@ pub struct CheckOutput {
     /// the export table).
     pub does_real_work_set: std::collections::HashSet<String>,
     /// The places each local function writes through each parameter
-    /// (`walked_place::analyze_written_param_places`), by function name and parameter position.
+    /// (`walked_place::analyze_param_places`), by function name and parameter position.
     ///
     /// Computed once here, before the bodies are checked: the loop check reads it through
     /// `FunctionSig::written_param_places`, and the export table copies it onto the exported
     /// signatures so an importer's loop sees the same answer.
     pub written_param_places:
+        std::collections::HashMap<String, Vec<Vec<crate::walked_place::WrittenPlace>>>,
+    pub removed_param_places:
         std::collections::HashMap<String, Vec<Vec<crate::walked_place::WrittenPlace>>>,
     /// The transitive effective-ownership fixpoint (v0.3-M7 Phase 2, FRAGO 002).
     ///
@@ -293,6 +295,7 @@ fn check_query_cycle_initial(
         suspends_set: std::collections::HashSet::new(),
         does_real_work_set: std::collections::HashSet::new(),
         written_param_places: std::collections::HashMap::new(),
+        removed_param_places: std::collections::HashMap::new(),
         effective_ownership: crate::effective_ownership::EffectiveOwnershipReport::empty(),
     })
 }
@@ -410,11 +413,23 @@ pub fn check_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Check
 
     // The places each local function writes through its parameters: read by the loop check
     // (`Checker::check_walked_list_kept`) when a loop passes the list it walks to a callee.
-    let written_param_places =
-        crate::walked_place::analyze_written_param_places(&parse.module, &sig_output.imported_fns);
+    use crate::walked_place::{analyze_param_places, ParamEffect};
+    let written_param_places = analyze_param_places(
+        &parse.module,
+        &sig_output.imported_fns,
+        ParamEffect::Assigns,
+    );
+    let removed_param_places = analyze_param_places(
+        &parse.module,
+        &sig_output.imported_fns,
+        ParamEffect::Removes,
+    );
     for (name, sig) in merged_sig_table.fns.iter_mut() {
         if let Some(places) = written_param_places.get(name.as_str()) {
             sig.written_param_places = places.clone();
+        }
+        if let Some(places) = removed_param_places.get(name.as_str()) {
+            sig.removed_param_places = places.clone();
         }
     }
 
@@ -523,6 +538,12 @@ pub fn check_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Check
     let mut generic_fn_table = sig_output.generic_fn_table.clone();
     for (name, generic_sig) in generic_fn_table.fns.iter_mut() {
         generic_sig.suspends = may_block_result.suspends.contains(name.as_str());
+        if let Some(places) = written_param_places.get(name.as_str()) {
+            generic_sig.written_param_places = places.clone();
+        }
+        if let Some(places) = removed_param_places.get(name.as_str()) {
+            generic_sig.removed_param_places = places.clone();
+        }
     }
 
     let (typed, mono_table, check_diags, referenced_names) = check(
@@ -668,6 +689,7 @@ pub fn check_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Check
         suspends_set,
         does_real_work_set: does_real_work_result,
         written_param_places,
+        removed_param_places,
         effective_ownership: effective_ownership_report,
     })
 }

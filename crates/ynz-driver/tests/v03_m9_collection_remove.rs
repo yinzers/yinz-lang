@@ -1,10 +1,6 @@
 mod support;
 
-use support::{
-    at_both_optimization_levels, build_asan, build_source, check_named_cases as check_every_case,
-    check_source_cases_balanced_and_leak_free, named_case as case, run_asan_binary_detecting_leaks,
-    run_built, source_case, SourceCase,
-};
+use support::{check_source_cases_balanced_and_leak_free, source_case, SourceCase};
 
 fn array_cases() -> Vec<SourceCase> {
     vec![
@@ -104,6 +100,38 @@ function entrypoint() -> Nothing {
 }
 ",
             "Alice\nBob\n0\ny\nx\n0\n",
+        ),
+        source_case(
+            "high_helper_adding_to_the_walked_list_walks_past_the_original_count_or_never_ends",
+            "
+function grow<T>(lend items: Array<T>, give extra: T) -> Nothing {
+  items.add(extra)
+}
+function growWhileWaiting() -> Nothing {
+  let names: Array<String> = [`d`, `e`, `f`]
+  for (name in names) {
+    wait sleep(1)
+    grow<String>(names, name.copy())
+    print(name)
+  }
+  print(names.count())
+}
+function entrypoint() -> Nothing {
+  let names: Array<String> = [`a`, `b`, `c`]
+  for (name in names) {
+    print(name)
+    grow<String>(names, name.copy())
+  }
+  print(names.count())
+  let numbers: Array<Int> = [1, 2, 3]
+  for (number in numbers) {
+    grow<Int>(numbers, number.copy())
+  }
+  print(numbers.count())
+  growWhileWaiting()
+}
+",
+            "a\nb\nc\n6\n6\nd\ne\nf\n6\n",
         ),
     ]
 }
@@ -257,6 +285,34 @@ function entrypoint() -> Nothing {
 ",
             "3\n199\n197\nfalse\n",
         ),
+        source_case(
+            "high_helper_adding_to_the_walked_map_walks_past_the_original_count_or_never_ends",
+            "
+function addKey(lend marks: Map<String, Int>, key: String) -> Nothing {
+  marks.set(key, 0)
+}
+function addKeysWhileWaiting() -> Nothing {
+  let marks: Map<String, Int> = { `s`: 1, `t`: 2, `u`: 3 }
+  for (entry in marks) {
+    let key = entry.key
+    wait sleep(1)
+    addKey(marks, `${key}x`)
+    print(key)
+  }
+  print(marks.count())
+}
+function entrypoint() -> Nothing {
+  let marks: Map<String, Int> = { `p`: 1, `q`: 2, `r`: 3 }
+  for (entry in marks) {
+    print(entry.key)
+    addKey(marks, `${entry.key}x`)
+  }
+  print(marks.count())
+  addKeysWhileWaiting()
+}
+",
+            "p\nq\nr\n6\ns\nt\nu\n6\n",
+        ),
     ]
 }
 
@@ -268,186 +324,4 @@ fn array_remove() {
 #[test]
 fn map_remove() {
     check_source_cases_balanced_and_leak_free(map_cases());
-}
-
-struct WalkedRemoval {
-    name: &'static str,
-    source: String,
-    walked_kind: &'static str,
-    printed_before_the_stop: &'static str,
-}
-
-const DROP_FIRST_OF_A_LIST: &str = "
-function dropFirst(lend names: Array<String>) -> Nothing {
-  names.remove(0)
-}
-";
-
-const DROP_KEY_OF_A_MAP: &str = "
-function dropKey(lend marks: Map<String, Int>, key: String) -> Nothing {
-  marks.remove(key)
-}
-";
-
-const DROP_FIRST_OF_ANY_LIST: &str = "
-function dropFirst<T>(lend items: Array<T>) -> Nothing {
-  items.remove(0)
-}
-";
-
-fn walked_removal(
-    name: &'static str,
-    helper_function: &str,
-    entrypoint_body: &str,
-    walked_kind: &'static str,
-    printed_before_the_stop: &'static str,
-) -> WalkedRemoval {
-    WalkedRemoval {
-        name,
-        source: format!(
-            "{helper_function}\nfunction entrypoint() -> Nothing {{\n{entrypoint_body}}}\n"
-        ),
-        walked_kind,
-        printed_before_the_stop,
-    }
-}
-
-fn walked_removal_cases() -> Vec<WalkedRemoval> {
-    vec![
-        walked_removal(
-            "high_helper_removing_from_the_walked_list_skips_the_next_item_silently",
-            DROP_FIRST_OF_A_LIST,
-            "  let names: Array<String> = [`a`, `b`, `c`, `d`]
-  for (name in names) {
-    dropFirst(names)
-    print(name)
-  }
-  print(names.count())
-",
-            "list",
-            "a\n",
-        ),
-        walked_removal(
-            "high_helper_removing_the_only_item_of_the_walked_list_ends_the_walk_silently",
-            DROP_FIRST_OF_A_LIST,
-            "  let names: Array<String> = [`a`]
-  for (name in names) {
-    dropFirst(names)
-  }
-  print(names.count())
-",
-            "list",
-            "",
-        ),
-        walked_removal(
-            "high_generic_helper_removing_from_the_walked_list_skips_the_next_item_silently",
-            DROP_FIRST_OF_ANY_LIST,
-            "  let names: Array<String> = [`a`, `b`, `c`, `d`]
-  for (name in names) {
-    print(name)
-    dropFirst<String>(names)
-  }
-  print(names.count())
-",
-            "list",
-            "a\n",
-        ),
-        walked_removal(
-            "high_helper_removing_from_a_walked_list_that_waits_skips_the_next_item_silently",
-            DROP_FIRST_OF_A_LIST,
-            "  let names: Array<String> = [`a`, `b`, `c`, `d`]
-  for (name in names) {
-    wait sleep(1)
-    dropFirst(names)
-    print(name)
-  }
-  print(names.count())
-",
-            "list",
-            "a\n",
-        ),
-        walked_removal(
-            "high_helper_removing_from_the_walked_map_skips_the_next_entry_silently",
-            DROP_KEY_OF_A_MAP,
-            "  let marks: Map<String, Int> = { `p`: 1, `q`: 2, `r`: 3 }
-  for (entry in marks) {
-    dropKey(marks, entry.key)
-    print(entry.key)
-  }
-  print(marks.count())
-",
-            "map",
-            "p\n",
-        ),
-        walked_removal(
-            "high_helper_removing_from_a_walked_map_that_waits_skips_the_next_entry_silently",
-            DROP_KEY_OF_A_MAP,
-            "  let marks: Map<String, Int> = { `p`: 1, `q`: 2, `r`: 3 }
-  for (entry in marks) {
-    dropKey(marks, entry.key)
-    wait sleep(1)
-  }
-  print(marks.count())
-",
-            "map",
-            "",
-        ),
-    ]
-}
-
-fn assert_walked_removal_stops_the_task(removal: &WalkedRemoval) {
-    let message_start = format!(
-        "RUNTIME ERROR: an item was removed from the {} a `for` loop is walking at ",
-        removal.walked_kind
-    );
-    at_both_optimization_levels(|no_optimize| {
-        let built = build_source(&removal.source, removal.name, no_optimize);
-        let runs = [
-            ("plain", run_built(&built)),
-            ("asan", run_asan_binary_detecting_leaks(&build_asan(&built))),
-        ];
-        for (how, run) in runs {
-            let context = format!("{} ({how}, no_optimize={no_optimize})", removal.name);
-            assert_ne!(
-                run.exit_code, 0,
-                "{context}: must stop; stderr:\n{}",
-                run.stderr
-            );
-            assert!(
-                run.stderr.starts_with(&message_start),
-                "{context}: the stop prints the teaching error first; stderr:\n{}",
-                run.stderr
-            );
-            assert!(
-                run.stderr
-                    .contains("Walk a copy and remove from the original")
-                    && run.stderr.contains("Why: "),
-                "{context}: the error teaches the fix and the reason; stderr:\n{}",
-                run.stderr
-            );
-            assert!(
-                !run.stderr.contains("AddressSanitizer"),
-                "{context}: sanitizer report:\n{}",
-                run.stderr
-            );
-            assert_eq!(
-                run.stdout, removal.printed_before_the_stop,
-                "{context}: nothing past the first removal is printed"
-            );
-        }
-    });
-}
-
-#[test]
-fn walked_collection_removal() {
-    check_every_case(
-        walked_removal_cases()
-            .into_iter()
-            .map(|removal| {
-                case(removal.name, move || {
-                    assert_walked_removal_stops_the_task(&removal)
-                })
-            })
-            .collect(),
-    );
 }

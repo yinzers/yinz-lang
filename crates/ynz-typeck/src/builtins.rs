@@ -107,11 +107,11 @@ pub fn string_method_return(method: &str) -> Option<Type> {
 pub fn array_method_return(method: &str, elem: &Type) -> Option<Type> {
     let elem = elem.clone();
     match method {
+        "remove" => Some(elem),
         "add" | "removeFirst" | "removeLast" | "clear" => Some(Type::Nothing),
         "get" | "first" | "last" | "find" => Some(Type::Maybe {
             inner: Box::new(elem),
         }),
-        "remove" => Some(elem),
         "set" => Some(Type::Nothing),
         "count" => Some(Type::Int),
         "contains" => Some(Type::Bool),
