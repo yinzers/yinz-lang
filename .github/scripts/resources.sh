@@ -41,6 +41,10 @@ start() {
 }
 
 summary() {
+  if [ ! -f "${sample_dir}/psi-io-start" ]; then
+    echo "::notice title=resources::no resource summary: the start sampler never ran, so an earlier step of this job failed; that step is the failure to read"
+    return 0
+  fi
   echo "--- PSI at end"
   print_pressure
   kill "$(cat "${sample_dir}/vmstat.pid")" "$(cat "${sample_dir}/tmp-sampler.pid")" 2> /dev/null || true
