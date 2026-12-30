@@ -252,7 +252,7 @@ The db module can't enforce what DB user you connect as, but the docs and compil
 
 ### N+1 detection
 
-Sequelize never warns when you call `db.find()` inside a loop — the classic N+1 problem. The compiler sees the call site, knows you're in a loop, and can flag it with a suggestion to use a JOIN or batch fetch instead. This is especially valuable for junior devs who haven't learned what N+1 is yet.
+Sequelize never warns when you call `db.find()` inside a loop — the classic N+1 problem. The compiler sees the call site, knows you're in a loop, and can flag it with a suggestion to use a JOIN or batch fetch instead. This is especially valuable for someone who has never programmed and hasn't learned what N+1 is yet.
 
 ### Cursor-based pagination as a first-class primitive
 

@@ -220,7 +220,7 @@ For v0.13, users are responsible for test isolation — the runner does NOT auto
 
 Test failure output shows the exact line, the diff, and a hint about what might be wrong. Same philosophy as compiler error messages — every diagnostic follows the WHAT / WHAT-INSTEAD / WHY format per [`docs/reference/REF-teaching-mission.md`](../../reference/REF-teaching-mission.md).
 
-**Why**: A test that fails with "AssertionError" and a stack trace is useless for a junior developer. A test that shows `Expected: 70, Actual: 100` and suggests "did you pass player correctly?" teaches at the moment of failure.
+**Why**: A test that fails with "AssertionError" and a stack trace is useless for someone who has never programmed. A test that shows `Expected: 70, Actual: 100` and suggests "did you pass player correctly?" teaches at the moment of failure.
 
 Output mirrors source structure (file → group → tests):
 
