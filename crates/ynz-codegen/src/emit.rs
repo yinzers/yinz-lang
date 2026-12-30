@@ -47,7 +47,7 @@ use ynz_typeck::{
 
 use crate::{
     artifact::{sha256, CompiledArtifact},
-    io_group_slots,
+    function_symbols, io_group_slots,
     runtime_decls::RuntimeDecls,
     shape_types::{emit_shape_types, ShapeLlvmTypes, UnionLayout, UNION_NONE_TAG},
     state_machine,
@@ -934,6 +934,8 @@ pub fn emit_artifact(
         release,
     )?;
 
+    function_symbols::qualify_defined_functions(&module, source_path);
+
     crate::budget_local::localize_preempt_budget(&context, &module)?;
 
     module
@@ -1127,13 +1129,8 @@ fn build_module<'ctx, 'g>(
         imported_fns.iter().collect();
     imported_fns_ordered.sort_by_key(|(local_name, _)| local_name.as_str());
     for (local_name, sig) in imported_fns_ordered {
-        // Use the exported symbol name for the LLVM declaration. When the import is aliased
-        // (`import { getValue as fetchVal }`), the exporting module compiled and exported
-        // `getValue` — the LLVM external declaration must use that name so the linker
-        // resolves the reference to the exporting module's object file. The local alias
-        // name is used only by the call-site name lookup (sig_table key, frame_layouts key).
-        let llvm_name = sig.original_name.as_deref().unwrap_or(local_name.as_str());
-        if module.get_function(llvm_name).is_none() {
+        let llvm_name = function_symbols::imported_function_symbol(local_name, sig);
+        if module.get_function(&llvm_name).is_none() {
             let ptr = ctx.ptr_type(AddressSpace::default());
             let param_types: Vec<BasicMetadataTypeEnum<'ctx>> = sig
                 .params
@@ -1156,17 +1153,11 @@ fn build_module<'ctx, 'g>(
                 None => ctx.void_type().fn_type(&param_types, false),
                 Some(t) => t.fn_type(&param_types, false),
             };
-            module.add_function(llvm_name, fn_ty, None);
+            module.add_function(&llvm_name, fn_ty, None);
         }
 
-        // For suspending imported functions, also declare the resume function.
-        // SM callers call `ynz_sm_<name>_resume` for inline poll-yield rather than
-        // the wrapper — without this declaration, `emit_suspending_call` panics with
-        // "resume fn not declared". The resume function uses the original exported name
-        // (not the alias) because state_machine::resume_fn_name derives from the LLVM
-        // symbol, which is the original name in the exporting module's object file.
         if sig.suspends {
-            let resume_name = state_machine::resume_fn_name(llvm_name);
+            let resume_name = function_symbols::imported_resume_symbol(local_name, sig);
             if module.get_function(&resume_name).is_none() {
                 state_machine::declare_resume_fn(ctx, module, &resume_name);
             }
@@ -5347,6 +5338,19 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             call_span,
             |symbol| self.module.get_function(symbol).is_some(),
         )
+    }
+
+    fn imported_function_symbol(&self, callee: &str) -> Option<String> {
+        self.imported_fns
+            .get(callee)
+            .map(|signature| function_symbols::imported_function_symbol(callee, signature))
+    }
+
+    fn resume_function_symbol(&self, callee: &str) -> String {
+        match self.imported_fns.get(callee) {
+            Some(signature) => function_symbols::imported_resume_symbol(callee, signature),
+            None => state_machine::resume_fn_name(callee),
+        }
     }
 
     /// The declared type of parameter `index` of `callee`, resolved. A generic function is not
@@ -16959,10 +16963,13 @@ fn fill_cpu_trampoline<'ctx, 'g>(
         }
     }
 
+    let callee_symbol = cg
+        .imported_function_symbol(callee)
+        .unwrap_or_else(|| callee.to_string());
     let callee_fn = cg
         .module
-        .get_function(callee)
-        .ok_or_else(|| format!("spike: callee `{callee}` not declared"))?;
+        .get_function(&callee_symbol)
+        .ok_or_else(|| format!("spike: callee `{callee_symbol}` not declared"))?;
     let call_site = emit_task_call(
         cg,
         trampoline_fn,
@@ -17435,12 +17442,7 @@ fn emit_io_member_init<'ctx, 'g>(
         &format!("{frame_label}{callee_name}"),
     )?;
 
-    let callee_llvm_name = cg
-        .imported_fns
-        .get(callee_name)
-        .and_then(|sig| sig.original_name.as_deref())
-        .unwrap_or(callee_name);
-    let resume_name = state_machine::resume_fn_name(callee_llvm_name);
+    let resume_name = cg.resume_function_symbol(callee_name);
     let resume_fn = cg.module.get_function(&resume_name).ok_or_else(|| {
         format!("{err_prefix}: resume fn `{resume_name}` not declared for `{callee_name}`")
     })?;
@@ -19029,16 +19031,7 @@ fn emit_suspending_call_inline_poll<'ctx, 'g>(
         &format!("cf_{callee_name}"),
     )?;
 
-    // Find the child's resume function. When the callee was imported under an alias
-    // (`import { getValue as fetchVal }`), the LLVM symbol was forward-declared using the
-    // original exported name (`ynz_sm_getValue_resume`), not the alias. Look up the
-    // effective name via FunctionSig.original_name so the module lookup succeeds.
-    let callee_llvm_name = cg
-        .imported_fns
-        .get(callee_name.as_str())
-        .and_then(|sig| sig.original_name.as_deref())
-        .unwrap_or(callee_name.as_str());
-    let resume_name = state_machine::resume_fn_name(callee_llvm_name);
+    let resume_name = cg.resume_function_symbol(callee_name.as_str());
     let child_resume_fn = cg
         .module
         .get_function(&resume_name)
@@ -19416,14 +19409,7 @@ fn emit_suspending_call_heap_boxed<'ctx, 'g>(
 ) -> Result<inkwell::values::BasicValueEnum<'ctx>, String> {
     let ctx = cg.ctx;
 
-    // When the callee was imported under an alias, the LLVM resume fn uses the original
-    // exported symbol name. Resolve via FunctionSig.original_name so the lookup succeeds.
-    let callee_llvm_name = cg
-        .imported_fns
-        .get(callee_name)
-        .and_then(|sig| sig.original_name.as_deref())
-        .unwrap_or(callee_name);
-    let resume_name = state_machine::resume_fn_name(callee_llvm_name);
+    let resume_name = cg.resume_function_symbol(callee_name);
     let child_resume_fn = match cg.module.get_function(&resume_name) {
         Some(rf) => rf,
         None => {
@@ -25025,23 +25011,13 @@ fn lower_expr_node<'ctx>(
                         ));
                     }
 
-                    // Prefer the direct name. If not found, check for an aliased import
-                    // (`import { getValue as fetchVal }`) — the LLVM module declares the
-                    // function under the original exported name, not the local alias.
-                    // Then a generic call: the instance the type checker recorded for this
-                    // call site, or an internal error (no guess).
+                    let imported_symbol = cg.imported_function_symbol(name);
                     let effective_name = if let Some(symbol) =
                         cg.fixed_version_symbol((call.span.start, call.span.end))?
                     {
                         symbol
-                    } else if cg.module.get_function(name).is_some() {
+                    } else if imported_symbol.is_some() || cg.module.get_function(name).is_some() {
                         name.to_string()
-                    } else if let Some(orig) = cg
-                        .imported_fns
-                        .get(name)
-                        .and_then(|sig| sig.original_name.as_deref())
-                    {
-                        orig.to_string()
                     } else {
                         recorded_generic_instance_name(
                             &cg.typed.generic_call_instances,
@@ -25067,8 +25043,9 @@ fn lower_expr_node<'ctx>(
                     // The program-entry driver lives in the WRAPPER function only; this path
                     // calls the wrapper fn.
 
-                    let fn_val = cg.module.get_function(&effective_name).ok_or_else(|| {
-                        format!("codegen: function `{effective_name}` not found in module")
+                    let callee_symbol = imported_symbol.as_deref().unwrap_or(&effective_name);
+                    let fn_val = cg.module.get_function(callee_symbol).ok_or_else(|| {
+                        format!("codegen: function `{callee_symbol}` not found in module")
                     })?;
                     let mut call_args: Vec<BasicValueEnum<'ctx>> = Vec::new();
                     let mut arg_copies: CallCopies<'ctx> = Vec::new();
@@ -27209,12 +27186,8 @@ fn lower_expr_background<'ctx>(
     // the caller wrote `background doWork()` intending the imported callee — the import
     // alias must win. Checking module.get_function first would silently dispatch to the
     // local definition instead, emitting a call to the wrong callee.
-    let effective_name = if let Some(orig) = cg
-        .imported_fns
-        .get(callee_name.as_str())
-        .and_then(|sig| sig.original_name.as_deref())
-    {
-        orig.to_string()
+    let effective_name = if let Some(imported_symbol) = cg.imported_function_symbol(&callee_name) {
+        imported_symbol
     } else if let Some(symbol) = cg.fixed_version_symbol((call.span.start, call.span.end))? {
         symbol
     } else if cg.module.get_function(&callee_name).is_some() {
@@ -27399,17 +27372,7 @@ fn lower_sm_background_spawn<'ctx>(
     }
 
     // Step 4: find the resume function.
-    // When the callee was imported under an alias (`import { getValue as fetchVal }`),
-    // the LLVM resume fn uses the original exported symbol name (`ynz_sm_getValue_resume`),
-    // not the alias. The module forward-declared the resume fn under the original name
-    // (see Pass 0.6 / the imported-fn declaration loop). Using the alias here would
-    // produce a lookup failure at runtime: "ynz_sm_fetchVal_resume not found".
-    let callee_exported = cg
-        .imported_fns
-        .get(callee_name)
-        .and_then(|sig| sig.original_name.as_deref())
-        .unwrap_or(callee_name);
-    let resume_name = state_machine::resume_fn_name(callee_exported);
+    let resume_name = cg.resume_function_symbol(callee_name);
     let resume_fn = cg
         .module
         .get_function(&resume_name)
@@ -29279,6 +29242,7 @@ fn lower_ufcs_call<'ctx>(
     // A callee with `fixed<T>` length parameters runs the version typeck recorded for this call.
     let symbol = cg
         .fixed_version_symbol((method_span.start, method_span.end))?
+        .or_else(|| cg.imported_function_symbol(method))
         .unwrap_or_else(|| method.to_string());
     let fn_val = cg
         .module

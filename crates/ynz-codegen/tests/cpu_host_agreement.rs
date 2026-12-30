@@ -39,7 +39,7 @@ fn functions_whose_group_codegen_spawns(ir: &str, functions: &[String]) -> BTree
     functions
         .iter()
         .filter(|function| {
-            let trampoline = format!("@__ynz_spike_trampoline_{function}_");
+            let trampoline = format!("@\"__ynz_spike_trampoline_{function}_");
             ir.lines()
                 .any(|line| line.starts_with("define") && line.contains(&trampoline))
         })

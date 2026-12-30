@@ -27,7 +27,7 @@ No user-facing reference page: `foreign` is deferred to v2+ and not implemented.
 
 ## The `foreign` Keyword
 
-`foreign function name(...) from `library`` — the keyword says where the code comes from (another language), which tells a junior developer reading `foreign function cSqrt(...)` why the call needs care. Golden Rule 5.
+`foreign function name(...) from `library`` — the keyword says where the code comes from (another language), which tells someone who has never programmed reading `foreign function cSqrt(...)` why the call needs care. Golden Rule 5.
 
 Declarations (designed, not built):
 

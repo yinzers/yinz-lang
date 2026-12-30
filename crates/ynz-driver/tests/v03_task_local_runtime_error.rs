@@ -146,10 +146,10 @@ const FIXED_STRING_WRITE_OUT_OF_RANGE: RuntimeError = RuntimeError {
     name: "fixed string write out of range",
     raising_expression: "overwriteAt(seed)",
     seed: "9",
-    message_start: "array write out of range (index 9, count 2) at ",
+    message_start: "array write out of range (index 9, count 5) at ",
     helper_functions: "
 function overwriteAt(position: Int) -> Int {
-  let names: Fixed<String> = [`a`, `b`]
+  let names: Fixed<String> = [`a`, `b`, `c`, `d`, `e`]
   let label = `row ${position}`
   names[position] = label
   return position
@@ -161,7 +161,7 @@ const FIXED_SHAPE_SET_OUT_OF_RANGE: RuntimeError = RuntimeError {
     name: "fixed shape set out of range",
     raising_expression: "overwriteAt(seed)",
     seed: "9",
-    message_start: "array write out of range (index 9, count 2) at ",
+    message_start: "array write out of range (index 9, count 5) at ",
     helper_functions: "
 shape Player {
   name: String
@@ -169,7 +169,13 @@ shape Player {
 }
 
 function overwriteAt(position: Int) -> Int {
-  let roster: Fixed<Player> = [{ name: `a`, health: 1 }, { name: `b`, health: 2 }]
+  let roster: Fixed<Player> = [
+    { name: `a`, health: 1 },
+    { name: `b`, health: 2 },
+    { name: `c`, health: 3 },
+    { name: `d`, health: 4 },
+    { name: `e`, health: 5 },
+  ]
   roster.set(position, { name: `row ${position}`, health: 3 })
   return position
 }

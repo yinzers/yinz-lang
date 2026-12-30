@@ -19,7 +19,7 @@ Yinz exists not just to be easy to USE, but to actively teach developers to writ
 
 ## The Mission
 
-The compiler is not just a checker. It acts like a senior developer coaching a junior developer every time you use it.
+The compiler is not just a checker. It acts like a patient coach for someone who has never programmed, every time you use it.
 
 **Every compiler message answers three questions:**
 
@@ -175,7 +175,7 @@ The full list of hints is in [REF-ide-hints.md](REF-ide-hints.md).
 
 The teaching mission applies to these docs too:
 
-- They are written for a developer who just finished high school, knows JavaScript, and has never done systems programming
+- They are written for someone who has never programmed, so they assume no knowledge of any other language
 - Examples use realistic code (Player, User, score, health), not foo/bar/x/y
 - Compiler error messages are SHOWN, not just described
 
