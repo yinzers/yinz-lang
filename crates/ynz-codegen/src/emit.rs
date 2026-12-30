@@ -25068,7 +25068,7 @@ fn lower_expr_node<'ctx>(
                         let arg_val = lower_expr(cg, &args[0])?;
                         lower_method_call_1arg(cg, recv_val, &recv_ty, method, arg_val)
                     } else {
-                        lower_method_call(cg, recv_val, &recv_ty, method)
+                        lower_method_call(cg, recv_val, &recv_ty, method, expr.span().start)
                     }
                 }
             }
@@ -38029,6 +38029,7 @@ fn lower_method_call<'ctx>(
     recv: BasicValueEnum<'ctx>,
     recv_ty: &Type,
     method: &str,
+    call_offset: usize,
 ) -> Result<BasicValueEnum<'ctx>, String> {
     match (recv_ty, method) {
         (Type::Int, "toNumber") => {
@@ -38054,9 +38055,20 @@ fn lower_method_call<'ctx>(
                 .builder
                 .build_alloca(cg.i128(), "f2n")
                 .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_call(cg.rt.decimal_from_float, &[recv.into(), out.into()], "")
-                .map_err(|e| format!("{e}"))?;
+            let (line, column) = line_and_column(&cg.globals.source_text, call_offset);
+            let arguments: [BasicValueEnum<'ctx>; 5] = [
+                recv,
+                out.into(),
+                cg.globals.source_file.as_pointer_value().into(),
+                cg.i32().const_int(line, false).into(),
+                cg.i32().const_int(column, false).into(),
+            ];
+            cg.call_that_may_raise(
+                cg.rt.decimal_from_float,
+                &arguments,
+                &Vec::new(),
+                "float_to_number",
+            )?;
             Ok(out.into())
         }
         (Type::Float, "toString") => to_c_string(cg, recv, &Type::Float).map(|p| p.into()),

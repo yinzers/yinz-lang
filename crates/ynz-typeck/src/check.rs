@@ -17465,7 +17465,8 @@ fn suggest_conversion(lhs: &Type, rhs: &Type) -> String {
         (Type::Number { .. }, Type::Float) | (Type::Float, Type::Number { .. }) => {
             "Converting between `Number` and `Float` can lose precision either way. \
              Use `.toFloat()` to convert `Number` → `Float` (loses decimal precision), \
-             or `.toNumber()` to convert `Float` → `Number` (may lose binary precision)."
+             or `.toNumber()` to convert `Float` → `Number` (keeps the digits the `Float` prints, \
+             rounding it already has included)."
                 .to_string()
         }
         _ => "Check that both sides have the same type.".to_string(),

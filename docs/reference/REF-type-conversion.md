@@ -19,7 +19,7 @@ Convert between types using dot functions. There is no cast keyword. Type `.to` 
 
 ## Safe conversions — always succeed
 
-These always give you a value. You don't need to handle a failure.
+These give you a value without a `Maybe`. One of them, `.toNumber()` on a `Float`, stops the task for a `Float` with no real value (see below).
 
 ```
 // Number conversions
@@ -35,11 +35,22 @@ let countText = playerCount.toString()      // `10`
 
 // Float conversions
 let gravity: Float = 9.81
-let gravityText = gravity.toString()        // `9.81`
+let gravityAsNumber = gravity.toNumber()    // 9.81 as a Number
+let gravityText = gravity.toString()          // `9.81`
 
 // Boolean conversions
 let isActive: Boolean = true
 let activeText = isActive.toString()        // `true`
+```
+
+A `Float` converts to the digits it prints: `0.1` becomes the `Number` `0.1`, and a `Float` that already rounded, such as two `Float` values `0.1` and `0.2` added together, becomes `0.30000000000000004`. A `Float` that holds no real value (not a number, or infinity) has no `Number` to become, so `.toNumber()` stops the task with an error. Check the value first:
+
+```
+let reading: Float = 9.81
+if (reading >= Float.min && reading <= Float.max) {
+  let converted = reading.toNumber()
+  print(converted)
+}
 ```
 
 ---
