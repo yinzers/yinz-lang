@@ -394,7 +394,7 @@ A generic function whose body waits works. Each instance with concrete type argu
 
 ### One authority for the frame home (Foundation A)
 
-What kind of frame home a value that survives a `wait` has is answered once, by `frame_home` (`crates/ynz-typeck/src/frame_home.rs:29-58`, kinds in `FrameHome`, `frame_home.rs:7-27`). Typeck's staging question (`FrameHome::stages_an_argument`, `frame_home.rs:108-117`), the frame layout and slot counts (`staged_region_slots`, `crates/ynz-codegen/src/emit.rs:15377-15391`) and the drop entry read that one table; `stage_value_in_frame` (`emit.rs:33283-33352`) fills the region it sizes. A suspending `for` over an array or map reads the collection and its count once, before the first pass, into the frame slots `__ynz_for_coll_N` and `__ynz_for_removals_N` (`suspending_loop_slots`, `emit.rs:13268-13296`; names from `suspending_for_slot_names`, `frame_home.rs:155-181`), because the loop's SSA values do not reach the blocks after a `wait`. A name's slot is found through `frame_slot_of` (`emit.rs:31836-31850`). [`IMP-ownership.md`](IMP-ownership.md) "Staged arguments" owns what a staged argument costs and who releases it.
+What kind of frame home a value that survives a `wait` has is answered once, by `frame_home` (`crates/ynz-typeck/src/frame_home.rs:29-58`, kinds in `FrameHome`, `frame_home.rs:7-27`). Typeck's staging question (`FrameHome::stages_an_argument`, `frame_home.rs:108-117`), the frame layout and slot counts (`staged_region_slots`, `crates/ynz-codegen/src/emit.rs:15377-15391`) and the drop entry read that one table; `stage_value_in_frame` (`emit.rs:33283-33352`) fills the region it sizes. A suspending `for` over an array or map reads the collection and its count once, before the first pass, into the frame slots `__ynz_for_coll_N` and `__ynz_for_cnt_N` (`suspending_loop_slots`, `emit.rs:13268-13296`; names from `suspending_for_slot_names`, `frame_home.rs:155-181`), because the loop's SSA values do not reach the blocks after a `wait`. A name's slot is found through `frame_slot_of` (`emit.rs:31836-31850`). [`IMP-ownership.md`](IMP-ownership.md) "Staged arguments" owns what a staged argument costs and who releases it.
 
 ### A task hands its result back by value (Foundation B)
 
@@ -522,7 +522,7 @@ let items = makeArray()
 for (x in items) { wait sleep(5) }
 ```
 
-**Why**: the refusal predates Foundation A. Its diagnostic still says the loop header re-evaluates the iterator on every visit, which would call the function N+1 times. A suspending `for` over an array or map now reads the collection and its count once, before the first pass, into the frame slots `__ynz_for_coll_N` and `__ynz_for_removals_N` ("One authority for the frame home (Foundation A)" above).
+**Why**: the refusal predates Foundation A. Its diagnostic still says the loop header re-evaluates the iterator on every visit, which would call the function N+1 times. A suspending `for` over an array or map now reads the collection and its count once, before the first pass, into the frame slots `__ynz_for_coll_N` and `__ynz_for_cnt_N` ("One authority for the frame home (Foundation A)" above).
 
 **Workaround**: bind the collection to a local before the loop. The bound variable becomes a frame-backed crossing local whose pointer survives suspension and is reloaded at each resume.
 
