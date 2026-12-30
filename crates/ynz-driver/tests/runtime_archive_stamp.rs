@@ -2,8 +2,9 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
-    sync::OnceLock,
 };
+
+use tempfile::TempDir;
 
 const STAMP_ENV_PREFIX: &str = "cargo:rustc-env=YNZ_RUNTIME_STAMP_TEXT=";
 type SourceEdit = (&'static str, fn(&Path));
@@ -17,22 +18,25 @@ fn crates_dir() -> PathBuf {
         .to_path_buf()
 }
 
-fn scratch_dir(name: &str) -> PathBuf {
-    let dir =
-        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("runtime_archive_stamp_{name}"));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch_dir() -> TempDir {
+    tempfile::Builder::new()
+        .prefix("runtime_archive_stamp_")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .unwrap()
 }
 
-fn compiled_build_script(crate_name: &'static str) -> PathBuf {
-    static COMPILED: OnceLock<Vec<(&'static str, PathBuf)>> = OnceLock::new();
-    let compiled = COMPILED.get_or_init(|| {
-        let output_dir = scratch_dir("build_scripts");
-        ["ynz-runtime", "ynz-driver", "ynz-watch"]
+struct BuildScripts {
+    _output_dir: TempDir,
+    binaries: Vec<(&'static str, PathBuf)>,
+}
+
+impl BuildScripts {
+    fn compile() -> Self {
+        let output_dir = scratch_dir();
+        let binaries = ["ynz-runtime", "ynz-driver", "ynz-watch"]
             .into_iter()
             .map(|name| {
-                let binary = output_dir.join(name);
+                let binary = output_dir.path().join(name);
                 let status = Command::new("rustc")
                     .args([
                         "--edition",
@@ -48,18 +52,26 @@ fn compiled_build_script(crate_name: &'static str) -> PathBuf {
                 assert!(status.success(), "{name}/build.rs compiles");
                 (name, binary)
             })
-            .collect()
-    });
-    compiled
-        .iter()
-        .find(|(name, _)| *name == crate_name)
-        .unwrap()
-        .1
-        .clone()
+            .collect();
+        Self {
+            _output_dir: output_dir,
+            binaries,
+        }
+    }
+
+    fn binary_of(&self, crate_name: &'static str) -> &Path {
+        &self
+            .binaries
+            .iter()
+            .find(|(name, _)| *name == crate_name)
+            .unwrap()
+            .1
+    }
 }
 
-fn fake_workspace(name: &str) -> PathBuf {
-    let root = scratch_dir(name);
+fn fake_workspace() -> TempDir {
+    let scratch = scratch_dir();
+    let root = scratch.path();
     for crate_dir in [
         "ynz-runtime",
         "ynz-abi",
@@ -81,11 +93,16 @@ fn fake_workspace(name: &str) -> PathBuf {
         )
         .unwrap();
     }
-    root
+    scratch
 }
 
-fn run_build_script(root: &Path, crate_name: &'static str, profile: &str) -> Output {
-    Command::new(compiled_build_script(crate_name))
+fn run_build_script(
+    scripts: &BuildScripts,
+    root: &Path,
+    crate_name: &'static str,
+    profile: &str,
+) -> Output {
+    Command::new(scripts.binary_of(crate_name))
         .env("CARGO_PKG_NAME", crate_name)
         .env("CARGO_MANIFEST_DIR", root.join("crates").join(crate_name))
         .env("PROFILE", profile)
@@ -93,8 +110,8 @@ fn run_build_script(root: &Path, crate_name: &'static str, profile: &str) -> Out
         .unwrap()
 }
 
-fn stamp_text_of_current_sources(root: &Path) -> String {
-    let output = run_build_script(root, "ynz-runtime", "debug");
+fn stamp_text_of_current_sources(scripts: &BuildScripts, root: &Path) -> String {
+    let output = run_build_script(scripts, root, "ynz-runtime", "debug");
     assert!(
         output.status.success(),
         "{}",
@@ -123,16 +140,18 @@ fn stderr_of(output: &Output) -> String {
 
 #[test]
 fn high_silent_miscompile_from_stale_runtime_archive_matching_archive_passes() {
-    let root = fake_workspace("matching");
-    let stamp = stamp_text_of_current_sources(&root);
+    let scripts = BuildScripts::compile();
+    let workspace = fake_workspace();
+    let root = workspace.path();
+    let stamp = stamp_text_of_current_sources(&scripts, root);
     write_archive(
-        &root,
+        root,
         "debug",
         &format!("decoy ynz-runtime-source-stamp:{{}} {stamp}"),
     );
 
     for embedding_crate in EMBEDDING_CRATES {
-        let output = run_build_script(&root, embedding_crate, "debug");
+        let output = run_build_script(&scripts, root, embedding_crate, "debug");
 
         assert!(
             output.status.success(),
@@ -183,14 +202,16 @@ fn high_silent_miscompile_from_stale_runtime_archive_source_edits_fail_naming_th
             .unwrap();
         }),
     ];
+    let scripts = BuildScripts::compile();
     for (case, edit) in edits {
-        let root = fake_workspace("stale");
-        let built_from = stamp_text_of_current_sources(&root);
-        write_archive(&root, "debug", &built_from);
-        edit(&root);
+        let workspace = fake_workspace();
+        let root = workspace.path();
+        let built_from = stamp_text_of_current_sources(&scripts, root);
+        write_archive(root, "debug", &built_from);
+        edit(root);
 
         for embedding_crate in EMBEDDING_CRATES {
-            let output = run_build_script(&root, embedding_crate, "debug");
+            let output = run_build_script(&scripts, root, embedding_crate, "debug");
 
             assert!(
                 !output.status.success(),
@@ -226,11 +247,13 @@ fn high_silent_miscompile_from_stale_runtime_archive_unstamped_and_missing_archi
         ("too short", "ynz-runtime-source-stamp:0123456789abcde;"),
         ("not closed", "ynz-runtime-source-stamp:0123456789abcdef"),
     ];
+    let scripts = BuildScripts::compile();
     for (case, contents) in unstamped_archives {
-        let root = fake_workspace("unstamped");
-        write_archive(&root, "release", contents);
+        let workspace = fake_workspace();
+        let root = workspace.path();
+        write_archive(root, "release", contents);
 
-        let output = run_build_script(&root, "ynz-driver", "release");
+        let output = run_build_script(&scripts, root, "ynz-driver", "release");
 
         assert!(!output.status.success(), "{case}: build must fail");
         assert!(
@@ -239,9 +262,9 @@ fn high_silent_miscompile_from_stale_runtime_archive_unstamped_and_missing_archi
             stderr_of(&output)
         );
     }
-    let root = fake_workspace("missing");
+    let workspace = fake_workspace();
 
-    let output = run_build_script(&root, "ynz-watch", "debug");
+    let output = run_build_script(&scripts, workspace.path(), "ynz-watch", "debug");
 
     assert!(!output.status.success());
     assert!(
