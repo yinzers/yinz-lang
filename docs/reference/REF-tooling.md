@@ -75,6 +75,8 @@ A release program differs from a normal one in four ways:
 - It ignores the settings that exist only for testing Yinz itself: `YNZ_ALLOC_COUNTER`, `YNZ_ALLOC_COUNTER_OUTPUT`, `YNZ_SKIP_RECURSION_DROP`, `YNZ_WORKER_THREADS` and `YNZ_SHUTDOWN_TIMEOUT_MS`.
 - When the computer gives it no random number at the start, it stops and says why. A normal program carries on.
 
+`ynz build --release` prints warnings but no `SUGGESTION:` lines. Suggestions are advice for you while you edit, and a release build is the last step, so it keeps its output to what needs fixing. The editor still shows them, and `--json` still lists them.
+
 A release program runs at the same speed as a normal one. A normal build is already fast, so `--release` adds no extra speed-ups.
 
 Four flags are only for working on your program, so `--release` refuses them: `--reveal-sensitive`, `--emit-ir`, `--no-optimize` and `--no-auto-parallel`. Each one gets a message that says what to do instead. The command exits with `2` and builds nothing.
