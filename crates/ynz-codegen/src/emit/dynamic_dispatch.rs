@@ -10,6 +10,7 @@ use inkwell::{
 };
 use ynz_ast::nodes::{Expr, Item, OwnershipModifier};
 use ynz_typeck::dynamic_use::{contract_allows_dynamic, DynamicWidening};
+use ynz_typeck::resolve_import::module_symbol_name;
 use ynz_typeck::shapes::{ContractSigDef, ShapeDef};
 use ynz_typeck::Type;
 
@@ -66,7 +67,7 @@ fn table_symbol(shape: &ShapeDef, contract: &str) -> String {
             },
         ],
     );
-    format!("{name}@{}", shape.defined_at.file)
+    format!("{name}@{}", module_symbol_name(&shape.defined_at.file))
 }
 
 fn table_global<'ctx>(

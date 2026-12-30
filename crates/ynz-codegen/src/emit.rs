@@ -1503,6 +1503,7 @@ fn build_module<'ctx, 'g>(
         &shape_abi_sizes,
         &shape_field_abi,
         layout,
+        int_ranges,
         &options_table,
         &wait_cache,
         suspend_set,

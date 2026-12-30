@@ -28,13 +28,13 @@ fn medium_a_call_on_a_dynamic_array_element_stopped_with_dispatch_not_yet_lowere
 fn medium_a_dynamic_call_goes_through_the_table_and_a_static_call_stays_direct() {
     let dynamic_ir = unoptimized_ir("v0_3_m10_dynamic_parameter.ynz");
     assert_eq!(
-        ir_call_count(&dynamic_ir, "speak"),
+        ir_call_count(&dynamic_ir, "\"speak@program.ynz\""),
         0,
         "a call on a `dynamic Speaker` must not name `speak` directly"
     );
     let static_ir = unoptimized_ir("v0_3_m10_dynamic_static_default.ynz");
     assert_eq!(
-        ir_call_count(&static_ir, "speak"),
+        ir_call_count(&static_ir, "\"speak@program.ynz\""),
         1,
         "a call on a `Cat` must stay one direct call"
     );
