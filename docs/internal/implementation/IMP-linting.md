@@ -231,7 +231,7 @@ Rows marked *pending Chief* are proposals that wait for Chief's confirmation; th
 | `use-int-for-whole-numbers` | missing | not in v0.4 unless range facts exist: `Number` to `Int` changes overflow behavior, so only a proof of range allows the promotion, and without one the lint is banned (pending Chief) |
 | `avoid-float-for-finance` | missing | ships once its trigger is fixed (a `Float` annotated or named for money); no promotion is possible because the values differ |
 | `use-shape-for-static-keys` | missing | not in v0.4: needs a codegen promotion for a never-grown `Map` read only by literal keys; none exists (pending Chief) |
-| `prefer-fixed-when-immutable` | muted Replacement hint plus codegen promotion (both built) | the lint is not built yet (card #4421); it will read the hint's analysis, `promoted_array_lets` |
+| `prefer-fixed-when-immutable` | muted Replacement hint plus codegen promotion (both built) | ships, built: the lint reads the hint's analysis, `promoted_array_lets`, through one function (`promoted_array_lets_of_function`), so it never fires where the compiler does not promote |
 | `max-function-length`, `max-nesting-depth` | missing | ship; the fix names the specific block to extract or the condition to invert, never just "split"; `max-nesting-depth` stays below the parser's hard nesting error |
 | `long-parameter-list` | missing | ships; the fix is a `shape` holding the parameters (not an "options object") |
 | `single-letter-variables` | missing | ships; fires only when a name can be taken from the initializer |
@@ -291,7 +291,7 @@ The "compiler-as-teacher" tier. About code quality, performance, and pedagogy, n
 | `use-int-for-whole-numbers` | `let count: Number = 0` for a counter — suggest `Int` (faster) |
 | `avoid-float-for-finance` | `let price: Float = 19.99` — suggest `Number` (exact decimal) |
 | `use-shape-for-static-keys` | `Map<String, V>` literal with all-string-literal keys — suggest a `shape` |
-| `prefer-fixed-when-immutable` (not built yet; card #4421) | `Array<T>` that `promoted_array_lets` proves never grown — the compiler already promotes it to `Fixed<T>` codegen; the lint would suggest writing `Fixed<T>` explicitly for source clarity. Hybrid model — see [`docs/internal/implementation/IMP-collections.md`](IMP-collections.md) "Auto-promotion" section |
+| `prefer-fixed-when-immutable` | `Array<T>` that `promoted_array_lets` proves never grown — the compiler already promotes it to `Fixed<T>` codegen; the lint suggests writing `Fixed<T>` explicitly for source clarity. Hybrid model — see [`docs/internal/implementation/IMP-collections.md`](IMP-collections.md) "Auto-promotion" section |
 | `mutable-when-const-suffices` | `let x = ...` where `x` is never reassigned, mutated or lent — the compiler already treats the binding as read-only; the lint suggests writing `const` for source clarity. Same hybrid model as `prefer-fixed-when-immutable` |
 | `max-function-length` | Functions over 50 lines (default, configurable) — suggest splitting |
 | `max-nesting-depth` | More than 4 levels of nesting (configurable) — suggest restructuring |

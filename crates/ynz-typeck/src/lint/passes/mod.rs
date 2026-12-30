@@ -1,5 +1,6 @@
 mod int_overflow_checks_removed;
 mod long_parameter_list;
+mod prefer_fixed_when_immutable;
 mod unused_follows;
 mod unused_function_parameters;
 mod unused_imports;
@@ -13,6 +14,7 @@ pub fn builtin_passes() -> Vec<Box<dyn LintPass>> {
     vec![
         Box::new(long_parameter_list::LongParameterList),
         Box::new(int_overflow_checks_removed::IntOverflowChecksRemoved),
+        Box::new(prefer_fixed_when_immutable::PreferFixedWhenImmutable),
         Box::new(unused_imports::UnusedImports),
         Box::new(unused_variables::UnusedVariables),
         Box::new(unused_private_functions::UnusedPrivateFunctions),
