@@ -419,40 +419,58 @@ When `Array<T>` runs out of capacity, it grows by **1.5×**. Growth that is smal
 
 **`Fixed<T>` covers known-size**: if the user knows the final size, they should use `Fixed<T>` from the start (stack-allocated, size-locked, zero growth). The `Array<T>` growth factor only matters when the size is genuinely dynamic. There is no `array.withCapacity(n)` API — `Fixed<T>` IS the answer for "I know the size."
 
-### Auto-promotion: `Array<T>` → `Fixed<T>` (hybrid model — three things happen)
+### Auto-promotion: `Array<T>` → `Fixed<T>` (codegen promotion and muted IDE hint built; lint not built)
 
-When the compiler can prove an `Array<T>` declaration is never grown (no `.add()`, `.remove()`, `.resize()`, no call to a function whose signature declares `lend` AND may grow the array), THREE things happen:
+The compiler promotes an `Array<T>` binding when it proves the binding is never grown and a `Fixed<T>` can take its place at every use. The built proof is the list below; the cases after it are designed, not built.
 
-1. **Codegen auto-promotion (silent perf win)**: the compiler emits `Fixed<T>` codegen for the binding — stack-allocated, no heap, no growth tracking. The user gets the perf benefit automatically without rewriting source.
+The proof (`ynz_typeck::array_promotion::promoted_array_lets`, the one producer the hint and the type checker both read) holds for a `let name: Array<T> = [a, b, c]` when:
 
-2. **Muted IDE hint (informational, always-on)**: per [`.claude/rules/inference.md`](../../../.claude/rules/inference.md), the IDE shows a neutral-gray muted hint after the binding (e.g., `// promoted to fixed — never grown`). Click-to-make-explicit converts the source to `Fixed<Int> = [1, 2, 3]`. This surface tells the user the inference happened — they SEE that the compiler made a perf-positive decision, even if they don't act on it. Same protocol as type-inference and ownership-inference muted hints.
+- `T` is `Int`, `Float` or `Boolean`, and the value is a list literal with at least one item (the length is the stack block's size; an empty literal or a value built at run time keeps the heap `Array`).
+- Every use of `name` in the function is one a `Fixed<T>` follows: `count`, `get`, `first`, `last`, `set`, `name[i]`, `name[i] = v`, or `for (x in name)`. Any other use keeps the heap `Array`: an argument (a `Fixed<T>` is not assignable to an `Array<T>` parameter, so promotion would break the call), a returned or stored value, a reassignment, and any call that grows the array (`.add()`, `.remove()`). A call to a function whose parameter is `lend` is one more argument, so it keeps the `Array` whether or not that function grows it.
+- The function is not generic.
 
-3. **Tier 3 lint suggestion (visible teaching surface)**: a Tier 3 lint suggestion (yellow squiggle in IDE, surfaced in compile output) recommends rewriting the source as `Fixed<T>` explicitly for code-review clarity and future-proofing. Per [`docs/internal/implementation/IMP-linting.md`](IMP-linting.md) rule `prefer-fixed-when-immutable`. This surface is the teaching nudge — the lint says "best practice is to write the stricter form yourself."
+**Designed, not built — proof cases** (each keeps the heap `Array`; no design for them exists yet):
+
+- Items that are `String` or a `shape`. The first build covers items that own no heap. A `Fixed` list of strings or shapes keeps one heap cell per item (see "`Fixed<T, N>` in function signatures"), so the stack form saves less, and that saving was not measured.
+- Generic functions. The promotion is decided in the checker's non-generic body check; the generic body check does not apply it.
+- A value whose length is known only at run time, such as `let rows: Array<Int> = makeRows()`. A stack block needs its length when the program is compiled.
+- Passing a promoted array to a function or returning it. A `Fixed<T>` is not assignable to an `Array<T>` parameter or return type, so this use keeps the `Array`; making it promotable would need a design for the call boundary.
+
+**Designed, not built — the Tier 3 lint** `prefer-fixed-when-immutable`: no lint rule by that name exists yet; it waits on card #4421. It is the third surface of the hybrid model, described under "The lint design" below.
+
+When the proof holds, TWO things happen:
+
+1. **Codegen auto-promotion (silent perf win)**: the type checker types the binding as `Fixed<T, N>` (`Checker::promote_array_annotation`), so codegen emits the `Fixed<T>` form with no codegen-side special case — stack-allocated (`alloca [N x i64]`), no heap, no growth tracking. The user gets the perf benefit automatically without rewriting source. Cost: one AST walk per function, O(statements + expressions); no whole-program pass.
+
+2. **Muted IDE hint (informational, always-on)**: `array_to_fixed_promotion_hints` returns, for each promoted binding, the label `// promoted to fixed — never grown` and the span of the written `Array` keyword. The editor (`replacement_marker`) draws a dotted underline on that `Array` and offers the rewrite action "Write 'Fixed' instead of 'Array'", which turns the source into `let nums: Fixed<Int> = [1, 2, 3]`; the label text is carried on the hint and is not drawn. The hover text is the `array_to_fixed_promotion` entry in `registry/features.toml`. The user sees that the compiler made a perf-positive decision, even if they don't act on it.
+
+The two built surfaces answer different questions:
+- The **hint** answers "what did the compiler decide?" — visible always, click to materialize.
+- The **codegen** answers "what runs at runtime?" — invisible, auto-applied.
+
+Hover on the underlined `Array` (the registry text):
+- **WHAT**: The compiler stores this value as a fixed-size `Fixed<T>` instead of a growable `Array<T>`, because this function only reads it, counts it, writes its items in place or loops over it, and never grows it or hands it to anything that expects an `Array`.
+- **WHAT INSTEAD**: Write `Fixed` instead of `Array` in the annotation, for example `let nums: Fixed<Int> = [1, 2, 3]`, or use the rewrite action on the underlined word. If you do need to add items later, keep `Array`.
+- **WHY**: A fixed-size list never has to grow, so it is cheaper to create and use than a growable `Array`, and writing `Fixed` tells readers its size will not change.
+
+#### The lint design (not built; card #4421)
+
+A Tier 3 lint suggestion (yellow squiggle in IDE, surfaced in compile output) would recommend rewriting the source as `Fixed<T>` explicitly for code-review clarity and future-proofing, per `docs/internal/implementation/IMP-linting.md` rule `prefer-fixed-when-immutable`. It is the teaching nudge: "best practice is to write the stricter form yourself." It reads the same `promoted_array_lets` result, so it cannot fire where the compiler did not promote.
 
 ```
-let nums: Array<Int> = [1, 2, 3]   // muted hint: // promoted to fixed — never grown
-                                    // yellow squiggle from prefer-fixed-when-immutable
+let nums: Array<Int> = [1, 2, 3]   // dotted underline on `Array`: promoted to fixed
+                                    // yellow squiggle from prefer-fixed-when-immutable (not built)
                                     // (compiler already emitted Fixed<Int> codegen)
 ```
 
-The three surfaces answer different questions:
-- The **muted hint** answers "what did the compiler decide?" — visible always, click to materialize.
-- The **lint suggestion** answers "what should I write in source?" — actionable, recommends rewrite.
-- The **codegen** answers "what runs at runtime?" — invisible, auto-applied.
-
-Hover tooltip on the muted hint:
-- **WHAT**: The compiler is treating this `Array<Int>` as `Fixed<Int>` because it proved no growth happens. Stack-allocated, no heap, no growth tracking.
-- **WHAT INSTEAD**: Click to convert the source to `Fixed<Int> = [1, 2, 3]`. Behavior identical.
-- **WHY**: `Fixed<T>` is the stricter form when the size is known. The compiler picks it automatically when it's safe; the explicit source form makes the choice visible in code review and prevents a future `.add()` from silently switching the codegen back.
+The lint answers "what should I write in source?" — actionable, recommends a rewrite.
 
 Hover tooltip on the yellow lint squiggle:
 - **WHAT**: This `Array<Int>` is auto-promoted to `Fixed<Int>` codegen — the perf optimization already happened. This lint is about source-level clarity, not perf.
 - **WHAT INSTEAD**: For explicit code as a best practice, write `Fixed<Int> = [1, 2, 3]` so the choice is visible to readers.
 - **WHY**: Writing `Fixed<T>` explicitly makes the perf characteristic obvious in code review (the next reader sees "stack-allocated, can't grow" without having to trace the access pattern) and prevents a future `.add()` from silently forcing the codegen back to heap allocation — if growth is unintended, the explicit `Fixed<T>` makes that future `.add()` a compile error instead of a silent codegen change.
 
-This hybrid model — auto-promote for perf, muted hint for visibility, lint suggestion for explicit-form teaching — is the canonical Yinz pattern for "stricter form fits AND explicit form is typeable." Same model used by `mutable-when-const-suffices` for `let → const` ([`docs/internal/implementation/IMP-linting.md`](IMP-linting.md)).
-
-The hybrid keeps all three: perf is automatic, the inference is visible (muted hint), and the explicit form is taught (lint suggestion). Compiler-internal choices such as auto-Arc and auto-`wait` stay silent because the user cannot write an explicit form.
+Once the lint is built, the hybrid model keeps all three surfaces — auto-promote for perf, hint for visibility, lint for explicit-form teaching — the canonical Yinz pattern for "stricter form fits AND explicit form is typeable". Same model as `mutable-when-const-suffices` for `let → const` ([`docs/internal/implementation/IMP-linting.md`](IMP-linting.md)). Compiler-internal choices such as auto-Arc and auto-`wait` stay silent because the user cannot write an explicit form.
 
 For auto-promotions where the explicit form has NO typeable syntax (e.g., auto-SoA, where there's no `soa Array<T>` keyword in v0.3), only the lint-suggestion surface applies — the muted-hint protocol requires click-to-make-explicit to produce real Yinz syntax. See ["Auto-SoA layout (v0.3-M5)"](#auto-soa-layout-v03-m5) below and [`.claude/rules/inference.md`](../../../.claude/rules/inference.md) "Two Surfaces for the Same Decision" section.
 
