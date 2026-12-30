@@ -276,7 +276,7 @@ The compiler warns each time the word appears, then reads it as an ordinary name
 
 Suggestions are informational. The IDE shows all of them as hints. `ynz build` prints the ones that come from a lint rule as `SUGGESTION:` lines, and the build still succeeds. The hint about an `Array` that could be `Fixed`, or a `let` that could be `const`, shows in the IDE only.
 
-**An array that never grows, and a variable that never changes.** When nothing grows an `Array<T>` after it is created, the compiler stores it as `Fixed<T>`. When nothing reassigns a `let`, the compiler treats it as `const`. The IDE underlines the `Array` or the `let` you wrote with a dotted line. Hover for the explanation. The lightbulb action rewrites the word for you. See [REF-ide-hints.md](REF-ide-hints.md).
+**An array that never grows, and a variable that never changes.** When a function only reads, counts, writes the items of or loops over an `Array<T>` of `Int`, `Float` or `Boolean` that it creates from a list like `[1, 2, 3]`, and never grows it or passes it on, the compiler stores it as `Fixed<T>`. When nothing reassigns a `let`, the compiler treats it as `const`. The IDE underlines the `Array` or the `let` you wrote with a dotted line. Hover for the explanation. The lightbulb action rewrites the word for you. See [REF-ide-hints.md](REF-ide-hints.md).
 
 **Blocking sleep.** The rule `prefer-yielding-sleep` fires on `sleepBlocking` in programs that have a scheduler:
 

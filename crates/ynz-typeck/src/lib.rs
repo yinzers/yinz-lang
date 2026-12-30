@@ -38,6 +38,7 @@
 //! - `builtins` — built-in shape type helper (`Frame`, `SourceLoc`).
 //! - `types` — the [`Type`] enum: all types the type checker knows.
 
+pub mod array_promotion;
 pub mod ast_offset;
 pub mod binding_names;
 pub mod builtins;

@@ -2665,7 +2665,7 @@ placement_category = "Replacement"
 description = "Marks the `Array` in an `Array<T>` annotation with a dotted underline when the compiler stores the value as a fixed-size `Fixed<T>` because nothing ever grows it"
 example_source = "let nums: Array<Int> = [1, 2, 3]"
 example_hint_rendered = "`Array` carries a dotted underline; hover shows why, and the rewrite action turns it into `Fixed<Int>`"
-hover_what = "The compiler stores this value as a fixed-size `Fixed<T>` instead of a growable `Array<T>`, because nothing in this function ever grows it."
+hover_what = "The compiler stores this value as a fixed-size `Fixed<T>` instead of a growable `Array<T>`, because this function only reads it, counts it, writes its items in place or loops over it, and never grows it or hands it to anything that expects an `Array`."
 hover_what_instead = "Write `Fixed` instead of `Array` in the annotation, for example `let nums: Fixed<Int> = [1, 2, 3]`, or use the \"Write 'Fixed' instead of 'Array'\" action on the underlined word. If you do need to add items later, keep `Array`."
 hover_why = "A fixed-size list never has to grow, so it is cheaper to create and use than a growable `Array`, and writing `Fixed` tells readers its size will not change."
 

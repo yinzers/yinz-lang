@@ -423,7 +423,13 @@ When `Array<T>` runs out of capacity, it grows by **1.5×**. Growth that is smal
 
 When the compiler can prove an `Array<T>` declaration is never grown (no `.add()`, `.remove()`, `.resize()`, no call to a function whose signature declares `lend` AND may grow the array), THREE things happen:
 
-1. **Codegen auto-promotion (silent perf win)**: the compiler emits `Fixed<T>` codegen for the binding — stack-allocated, no heap, no growth tracking. The user gets the perf benefit automatically without rewriting source.
+The proof (`ynz_typeck::array_promotion::promoted_array_lets`, the one producer the hint and the type checker both read) holds for a `let name: Array<T> = [a, b, c]` when:
+
+- `T` is `Int`, `Float` or `Boolean`, and the value is a list literal with at least one item (the length is the stack block's size; an empty literal or a value built at run time keeps the heap `Array`).
+- Every use of `name` in the function is one a `Fixed<T>` follows: `count`, `get`, `first`, `last`, `set`, `name[i]`, `name[i] = v`, or `for (x in name)`. Any other use keeps the heap `Array`: an argument (a `Fixed<T>` is not assignable to an `Array<T>` parameter, so promotion would break the call), a returned or stored value, a reassignment, `.add()`, `.remove()`.
+- The function is not generic.
+
+1. **Codegen auto-promotion (silent perf win)**: the type checker types the binding as `Fixed<T, N>` (`Checker::promote_array_annotation`), so codegen emits the `Fixed<T>` form with no codegen-side special case — stack-allocated (`alloca [N x i64]`), no heap, no growth tracking. The user gets the perf benefit automatically without rewriting source. Cost: one AST walk per function, O(statements + expressions); no whole-program pass.
 
 2. **Muted IDE hint (informational, always-on)**: per [`.claude/rules/inference.md`](../../../.claude/rules/inference.md), the IDE shows a neutral-gray muted hint after the binding (e.g., `// promoted to fixed — never grown`). Click-to-make-explicit converts the source to `Fixed<Int> = [1, 2, 3]`. This surface tells the user the inference happened — they SEE that the compiler made a perf-positive decision, even if they don't act on it. Same protocol as type-inference and ownership-inference muted hints.
 

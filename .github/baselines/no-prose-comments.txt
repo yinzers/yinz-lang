@@ -260,7 +260,7 @@
 73 crates/ynz-typeck/src/generics.rs
 36 crates/ynz-typeck/src/heap_moves.rs
 337 crates/ynz-typeck/src/independence.rs
-615 crates/ynz-typeck/src/inlay_hint_passes.rs
+603 crates/ynz-typeck/src/inlay_hint_passes.rs
 74 crates/ynz-typeck/src/intrinsics.rs
 39 crates/ynz-typeck/src/lib.rs
 24 crates/ynz-typeck/src/loop_row_handover.rs

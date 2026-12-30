@@ -46,12 +46,13 @@ Yinz combines four things: **easy syntax**, **real systems skills** (ownership, 
 The IDE tells you when a cheaper form of the same code fits.
 
 ```ynz
-let weekdays: Array<String> = [`Mon`, `Tue`, `Wed`, `Thu`, `Fri`]
+let scores: Array<Int> = [90, 85, 70]
 // IDE HINT: `Array` carries a dotted underline. Hover says:
 //   WHAT:    The compiler stores this value as a fixed-size `Fixed<T>` instead of
-//            a growable `Array<T>`, because nothing in this function ever grows it.
+//            a growable `Array<T>`, because this function only reads it, counts
+//            it, writes its items in place or loops over it.
 //   INSTEAD: Write `Fixed` instead of `Array` in the annotation, for example
-//            `let weekdays: Fixed<String> = [...]`.
+//            `let scores: Fixed<Int> = [...]`.
 //   WHY:     A fixed-size list never has to grow, so it is cheaper to create and
 //            use than a growable `Array`, and writing `Fixed` tells readers its
 //            size will not change.
