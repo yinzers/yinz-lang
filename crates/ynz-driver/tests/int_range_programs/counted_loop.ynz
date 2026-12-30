@@ -1,0 +1,10 @@
+function entrypoint() -> Nothing {
+  let reps: Int = 1000
+  let i: Int = 0
+  let acc: Int = 0
+  while (i < reps) {
+    acc = acc + (i % 7) + 1
+    i = i + 1
+  }
+  print(acc.toString())
+}

@@ -1,0 +1,13 @@
+function total(reps: Int) -> Int {
+  let i: Int = 0
+  let acc: Int = 0
+  while (i < reps) {
+    acc = acc + (i % 7) + 1
+    i = i + 1
+  }
+  return acc
+}
+
+function entrypoint() -> Nothing {
+  print(total(1000).toString())
+}
