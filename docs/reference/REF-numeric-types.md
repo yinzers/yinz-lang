@@ -250,3 +250,15 @@ print(c)                   // 43.5
 ```
 
 Because every conversion is written out, you never lose precision or change how a number behaves without seeing it.
+
+To go the other way, from a `Float` to a `Number`, write `.toNumber()` on the `Float`. The `Number` holds the digits the `Float` prints, so `0.1` stays `0.1`, and a `Float` that already rounded keeps its rounding:
+
+```
+let first: Float = 0.1
+let second: Float = 0.2
+let total: Float = first + second
+let exact = total.toNumber()   // Number
+print(exact)                   // 0.30000000000000004
+```
+
+A `Float` that holds no real value (not a number, or infinity) stops the task with an error when you call `.toNumber()` on it. See `REF-type-conversion` for how to check first.
