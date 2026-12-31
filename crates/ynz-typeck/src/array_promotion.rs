@@ -10,6 +10,7 @@ const METHODS_A_FIXED_LIST_FOLLOWS: [&str; 5] = ["count", "get", "first", "last"
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PromotedArrayLet {
+    pub name: String,
     pub let_span: SourceSpan,
     pub name_span: SourceSpan,
     pub array_keyword_span: SourceSpan,
@@ -66,6 +67,7 @@ fn visit_stmt(
                 candidates.push((
                     name.clone(),
                     PromotedArrayLet {
+                        name: name.clone(),
                         let_span: span.clone(),
                         name_span: name_span.clone(),
                         array_keyword_span,

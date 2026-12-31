@@ -1,12 +1,15 @@
 mod int_overflow_checks_removed;
 mod long_parameter_list;
+mod naming_case;
 mod prefer_fixed_when_immutable;
+mod type_naming;
 mod unused_follows;
 mod unused_function_parameters;
 mod unused_imports;
 mod unused_private_functions;
 mod unused_private_types;
 mod unused_variables;
+mod variable_naming;
 
 use super::{context::LintAnalyses, pass::LintPass};
 
@@ -21,6 +24,8 @@ pub fn builtin_passes() -> Vec<Box<dyn LintPass>> {
         Box::new(unused_private_types::UnusedPrivateTypes),
         Box::new(unused_function_parameters::UnusedFunctionParameters),
         Box::new(unused_follows::UnusedFollows),
+        Box::new(type_naming::TypeNaming),
+        Box::new(variable_naming::VariableNaming),
     ]
 }
 

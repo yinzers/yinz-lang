@@ -88,6 +88,28 @@ function entrypoint() -> Nothing {
 
 The editor offers a quick-fix titled ``Write `Int` instead of `int` `` that rewrites the name for you.
 
+### Names that break the rule
+
+A type you write (`shape`, `options`) whose name starts with a lowercase letter is a compile error, and so is a function, parameter, variable, constant or module whose name starts with a capital letter:
+
+```ynz error
+shape player {
+  name: String
+}
+
+function FetchUser(share hero: player) -> String {
+  return hero.name
+}
+```
+
+```
+The shape name `player` does not start with a capital letter, but the name of a type has to.
+  Write `Player` instead of `player`: `shape Player` where it is declared, and `Player` everywhere it is used.
+  Why: In Yinz a name that starts with a capital letter is a type, and any other name is a variable, a function or a module. With a lowercase start, every place that uses `player` looks like a variable, so a reader cannot tell it is a type without finding where it is declared.
+```
+
+A constant written in capitals (`MAX_ORDERS`) breaks the rule too: write `maxOrders`.
+
 ### Shapes cannot reuse a built-in type name
 
 A shape or union named like a built-in type is a compile error. The reserved names are `Int`, `Float`, `Number`, `Boolean`, `String`, `Range`, `Maybe`, `Array`, `Fixed`, `Map`, `Channel`, `Nothing`, `MapEntry`, `Frame` and `SourceLoc`:

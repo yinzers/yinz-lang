@@ -165,7 +165,7 @@ function entrypoint() -> Nothing {
 ```
 
 ```
-Import name `Player` is already bound by a previous import.
+`Player` is imported twice in this file, so a use of `Player` could mean one import or the other.
 ```
 
 Rename one of them:

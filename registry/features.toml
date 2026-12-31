@@ -3246,6 +3246,60 @@ what_template = "The `for` loop over `{walked}` {write}. That frees the {walkedK
 what_instead_template = "Copy the {walkedKind} into a local before the loop and walk the copy: `let {copyName} = {walked}.copy()`, then `for ({loopVariable} in {copyName})`. The body can then assign `{released}` freely."
 why_template = "Assigning a place replaces its value and releases the old one. This loop reads `{walked}` straight from the value it started with, so once `{released}` is assigned, the next pass of `{loopVariable}` would read a {walkedKind} that was already released. A copy is a {walkedKind} of its own, so the body can change the original while the loop walks the copy."
 
+# v0.4 Tier 1 error rules (IMP-linting.md "Tier 1 — Errors"). `type-naming` and
+# `variable-naming` are LintPass rules (lint/passes); `duplicate-import-name`,
+# `out-of-bounds-literal` and `out-of-precision-literal` are fired where the compiler already
+# stops on them (import resolution, the type check, the parser), through lint_diagnostic.
+[[lint_rule]]
+name = "type-naming"
+severity = "error"
+description = "A shape, contract or options type whose name does not start with a capital letter."
+what_template = "The {kind} name `{name}` does not start with a capital letter, but the name of a type has to."
+what_instead_template = "Write `{suggested}` instead of `{name}`: `{kind} {suggested}` where it is declared, and `{suggested}` everywhere it is used."
+why_template = "In Yinz a name that starts with a capital letter is a type, and any other name is a variable, a function or a module. With a lowercase start, every place that uses `{name}` looks like a variable, so a reader cannot tell it is a type without finding where it is declared."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "variable-naming"
+severity = "error"
+description = "A function, parameter, variable, constant or module name that starts with a capital letter."
+what_template = "The {kind} name `{name}` starts with a capital letter, but only the names of types do."
+what_instead_template = "Write `{suggested}` instead of `{name}`, where it is declared and everywhere it is used."
+why_template = "In Yinz a name that starts with a capital letter is a type, and any other name is a variable, a function or a module. `{name}` is not a type, but it reads like one, so a reader looking at a line that uses it would look for a type called `{name}` that does not exist."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "duplicate-import-name"
+severity = "error"
+description = "Two imports in one file that bring in the same local name."
+what_template = "`{name}` is imported twice in this file, so a use of `{name}` could mean one import or the other."
+what_instead_template = "Give the second import another name: `{replacement}`, then write `{new_name}` where you mean that one."
+why_template = "A name in one file can stand for only one imported thing. With two imports called `{name}`, neither the compiler nor a reader can tell which one a use of `{name}` means. A second name makes each use say which import it comes from."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-modules.md"
+
+[[lint_rule]]
+name = "out-of-bounds-literal"
+severity = "error"
+description = "A `Fixed` list read or written with a literal index that is past its last item."
+what_template = "The index {index} is past the end of this list, which holds {length} items."
+what_instead_template = "Use an index inside the list: {valid_indexes}."
+why_template = "The list holds exactly {length} items and the compiler can see that none of them is number {index}, so this access can never find an item: {consequence}."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-collections.md"
+
+[[lint_rule]]
+name = "out-of-precision-literal"
+severity = "error"
+description = "A `Number<N>` whose literal N is outside 1 to 4096."
+what_template = "`Number<{written}>` asks for {written} digits of precision, but `Number<N>` allows only 1 to 4096."
+what_instead_template = "Write `Number<{suggested}>`, or any whole number from 1 to 4096 that covers the digits you need."
+why_template = "A `Number<N>` value takes memory in proportion to N, and every calculation on it gets slower as N grows. Stopping N at 4096 keeps each value to about 1.7 KB and each calculation fast, and 4096 digits is far more than everyday math, money or physics needs."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-numeric-types.md"
+
 [[diagnostic_template]]
 kind_name = "WalkedCollectionRemovedFromInLoop"
 what_template = "The `for` loop over `{walked}` calls `{call}`, which removes an item from `{removedFrom}`. That changes the {walkedKind} the loop is still walking."

@@ -80,9 +80,8 @@ print(precise)
 
 ```
 let huge: Number<5000> = 0.001
-// COMPILE ERROR: Expected a precision value between 1 and 4096 inside `Number<N>`.
-// Write `Number<34>` for the default 34-digit decimal.
-// The number in `Number<N>` sets how many decimal digits of precision you get.
+// COMPILE ERROR: `Number<5000>` asks for 5000 digits of precision, but `Number<N>` allows only 1 to 4096.
+// Write `Number<4096>`, or any whole number from 1 to 4096 that covers the digits you need.
 ```
 
 **Mixing precisions in math** gives the higher precision automatically:
