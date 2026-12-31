@@ -115,6 +115,29 @@ pub struct RunOutput {
     pub exit_code: i32,
 }
 
+pub fn without_temporary_directory(stderr: &str) -> String {
+    stderr
+        .split_inclusive(char::is_whitespace)
+        .map(|word| match word.find("program.ynz") {
+            Some(position) => word[position..].to_string(),
+            None => word.to_string(),
+        })
+        .collect()
+}
+
+pub fn assert_same_run(label: &str, pruned: &RunOutput, kept: &RunOutput) {
+    assert_eq!(pruned.stdout, kept.stdout, "{label}: stdout differs");
+    assert_eq!(
+        without_temporary_directory(&pruned.stderr),
+        without_temporary_directory(&kept.stderr),
+        "{label}: stderr differs"
+    );
+    assert_eq!(
+        pruned.exit_code, kept.exit_code,
+        "{label}: exit code differs"
+    );
+}
+
 /// The `YNZ_ALLOC_COUNTER_OUTPUT` file of a finished run.
 #[derive(Debug)]
 pub struct Counters {
@@ -208,6 +231,14 @@ pub fn build_source_forming_fused_group(program: &str, label: &str, no_optimize:
 /// a template (one per spawn count, say) rather than keeping a file for each.
 pub fn build_source(program: &str, label: &str, no_optimize: bool) -> Built {
     build_source_with_arguments(program, label, no_optimize, &[])
+}
+
+pub fn build_source_keeping_all_overflow_checks(
+    program: &str,
+    label: &str,
+    no_optimize: bool,
+) -> Built {
+    build_source_with_arguments(program, label, no_optimize, &["--keep-all-overflow-checks"])
 }
 
 pub fn build_source_no_auto_parallel(program: &str, label: &str, no_optimize: bool) -> Built {
@@ -1354,7 +1385,7 @@ macro_rules! shared_block_high_cases {
 
 pub fn spike_host_trampoline_count(ir: &str) -> usize {
     ir.lines()
-        .filter(|line| line.starts_with("define") && line.contains("@__ynz_spike_trampoline_"))
+        .filter(|line| line.starts_with("define") && line.contains("@\"__ynz_spike_trampoline_"))
         .count()
 }
 

@@ -15,6 +15,8 @@ metadata:
 
 The 13 rules with full reasoning. This file adds the "why" behind each one.
 
+Yinz is meant to be both the easiest and the fastest low-level language. Each rule below serves both goals, and no other language is the standard Yinz has to match.
+
 When two rules conflict, first find a design that satisfies both, usually by having the compiler do the work and show it. If none exists, the lower number wins. Readability against speed, and any safety opt-out for kernel code, need Chief's confirmation.
 
 ---
@@ -51,7 +53,7 @@ Every check that can run at compile time does. A failure that can't (file and ne
 ---
 
 **3. The compiler is a teacher**
-Errors and IDE teaching hints explain what went wrong (or what's happening) AND why. Suggestions explain why one approach is better than another: speed, clarity, or the usual Yinz style. Every compiler message AND every IDE hint answers three questions: WHAT happened (or is happening), WHAT to do instead (or how to write it out), and WHY. The compiler is not just a checker. It acts like a senior developer coaching a junior one.
+Errors and IDE teaching hints explain what went wrong (or what's happening) AND why. Suggestions explain why one approach is better than another: speed, clarity, or the usual Yinz style. Every compiler message AND every IDE hint answers three questions: WHAT happened (or is happening), WHAT to do instead (or how to write it out), and WHY. The compiler is not just a checker. It acts like a patient coach for someone who has never programmed.
 
 The WHY must be **specific to the code in front of you**, not generic. The compiler knows the types, how each variable is used, and the code around it, so it should use that. "Avoids allocation" is generic. "scores isn't used again after this line — sortInPlace() skips the allocation because you only need the sorted version" is specific. A generic WHY is a fallback for when the compiler has nothing more specific, not the standard.
 
@@ -80,7 +82,7 @@ Teaching is a core goal of the language. For the full reasoning, the required th
 ---
 
 **4. Self-documenting syntax**
-Every keyword, function, and pattern should be readable by a junior developer who has never seen Yinz. If someone needs docs to understand what a line does, the design failed.
+Every keyword, function, and pattern should read clearly to someone who has never programmed. If a line needs docs to explain it, the design failed.
 
 *Why*: A keyword you can guess beats one you must look up. `lend` in a signature says "this function borrows the value to change it" in one plain word. Every design decision should aim for guessable.
 
@@ -89,7 +91,7 @@ Every keyword, function, and pattern should be readable by a junior developer wh
 **5. Human-readable over programmer jargon**
 `options` not `enum`. `follows` not `implements`. `Nothing` not `void`. If a non-programmer could guess a keyword's meaning, the naming is right.
 
-*Why*: The stated goal is to be welcoming to junior developers. Every term that needs computer-science background is a barrier. Plain English words are easy to remember and to guess, and need no prior knowledge.
+*Why*: Yinz is meant to be learnable by someone who has never programmed. Every term that needs computer-science background is a barrier. Plain English words are easy to remember and to guess, and need no prior knowledge.
 
 **Exception — union syntax uses `|`, not `or`**: Yinz writes union types as `shape Outcome = Success | Failure`. `or` is a prose word, while `|` is unambiguous. Boolean operators are symbols too: `&&`, `||`, `!`.
 
@@ -115,7 +117,7 @@ Choices the compiler makes for you (sharing a value across threads with an owner
 **7. Efficiency first, dynamic after**
 The default behavior is always the most performant option. Developers opt INTO slower/flexible behavior explicitly.
 
-*Why*: Junior developers don't know which choices are fast. If fixed arrays are the default, a map lookup is visibly a different type, and the compiler suggests shapes over maps, then beginner code is fast by default. Experienced developers can always opt in to dynamic behavior when they need it.
+*Why*: Someone who has never programmed does not know which choices are fast. If fixed arrays are the default, a map lookup is visibly a different type, and the compiler suggests shapes over maps, then beginner code is fast by default. Experienced developers can always opt in to dynamic behavior when they need it.
 
 **Corollary — automatic upgrade**: when the compiler can prove that a stricter or faster form of your code fits how you actually use it, it uses that form automatically AND shows you the choice. Three things happen: (1) the compiled code silently uses the faster form, (2) a muted IDE hint shows what was chosen (when you could type the explicit form), (3) a lint suggestion teaches you to write the explicit form. Examples: an `Array<T>` that never grows is compiled as `Fixed<T>`; a `let` that is never reassigned is treated as `const`; hot field-access loops get a faster memory layout; a value shared across threads gets an owner count. Yinz promises to be fast by design, even for beginners, and this pattern delivers it. An upgrade with no teaching is magic, and a suggestion with no upgrade punishes laziness. Yinz does both.
 
@@ -140,10 +142,9 @@ shape Player {
 }
 
 function entrypoint() -> Nothing {
-  let fallback: Player = { name: `Guest`, health: 1 }
   let first: Player = { name: `Ana`, health: 100 }
   let players: Array<Player> = [first]
-  let health = players.get(0).or(fallback).health
+  let health = players.get(0).health
   print(health.toString())
 }
 ```
@@ -157,11 +158,9 @@ shape Player {
 }
 
 function entrypoint() -> Nothing {
-  let fallback: Player = { name: `Guest`, health: 1 }
   let first: Player = { name: `Ana`, health: 100 }
   let players: Array<Player> = [first]
-  let found = players.get(0)
-  let player = found.or(fallback)
+  let player = players.get(0)
   let health = player.health
   print(health.toString())
 }
@@ -185,10 +184,10 @@ If something can be `.method()` with autocomplete, it should be. No cryptic symb
 
 ---
 
-**12. Familiar syntax**
-Borrow from TypeScript/JavaScript wherever possible.
+**12. Most intuitive syntax**
+Choose the syntax that someone who has never programmed would most likely guess, drawing on any language. Invent a new form only when it is clearly more obvious than anything that exists, not merely different. TypeScript is a good source of guessable forms, not the measure.
 
-*Why*: There are tens of millions of JS/TS developers. If they feel at home on day one, adoption starts from a much larger base. `let`, `const`, backtick interpolation — free familiarity.
+*Why*: Syntax a newcomer would guess needs no learning, and that is what makes Yinz easy. Programmers, tutorials and AI coding tools have never seen an invented form, so it has to earn that cost. `let`, `const` and backtick interpolation are guessable and already widely used.
 
 ---
 

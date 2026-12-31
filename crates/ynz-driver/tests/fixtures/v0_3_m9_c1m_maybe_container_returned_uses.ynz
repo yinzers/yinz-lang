@@ -2,7 +2,7 @@
 // under `.or`, handed to a `give` parameter, stored in a list literal, stored with `.add` and bound
 // by `let`, each payload is freed once. Expected output: `true`, `3`, `3`, `3`, `1`, `1`.
 
-function pick(share rows: Array<Array<Int>>) -> Maybe<Array<Int>> {
+function pick(share rows: Map<Int, Array<Int>>) -> Maybe<Array<Int>> {
   return rows.get(0)
 }
 
@@ -12,7 +12,7 @@ function sizeOf(give items: Maybe<Array<Int>>) -> Int {
 }
 
 function entrypoint() -> Nothing {
-  let rows: Array<Array<Int>> = [[1, 2, 3], [4]]
+  let rows: Map<Int, Array<Int>> = { 0: [1, 2, 3], 1: [4] }
   print(pick(rows).exists())
   let fallback: Array<Int> = [9]
   let chosen = pick(rows).or(fallback)

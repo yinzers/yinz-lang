@@ -25,7 +25,7 @@ function tailSuspending() -> Int {
   wait sleep(1)
   let second: Array<Int> = [4, 5]
   wait sleep(1)
-  return first.count() + second.count() + second[0].or(0)
+  return first.count() + second.count() + second[0]
 }
 
 function entrypoint() -> Nothing {

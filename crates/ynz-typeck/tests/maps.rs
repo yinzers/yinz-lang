@@ -176,34 +176,30 @@ function entrypoint() -> Nothing {
 }
 "#
         => clean;
-    map_entries_is_an_array_of_map_entries_and_is_clean:
+    map_entries_is_refused_as_not_built_yet:
         r#"
 function entrypoint() -> Nothing {
     let m: Map<String, Int> = { `alice`: 90 }
     let entries = m.entries()
-    for (e in entries) {
-        print(e.key)
-        print(e.value.toString())
-    }
 }
 "#
-        => clean;
-    map_clear_is_clean:
+        => 1;
+    map_clear_is_refused_as_not_built_yet:
         r#"
 function entrypoint() -> Nothing {
     let m: Map<String, Int> = { `alice`: 90 }
     m.clear()
 }
 "#
-        => clean;
-    map_find_is_a_maybe_and_is_clean:
+        => 1;
+    map_find_is_refused_as_not_built_yet:
         r#"
 function entrypoint() -> Nothing {
     let m: Map<String, Int> = { `alice`: 90 }
     let v: Maybe<Int> = m.find(`alice`)
 }
 "#
-        => clean;
+        => 1;
     a_for_loop_over_a_map_binds_the_entry_key_and_is_clean:
         r#"
 function entrypoint() -> Nothing {

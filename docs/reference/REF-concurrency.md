@@ -237,7 +237,7 @@ function loadPlayer(name: String) -> Player {
   return player
 }
 
-function findNickname(names: Array<String>, index: Int) -> Maybe<String> {
+function findNickname(names: Map<Int, String>, index: Int) -> Maybe<String> {
   sleep(10)
   return names.get(index)
 }
@@ -249,7 +249,7 @@ function slowEcho<T>(value: T) -> T {
 
 function entrypoint() -> Nothing {
   let player = loadPlayer(`Ana`)
-  let nicknames: Array<String> = [`Ace`, `Bo`]
+  let nicknames: Map<Int, String> = { 0: `Ace`, 1: `Bo` }
   let nickname = findNickname(nicknames, 1)
   let games = slowEcho(12)
   sleep(10)

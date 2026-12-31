@@ -19,9 +19,7 @@ function entrypoint() -> Nothing {
   a.qty = 9
   a.price = 90
   let s0 = pair[0]
-  if (s0.exists()) {
-    print(s0.value.qty)
-    print(s0.value.price)
-  }
+  print(s0.qty)
+  print(s0.price)
   print(a.qty)
 }

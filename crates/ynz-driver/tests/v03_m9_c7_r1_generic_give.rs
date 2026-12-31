@@ -165,9 +165,9 @@ shape Row {
   name: String
 }
 function burn<T>(share value: T) -> Nothing {
-  let items: Array<T> = []
+  let items: Map<Int, T> = {}
   value.copy()
-  items.get(0).or(value.copy())
+  items.get(0)
   print(1)
 }
 function entrypoint() -> Nothing {

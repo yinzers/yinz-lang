@@ -213,21 +213,21 @@ const MAP_OF_ARRAYS: Case = Case {
 const SHAPE_WITH_EVERY_KIND_OF_FIELD: Case = Case {
         declarations: "shape Tag {\n  name: String\n  id: Int\n}\nshape Bundle {\n  label: String\n  rows: Array<Int>\n  table: Map<String, Int>\n  inner: Tag\n  note: Maybe<String>\n  id: Int\n}\n",
         value_type: "Bundle",
-        setup: "  let labels: Array<String> = [`n`]\n  let rows: Array<Int> = [1, 2]\n  let table: Map<String, Int> = {}\n  table.set(`k`, 1)\n  let inner: Tag = { name: `i`, id: 2 }\n  let value: Bundle = { label: `l`, rows: rows, table: table, inner: inner, note: labels.get(0), id: 3 }\n",
+        setup: "  let labels: Map<Int, String> = { 0: `n` }\n  let rows: Array<Int> = [1, 2]\n  let table: Map<String, Int> = {}\n  table.set(`k`, 1)\n  let inner: Tag = { name: `i`, id: 2 }\n  let value: Bundle = { label: `l`, rows: rows, table: table, inner: inner, note: labels.get(0), id: 3 }\n",
         read: "  print(value.id)\n",
     };
 
 const MAYBE_OF_STRING: Case = Case {
     declarations: "",
     value_type: "Maybe<String>",
-    setup: "  let labels: Array<String> = [`n`]\n  let value = labels.get(0)\n",
+    setup: "  let labels: Map<Int, String> = { 0: `n` }\n  let value = labels.get(0)\n",
     read: "  print(value.or(`none`))\n",
 };
 
 const MAYBE_OF_SHAPE: Case = Case {
         declarations: TAG,
         value_type: "Maybe<Tag>",
-        setup: "  let tag: Tag = { name: `t`, id: 1 }\n  let tags: Array<Tag> = [tag]\n  let value = tags.get(0)\n",
+        setup: "  let tag: Tag = { name: `t`, id: 1 }\n  let tags: Map<Int, Tag> = { 0: tag }\n  let value = tags.get(0)\n",
         read: "  print(value.exists())\n",
     };
 
@@ -235,14 +235,14 @@ const FIXED_OF_STRINGS: Case = Case {
     declarations: "",
     value_type: "Fixed<String>",
     setup: "  let value: Fixed<String> = [`p`, `q`]\n",
-    read: "  print(value[0].or(`none`))\n",
+    read: "  print(value[0])\n",
 };
 
 const FIXED_OF_SHAPES: Case = Case {
         declarations: TAG,
         value_type: "Fixed<Tag>",
         setup: "  let first: Tag = { name: `a`, id: 1 }\n  let second: Tag = { name: `b`, id: 2 }\n  let fallback: Tag = { name: `none`, id: 0 }\n  let value: Fixed<Tag> = [first, second]\n",
-        read: "  let item: Tag = value[0].or(fallback)\n  print(item.id)\n",
+        read: "  let item: Tag = value[0]\n  print(item.id)\n",
     };
 
 const SHAPE_WITH_A_UNION_FIELD: Case = Case {
@@ -264,7 +264,7 @@ const SHAPE_WITH_A_CHANNEL_FIELD: Case = Case {
 const PLAIN_STRING: Case = Case {
         declarations: "",
         value_type: "String",
-        setup: "  let labels: Array<String> = [`heap string`]\n  let maybeLabel: Maybe<String> = labels.get(0)\n  let value: String = maybeLabel.or(`none`)\n",
+        setup: "  let labels: Map<Int, String> = { 0: `heap string` }\n  let maybeLabel: Maybe<String> = labels.get(0)\n  let value: String = maybeLabel.or(`none`)\n",
         read: "  print(value)\n",
     };
 
@@ -429,14 +429,14 @@ handed_over_string_high_case! {
     owned_last_use_of_a_binding_state_machine_callee, true, "  let count: Int = 5\n  let value: String = `n=${count}`\n", "value", true, false;
     owned_last_use_of_a_binding_give_cpu_callee, true, "  let count: Int = 5\n  let value: String = `n=${count}`\n", "value", false, true;
     owned_last_use_of_a_binding_give_state_machine_callee, true, "  let count: Int = 5\n  let value: String = `n=${count}`\n", "value", true, true;
-    last_use_of_a_binding_cpu_callee, false, "  let labels: Array<String> = [`heap string`]\n  let maybeLabel: Maybe<String> = labels.get(0)\n  let value: String = maybeLabel.or(`none`)\n", "value", false, false;
-    last_use_of_a_binding_state_machine_callee, false, "  let labels: Array<String> = [`heap string`]\n  let maybeLabel: Maybe<String> = labels.get(0)\n  let value: String = maybeLabel.or(`none`)\n", "value", true, false;
-    last_use_of_a_binding_give_cpu_callee, false, "  let labels: Array<String> = [`heap string`]\n  let maybeLabel: Maybe<String> = labels.get(0)\n  let value: String = maybeLabel.or(`none`)\n", "value", false, true;
-    last_use_of_a_binding_give_state_machine_callee, false, "  let labels: Array<String> = [`heap string`]\n  let maybeLabel: Maybe<String> = labels.get(0)\n  let value: String = maybeLabel.or(`none`)\n", "value", true, true;
-    fresh_value_cpu_callee, false, "  let labels: Array<String> = [`heap string`]\n  let maybeLabel: Maybe<String> = labels.get(0)\n", "maybeLabel.or(`none`)", false, false;
-    fresh_value_state_machine_callee, false, "  let labels: Array<String> = [`heap string`]\n  let maybeLabel: Maybe<String> = labels.get(0)\n", "maybeLabel.or(`none`)", true, false;
-    fresh_value_give_cpu_callee, false, "  let labels: Array<String> = [`heap string`]\n  let maybeLabel: Maybe<String> = labels.get(0)\n", "maybeLabel.or(`none`)", false, true;
-    fresh_value_give_state_machine_callee, false, "  let labels: Array<String> = [`heap string`]\n  let maybeLabel: Maybe<String> = labels.get(0)\n", "maybeLabel.or(`none`)", true, true;
+    last_use_of_a_binding_cpu_callee, false, "  let labels: Map<Int, String> = { 0: `heap string` }\n  let maybeLabel: Maybe<String> = labels.get(0)\n  let value: String = maybeLabel.or(`none`)\n", "value", false, false;
+    last_use_of_a_binding_state_machine_callee, false, "  let labels: Map<Int, String> = { 0: `heap string` }\n  let maybeLabel: Maybe<String> = labels.get(0)\n  let value: String = maybeLabel.or(`none`)\n", "value", true, false;
+    last_use_of_a_binding_give_cpu_callee, false, "  let labels: Map<Int, String> = { 0: `heap string` }\n  let maybeLabel: Maybe<String> = labels.get(0)\n  let value: String = maybeLabel.or(`none`)\n", "value", false, true;
+    last_use_of_a_binding_give_state_machine_callee, false, "  let labels: Map<Int, String> = { 0: `heap string` }\n  let maybeLabel: Maybe<String> = labels.get(0)\n  let value: String = maybeLabel.or(`none`)\n", "value", true, true;
+    fresh_value_cpu_callee, false, "  let labels: Map<Int, String> = { 0: `heap string` }\n  let maybeLabel: Maybe<String> = labels.get(0)\n", "maybeLabel.or(`none`)", false, false;
+    fresh_value_state_machine_callee, false, "  let labels: Map<Int, String> = { 0: `heap string` }\n  let maybeLabel: Maybe<String> = labels.get(0)\n", "maybeLabel.or(`none`)", true, false;
+    fresh_value_give_cpu_callee, false, "  let labels: Map<Int, String> = { 0: `heap string` }\n  let maybeLabel: Maybe<String> = labels.get(0)\n", "maybeLabel.or(`none`)", false, true;
+    fresh_value_give_state_machine_callee, false, "  let labels: Map<Int, String> = { 0: `heap string` }\n  let maybeLabel: Maybe<String> = labels.get(0)\n", "maybeLabel.or(`none`)", true, true;
     literal_cpu_callee, false, "", "`literal`", false, false;
     literal_state_machine_callee, false, "", "`literal`", true, false;
     literal_give_cpu_callee, false, "", "`literal`", false, true;

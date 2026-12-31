@@ -20,9 +20,12 @@ function entrypoint() -> Nothing {
   let i: Int = 0
   let total: Int = 0
   while (i < 100) {
-    let per: Array<Int> = [i]
+    let per: Array<Int> = []
+    per.add(i)
     if (i > 50) {
-      let extra: Array<Int> = [i, i]
+      let extra: Array<Int> = []
+      extra.add(i)
+      extra.add(i)
       total = total + extra.count()
     }
     total = total + per.count()
@@ -34,14 +37,21 @@ function entrypoint() -> Nothing {
 
 const FOR_LOOPS: &str = "
 function entrypoint() -> Nothing {
-  let rows: Array<Int> = [1, 2, 3]
+  let rows: Array<Int> = []
+  rows.add(1)
+  rows.add(2)
+  rows.add(3)
   let total: Int = 0
   for (row in rows) {
-    let doubled: Array<Int> = [row, row]
+    let doubled: Array<Int> = []
+    doubled.add(row)
+    doubled.add(row)
     total = total + doubled.count()
   }
   for (index in range(3)) {
-    let pair: Array<Int> = [index, index]
+    let pair: Array<Int> = []
+    pair.add(index)
+    pair.add(index)
     total = total + pair.count()
   }
   let names: Array<String> = [`a`, `b`]
@@ -61,15 +71,21 @@ function entrypoint() -> Nothing {
     let pick: Int = i % 3
     if (pick) {
       0 => {
-        let zero: Array<Int> = [i]
+        let zero: Array<Int> = []
+        zero.add(i)
         total = total + zero.count()
       }
       1 => {
-        let one: Array<Int> = [i, i]
+        let one: Array<Int> = []
+        one.add(i)
+        one.add(i)
         total = total + one.count()
       }
       else => {
-        let other: Array<Int> = [i, i, i]
+        let other: Array<Int> = []
+        other.add(i)
+        other.add(i)
+        other.add(i)
         total = total + other.count()
       }
     }
@@ -113,12 +129,18 @@ function entrypoint() -> Nothing {
 
 const EARLY_RETURN: &str = "
 function pick(stopAt: Int) -> Int {
-  let anchor: Array<Int> = [1, 2, 3]
+  let anchor: Array<Int> = []
+  anchor.add(1)
+  anchor.add(2)
+  anchor.add(3)
   let i: Int = 0
   while (i < 3) {
-    let per: Array<Int> = [i, i]
+    let per: Array<Int> = []
+    per.add(i)
+    per.add(i)
     if (i == stopAt) {
-      let marker: Array<Int> = [7]
+      let marker: Array<Int> = []
+      marker.add(7)
       return per.count() + anchor.count() + marker.count() - 1
     }
     i = i + 1
@@ -139,10 +161,13 @@ function entrypoint() -> Nothing {
 
 const MAIN_RETURN: &str = "
 function entrypoint() -> Nothing {
-  let outer: Array<Int> = [1, 2]
+  let outer: Array<Int> = []
+  outer.add(1)
+  outer.add(2)
   let words: String = `done`.toUpperCase()
   if (outer.count() == 2) {
-    let inner: Array<Int> = [3]
+    let inner: Array<Int> = []
+    inner.add(3)
     print(words)
     print(inner.count())
     return
@@ -174,7 +199,9 @@ function inner() -> Int errors {
 }
 
 function outer() -> Int errors {
-  let scratch: Array<Int> = [1, 2]
+  let scratch: Array<Int> = []
+  scratch.add(1)
+  scratch.add(2)
   let value = inner()
   return value + scratch.count()
 }
@@ -205,7 +232,7 @@ function collect() -> Array<String> {
 function entrypoint() -> Nothing {
   let rows: Array<String> = collect()
   print(rows.count().toString())
-  print(rows[3].or(`none`))
+  print(rows[3])
 }
 ";
 
@@ -224,7 +251,7 @@ function entrypoint() -> Nothing {
   let b: Array<String> = keep(false)
   print(a.count().toString())
   print(b.count().toString())
-  print(a[0].or(`none`))
+  print(a[0])
 }
 ";
 
@@ -285,15 +312,15 @@ shape Row {
   name: String
   vals: Array<Int>
 }
-function find(share rows: Array<Row>, index: Int) -> Maybe<Row> {
+function find(share rows: Map<Int, Row>, index: Int) -> Maybe<Row> {
   return rows.get(index)
 }
-function findName(share names: Array<String>, index: Int) -> Maybe<String> {
+function findName(share names: Map<Int, String>, index: Int) -> Maybe<String> {
   return names.get(index)
 }
 function entrypoint() -> Nothing {
-  let rows: Array<Row> = [{ name: `a${1}`, vals: [1] }, { name: `b${2}`, vals: [2, 3] }]
-  let names: Array<String> = [`x${1}`, `y${2}`]
+  let rows: Map<Int, Row> = {0: { name: `a${1}`, vals: [1] }, 1: { name: `b${2}`, vals: [2, 3] }}
+  let names: Map<Int, String> = {0: `x${1}`, 1: `y${2}`}
   let total: Int = 0
   for (index in range(0, 6)) {
     let fallback: Row = { name: `d`, vals: [] }

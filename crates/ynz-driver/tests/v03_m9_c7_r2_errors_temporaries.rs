@@ -105,7 +105,7 @@ function makeTag(n: Int) -> Tag errors {
 function eat(give text: String) -> Int {
   return text.count()
 }
-function find(share list: Array<String>, index: Int) -> Maybe<String> {
+function find(share list: Map<Int, String>, index: Int) -> Maybe<String> {
   return list.get(index)
 }
 function viaReturn(n: Int) -> String {
@@ -114,14 +114,16 @@ function viaReturn(n: Int) -> String {
 function entrypoint() -> Nothing {
   let fallbackTag: Tag = { name: `z` }
   let words: Array<String> = []
+  let table: Map<Int, String> = {}
   let held: Array<Tag> = []
   let i: Int = 0
   let t: Int = 0
   while (i < 10) {
     t = t + eat(make(i).or(`z`))
     words.add(make(i).or(`z`))
+    table.set(i, make(i).or(`z`))
     held.add(makeTag(i).or(fallbackTag).copy())
-    t = t + eat(find(words, 0).or(`z`))
+    t = t + eat(find(table, 0).or(`z`))
     t = t + viaReturn(i).count()
     i = i + 1
   }
@@ -179,7 +181,7 @@ function eatText(give text: String) -> Int {
 function eatPair(give first: String, give second: String) -> Int {
   return first.count() + second.count()
 }
-function findText(share rows: Array<String>, index: Int) -> Maybe<String> {
+function findText(share rows: Map<Int, String>, index: Int) -> Maybe<String> {
   return rows.get(index)
 }
 function make(n: Int) -> String errors {
@@ -187,8 +189,8 @@ function make(n: Int) -> String errors {
   return a.toUpperCase()
 }
 function entrypoint() -> Nothing {
-  let rows: Array<String> = [`abc`]
-  let emptyRows: Array<String> = []
+  let rows: Map<Int, String> = {0: `abc`}
+  let emptyRows: Map<Int, String> = {}
   let t: Int = 0
   for (i in range(0, 5)) {
     t = t + eatText(findText(rows, 0).or(`z`))

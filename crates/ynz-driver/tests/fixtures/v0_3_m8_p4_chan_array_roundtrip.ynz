@@ -26,8 +26,8 @@ function entrypoint() -> Nothing {
   if (got.exists()) {
     let rows = got.value
     print(rows.count().toString())
-    let first = rows[0].or(-1)
-    let last = rows[2].or(-1)
+    let first = rows[0]
+    let last = rows[2]
     print(first.toString())
     print(last.toString())
   }

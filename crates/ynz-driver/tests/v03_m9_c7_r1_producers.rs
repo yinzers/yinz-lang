@@ -85,12 +85,12 @@ shape Part {
   qty: Int
 }
 function entrypoint() -> Nothing {
-  let parts: Array<Part> = [{qty: 1}, {qty: 2}]
+  let parts: Map<Int, Part> = {0: {qty: 1}, 1: {qty: 2}}
   let first: Maybe<Part> = parts.get(0)
   let saved: Maybe<Part> = first.copy()
   let again: Maybe<Part> = parts.get(1)
   again = first.copy()
-  let numbers: Array<Int> = [4, 5]
+  let numbers: Map<Int, Int> = {0: 4, 1: 5}
   let held: Maybe<Int> = numbers.get(1)
   let heldCopy: Maybe<Int> = held.copy()
   let missing: Maybe<Part> = parts.get(9)
@@ -104,12 +104,12 @@ shape Tag {
   name: String
 }
 function entrypoint() -> Nothing {
-  let tags: Array<Tag> = [{name: `x`}, {name: `yy`}]
+  let tags: Map<Int, Tag> = {0: {name: `x`}, 1: {name: `yy`}}
   let first: Maybe<Tag> = tags.get(1)
   let boxed: Array<Maybe<Tag> > = [first.copy()]
   boxed.set(0, first.copy())
   boxed.add(first.copy())
-  let numbers: Array<Int> = [1, 2]
+  let numbers: Map<Int, Int> = {0: 1, 1: 2}
   let held: Maybe<Int> = numbers.get(1)
   let heldBoxed: Array<Maybe<Int> > = [held.copy()]
   print(boxed.count() + heldBoxed.count())
@@ -127,7 +127,7 @@ function copyOf(share found: Maybe<Tag>) -> Maybe<Tag> {
   return found.copy()
 }
 function entrypoint() -> Nothing {
-  let tags: Array<Tag> = [{name: `x`}, {name: `yy`}]
+  let tags: Map<Int, Tag> = {0: {name: `x`}, 1: {name: `yy`}}
   let first: Maybe<Tag> = tags.get(1)
   let total: Int = first.copy().or({name: `z`}).name.count()
   total = total + nameLength(first.copy())
@@ -195,7 +195,7 @@ shape Slot {
   count: Maybe<Int>
 }
 function entrypoint() -> Nothing {
-  let parts: Array<Part> = [{qty: 1}, {qty: 2}]
+  let parts: Map<Int, Part> = {0: {qty: 1}, 1: {qty: 2}}
   let current: Maybe<Part> = parts.get(0)
   let missing: Maybe<Part> = parts.get(9)
   let holder: Holder = { found: missing.copy() }
@@ -212,11 +212,11 @@ const MAYBE_RETURNED: &str = "
 shape Tag {
   name: String
 }
-function firstTag(share list: Array<Tag>) -> Maybe<Tag> {
+function firstTag(share list: Map<Int, Tag>) -> Maybe<Tag> {
   let found = list.get(0)
   return found
 }
-function ownedTag(share list: Array<Tag>) -> Maybe<Tag> {
+function ownedTag(share list: Map<Int, Tag>) -> Maybe<Tag> {
   let found: Maybe<Tag> = list.get(0)
   let mine: Maybe<Tag> = found.copy()
   return mine
@@ -224,13 +224,13 @@ function ownedTag(share list: Array<Tag>) -> Maybe<Tag> {
 function passThrough(share found: Maybe<Tag>) -> Maybe<Tag> {
   return found
 }
-function firstWord(share list: Array<String>) -> Maybe<String> {
+function firstWord(share list: Map<Int, String>) -> Maybe<String> {
   let found = list.get(0)
   return found
 }
 function entrypoint() -> Nothing {
-  let tags: Array<Tag> = [{name: `n`}]
-  let words: Array<String> = [`aa`, `b`]
+  let tags: Map<Int, Tag> = {0: {name: `n`}}
+  let words: Map<Int, String> = {0: `aa`, 1: `b`}
   let first = firstTag(tags)
   let owned = ownedTag(tags)
   let through = passThrough(first)
@@ -246,7 +246,7 @@ const MAYBE_PERSISTED_AND_GIVEN: &str = "
 shape Tag {
   name: String
 }
-function firstTag(share list: Array<Tag>) -> Maybe<Tag> {
+function firstTag(share list: Map<Int, Tag>) -> Maybe<Tag> {
   let found = list.get(0)
   return found
 }
@@ -257,7 +257,7 @@ function eatTag(give found: Maybe<Tag>) -> Int {
   return found.or({name: `z`}).name.count()
 }
 function entrypoint() -> Nothing {
-  let tags: Array<Tag> = [{name: `n`}]
+  let tags: Map<Int, Tag> = {0: {name: `n`}}
   let text: String = `hello`
   let boxed: Array<Maybe<Tag> > = [firstTag(tags)]
   boxed.add(firstTag(tags))

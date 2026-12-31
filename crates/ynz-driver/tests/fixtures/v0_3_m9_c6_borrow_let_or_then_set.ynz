@@ -4,8 +4,8 @@
 function entrypoint() -> Nothing {
   let rows: Array<Array<Int>> = [[10, 20, 30]]
   let fallback: Array<Int> = []
-  let heldRow = rows[0].or(fallback)
+  let heldRow = rows[0]
   rows[0] = [9]
   print(heldRow.count())
-  print(heldRow[0].or(-1))
+  print(heldRow[0])
 }

@@ -161,8 +161,8 @@ IDE uses this for:
 
 ## No Direct Array Indexing — Safety Rationale
 
-`items[5]` reads through `.get(5)` and returns `Maybe<T>`; there is no bare read that can run past the end (see [`IMP-collections.md`](IMP-collections.md), "Bracket Sugar"). A write past the end is a runtime error, or a compile error when the index is a literal on a `Fixed<T>` of known size.
+`items[5]` reads through `.get(5)` and returns the item itself; a read or a write of a position the list does not hold stops the task with a teaching error, and is a compile error when the index is a literal on a `Fixed<T>` of known size (see [`IMP-collections.md`](IMP-collections.md), "Bracket Sugar"). There is no read that runs past the end and returns garbage.
 
-**Why**: out-of-bounds access is a common cause of crashes and buffer overflows, so the compiler makes the safe form the only form (Golden Rule 2).
+**Why**: out-of-bounds access is a common cause of crashes and buffer overflows, so the compiler checks every list position before it reads or writes it (Golden Rule 2).
 
-**Performance**: `.get(index)` compiles to a bounds check and a branch. The designed optimization (not built) is an index-range proof pass over the Yinz IR before LLVM sees it, removing checks it can prove safe (a `Fixed<T>` with a known index), including patterns LLVM's own analysis misses. Maps follow the same pattern: `.get(key)` returns `Maybe<V>`.
+**Performance**: `.get(index)` on a list compiles to a bounds check and a branch to a failure call. A `Fixed<T>` read with a constant position inside the list gets no check. The designed optimization (not built) is an index-range proof pass over the Yinz IR before LLVM sees it, removing checks it can prove safe in more patterns, including ones LLVM's own analysis misses. Maps and `String` keep the `Maybe` form: `.get(key)` returns `Maybe<V>`.

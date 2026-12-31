@@ -5,16 +5,15 @@ function entrypoint() -> Nothing {
   let nums: Array<Int> = [10, 20, 30]
   nums.add(40)
   print(nums.count())
-  print(nums[0].or(-1))
-  print(nums[3].or(-1))
-  print(nums[9].or(-1))
-  print(nums.get(1).or(-1))
-  print(nums.first().or(-1))
-  print(nums.last().or(-1))
+  print(nums[0])
+  print(nums[3])
+  print(nums.get(1))
+  print(nums.first())
+  print(nums.last())
   print(nums.contains(30))
   print(nums.contains(99))
   nums.set(1, 25)
-  print(nums[1].or(-1))
+  print(nums[1])
   nums[2] = 35
-  print(nums[2].or(-1))
+  print(nums[2])
 }

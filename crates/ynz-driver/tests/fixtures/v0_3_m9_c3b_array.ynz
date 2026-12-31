@@ -14,8 +14,8 @@ function entrypoint() -> Nothing {
   names.add(last)
   names[0] = built
   print(built)
-  print(names[0].or(`none`))
-  print(names[1].or(`none`))
-  print(names[2].or(`none`))
-  print(names[3].or(`none`))
+  print(names[0])
+  print(names[1])
+  print(names[2])
+  print(names[3])
 }

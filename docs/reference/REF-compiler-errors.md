@@ -72,7 +72,7 @@ These words must NEVER appear in messages the user reads. They need computer-sci
 | precondition / postcondition | "must be true before", "must be true after" |
 | invariant violation | "this assumption was broken" |
 
-**When in doubt, use the plain-English form even if it is a little longer.** A junior developer who has to look up "monomorphize" will close the compiler output and ask someone else. That is a failure.
+**When in doubt, use the plain-English form even if it is a little longer.** Someone who has never programmed and has to look up "monomorphize" will close the compiler output and ask someone else. That is a failure.
 
 **Math words that help teaching are NOT jargon.** `remainder`, `quotient` and `divisor` are easier for a newcomer than the symbols `%` and `/`. Only words from inside compilers (`monomorphize`, `propagate`) belong on this list. If a word helps a non-programmer understand what an operation does, it is welcome in a message.
 
@@ -176,9 +176,9 @@ Functions, modules and variables keep lowercase names, and they may match a type
 
 **A good compile error** names the user's own variable, gives code that can be copied, and explains the reason for this code. For a duplicate import:
 
-- **WHAT:** `` Import name `Player` is already bound by a previous import. ``
-- **WHAT TO DO INSTEAD:** ``` Use a different local name: `import { Player as otherName } from `...`` ```
-- **WHY:** Each imported name must be unique in the local scope.
+- **WHAT:** `` `Player` is imported twice in this file, so a use of `Player` could mean one import or the other. ``
+- **WHAT TO DO INSTEAD:** ``` Give the second import another name: `import { Player as Player2 } from `external/legacy`` ```
+- **WHY:** A name in one file can stand for only one imported thing, so a second name makes each use say which import it comes from.
 
 **A good runtime error** says where it happened and how to fix it:
 

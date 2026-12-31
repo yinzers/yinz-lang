@@ -13,7 +13,7 @@ shape Outer {
 
 function crunch(xs: Array<String>) -> Nothing {
   print(xs.count())
-  print(xs[0].or(`?`))
+  print(xs[0])
 }
 
 function make() -> Outer {

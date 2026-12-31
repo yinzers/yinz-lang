@@ -51,14 +51,14 @@ function addUp(a: Number, b: Number) -> Number {
   return sum
 }
 
-function firstCoin(coins: Array<Coin>) -> Maybe<Coin> {
+function firstCoin(coins: Map<Int, Coin>) -> Maybe<Coin> {
   let got = coins.get(0)
   return got
 }
 
 function pickMaybe(want: Int) -> Maybe<Int> errors {
   if (want > 0) {
-    let arr: Array<Int> = [11, 22]
+    let arr: Map<Int, Int> = { 0: 11, 1: 22 }
     let got = arr.get(0)
     return got
   }
@@ -94,7 +94,7 @@ function entrypoint() -> Nothing {
   print(x.toString())
   print(y.toString())
 
-  let coins: Array<Coin> = [{ value: 25 }, { value: 10 }]
+  let coins: Map<Int, Coin> = { 0: { value: 25 }, 1: { value: 10 } }
   let hit = firstCoin(coins)
   if (hit.exists()) {
     let c: Coin = hit.value

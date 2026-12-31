@@ -223,3 +223,33 @@ fn generic_collection_receivers_dont_panic_intrinsic_table() {
     // Panics at construction if the guard is absent.
     let _table = ynz_typeck::PrimitiveIntrinsicTable::m6();
 }
+
+#[test]
+fn medium_registry_remove_return_type_drifts_from_what_the_checker_returns() {
+    use ynz_typeck::builtins::{array_method_return, map_method_return};
+    use ynz_typeck::types::{type_name, Type};
+
+    let element = Type::Int;
+    let key = Type::String;
+    let value = Type::Float;
+    let from_registry = |receiver: &str| -> String {
+        let entry = ynz_registry::primitive_intrinsics()
+            .find(|e| e.receiver_type == Some(receiver) && e.name == "remove")
+            .unwrap_or_else(|| panic!("no `{receiver}.remove` entry in registry/features.toml"));
+        entry.return_type.replace('T', "Int").replace('V', "Float")
+    };
+    let array_from_checker =
+        type_name(&array_method_return("remove", &element).expect("array remove"));
+    let map_from_checker =
+        type_name(&map_method_return("remove", &key, &value).expect("map remove"));
+    assert_eq!(
+        from_registry("Array"),
+        array_from_checker,
+        "the IDE shows `Array.remove` returning a different type than the checker gives it. Fix the `return_type` of the `remove` entry for `Array` in registry/features.toml to match `array_method_return`; do not loosen this test."
+    );
+    assert_eq!(
+        from_registry("Map"),
+        map_from_checker,
+        "the IDE shows `Map.remove` returning a different type than the checker gives it. Fix the `return_type` of the `remove` entry for `Map` in registry/features.toml to match `map_method_return`; do not loosen this test."
+    );
+}

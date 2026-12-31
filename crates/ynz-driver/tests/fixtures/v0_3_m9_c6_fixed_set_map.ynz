@@ -13,8 +13,8 @@ function entrypoint() -> Nothing {
   let value: Fixed<Map<String, Int> > = [first, second]
   value.set(0, third)
   let fallback: Map<String, Int> = {}
-  let firstItem: Map<String, Int> = value[0].or(fallback)
-  let secondItem: Map<String, Int> = value[1].or(fallback)
+  let firstItem: Map<String, Int> = value[0]
+  let secondItem: Map<String, Int> = value[1]
   print(firstItem.count())
   print(secondItem.count())
 }

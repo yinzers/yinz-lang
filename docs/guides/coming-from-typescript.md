@@ -53,7 +53,7 @@ The table and the traps below follow this list, in this order:
 | Failures | `throw new Error('no file')`<br>`try { } catch (err) { }` | `function load() -> String errors { }`<br>`content.failed()`, `content.or(...)` |
 | Choosing between kinds of values | `type Shape = Circle \| Square`<br>`if (shape instanceof Circle)` | `shape Shape = Circle \| Square`<br>`if (shape) { is Circle => ... }` |
 | Named value sets | `enum Status { Active, Banned }` | `options Status { active, banned }` |
-| Collections and reading by position | `string[]`, `Array<string>`<br>`Record<string, number>`<br>`scores[3]` is a number | `Array<String>`, `Fixed<String>`<br>`Map<String, Number>`<br>`scores[3]` is a `Maybe<Number>` |
+| Collections and reading by position | `string[]`, `Array<string>`<br>`Record<string, number>`<br>`scores[3]` is a number | `Array<String>`, `Fixed<String>`<br>`Map<String, Number>`<br>`scores[3]` stops the task with an error<br>`hitLeaders[key]` is a `Maybe<Number>` |
 | Numbers | `0.1 + 0.2` is `0.30000000000000004` | `0.1 + 0.2` is `0.3` |
 | Operators | `===`, `score += 5`, `count++` | `==`, `score = score + 5`, `count = count + 1` |
 | Branching | `if () { } else { }`<br>`switch (code) { case 200: }` | early `return`<br>`if (code) { 200 => ... else => ... }` |
@@ -290,7 +290,7 @@ enum Status {
 // Use `options` to declare a set of named values: `options Status { active, inactive, banned }`
 ```
 
-### Collections and reading by position: capitalized names, and reading returns a `Maybe`
+### Collections and reading by position: capitalized names, and a position past the end stops the task
 
 Every type starts with a capital letter, built-in collections included.
 
@@ -300,12 +300,14 @@ let scores: array<Int> = []
 // Write `Array`. — Every type in Yinz starts with a capital letter, built-ins included.
 ```
 
-Reading by position never crashes. `scores[3]` gives a `Maybe`, so you handle the missing case:
+Reading a list by position gives the item itself, so there is no `undefined`. A position the list does not hold stops the task with an error that names the position and how many items the list holds, so check `scores.count()` first when you are not sure. Reading a map by key gives a `Maybe`, because a missing key is an ordinary answer:
 
 ```
 let scores: Array<Int> = [70, 85, 92]
-let found = scores[5]
-let score = found.or(0)
+let score = 0
+if (scores.count() > 5) {
+  score = scores[5]
+}
 print(score)    // 0
 ```
 
@@ -465,7 +467,7 @@ Two imports cannot use the same name. Yinz stops you and asks you to rename one:
 ```
 import { Player } from `models/game`
 import { Player } from `external/legacy`
-// COMPILE ERROR: Import name `Player` is already bound by a previous import.
+// COMPILE ERROR: `Player` is imported twice in this file, so a use of `Player` could mean one import or the other.
 // Use a different local name: `import { Player as otherName } from `...``
 ```
 

@@ -5,7 +5,7 @@ import { firstChan } from `helpers`
 function underTest(condition: Boolean) -> Nothing {
   let held: Maybe<Channel<Int>> = none
   if (condition) {
-    let local: Array<Channel<Int>> = [Channel<Int>()]
+    let local: Map<Int, Channel<Int>> = {0: Channel<Int>()}
     held = firstChan(local)
   }
   print(1)

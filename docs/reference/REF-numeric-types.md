@@ -80,9 +80,8 @@ print(precise)
 
 ```
 let huge: Number<5000> = 0.001
-// COMPILE ERROR: Expected a precision value between 1 and 4096 inside `Number<N>`.
-// Write `Number<34>` for the default 34-digit decimal.
-// The number in `Number<N>` sets how many decimal digits of precision you get.
+// COMPILE ERROR: `Number<5000>` asks for 5000 digits of precision, but `Number<N>` allows only 1 to 4096.
+// Write `Number<4096>`, or any whole number from 1 to 4096 that covers the digits you need.
 ```
 
 **Mixing precisions in math** gives the higher precision automatically:
@@ -178,6 +177,36 @@ Subtract and multiply work the same way:
 
 Wrapping is rare (it is mostly for hashing and encryption), so you ask for it by name where you need it.
 
+### Overflow checks the compiler leaves out
+
+When the compiler can show that an `Int` `+`, `-` or `*` can never overflow, it leaves that calculation's overflow check out and the program runs faster. It can show this when every number in the calculation has known limits, for example a loop counter that stops at a limit written in the code, or a `let` you never change:
+
+```ynz
+function entrypoint() -> Nothing {
+  let reps: Int = 1000
+  let i: Int = 0
+  let total: Int = 0
+  while (i < reps) {
+    total = total + (i % 7) + 1
+    i = i + 1
+  }
+  print(total.toString())
+}
+```
+
+This prints `3997`. Here `total` can never get near `Int.max`, so none of the three additions is checked. If `reps` is only known while the program runs, such as a function parameter, the additions that use it keep their check. The program prints the same output and stops with the same error either way. The suggestion `int-overflow-checks-removed` tells you when a loop limit you wrote made this possible. There is nothing to change.
+
+A loop that adds up fields of a long list keeps every check too, but the compiler may check once after the loop instead of on every addition:
+
+```ynz
+let total = 0
+for (player in players) {
+  total = total + player.gold + player.level
+}
+```
+
+If any sum would have gone too big, you get the same error on the same line as with a check on every addition. The suggestion `int-loop-checks-batched` tells you when this happens. There is nothing to change; keep the body of the loop to additions and subtractions to keep the speed.
+
 ---
 
 ## When to use which
@@ -231,3 +260,15 @@ print(c)                   // 43.5
 ```
 
 Because every conversion is written out, you never lose precision or change how a number behaves without seeing it.
+
+To go the other way, from a `Float` to a `Number`, write `.toNumber()` on the `Float`. The `Number` holds the digits the `Float` prints, so `0.1` stays `0.1`, and a `Float` that already rounded keeps its rounding:
+
+```
+let first: Float = 0.1
+let second: Float = 0.2
+let total: Float = first + second
+let exact = total.toNumber()   // Number
+print(exact)                   // 0.30000000000000004
+```
+
+A `Float` that holds no real value (not a number, or infinity) stops the task with an error when you call `.toNumber()` on it. See `REF-type-conversion` for how to check first.

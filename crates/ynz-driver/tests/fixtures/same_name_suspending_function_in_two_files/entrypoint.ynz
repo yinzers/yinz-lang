@@ -1,0 +1,13 @@
+import { speak as speakFromA } from `a`
+import { speak as speakFromB } from `b`
+
+function entrypoint() -> Nothing {
+  let direct = speakFromA()
+  print(direct.toString())
+  let backgroundFromA = background speakFromA()
+  let backgroundFromB = background speakFromB()
+  let receivedFromA = backgroundFromA.receive()
+  let receivedFromB = backgroundFromB.receive()
+  print(receivedFromA.or(0).toString())
+  print(receivedFromB.or(0).toString())
+}

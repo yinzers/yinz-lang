@@ -204,6 +204,91 @@ function entrypoint() -> Nothing {
 
 Write `Int`. See [REF-naming.md](REF-naming.md).
 
+**A type name that starts with a lowercase letter:**
+
+```ynz error
+shape player {
+  name: String
+}
+
+function entrypoint() -> Nothing {
+  let hero: player = { name: `Ana` }
+  print(hero.name)
+}
+```
+
+```
+The shape name `player` does not start with a capital letter, but the name of a type has to.
+```
+
+Write `Player`, in the declaration and everywhere it is used. The same goes for an `options` name.
+
+**A function, variable, parameter, constant or module name that starts with a capital letter:**
+
+```ynz error
+function FetchUser(name: String) -> String {
+  return name
+}
+
+function entrypoint() -> Nothing {
+  print(FetchUser(`Ana`))
+}
+```
+
+```
+The function name `FetchUser` starts with a capital letter, but only the names of types do.
+```
+
+Write `fetchUser`, in the declaration and everywhere it is used.
+
+**The same name imported twice:**
+
+```ynz error
+import { Player } from `models/game`
+import { Player } from `external/legacy`
+
+function entrypoint() -> Nothing {
+  print(`hello`)
+}
+```
+
+```
+`Player` is imported twice in this file, so a use of `Player` could mean one import or the other.
+```
+
+Give the second import another name: `import { Player as Player2 } from `external/legacy``.
+
+**A list index past the last item:**
+
+```ynz error
+function entrypoint() -> Nothing {
+  let scores: Fixed<Int> = [90, 85, 78]
+  let fourth = scores[3]
+  print(fourth)
+}
+```
+
+```
+The index 3 is past the end of this list, which holds 3 items.
+```
+
+Use an index from `0` to `2`. The compiler checks this only when the index is a number you wrote and the list's length is known when the program is compiled. It checks an `Array` the same way when the compiler stores it as a `Fixed` list because the `Array` never grows: reading or writing past its end would stop the program there too.
+
+**A `Number` with too many or too few digits:**
+
+```ynz error
+function entrypoint() -> Nothing {
+  let huge: Number<5000> = 0.001
+  print(huge)
+}
+```
+
+```
+`Number<5000>` asks for 5000 digits of precision, but `Number<N>` allows only 1 to 4096.
+```
+
+Write `Number<4096>`, or any whole number from 1 to 4096 that covers the digits you need.
+
 ---
 
 ## Warnings — compiles, but fix this
@@ -255,6 +340,103 @@ function entrypoint() -> Nothing {
 
 Remove the name from the import, or use it.
 
+**Unused variable:**
+
+```ynz
+function entrypoint() -> Nothing {
+  let leftover = 5
+  print(`done`)
+}
+```
+
+```
+`leftover` is created here, but nothing ever reads its value.
+```
+
+Delete the line. When the value comes from a call, such as `let result = fetch()`, keep just `fetch()`, because the call still has to run.
+
+**Unused function:**
+
+```ynz
+function neverCalled() -> Int {
+  return 1
+}
+
+function entrypoint() -> Nothing {
+  print(`done`)
+}
+```
+
+```
+`neverCalled` is never called in this file, and it is not exported, so no other file can call it.
+```
+
+Delete the function, call it, or write `export` before it if other files should use it. `entrypoint`, and functions that a contract names, are never reported.
+
+**Unused shape or options:**
+
+```ynz
+shape Leftover {
+  size: Int
+}
+
+function entrypoint() -> Nothing {
+  print(`done`)
+}
+```
+
+```
+The shape `Leftover` is never used in this file, and it is not exported, so no other file can use it.
+```
+
+Delete it, use it, or write `export` before it if other files should use it.
+
+**Unused function parameter:**
+
+```ynz
+function addUp(first: Int, second: Int, ignored: Int) -> Int {
+  return first + second
+}
+
+function entrypoint() -> Nothing {
+  let total = addUp(1, 2, 3)
+  print(total.toString())
+}
+```
+
+```
+`ignored` is a parameter of `addUp`, but `addUp` never reads it.
+```
+
+Remove the parameter from the function and from every call. Exported functions, functions that a contract names, and `self` are never reported, because other code depends on their parameter lists.
+
+**Unused `follows`:**
+
+```ynz
+shape Greeter {
+  greet(share self) -> String
+}
+
+shape English follows Greeter {
+  name: String
+}
+
+function greet(share self: English) -> String {
+  return self.name
+}
+
+function entrypoint() -> Nothing {
+  let english: English = { name: `hi` }
+  print(english.name)
+}
+```
+
+```
+`English` says it follows `Greeter`, but nothing in this file uses `English` as a `Greeter`.
+```
+
+Delete `follows Greeter`, or use the contract: call `greet`, or take a `dynamic Greeter` parameter. An exported shape is never reported, because other files may use it.
+
 **A banned keyword:**
 
 ```ynz
@@ -270,13 +452,58 @@ function entrypoint() -> Nothing {
 
 The compiler warns each time the word appears, then reads it as an ordinary name. Declare data with `shape`, not `type`. A declaration that starts with `type Player { ... }` also fails to parse. See [REF-compiler-errors.md](REF-compiler-errors.md).
 
+**A large value copied into a background task.** The rule `large-background-copy` fires when a `background` call copies a value larger than 64 bytes, because you wrote `.copy()` or because you read the value again after the call:
+
+```ynz
+shape Report {
+  a: Int
+  b: Int
+  c: Int
+  d: Int
+  e: Int
+  f: Int
+  g: Int
+  h: Int
+  i: Int
+}
+
+function summarize(report: Report) -> Nothing {
+  print(`${report.a}`)
+}
+
+function entrypoint() -> Nothing {
+  let report: Report = { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9 }
+  background summarize(report)
+  print(`${report.b}`)
+}
+```
+
+```
+Copying 72 bytes into a background task (the compiler chose to copy because the value is read after this line).
+```
+
+Restructure the code so the value is not read after the `background` call, and the compiler hands it to the task without copying it.
+
 ---
 
 ## Suggestions — informational, the build still succeeds
 
-Suggestions are informational. The IDE shows all of them. `ynz build` prints the ones that come from a lint rule as `SUGGESTION:` lines, and the build still succeeds. The hint about an `Array` that could be `Fixed`, or a `let` that could be `const`, shows in the IDE only.
+Suggestions are informational. The IDE shows all of them as hints. `ynz build` prints the ones that come from a lint rule as `SUGGESTION:` lines, and the build still succeeds. `ynz build --release` leaves them out. The hint about a `let` that could be `const` shows in the IDE only.
 
-**An array that never grows, and a variable that never changes.** When nothing grows an `Array<T>` after it is created, the compiler stores it as `Fixed<T>`. When nothing reassigns a `let`, the compiler treats it as `const`. The IDE underlines the `Array` or the `let` you wrote with a dotted line. Hover for the explanation. The lightbulb action rewrites the word for you. See [REF-ide-hints.md](REF-ide-hints.md).
+**An array that never grows, and a variable that never changes.** When a function only reads, counts, writes the items of or loops over an `Array<T>` of `Int`, `Float` or `Boolean` that it creates from a list like `[1, 2, 3]`, and never grows it or passes it on, the compiler stores it as `Fixed<T>`. When nothing reassigns a `let`, the compiler treats it as `const`. The IDE underlines the `Array` or the `let` you wrote with a dotted line. Hover for the explanation. The lightbulb action rewrites the word for you. See [REF-ide-hints.md](REF-ide-hints.md). For the `Array`, the rule `prefer-fixed-when-immutable` also prints a suggestion that says the same thing and shows what to write:
+
+```ynz
+function entrypoint() -> Nothing {
+  let scores: Array<Int> = [10, 20, 30]
+  print(scores[1])
+}
+```
+
+```
+Write `Fixed` instead of `Array` in the annotation: `scores: Fixed<Int>`. If you do need to add items later, keep `Array`.
+```
+
+The rule fires only where the compiler already stores the list as `Fixed<T>`, so it never asks you to give up a list that grows.
 
 **Blocking sleep.** The rule `prefer-yielding-sleep` fires on `sleepBlocking` in programs that have a scheduler:
 
@@ -318,3 +545,130 @@ Fields of `Counters` are used by different background tasks, but the compiler co
 Keep hot cross-task state in a shape declared in the same file and not exported. The compiler pads that kind of shape automatically.
 
 **Arrays stored as separate per-field arrays.** The rule `array-using-soa-layout` tells you when the compiler stores a large, never-grown `Array` of shape values as one block of memory per field because your loops read at most two fields. There is nothing to change. The program behaves the same either way.
+
+**Money stored as a `Float`.** The rule `avoid-float-for-finance` fires on a `let` or `const` annotated `Float`, set from a decimal literal, whose name holds a money word such as `price`, `cost`, `tax` or `fee`:
+
+```ynz
+function entrypoint() -> Nothing {
+  let price: Float = 19.99
+  print(`${price}`)
+}
+```
+
+```
+`price` holds money as a `Float`, which cannot store most decimal amounts exactly.
+```
+
+Declare it as `let price: Number = 19.99`. A `Number` keeps decimal amounts exact, so prices add up to the cent.
+
+**A function with many parameters.** The rule `long-parameter-list` fires on a function with five or more parameters:
+
+```ynz
+function describe(name: String, health: Int, mana: Int, level: Int, gold: Int) -> Int {
+  return health + mana + level + gold
+}
+
+function entrypoint() -> Nothing {
+  print(describe(`Ana`, 1, 2, 3, 4))
+}
+```
+
+```
+`describe` takes 5 parameters, so every call has to line up 5 values in the right order.
+```
+
+Group the parameters into a shape and take one value of it instead. The message writes the shape out for you, using your parameter names and types.
+
+**A function that is too long.** The rule `max-function-length` fires on a function longer than 50 lines. The message names the block to move out, such as the biggest `for` loop, so you know where to cut:
+
+```
+`report` is 62 lines long, more than the 50 lines this check allows.
+```
+
+Move the named block into its own function, give that function a name that says what the block does, and call it from the long function.
+
+**Blocks nested too deep.** The rule `max-nesting-depth` fires on a block that sits inside more than four other `if`, `while`, `for` or `match` blocks. It fires once, on the block that opens the fifth level:
+
+```ynz
+function check(share ready: Boolean) -> Nothing {
+  if (ready) {
+    if (ready) {
+      if (ready) {
+        if (ready) {
+          if (ready) {
+            print(`deep`)
+          }
+        }
+      }
+    }
+  }
+}
+
+function entrypoint() -> Nothing {
+  check(true)
+}
+```
+
+```
+In `check`, the `if` check `if (ready) {` sits inside more than 4 other blocks.
+```
+
+Move the named block and everything inside it into its own function.
+
+**A one-letter name.** The rule `single-letter-variables` fires on a `let` or `const` with a one-letter name when the value says what it holds:
+
+```ynz
+shape Player {
+  name: String
+  score: Int
+}
+
+function entrypoint() -> Nothing {
+  let player: Player = { name: `Ana`, score: 7 }
+  let s = player.score
+  print(`${s}`)
+}
+```
+
+```
+`s` is a single letter, so a reader has to find the line that sets it to learn what it holds.
+```
+
+Write `let score = player.score`, as the message shows, and use `score` wherever you used `s`. A name like `i` in `let i = 0` gets no suggestion, because nothing in `0` gives a better name.
+
+**A number with no name.** The rule `magic-numbers` fires on a number other than 0, 1 and -1 that you calculate with or compare:
+
+```ynz
+shape Player {
+  health: Int
+}
+
+function isWeak(share player: Player) -> Boolean {
+  return player.health < 25
+}
+
+function entrypoint() -> Nothing {
+  let player: Player = { health: 20 }
+  print(`${isWeak(player)}`)
+}
+```
+
+```
+The number `25` is written here without saying what it means.
+```
+
+Write `const healthLimit = 25` on the line above and use `healthLimit` where the `25` is. A number you give to a `let` or `const`, list in an array, map or shape, or pass to a function is already named by that line or by the parameter, so it gets no suggestion.
+
+**The same steps written twice.** The rule `duplicate-code` fires on a function with at least five statements that does exactly what an earlier function in the same file does, when only the names of its parameters and variables differ:
+
+```
+`second` does exactly the same 5 steps as `first`; only the names of its values differ.
+```
+
+Keep one function and call it from both places. The rule compares functions within one file only. A function that differs in a number, a word or an operator is not a copy.
+
+**Overflow checks the compiler left out.** The rule `int-overflow-checks-removed` fires once for each function where the compiler proved from a loop's fixed limit that some `Int` additions, subtractions or multiplications in the loop can never overflow, so it left out their overflow check. There is nothing to change. To keep the speed when you change the loop, write its limit as a number or as a `let` you never change; a limit only known while the program runs gives its calculations their check back.
+
+**Overflow checked once after a loop.** The rule `int-loop-checks-batched` fires once for each loop over a long list that only adds and subtracts `Int` values, where the compiler checks for overflow once after the loop instead of on every addition. There is nothing to change: the program gives the same answer and stops with the same error on the same line. To keep the speed when you change the loop, keep its body to additions and subtractions of the item's fields, plain numbers and values the loop never changes. A multiplication, an `if`, a call or a write to the list inside the loop makes the compiler check every addition again.
+
+**Two turns of a loop at a time.** The rule `loop-unrolled-by-two` fires once for each loop that reads the items of a list, makes no calls and does not run a small, fixed number of times. The compiler does two turns of the loop's work each time round, so it counts and checks half as often. There is nothing to change: the program gives the same answer, and a turn that fails stops with the same error on the same line. To keep the speed when you change the loop, keep its body to calculations, comparisons, `let`, `if`, reading the fields of the item, reading an item of a list and `.count()` of a list or text. A call, a write into a list, a second loop inside it or a `return` makes the compiler leave the loop as it is, and so does a loop that is known to run 32 times or fewer.

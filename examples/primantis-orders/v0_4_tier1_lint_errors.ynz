@@ -1,0 +1,28 @@
+// v0.4 Tier 1 lint-error gallery: the check-time rules that stop a build
+// (`out-of-bounds-literal`, `out-of-precision-literal`).
+//
+// Every block below intentionally triggers one of them.
+// Run `ynz build v0_4_tier1_lint_errors.ynz` to see all the diagnostics.
+//
+// The naming rules (`type-naming`, `variable-naming`) report only once a file has no other
+// error, and `duplicate-import-name` needs a second file, so they cannot share this one:
+// see `crates/ynz-driver/tests/lint_tier1_build.rs` and `crates/ynz-typeck/tests/lint_tier1.rs`.
+
+function sliceCount() -> Int {
+  let slices: Fixed<Int> = [1, 2, 3]
+  // WHY: out-of-bounds-literal on a read — the list holds three items, numbered 0 to 2.
+  let fourth = slices[3]
+  // WHY: out-of-bounds-literal on a write — position 5 has no item to replace.
+  slices[5] = 9
+  return fourth
+}
+
+function bigTab() -> Nothing {
+  // WHY: out-of-precision-literal — `Number<N>` stops at 4096 digits.
+  let tab: Number<5000> = 0.001
+  print(tab)
+}
+
+function entrypoint() -> Nothing {
+  print(sliceCount())
+}

@@ -13,6 +13,6 @@ function makeInts() -> Fixed<Int> {
 function entrypoint() -> Nothing {
   let numbers = makeInts()
   print(numbers.count())
-  print(numbers[0].or(-1))
-  print(numbers[2].or(-1))
+  print(numbers[0])
+  print(numbers[2])
 }

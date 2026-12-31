@@ -35,7 +35,7 @@ Conversions that always succeed return the value directly. Conversions that migh
 
 **Unsafe (might fail)**: String parsing. `"hello".toInt()` has no valid result. Returns `Maybe<Int>` — the compiler forces the caller to handle the failure case.
 
-**Why this split**: The `Maybe` return type is the language's mechanism for expressing "this might not work." Applying it to conversions that can fail is consistent with the same pattern used everywhere else (`.get()`, `.find()`, `.first()`). The compiler enforces handling at the call site rather than letting bad parses produce garbage values silently.
+**Why this split**: The `Maybe` return type is the language's mechanism for expressing "this might not work." Applying it to conversions that can fail is consistent with the same pattern used everywhere else (`Map.get()`, `.find()`). The compiler enforces handling at the call site rather than letting bad parses produce garbage values silently.
 
 ---
 

@@ -36,7 +36,7 @@ function haul(self: Cargo) -> Nothing {
 }
 
 function spawner() -> Nothing {
-  let ships: Array<Cargo> = [{ weight: 111, tag: 222 }, { weight: 333, tag: 444 }]
+  let ships: Map<Int, Cargo> = { 0: { weight: 111, tag: 222 }, 1: { weight: 333, tag: 444 } }
   let first: Maybe<Cargo> = ships[0]
   if (first.exists()) {
     background identity(first.value.copy()).haul()
@@ -44,7 +44,7 @@ function spawner() -> Nothing {
 }
 
 function stomp() -> Nothing {
-  let junk: Array<Cargo> = [{ weight: 777777, tag: 777888 }, { weight: 888777, tag: 888888 }]
+  let junk: Map<Int, Cargo> = { 0: { weight: 777777, tag: 777888 }, 1: { weight: 888777, tag: 888888 } }
   let ja: Maybe<Cargo> = junk[0]
   let jb: Maybe<Cargo> = junk[1]
   if (ja.exists()) {

@@ -1,6 +1,6 @@
 function member(values: Array<Int>, label: String, reps: Int) -> Int {
-  let first = values[0].or(0)
-  let last = values[7].or(0)
+  let first = values[0]
+  let last = values[7]
   let width = label.count()
   let acc = 0
   let i = 0

@@ -30,8 +30,8 @@ function entrypoint() -> Nothing {
   let big: Big = { label: `hello`, count: 3 }
   let tiny: Tiny = { flag: true }
   let tinies: Array<Tiny> = [tiny.copy()]
-  let numbers: Array<Int> = [5]
-  let maybeCount = numbers.first()
+  let numbers: Map<Int, Int> = {0: 5}
+  let maybeCount = numbers.get(0)
   print(useBig(big, tiny).toString())
   print(useString(5).toString())
   print(useInt(`five`).toString())

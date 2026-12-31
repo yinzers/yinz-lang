@@ -11,6 +11,6 @@ function entrypoint() -> Nothing {
   print(first.trail.count())
   print(second.trail.count())
   let labelled: { label: String, trail: Fixed<Int, 3> } = { label: `p`.toUpperCase(), trail: [7, 8, 9] }
-  print(labelled.trail[2].or(-1))
+  print(labelled.trail[2])
   print(labelled.label)
 }

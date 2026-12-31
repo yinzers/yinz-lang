@@ -16,6 +16,6 @@ function consume(n: Int) -> Int {
 function entrypoint() -> Nothing {
   wait sleep(1)
   let f: Fixed<Int> = [1, 2, 3]
-  const v = wait consume(f[2].or(0))
+  const v = wait consume(f[2])
   print(v.toString())
 }

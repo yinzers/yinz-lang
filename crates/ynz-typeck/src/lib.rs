@@ -38,12 +38,14 @@
 //! - `builtins` — built-in shape type helper (`Frame`, `SourceLoc`).
 //! - `types` — the [`Type`] enum: all types the type checker knows.
 
+pub mod array_promotion;
 pub mod ast_offset;
 pub mod binding_names;
 pub mod builtins;
 pub mod check;
 pub mod cpu_admission;
 pub mod cpu_hosts;
+mod duplicate_import_name;
 pub mod effective_ownership;
 pub mod errors_fields;
 pub mod exports;
@@ -55,13 +57,19 @@ pub mod generics;
 pub mod heap_moves;
 pub mod independence;
 pub mod inlay_hint_passes;
+pub mod int_loop_batching;
+pub mod int_ranges;
 pub mod intrinsics;
+mod large_background_copy;
+pub mod lint;
 pub mod lints;
 pub mod loop_row_handover;
+pub mod loop_unroll;
 pub mod may_block;
 pub mod narrow;
 pub mod non_owned_reads;
 pub mod options_table;
+mod out_of_bounds_literal;
 pub mod owned_copy;
 pub mod queries;
 pub mod release_plan;
@@ -80,6 +88,7 @@ pub mod transfer_record;
 pub mod type_at_offset;
 pub mod type_variant_sampler;
 pub mod types;
+pub mod unbuilt_collection_methods;
 pub mod walked_place;
 
 pub use check::{
@@ -109,10 +118,12 @@ pub use inlay_hint_passes::{
     PromotionHint, PromotionKind, TypeHint, WaitPointHint,
 };
 pub use intrinsics::PrimitiveIntrinsicTable;
-pub use lints::lint_diagnostic;
+pub use lint::{builtin_dispatch, lint_query};
+pub use lints::{effective_severity, lint_diagnostic, severity_for_registry_value};
 pub use may_block::suspends_set_for_test as may_block_suspends_set;
 pub use queries::{
-    check_query, cpu_promotion_query, exports_query, kernel_mode_input, layout_decisions_query,
+    check_query, cpu_promotion_query, exports_query, int_range_query,
+    keep_all_overflow_checks_input, kernel_mode_input, layout_decisions_query,
     module_signatures_query, no_auto_parallel_input, release_mode_input, soa_candidate_query,
     soa_force_env, soa_layout_lints, CheckOutput, SignatureOutput,
 };

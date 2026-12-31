@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- Six style suggestions that the editor shows as hints and `ynz build` prints as `SUGGESTION:` lines: `max-function-length` (over 50 lines), `max-nesting-depth` (more than 4 levels of blocks), `single-letter-variables`, `magic-numbers`, `duplicate-code` (two functions in one file that differ only in the names of their values) and `long-parameter-list`. Each message says what to change and why. The limits are fixed until config files arrive in v1.x.
+- `ynz build --release` prints warnings but no `SUGGESTION:` lines. The editor and `--json` still show them.
+
 ### Changed (breaking)
 
 - Every built-in type now starts with a capital letter: `Int`, `Float`, `Number` (and `Number<N>`), `Boolean`, `String`, `Range`, `Maybe<T>`, `Array<T>`, `Fixed<T>`, `Map<K, V>`, `Channel<T>` and `Nothing`. Functions, modules, methods and variables stay lowercase, so `range(a, b)` still creates a `Range` and `.map(...)` is still a method. Type constants follow the type name: `Int.max`.
@@ -12,6 +17,9 @@
 - `Channel<Int>(8)` creates a channel: a type name followed by parentheses works like a shape literal.
 - Runtime messages use the new names: `Int overflow in '+'`, `division by zero (Int)`, `division by zero (Number)`.
 - The VS Code grammar highlights built-in type names (scope `support.type.builtin.ynz`) and no longer highlights `nothing` as a keyword.
+- Five lint rules are compile errors, each with a rule name that shows in the terminal and the editor: `type-naming` (a `shape` or `options` name must start with a capital letter), `variable-naming` (a function, parameter, variable, constant or module name must start with a lowercase letter, so `MAX_ORDERS` becomes `maxOrders`), `duplicate-import-name`, `out-of-bounds-literal` (a `Fixed` list read or written at a number index past its last item) and `out-of-precision-literal` (`Number<N>` outside 1 to 4096). The two naming rules report only once the file has no other error.
+- Reading a list by position gives the item itself, not a `Maybe`. `list[i]`, `list.get(i)`, `list.first()` and `list.last()` on an `Array<T>` or `Fixed<T>` return `T`, so `.or(...)`, `.exists()` and `.value` on them no longer compile. A position the list does not hold (or `first()` and `last()` of an empty list) stops the task with a message that names the position and how many items the list holds. Check `list.count()` first when you are not sure. `Map.get`, `Map.remove` and `String` reads still give a `Maybe`.
+- The `out-of-bounds-literal` check now covers an `Array` the compiler stores as a `Fixed` list too, because reading past the end of an `Array` stops the task like writing past it.
 
 ### Performance
 

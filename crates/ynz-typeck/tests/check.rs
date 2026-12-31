@@ -64,7 +64,10 @@ fn kernel_check(db: &CompilerDb, sf: SourceFile) -> CheckOutput {
         suspends_set: std::collections::HashSet::new(),
         does_real_work_set: std::collections::HashSet::new(),
         written_param_places: std::collections::HashMap::new(),
+        removed_param_places: std::collections::HashMap::new(),
         effective_ownership: ynz_typeck::effective_ownership::EffectiveOwnershipReport::empty(),
+        referenced_names: Default::default(),
+        contract_methods: Default::default(),
     }
 }
 
@@ -883,7 +886,7 @@ function entrypoint() -> Nothing {
                  print(first)\n\
                }\n\
                function entrypoint() -> Nothing { }") => (errors 1);
-    a_channel_read_from_a_maybe_value_without_an_annotation_is_one_error: run("function drain(chans: Array<Channel<Int>>) -> Nothing {\n\
+    a_channel_read_from_a_maybe_value_without_an_annotation_is_one_error: run("function drain(chans: Map<Int, Channel<Int>>) -> Nothing {\n\
                  let slot = chans[0]\n\
                  if (slot.exists()) {\n\
                    let c = slot.value\n\
@@ -920,7 +923,7 @@ function entrypoint() -> Nothing {
                }\n\
                function entrypoint() -> Nothing {\n\
                  let h = background worker()\n\
-                 let hs = [h]\n\
+                 let hs = {0: h}\n\
                  let slot = hs[0]\n\
                  if (slot.exists()) {\n\
                    let h2 = slot.value\n\

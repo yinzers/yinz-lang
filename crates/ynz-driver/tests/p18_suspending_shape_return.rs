@@ -166,7 +166,7 @@ function makeReport() -> Report {
 
 function entrypoint() -> Nothing {
   let report = makeReport()
-  print(`${report.title} ${report.scores.count()} ${report.scores[1].or(-1)} ${report.mean} ${report.tags[1].or(`?`)}`)
+  print(`${report.title} ${report.scores.count()} ${report.scores[1]} ${report.mean} ${report.tags[1]}`)
 }
 "]));
     high_a_suspending_function_returning_a_shape_errors_is_refused_instead_of_returning_the_shape, "ada 36\n", ProgramSource::Inline(program(&[PERSON, "

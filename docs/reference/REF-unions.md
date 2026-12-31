@@ -237,8 +237,7 @@ shape AnyUser = Admin | Guest | User
 function getAccess(share user: AnyUser) -> String {
   if (user) {
     is Admin => {
-      let firstPermission = user.permissions.first()   // a maybe: the permission, or nothing
-      return firstPermission.or(`none`)
+      return user.permissions.first()   // an Admin always holds exactly one permission
     }
     is Guest => {
       return `read-only`

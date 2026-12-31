@@ -18,6 +18,6 @@ function makeBag() -> Bag {
 function entrypoint() -> Nothing {
   let bag = makeBag()
   print(bag.items.count())
-  print(bag.items[0].or(-1))
-  print(bag.items[2].or(-1))
+  print(bag.items[0])
+  print(bag.items[2])
 }

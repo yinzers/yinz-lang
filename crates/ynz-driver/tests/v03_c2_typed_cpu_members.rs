@@ -239,12 +239,7 @@ fn churn_member(header: &str, mix: &str, before_return: &str, returned: &str) ->
 
 fn with_members(entry_and_hosts: &str) -> String {
     let members = [
-        churn_member(
-            "reader(values: Array<Int>)",
-            "values[i % 3].or(0)",
-            "",
-            "total",
-        ),
+        churn_member("reader(values: Array<Int>)", "values[i % 3]", "", "total"),
         churn_member(
             "writer(lend values: Array<Int>)",
             "i",
@@ -253,7 +248,7 @@ fn with_members(entry_and_hosts: &str) -> String {
         ),
         churn_member(
             "giver(give values: Array<Int>)",
-            "values[i % 3].or(0)",
+            "values[i % 3]",
             "",
             "total",
         ),

@@ -1,0 +1,3 @@
+entry = "entrypoint.ynz"
+name = "same_name_function_in_two_files"
+version = "0.1.0"

@@ -31,8 +31,8 @@ function makeHolder() -> Holder {
 }
 
 function entrypoint() -> Nothing {
-  let holders: Array<Holder> = []
-  holders.add(makeHolder())
+  let holders: Map<Int, Holder> = {}
+  holders.set(0, makeHolder())
   let total = 0
   let round = 0
   while (round < 1) {

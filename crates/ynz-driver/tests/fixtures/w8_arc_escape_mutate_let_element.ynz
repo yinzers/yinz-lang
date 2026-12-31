@@ -1,7 +1,7 @@
 function worker(rows: Array<Array<Int>>, results: Channel<Int>) -> Nothing {
   wait sleep(1)
   let empty: Array<Int> = []
-  let row = rows[0].or(empty)
+  let row = rows[0]
   row.add(99)
   results.send(row.count())
 }
@@ -18,5 +18,5 @@ function entrypoint() -> Nothing {
       total = total + got.value
     }
   }
-  print(`${total} ${rows[0].or([]).count()}`)
+  print(`${total} ${rows[0].count()}`)
 }

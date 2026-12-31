@@ -4,7 +4,7 @@ description: "Design decisions for the Yinz module system — export/import keyw
 tags:
   - "yinz-compiler"
 created_at: "2026-05-12"
-updated_at: "2026-07-01"
+updated_at: "2026-12-29"
 status: "active"
 author: "patrick"
 metadata:
@@ -61,7 +61,7 @@ Multi-pass compilation. Pass 1 collects all type signatures across all files bef
 
 The standard library is always available with no import statement. `math.sqrt()` works anywhere without `import { sqrt } from `math``.
 
-**Why**: The compiler and IDE are built alongside the language — the stdlib is fully known at compile time. Forcing imports of always-available modules adds ceremony with zero benefit. A junior developer's first program should not require knowing which import to add before they can use `math.sqrt()`.
+**Why**: The compiler and IDE are built alongside the language — the stdlib is fully known at compile time. Forcing imports of always-available modules adds ceremony with zero benefit. A first program by someone who has never programmed should not require knowing which import to add before they can use `math.sqrt()`.
 
 Tree shaking still works — the compiler traces which stdlib functions are actually called and strips everything else from the binary.
 
@@ -122,7 +122,7 @@ When two imports bring the same name (or namespace) into the same file, the comp
 ```ynz
 import { Player } from `models/game`
 import { Player } from `external/legacy`
-// COMPILE ERROR: Import name `Player` is already bound by a previous import.
+// COMPILE ERROR: `Player` is imported twice in this file, so a use of `Player` could mean one import or the other.
 //   Use a different local name: `import { Player as otherName } from `...``
 //   Each imported name must be unique in the local scope.
 ```
@@ -132,3 +132,11 @@ Same rule applies to namespace imports (`import request from ...` collisions) an
 The compiler never picks silently, so reordering imports cannot change which `Player` a file means.
 
 **Resolution implication for stdlib vs local**: there's no special precedence rule. If a project happens to define a local `math` module, the compiler errors at the import site and forces the user to alias. No silent shadowing of stdlib.
+
+---
+
+## Linker Symbols — Qualified by the Declaring File
+
+Each source file compiles to its own object, so two files can each define a function with the same name (`speak` in `dog.ynz` and in `cat.ynz`) and a file can define a function that shares its name with one it imports under an alias.
+
+Every function a file defines gets the linker symbol `<name>@<module>`, where `<module>` is the file's path relative to the project root (the folder holding `yinz.toml`), written with `/`, such as `speak@animals/dog.ynz`; a file with no project root is named by its file name alone. The symbol never holds the absolute path, so it is the same on every machine and in every checkout. The rename is applied once, after the file's module is built, by `crates/ynz-codegen/src/function_symbols.rs`. An importing file declares an imported function (and its state-machine resume function) under the same symbol: typeck records the declaring module in the function's signature (`FunctionSig::declaring_module`, from `module_symbol_name` in `crates/ynz-typeck/src/resolve_import.rs`). Two exceptions keep their names: `main`, which the C start-up looks up, and a symbol that already carries a file, such as a shape's defaults initializer.

@@ -35,10 +35,10 @@ function entrypoint() -> Nothing {
   let fallbackNames: Fixed<String> = [`x`, `y`]
   let rows = receivedNames.or(fallbackNames)
   print(rows.count())
-  print(rows[0].or(`?`))
-  print(rows[1].or(`?`))
+  print(rows[0])
+  print(rows[1])
   let fallbackNumbers: Fixed<Int> = [0, 0, 0]
   let list = receivedNumbers.or(fallbackNumbers)
-  print(list[2].or(-1))
+  print(list[2])
   print(`end`)
 }

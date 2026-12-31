@@ -97,7 +97,7 @@ shape FallibleIterable<T> {
 |--------|----------|
 | `Array<T>.items()` (not built) | `Iterable<T>` |
 | `Fixed<T>.items()` (not built) | `Iterable<T>` |
-| `Map<K,V>.entries()` | `Iterable<MapEntry<K, V>>` |
+| `Map<K,V>.entries()` (not built) | `Iterable<MapEntry<K, V>>` |
 | `range(start, end)` | `Iterable<Int>` |
 | `file.lines(path)` (not built) | `FallibleIterable<String>` |
 | `request.stream(url)` (not built) | `FallibleIterable<Response>` |
