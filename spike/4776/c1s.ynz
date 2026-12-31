@@ -1,0 +1,35 @@
+function consume(wire: Channel<Array<String>>, results: Channel<Int>) -> Nothing {
+  let fallback: Array<String> = []
+  let got = wire.receive()
+  let items = got.or(fallback)
+  let total = 0
+  let i = 0
+  while (i < 20000) {
+    let names: Array<String> = []
+    names.add(items.get(0))
+    total = total + names.get(0).count()
+    i = i + 1
+  }
+  results.send(total)
+}
+
+function entrypoint() -> Nothing {
+  let results: Channel<Int> = Channel<Int>()
+  let wire: Channel<Array<String>> = Channel<Array<String>>(2)
+  let tag = 7
+  let items: Array<String> = [`Three-Rivers-a-fairly-long-shared-string-over-23-bytes-${tag}`, `second-${tag}`]
+  background consume(wire, results)
+  wire.send(items.copy())
+  let callerTotal = 0
+  let i = 0
+  while (i < 20000) {
+    let names: Array<String> = []
+    names.add(items.get(0))
+    callerTotal = callerTotal + names.get(0).count()
+    i = i + 1
+  }
+  let got = results.receive()
+  print(got.or(0).toString())
+  print(callerTotal.toString())
+  print(items.get(0))
+}

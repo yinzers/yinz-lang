@@ -1,0 +1,30 @@
+function buildA(label: String) -> Array<String> {
+  let out: Array<String> = []
+  let i = 0
+  while (i < 200000) {
+    out.add(label)
+    i = i + 1
+  }
+  return out
+}
+
+function buildB(label: String) -> Array<String> {
+  let out: Array<String> = []
+  let i = 0
+  while (i < 200000) {
+    out.add(label)
+    i = i + 1
+  }
+  return out
+}
+
+function entrypoint() -> Nothing {
+  let tag = 7
+  let first = `alpha-a-fairly-long-shared-string-over-23-bytes-${tag}`
+  let r0 = buildA(first)
+  let r1 = buildB(first)
+  print(r0.count().toString())
+  print(r1.count().toString())
+  print(r0.get(199999))
+  print(first.count().toString())
+}
