@@ -127,24 +127,26 @@ The boolean operators are the words `and`, `or` and `not`. `&&`, `||` and `!` ar
 
 ### Precedence and short-circuiting
 
-Binding powers are the symbols' today, one for one, so only the spelling changes:
+`or` and `and` keep the binding powers of `||` and `&&`. `not` binds looser than comparison and `is`, as in English:
 
 | Level (loosest first) | Operator | Same as |
 |---|---|---|
 | 1 | `or` | `\|\|` |
 | 2 | `and` | `&&` |
-| 3 and tighter | `\|`, `^`, `&`, `==` `!=` `is`, `<` `<=` `>` `>=`, `<<` `>>`, `+` `-`, `*` `/` `%` | unchanged |
-| prefix | `not`, `-`, `~` | `!`, `-`, `~` |
+| 3 | `not` (prefix) | new level; `!` bound tightest |
+| 4 and tighter | `\|`, `^`, `&`, `==` `!=` `is`, `<` `<=` `>` `>=`, `<<` `>>`, `+` `-`, `*` `/` `%` | unchanged |
+| tightest prefix | `-`, `~` | unchanged |
 
 - `and` binds tighter than `or`: `a or b and c` is `a or (b and c)`. Both are left-associative.
 - `and` evaluates its right side only when the left side is true. `or` evaluates its right side only when the left side is false. The right side's calls, `wait`s and panics do not run when it is skipped. The lowering is the existing `BinOpKind::And` / `BinOpKind::Or` one, so the generated code does not change.
-- `not` is a prefix operator at the same level as `-` and `~`: it applies to the one value right after it. `not a and b` is `(not a) and b`.
-- `not a == b` would parse as `(not a) == b`, which is not how it reads in English. The compiler refuses a `not` whose operand is the left side of `==`, `!=`, `<`, `<=`, `>`, `>=` or `is`, and names both fixes: `not (a == b)` or `(not a) == b`. Why: a reading that differs silently from the parse is a compile-time safety gap (Golden Rule 2).
+- `not` applies to everything tighter than `and`: `not a == b` is `not (a == b)`, `not fig is Circle` is `not (fig is Circle)`, and `not a and b` is `(not a) and b`. Why: Golden Rule 12, the way someone who has never programmed reads it. `-` and `~` stay tightest: `-a * b` is `(-a) * b`.
+- `not` may start an operand of `and`, `or`, another `not`, a parenthesis, an argument, an assignment or a `return`, never the right side of a tighter operator: `x == not y` is refused with the fix `x == (not y)`. Why: `not` would otherwise swallow the rest of the comparison, and a reading that differs from the parse is a compile-time safety gap (Golden Rule 2).
+- `!a == b` meant `(!a) == b`; `not a == b` is `not (a == b)`. The old symbol is refused, so no program changes meaning silently.
 - `and`, `or` and `not` take `Boolean` only, as `&&`, `||` and `!` do today. A `Maybe<Boolean>` is not a `Boolean`: write `flag.or(false)`.
 
 ### Narrowing
 
-Narrowing reads the AST, not tokens, so it is unchanged: `fig is Circle and fig.radius > 4.0` narrows the right side, `not (fig is Square) or fig.side > 2.0` narrows the opposite, and `if (not (fig is Circle)) { return }` narrows what follows. `and` / `or` are what the narrowing rules call `&&` / `||`.
+Narrowing reads the AST, not tokens, so it is unchanged: `not fig is Circle` builds the same `Not(Is)` node as `not (fig is Circle)`; `fig is Circle and fig.radius > 4.0` narrows the right side, `not (fig is Square) or fig.side > 2.0` narrows the opposite, and `if (not (fig is Circle)) { return }` narrows what follows. `and` / `or` are what the narrowing rules call `&&` / `||`.
 
 ### Teaching errors for the old symbols
 
@@ -162,8 +164,8 @@ The wording is per-site text in the lexer, like the `+=` handlers, and each hand
 
 - **Registry:** three `[[keyword]]` entries. The editor grammars (`tooling/vscode-ynz`, `website/app/assets/grammars`) regenerate from the registry through `ynz-tmgrammar`.
 - **Lexer:** `Token::And`, `Token::Or`, `Token::Not` from the keyword table; `AmpAmp`, `PipePipe` and `Bang` become error-and-recover handlers.
-- **Parser:** `infix_bp` and `consume_bin_op` map the new tokens to the existing `BinOpKind::And` / `Or`; the prefix arm maps `Not` to `UnaryOpKind::Not`; `parse_dot_postfix` accepts the three words after `.`; the `not` operand check above.
-- **Formatter:** `binop_str` and the unary arm print the words, with a space after `not`.
+- **Parser:** `infix_bp` and `consume_bin_op` map the new tokens to the existing `BinOpKind::And` / `Or`; the prefix arm maps `Not` to `UnaryOpKind::Not` and parses its operand above the `and` level (`IS_CHECK_BP` and the comparison levels bind inside it), refusing `not` when it is met inside a tighter operator; `parse_dot_postfix` accepts the three words after `.`.
+- **Formatter:** `binop_str` and the unary arm print the words, with a space after `not`; `not` counts as the `and` level + 1 when the formatter decides on parentheses, so `(not a) == b` keeps its parentheses and `not (a and b)` keeps its own.
 - **LSP:** semantic tokens classify the three tokens as operators; the quick-fix.
 - **Unchanged:** the AST, typeck narrowing, lints that match on `BinOpKind` / `UnaryOpKind`, and codegen.
 
