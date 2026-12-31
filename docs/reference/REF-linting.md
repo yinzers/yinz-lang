@@ -488,7 +488,7 @@ Restructure the code so the value is not read after the `background` call, and t
 
 ## Suggestions — informational, the build still succeeds
 
-Suggestions are informational. The IDE shows all of them as hints. `ynz build` prints the ones that come from a lint rule as `SUGGESTION:` lines, and the build still succeeds. The hint about a `let` that could be `const` shows in the IDE only.
+Suggestions are informational. The IDE shows all of them as hints. `ynz build` prints the ones that come from a lint rule as `SUGGESTION:` lines, and the build still succeeds. `ynz build --release` leaves them out. The hint about a `let` that could be `const` shows in the IDE only.
 
 **An array that never grows, and a variable that never changes.** When a function only reads, counts, writes the items of or loops over an `Array<T>` of `Int`, `Float` or `Boolean` that it creates from a list like `[1, 2, 3]`, and never grows it or passes it on, the compiler stores it as `Fixed<T>`. When nothing reassigns a `let`, the compiler treats it as `const`. The IDE underlines the `Array` or the `let` you wrote with a dotted line. Hover for the explanation. The lightbulb action rewrites the word for you. See [REF-ide-hints.md](REF-ide-hints.md). For the `Array`, the rule `prefer-fixed-when-immutable` also prints a suggestion that says the same thing and shows what to write:
 
@@ -578,5 +578,93 @@ function entrypoint() -> Nothing {
 ```
 
 Group the parameters into a shape and take one value of it instead. The message writes the shape out for you, using your parameter names and types.
+
+**A function that is too long.** The rule `max-function-length` fires on a function longer than 50 lines. The message names the block to move out, such as the biggest `for` loop, so you know where to cut:
+
+```
+`report` is 62 lines long, more than the 50 lines this check allows.
+```
+
+Move the named block into its own function, give that function a name that says what the block does, and call it from the long function.
+
+**Blocks nested too deep.** The rule `max-nesting-depth` fires on a block that sits inside more than four other `if`, `while`, `for` or `match` blocks. It fires once, on the block that opens the fifth level:
+
+```ynz
+function check(share ready: Boolean) -> Nothing {
+  if (ready) {
+    if (ready) {
+      if (ready) {
+        if (ready) {
+          if (ready) {
+            print(`deep`)
+          }
+        }
+      }
+    }
+  }
+}
+
+function entrypoint() -> Nothing {
+  check(true)
+}
+```
+
+```
+In `check`, the `if` check `if (ready) {` sits inside more than 4 other blocks.
+```
+
+Move the named block and everything inside it into its own function.
+
+**A one-letter name.** The rule `single-letter-variables` fires on a `let` or `const` with a one-letter name when the value says what it holds:
+
+```ynz
+shape Player {
+  name: String
+  score: Int
+}
+
+function entrypoint() -> Nothing {
+  let player: Player = { name: `Ana`, score: 7 }
+  let s = player.score
+  print(`${s}`)
+}
+```
+
+```
+`s` is a single letter, so a reader has to find the line that sets it to learn what it holds.
+```
+
+Write `let score = player.score`, as the message shows, and use `score` wherever you used `s`. A name like `i` in `let i = 0` gets no suggestion, because nothing in `0` gives a better name.
+
+**A number with no name.** The rule `magic-numbers` fires on a number other than 0, 1 and -1 that you calculate with or compare:
+
+```ynz
+shape Player {
+  health: Int
+}
+
+function isWeak(share player: Player) -> Boolean {
+  return player.health < 25
+}
+
+function entrypoint() -> Nothing {
+  let player: Player = { health: 20 }
+  print(`${isWeak(player)}`)
+}
+```
+
+```
+The number `25` is written here without saying what it means.
+```
+
+Write `const healthLimit = 25` on the line above and use `healthLimit` where the `25` is. A number you give to a `let` or `const`, list in an array, map or shape, or pass to a function is already named by that line or by the parameter, so it gets no suggestion.
+
+**The same steps written twice.** The rule `duplicate-code` fires on a function with at least five statements that does exactly what an earlier function in the same file does, when only the names of its parameters and variables differ:
+
+```
+`second` does exactly the same 5 steps as `first`; only the names of its values differ.
+```
+
+Keep one function and call it from both places. The rule compares functions within one file only. A function that differs in a number, a word or an operator is not a copy.
 
 **Overflow checks the compiler left out.** The rule `int-overflow-checks-removed` fires once for each function where the compiler proved from a loop's fixed limit that some `Int` additions, subtractions or multiplications in the loop can never overflow, so it left out their overflow check. There is nothing to change. To keep the speed when you change the loop, write its limit as a number or as a `let` you never change; a limit only known while the program runs gives its calculations their check back.

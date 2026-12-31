@@ -56,3 +56,34 @@ fn medium_json_summary_counts_each_tier_separately() {
         .count();
     assert_eq!(suggestion_lines, 1, "got: {stdout}");
 }
+
+#[test]
+fn medium_release_build_prints_warnings_but_no_suggestions_and_json_still_counts_them() {
+    let output = run_ynz(&["--release"]);
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "build must succeed:\n{printed}"
+    );
+    assert!(printed.contains("Warning:"), "no warning in:\n{printed}");
+    assert!(
+        !printed.contains("SUGGESTION:"),
+        "a release build must not print suggestions:\n{printed}"
+    );
+
+    let json_output = run_ynz(&["--release", "--json"]);
+    let json_text = String::from_utf8_lossy(&json_output.stdout);
+    let summary: serde_json::Value = serde_json::from_str(
+        json_text
+            .lines()
+            .rfind(|line| !line.is_empty())
+            .expect("a summary line"),
+    )
+    .expect("the summary line is JSON");
+    assert_eq!(summary["suggestions"], 1, "got: {json_text}");
+}

@@ -1,8 +1,15 @@
 mod avoid_float_for_finance;
+mod duplicate_code;
+mod function_fingerprint;
 mod int_overflow_checks_removed;
 mod long_parameter_list;
+mod magic_numbers;
+mod max_function_length;
+mod max_nesting_depth;
 mod naming_case;
 mod prefer_fixed_when_immutable;
+mod single_letter_variables;
+mod source_view;
 mod type_naming;
 mod unused_follows;
 mod unused_function_parameters;
@@ -18,6 +25,11 @@ pub fn builtin_passes() -> Vec<Box<dyn LintPass>> {
     vec![
         Box::new(long_parameter_list::LongParameterList),
         Box::new(avoid_float_for_finance::AvoidFloatForFinance),
+        Box::new(max_function_length::MaxFunctionLength),
+        Box::new(max_nesting_depth::MaxNestingDepth),
+        Box::new(single_letter_variables::SingleLetterVariables),
+        Box::new(magic_numbers::MagicNumbers),
+        Box::new(duplicate_code::DuplicateCode),
         Box::new(int_overflow_checks_removed::IntOverflowChecksRemoved),
         Box::new(prefer_fixed_when_immutable::PreferFixedWhenImmutable),
         Box::new(unused_imports::UnusedImports),
