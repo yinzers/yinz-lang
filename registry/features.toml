@@ -173,7 +173,7 @@ since = "M8"
 # Rule 3 hover docs — v0.3-M3b (give/copy inference + real routing semantics)
 hover_what = "Schedules a function to run as a concurrent task outside the current function's lifetime. The compiler infers whether to move or copy each argument based on whether you use it after the call."
 hover_what_instead = "Write `background fn(value)` — the compiler picks `.give` (zero-copy move) when `value` is not used after, or `.copy` when it is. Write `background fn(value.give)` or `background fn(value.copy)` to be explicit. Functions whose parameter is `share` cannot be called via `background` — a shared borrow would dangle if the caller returns first."
-hover_why = "A `background` task runs concurrently with whatever follows the call. Functions that transitively reach a blocking operation route to the I/O thread pool (cooperative scheduling); functions with no blocking calls route to the CPU thread pool. The IDE shows the routing decision as a muted comment at the call site."
+hover_why = "A `background` task runs concurrently with whatever follows the call. Functions that transitively reach a blocking operation route to the I/O thread pool (cooperative scheduling); functions with no blocking calls route to the CPU thread pool. The IDE shows the routing decision as a muted comment at the call site. A `background` call with no handle runs to its end: when `entrypoint` returns, the program waits for it before it exits. A task bound to a handle (`let h = background fn()`) is stopped when the handle goes out of scope."
 
 # ---------------------------------------------------------------------------
 # [[banned_declaration_keyword]] — keywords from other languages Yinz rejects
@@ -2894,7 +2894,7 @@ active_since = "v0.3-M3b"
 [[muted_hint_domain]]
 domain = "background_routing"
 placement_category = "Informational"
-description = "Shows which thread pool a `background` spawn routes to — I/O pool (for callees the may-block analysis marks as suspending) or CPU pool (for callees with no may-block calls in their call graph). Reads the same FunctionSig.suspends flag that drives codegen routing so the hint and the actual routing always agree."
+description = "Shows which thread pool a `background` spawn routes to — I/O pool (for callees the may-block analysis marks as suspending) or CPU pool (for callees with no may-block calls in their call graph). Reads the same FunctionSig.suspends flag that drives codegen routing so the hint and the actual routing always agree. On a `background` call with no handle, the hint also says the program waits for the task at exit."
 example_source = "background process(order)"
 example_hint_rendered = "// routed to I/O pool — calls sleep (may suspend)"
 active_since = "v0.3-M3b"

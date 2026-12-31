@@ -326,3 +326,27 @@ function run() -> Nothing {
         );
     }
 }
+
+#[test]
+fn medium_routing_hint_says_program_waits_only_on_handleless_spawn_not_on_bound_handle() {
+    let src = "\
+function doWork() -> Nothing {
+  wait sleep(100)
+}
+function run() -> Nothing {
+  background doWork()
+  let h = background doWork()
+}
+";
+    let (db, sf) = single_file(src);
+    let labels: Vec<String> = background_routing_hints(&db, sf)
+        .iter()
+        .map(|h| h.label.clone())
+        .collect();
+    assert_eq!(labels.len(), 2, "{labels:?}");
+    let waits = labels
+        .iter()
+        .filter(|label| label.contains("the program waits for it at exit"))
+        .count();
+    assert_eq!(waits, 1, "{labels:?}");
+}
