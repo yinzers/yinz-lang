@@ -90,7 +90,7 @@ loop_is_hinted!(
     "for (p in players) {\n    let doubled: Int = p.x * 2\n    if (doubled > 4) {\n      acc = acc + doubled\n    }\n  }"
 );
 loop_is_hinted!(
-    medium_tier_a_loop_over_a_list_of_shapes_with_a_text_field_is_hinted,
+    medium_tier_a_loop_over_a_list_of_shapes_that_leaves_the_text_field_unread_is_hinted,
     "for (p in players) {\n    acc = acc + p.x\n  }"
 );
 
@@ -113,6 +113,12 @@ loop_is_left_alone!(
 loop_is_left_alone!(
     medium_tier_a_loop_that_makes_a_text_is_left_alone,
     in_entrypoint("for (p in players) {\n    acc = acc + p.name.toUpperCase().count()\n  }")
+);
+loop_is_left_alone!(
+    medium_tier_a_loop_that_copies_a_text_field_is_left_alone,
+    in_entrypoint(
+        "for (p in players) {\n    let copied: String = p.name\n    acc = acc + p.x\n  }"
+    )
 );
 loop_is_left_alone!(
     medium_tier_a_loop_that_writes_into_a_list_is_left_alone,
