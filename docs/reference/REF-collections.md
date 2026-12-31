@@ -698,6 +698,34 @@ Functions you call on a map:
 - `.has(key)` — does the key exist? Gives a `Boolean`.
 - `.remove(key)` — take one entry out and give you its value as a `Maybe<V>`. Gives nothing when the key is not there.
 - `.count()` — number of entries. Gives an `Int`.
+- `.keys()` — all the keys, as an `Array` in the order they were added.
+- `.values()` — all the values, as an `Array` in the order they were added.
+
+### Listing the keys or the values — `.keys()` and `.values()`
+
+`.keys()` gives you an `Array` of the keys and `.values()` gives you an `Array` of the values. Both follow the order the entries were added in. The array is a copy: changing the map afterwards does not change it.
+
+```ynz
+function entrypoint() -> Nothing {
+  let scores: Map<String, Int> = { `alice`: 90, `bob`: 70 }
+  let names = scores.keys()
+  let points = scores.values()
+  scores.remove(`alice`)
+  print(names.count())
+  print(names.get(0).or(`none`))
+  print(points.get(1).or(0))
+}
+```
+
+Output:
+
+```text
+2
+alice
+70
+```
+
+To visit each key and its value together, use a `for` loop over the map: `for (entry in scores)` gives `entry.key` and `entry.value`. A `.entries()` function is planned and is not built yet.
 
 ### Taking an entry out — `.remove(key)`
 
@@ -724,7 +752,7 @@ false
 
 The entries that are left keep the order they were added in.
 
-A `for` loop cannot remove from the map it is walking, for the same reason as on an array. The compiler refuses a `.remove` written in the loop and one made by a function the loop calls. The fix is the same: walk a copy with `.copy()` and remove from the original.
+A `for` loop cannot remove from the map it is walking: the loop takes the entries in the order they were added, so removing one makes it skip the entry added right after it. The compiler refuses a `.remove` written in the loop and one made by a function the loop calls. The fix is the same: walk a copy with `.copy()` and remove from the original.
 
 **Brackets work on maps too:**
 
