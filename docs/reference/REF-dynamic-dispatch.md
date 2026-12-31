@@ -56,7 +56,7 @@ Output:
 
 You do not need `dynamic` to call a function on a shape you know. `ok.draw()` already runs `draw` for `Button`, and a generic function (`function show<T follows Drawable>(...)`) gets its own version for each shape. Both are fast, and both are what Yinz does unless you ask for something else.
 
-Write `dynamic` when one function or one list has to hold shapes of different kinds, and you only know which kind each one is while the program runs. (Today a contract can be followed by one shape: see "One shape per contract" below.) A call through `dynamic` costs a little more than a direct call: it looks up the function first.
+Write `dynamic` when one function or one list has to hold shapes of different kinds, and you only know which kind each one is while the program runs. A call through `dynamic` costs a little more than a direct call: it looks up the function first.
 
 ---
 
@@ -137,6 +137,70 @@ Call the function with the dot form: `item.draw()`. The plain form `draw(item)` 
 
 ---
 
-## One shape per contract
+## Shapes in different files
 
-A shape can only follow a contract written in its own file, and a file can hold only one function with a given name. So today only one shape can follow a contract that lists a given function, and a `dynamic Drawable` holds that one kind. Two shapes behind one `dynamic` value ships in a later version.
+A shape can follow a contract that is written in another file: import the contract, then write `follows` as usual. A file holds one function with a given name, so give each shape its own file, and each file its own `draw`.
+
+`drawable.ynz`:
+
+```ynz
+export shape Drawable {
+  draw(share self) -> String
+}
+```
+
+`button.ynz`:
+
+```ynz
+import { Drawable } from `drawable`
+
+export shape Button follows Drawable {
+  label: String
+}
+
+function draw(share self: Button) -> String {
+  return `[${self.label}]`
+}
+```
+
+`slider.ynz`:
+
+```ynz
+import { Drawable } from `drawable`
+
+export shape Slider follows Drawable {
+  position: Int
+}
+
+function draw(share self: Slider) -> String {
+  return `<${self.position}>`
+}
+```
+
+`entrypoint.ynz`:
+
+```ynz
+import { Drawable } from `drawable`
+import { Button } from `button`
+import { Slider } from `slider`
+
+function entrypoint() -> Nothing {
+  let ok: Button = { label: `OK` }
+  let volume: Slider = { position: 7 }
+  let widgets: Array<dynamic Drawable> = []
+  widgets.add(ok)
+  widgets.add(volume)
+  for (widget in widgets) {
+    print(widget.draw())
+  }
+}
+```
+
+Output:
+
+```text
+[OK]
+<7>
+```
+
+Each item runs the `draw` written for its own shape.

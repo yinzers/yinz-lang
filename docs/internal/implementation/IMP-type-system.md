@@ -142,7 +142,7 @@ shape Item follows Comparable {
 
 // Standalone functions provide the implementations.
 // Compiler verifies these match Comparable's signature when checking `follows`.
-// Today a file holds one function per name and a contract must be declared in the file of every shape that follows it, so `Item` cannot also follow `Comparable` here: this example shows the intended shape of the feature, not a program that builds.
+// A file holds one function per name, so `Item`'s `compare` lives in the file that declares `Item`, and `Comparable` is imported there.
 function compare(share self: Player, share other: Player) -> Int {
   return self.health - other.health
 }
@@ -171,7 +171,7 @@ let mixedThings: Array<dynamic Comparable> = [player1, item1]
 // different shape. Write `findMax<T follows Comparable>` and keep each array to one shape.
 ```
 
-**Built today**: the specialized-version codegen for generics, and a call through a `dynamic Contract` value for a contract that one shape follows (see "Dynamic dispatch — when and how"). Case B builds once two shapes can follow one contract, which today's language cannot express (see that section's prerequisite). Case C is the decided behavior (see "Contracts that cannot be called dynamically" below): a contract with `Self` after the first parameter, such as `Comparable`, is never `dynamic`; the generic function is how to work over such a contract.
+**Built today**: the specialized-version codegen for generics, and a call through a `dynamic Contract` value for a contract that one shape follows (see "Dynamic dispatch — when and how"). Case B builds with each shape in its own file (see "Two shapes behind one contract" in that section). Case C is the decided behavior (see "Contracts that cannot be called dynamically" below): a contract with `Self` after the first parameter, such as `Comparable`, is never `dynamic`; the generic function is how to work over such a contract.
 
 ### When you need `dynamic`
 
@@ -309,13 +309,13 @@ Codegen only: when the compiler proves the concrete type at a call site, it emit
 
 ### Dynamic dispatch — when and how
 
-**Status: built for one shape per contract** (card #4341). A call through a `dynamic Contract` value at a parameter, a local and an `Array` element builds and runs. Two shapes behind one contract are not yet expressible in the language (see the prerequisite below), so the first program that calls two different shapes through one `dynamic` value waits on that language change. The opt-in is `dynamic Contract` (for example `dynamic Drawable`). It is written `dynamic`, never `dyn` (Golden Rule 5). Static dispatch stays the default and is unchanged.
+**Status: built** (card #4341). A call through a `dynamic Contract` value at a parameter, a local and an `Array` element builds and runs. Two shapes in two files behind one contract build and run (see "Two shapes behind one contract" below). The opt-in is `dynamic Contract` (for example `dynamic Drawable`). It is written `dynamic`, never `dyn` (Golden Rule 5). Static dispatch stays the default and is unchanged.
 
 **The value.** A `dynamic Contract` value is a pointer to a 16-byte pair `{ data, table }` (`ShapeLlvmTypes::fat_ptr`). `data` is the concrete shape's cell, exactly the pointer a shape value already is. `table` is the constant table of that shape for that contract. In every function signature the value is one `ptr`, like a shape, so `llvm_type_for_ctx` and the imported-function declarations do not change. In an `Array<dynamic C>` the pair is stored inline: a 16-byte element slot, the same by-value rule as `Array<Shape>`.
 
 **The table.** One per (shape, contract) pair that the shape's `follows` names and that passes the contract rules below: a constant `{ release_fields, shape_size, [N x ptr] methods }`. `release_fields` is the shape's field release glue (`void(ptr cell)`: release the fields, not the cell). `shape_size` is the cell's size in bytes, so an owner of the cell can free it. `methods[i]` is the function that implements the contract's i-th signature, in declaration order. The table is a constant external global, defined in the module that DECLARES the shape (where the shape's functions live) and declared by every module that builds a pair. Its symbol is `ynz_dynamic_table<shape:S,dyn:C>@file`, so two modules' same-named shapes stay apart. A missing function is a compile error at `follows` (already checked), and a table entry that finds no function is an internal error, never a null slot. A program with a `follows` pair and no `dynamic` still gets the table constant; no call uses it, and no call through it is generated.
 
-**Prerequisite for heterogeneous dispatch.** A function's linker symbol must be unique per file (own card #4353): without it two files that each define `speak` fail to link ("The linker failed."). That is necessary for two shapes behind one contract, but not sufficient: today a contract can only be followed from the file that declares it (`shapes.rs`: "`C` is not defined — cannot follow it"), and a file holds one function per name (overloading by argument type is not built, see above), so no program can yet have two shapes follow one contract. Heterogeneous dispatch waits on one of those two language changes; the single-shape case (one shape per contract) is what builds today. The qualified symbol is a function's name plus its declaring file, set at one place, so the by-name lookups inside a module do not change; the table entries are those qualified symbols.
+**Two shapes behind one contract.** A function's linker symbol is unique per file (own card #4353), so two files that each define `speak` link. A shape may follow a contract imported from another file (the `follows` validation accepts a contract that is declared here or imported; each file verifies the `follows` declarations of the shapes it declares, never those it only imports), so shapes in different files, each with its own `speak`, follow one contract and dispatch through `dynamic`. Two functions with the same name in one file stay a compile error (overloading by argument type is not built, see above), so each shape of a contract lives in its own file. The qualified symbol is a function's name plus its declaring file, set at one place, so the by-name lookups inside a module do not change; the table entries are those qualified symbols.
 
 **Making a pair (the widening).** A concrete shape is accepted where `dynamic C` is expected when its declaration says `follows C`: at a call argument, at a `let` with a declared `dynamic C` type, and as an `Array<dynamic C>` item (`add`). Typeck records each widening, and codegen builds the pair from the record (`emit/dynamic_dispatch.rs`).
 - A position that only reads (`share`, `lend`, bare): the caller builds the pair in its own frame around the shape's existing pointer. No allocation, no copy, no transfer; the source stays usable.
@@ -341,7 +341,7 @@ Codegen only: when the compiler proves the concrete type at a call site, it emit
 - **Teaching errors when the proof or the contract fails:** the compile errors above.
 - **Overrides.** Force the static pick: write the concrete shape (`Array<Button>`); existing syntax, nothing added. Force the dynamic pick: `dynamic Contract` already is that. Forcing a static call on a value whose shape is unknown is impossible, and forcing dynamic on a `Self` contract is refused (no run-time check). Both are discoverable through the hint's WHAT INSTEAD. Kernel mode: the pair and table are constants and the release is the shape's own, so `dynamic` adds no runtime dependency. The ABI is not locked before v1.0.
 
-**Not built in the first build:** the hints and lint above; two shapes behind one contract (language prerequisite above); the plain call form on a `dynamic` value; `Maybe<dynamic C>` and the other positions listed above; the scope-cut refusals lifted later.
+**Not built in the first build:** the hints and lint above; the plain call form on a `dynamic` value; `Maybe<dynamic C>` and the other positions listed above; the scope-cut refusals lifted later.
 
 ### Tradeoff
 
