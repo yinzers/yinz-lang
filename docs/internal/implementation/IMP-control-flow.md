@@ -88,47 +88,67 @@ Multi-case `if` blocks compile to jump tables internally — same performance as
 
 ## Loops Unrolled by 2, Only Where It Pays (v0.3-M9, card #4345)
 
-Decided (Chief, 2026-12-29, option B on card #4345): codegen asks LLVM to unroll a loop by 2 per loop, never for every loop. The ask is `llvm.loop.unroll.count = 2` on the loop's back edge. It is not a global option, because an explicit count also stops LLVM from completely unrolling a loop with a small known trip count (measured: an 8-turn loop went from a straight line of 8 checked adds to a kept loop of 2).
+Decided (Chief, 2026-12-29, option B on card #4345): the compiler asks LLVM to unroll a loop by 2 per loop, never for every loop. The ask is `llvm.loop.unroll.count = 2` on the loop's back edge. It is not a global option, because an explicit count also stops LLVM from completely unrolling a loop with a small known trip count (measured: an 8-turn loop went from a straight line of 8 checked adds to a kept loop of 2).
 
 **Why**: the loop that walks an array of structs with two checked adds per turn (`soa_physics`) is one unrolled turn slower than careful Rust, and LLVM does not unroll it by itself.
 
 ### Which loops get the hint
 
-All of these, and the first four are decided by codegen from the loop it has just emitted, the fifth by the typeck producer:
+The typeck producer decides all six conditions, once. A loop gets the hint when every one holds:
 
-1. The loop is lowered by the plain `while` path or the plain `for` path (`lower_stmt_while`, `lower_stmt_for`). A loop of a function that waits (the state-machine path) declines.
-2. Innermost: no loop is lowered inside its body.
-3. Call-free: no instruction in the loop's blocks is a call, except an LLVM intrinsic or a call to a function marked `noreturn` (the overflow, bounds and divide panics). Codegen is the authority on what it lowered to a call, so no second list of "calls" exists in typeck.
-4. Not batched: the loop is not one that `IntRangeFacts::batched_loop` returns (the `Int` accumulation loops of the section above). Its vector loop is left alone, and its replay loop is cold.
-5. No small trip count: `IntRangeFacts` does not report a trip bound of 32 or less for the loop. The bound is the one `int_ranges.rs` already finds for `for (i in range(a, b))` and `while (v < E)`; a `for` over a `Fixed<T, N>` has the bound `N`. A loop with no known bound gets the hint. Why 32: LLVM completely unrolls a loop of up to 20 turns of the smallest body, and the hint would turn that into a kept loop.
+1. Plain loop: a `while`, or a `for` over a growable `Array<Int | Float | Bool | Shape>` named by a variable or over `range(a, b)`, in a function that does not wait. Loops over a `Fixed`, a `Map`, a `String`, an `Array<String>` and the other iterators have their own lowering and decline.
+2. Innermost: its body holds no loop.
+3. Call-free: the body holds only `let`, assignment and `if` statements, whose expressions are literals, variables, operators, a field path (`p.x.y`), an item read from a list variable (`values[i]`) and `.count()` of a list or text variable, all of type `Int`, `Float` or `Bool`. Anything else declines. Why a list of what is allowed and not a scan of the emitted code: the lint must read the same decision as codegen, and codegen reads it from the producer, so one decision has one source. `crates/ynz-driver/tests/loop_unroll_hint.rs` checks the list against the emitted IR: no call stays in the body of a marked loop except an LLVM intrinsic and a panic call.
+4. Not batched: the loop is not one that `IntRangeFacts::batched_loop` returns (the `Int` accumulation loops in `IMP-numeric-types.md`). Its vector loop is left alone and its replay loop is cold.
+5. No small trip count: `int_ranges.rs` reports no trip bound of 32 or less for the loop (`for (i in range(a, b))` and `while (v < E)` with a known limit). A loop with no known bound gets the hint. Why 32: LLVM completely unrolls a loop of up to 20 turns of the smallest body, and the hint would turn that into a kept loop.
+6. It reads a list item: the loop walks a list (`for (p in players)`), or its body or condition reads an item (`values[i]`). Why: a loop that only calculates (`cpu_loop`) is already vectorised by LLVM and the explicit count made it 2.5% slower (interleaved, four cores, min of 101 runs: 17.70 ms against 18.15 ms). A loop that reads list items has loads to overlap, which is where the two-turn pass gains (`soa_physics`, `typed_members`).
 
-The count is 2 and nothing else. A loop that declines is lowered exactly as before.
+The count is 2 and nothing else. A loop that declines is lowered exactly as before. `--keep-all-overflow-checks` gives the producer no facts, so that build carries no hint at all.
 
 ### Where it lives
 
-- **Producer**: `int_range_query` (`ynz-typeck`, `int_ranges.rs`) adds one field to `IntRangeFacts`, the set of loop statements, keyed by full span, whose trip bound is 32 or less. It reuses the trip bound already computed for the accumulator proof and runs no new analysis. The set is built in every case, `--keep-all-overflow-checks` included, because it is not an overflow proof: an empty set would hint loops that LLVM completely unrolls.
-- **Consumer**: a new module `crates/ynz-codegen/src/loop_unroll_hint.rs`, beside `loop_peeling.rs`: it applies rules 1 to 4 to the loop just emitted and builds and attaches the loop ID (a node whose first operand is itself, holding `llvm.loop.unroll.count` 2). `lower_stmt_while` and `lower_stmt_for` in `emit.rs` each make one call into it. Codegen never decides rule 5; it reads the set.
-- **Beside #4292**: loop peeling stays off (`-unroll-peel-max-count=0`). The hint does not use peeling, and `soa_physics` timed the same with and without the peel option.
-
-### Compile-time cost
-
-- Typeck: one set insert per loop with a bound, on top of the `int_range_query` budget above. No new pass.
-- Codegen: rules 1 to 3 scan the instructions of each innermost loop once, and only an innermost loop is scanned, so the scans together are linear in the module's loop instructions. Attaching the node is constant per hinted loop.
-- LLVM: the unroller copies each hinted loop body once and adds a remainder. On `soa_physics` (one hinted loop) the mid-end `opt-18 default<O2>` took 9 to 18 ms more per run, on a `ynz build` of 440 to 550 ms (2 to 3%), measured on a loaded machine.
-- Budget: at most 3% of a module's `ynz build` time, interleaved against a build of main. Stage 2 measures it for the nine sweep workloads and states the numbers here. Over budget, the rule gets narrower; the cost is not accepted.
-- It runs in every build mode. Under `--no-optimize` LLVM runs no loop pass, so the node is ignored.
+- **Producer**: `crates/ynz-typeck/src/loop_unroll.rs` takes the expression types, the functions that wait, the batched loops and the trip bounds, and returns the loops to hint. `int_ranges.rs` records the trip bound of each loop it already proves and runs no new analysis. `IntRangeFacts::unrolled_loop(span)` and `unrolled_loops_in_source_order()` expose the result.
+- **Consumers**, both reading that one result: codegen (`crates/ynz-codegen/src/loop_unroll_hint.rs`, beside `loop_peeling.rs`) builds the loop ID (a node whose first operand is itself, holding `llvm.loop.unroll.count` 2) and attaches it through `LoopOptions` and `branch_back_to_loop_header` in `emit.rs`; the lint reads the same list. A loop the producer approves that codegen cannot mark is a compile error, so the lint cannot claim a hint that did not happen.
+- **Beside #4292**: loop peeling stays off (`-unroll-peel-max-count=0`). The hint does not use peeling.
 
 ### Teaching surface
 
-Per the auto-promotion design checklist:
+The answers to the auto-promotion design checklist:
 
-- A stricter or faster form the compiler can prove fits: yes, the loop unrolled by 2.
-- Codegen promotion: yes. IDE muted hint: no, there is no source form for a loop schedule. Tier 3 lint: no. This is a machine-level schedule, not a form of the user's source, as with LLVM's own inlining and vectorising. A lint would fire on every loop that holds a call and tell the user nothing they can act on.
-- The teaching error when the proof fails: none. A loop that declines is correct and as fast as before.
-- Overrides: force the hint on a declined loop: omitted, each decline is a measured loss or a missing gain (rules 3 to 5), and a loop with a call or a small known trip count gets nothing from it. Force no hint on an accepted loop: omitted, no observable difference except speed.
+- **A stricter or faster form the compiler can prove fits**: yes, the loop run two turns per pass.
+- **Surfaces**: codegen promotion plus Tier 3 lint, no IDE hint. No typeable form exists for a loop schedule, the same as the automatic struct-of-arrays layout, so the rule gives codegen plus lint. The lint is required by the auto-promotion rule; `int-loop-checks-batched` (#4382) ships one.
+- **Lint rule name**: `loop-unrolled-by-two`, registered in `registry/features.toml` as a Tier 3 suggestion and built as the pass `loop_unrolled_by_two.rs`. The name follows `int-loop-checks-batched`, not `prefer-X-when-Y`, because the user is told what happened and not what to write. One diagnostic per hinted loop, anchored on the loop header.
+- **IDE hint**: none, because no source text can be rewritten into the form.
+- **WHAT / WHAT INSTEAD / WHY**: WHAT: the loop does two turns of its work each time round. WHAT INSTEAD: nothing is needed, the program answers the same and a failing turn stops with the same error on the same line; to keep the speed, keep the body to calculations, comparisons, `let`, `if`, field reads, list item reads and `.count()`. WHY, specific to the loop: the body makes no calls, it reads items of a list and the loop does not run a small fixed number of times, so doing two turns for each count and check halves that cost.
+- **Teaching error when the proof fails**: none. A loop that declines is correct and as fast as before; a lint on every loop that declines would be noise.
+- **Overrides**, each omission with its reason:
+  - Force the hint on a declined loop: omitted. Each decline is a measured loss or a missing gain (calls gain nothing, small known trip counts are better completely unrolled, calculation-only loops got slower), and a loop the user wants unrolled further has no use case.
+  - Force no hint on an accepted loop: omitted. No real use case, and no observable difference except speed; `--keep-all-overflow-checks` already builds without it.
+  - A count other than 2: omitted. No measurement shows a different count winning, and it would be a second knob for the same capability.
+
+### Measured
+
+Interleaved in one session, one pinned core, release build of main `860b77e` against this branch. Only ratios count on this loaded machine.
+
+| Workload | Marked loops | This branch ÷ main (min of 61-101 runs) |
+|---|---|---|
+| `soa_physics` | 1 | 0.90 / 0.90 on two cores |
+| `typed_members` | 1 | 0.90 / 0.88 on two cores |
+| the other seven | 0 | emitted IR identical to main apart from the source path |
+
+All nine outputs are identical to main's. Stage 1's blanket-flag numbers (`soa_physics` 0.87, `typed_members` 0.88 to 0.94) are the upper bound the per-loop rule keeps. The loss #4214 saw on `typed_members` no longer reproduces.
+
+### Compile-time cost
+
+- Typeck: one set insert per loop with a bound, and one walk of each loop body, on top of the `int_range_query` budget. No new pass.
+- Codegen: one lookup per loop, one node per marked loop.
+- LLVM: the unroller copies each marked loop body once and adds a remainder.
+- Budget: at most 3% of a module's `ynz build` time. Measured interleaved against main on all nine workloads (min and median over 9 runs, 25 for the three most affected): every workload is within 1% on the median. `soa_physics` 206 ms against 207 ms and `typed_members` 189 ms against 190 ms (min of 25), about 0.5%.
+- It runs in every build mode. Under `--no-optimize` LLVM runs no loop pass, so the node is ignored.
 
 ### Tests the build carries
 
-- `crates/ynz-codegen/tests/loop_unroll_hint.rs`: one table-driven test over loop shapes, each built from Yinz source and checked in the emitted IR before the pipeline runs. Gets the hint: a `for (p in players)` over an `Array` of shapes with an `Int` accumulation, and a `while` counter loop with an index read. Declines: a `for (i in range(0, 8))` loop, a `for` over a `Fixed<Int, 4>`, a loop whose body calls a function, an outer loop around an inner loop, a loop `IntRangeFacts` batches, and a loop in a function that waits. Each decline fails with the rule's check removed.
-- `crates/ynz-driver/tests/loop_unroll_output.rs`: the same program text at the default and `YNZ_NO_OPTIMIZE` levels prints the same output for trip counts 0, 1, 2 and 3, and an overflow on an even and an odd turn panics with the same message and source place at both levels.
-- `crates/ynz-driver/benches/sweep/sweep.sh`, interleaved in one session against a release build of main: `soa_physics` faster, every other workload no slower beyond noise, outputs identical.
+- `crates/ynz-typeck/tests/loop_unroll_qualify.rs`: one test per pick and per skip condition (waiting function, batched loop, trip bound of 32 or less, call, text copy, list or field write, early return, nested loop, `Fixed`, `String` and `Array<String>` iteration, loop that reads no list item). Removing a condition from the producer fails its test.
+- `crates/ynz-typeck/tests/loop_unroll_lints.rs`: the lint fires once per hinted loop, never on a declined one, and its count equals the number of loops codegen is told to mark.
+- `crates/ynz-codegen/tests/int_lint_consumer_seam.rs`: the lint reaches `codegen_query`'s diagnostic list.
+- `crates/ynz-driver/tests/loop_unroll_hint.rs`: the mark sits on the loops the producer approved and no call stays in a marked loop; the optimizer runs a marked loop two turns per pass; output, overflow message and place match a `--keep-all-overflow-checks` build for empty, one, three and odd/even-turn overflow lists.
