@@ -26,17 +26,12 @@ use crate::{
     position::{contains_inclusive, LineTable},
 };
 
-/// What the code action writes into the source for a promoted token.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PromotionRewrite {
-    /// Replace the marked token with one keyword (`Fixed`, `const`).
     Keyword(&'static str),
-    /// Apply every edit, in source order (`Map` → a declared `shape`).
     Edits(Vec<TextRewrite>),
 }
 
-/// One token the compiler promoted: the written `Array`, `let` or `Map` plus
-/// the rewrite that writes the stricter form.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromotionMark {
     /// Registry `[[muted_hint_domain]]` name; selects the hover text.

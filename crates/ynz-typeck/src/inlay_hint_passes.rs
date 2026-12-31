@@ -10,7 +10,6 @@
 //! - `copy_point_hints`               — `.copy() (N bytes)` for trivially-copyable passes
 //! - `array_to_fixed_promotion_hints` — decoration on never-grown `array<T>` bindings
 //! - `let_to_const_promotion_hints`   — decoration on never-mutated `let` bindings
-//! - `map_to_shape_promotion_hints`    — decoration on literal-key `Map` bindings stored as one slot per key
 //! - `wait_points_hints`              — muted `wait` before suspending call sites (Addition)
 //! - `background_routing_hints`       — routing comment at `background` spawn sites (Informational)
 //! - `parallel_group_hints`           — overlap comment on auto-parallelized statements (Informational)
@@ -138,7 +137,6 @@ pub enum PromotionKind {
     ArrayToFixed,
     /// `let` → `const` (binding never reassigned or mutated).
     LetToConst,
-    /// `Map<String, V>` → a `shape` with one field per key (literal keys only).
     MapToShape,
 }
 
@@ -160,10 +158,6 @@ pub struct PromotionHint {
     /// synthesizes (the loop variables of `for` destructuring and map loops),
     /// or a future inferred-array promotion with no annotation to rewrite.
     pub keyword_span: Option<SourceSpan>,
-    /// Every edit the rewrite action applies, in source order, when the
-    /// rewrite is more than replacing `keyword_span` with one keyword
-    /// (`MapToShape`: the shape declaration, the annotation, the literal's
-    /// keys and every read and write). Empty for the one-token rewrites.
     pub rewrite_edits: Vec<crate::static_key_map_rewrite::TextRewrite>,
 }
 
