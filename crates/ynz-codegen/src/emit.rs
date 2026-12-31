@@ -1488,7 +1488,7 @@ fn build_module<'ctx, 'g>(
     // Pass 2.7 — emit the `dynamic Contract` dispatch table of every shape this module declares.
     // After every function is declared, because a table points at the functions of its contract.
     let tables_scratch = module.add_function(
-        "ynz_dynamic_tables_scratch",
+        "dynamic_tables_scratch",
         ctx.void_type().fn_type(&[], false),
         None,
     );

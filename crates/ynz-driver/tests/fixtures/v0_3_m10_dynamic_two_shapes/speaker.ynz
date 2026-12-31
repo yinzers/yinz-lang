@@ -1,0 +1,4 @@
+export shape Speaker {
+  speak(share self) -> Int
+  label(share self, prefix: String) -> String
+}

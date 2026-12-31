@@ -1,0 +1,14 @@
+import { Speaker } from `speaker`
+
+export shape Cat follows Speaker {
+  lives: Int
+  name: String
+}
+
+function speak(share self: Cat) -> Int {
+  return self.lives
+}
+
+function label(share self: Cat, prefix: String) -> String {
+  return `${prefix}${self.name}`
+}

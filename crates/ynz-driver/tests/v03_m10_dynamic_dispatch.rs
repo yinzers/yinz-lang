@@ -1,8 +1,8 @@
 mod support;
 
 use support::{
-    assert_fixture_balanced_and_asan_clean, at_both_optimization_levels, build, ir_call_count,
-    run_built, unoptimized_ir,
+    assert_fixture_balanced_and_asan_clean, assert_heap_balanced, assert_strings_balanced,
+    at_both_optimization_levels, build, ir_call_count, run_built, run_counted, unoptimized_ir,
 };
 
 const PARAMETER_OUTPUT: &str = "9\ncat:tom\n2.5\ntrue\nnow:renamed\nrenamed\n";
@@ -47,5 +47,21 @@ fn medium_a_static_call_on_a_following_shape_still_runs_without_dispatch() {
         let run = run_built(&built);
         assert_eq!(run.exit_code, 0, "stderr:\n{}", run.stderr);
         assert_eq!(run.stdout, "9\n", "no_optimize={no_optimize}");
+    });
+}
+
+#[test]
+fn medium_two_shapes_in_two_files_following_one_imported_contract_were_refused_as_not_defined() {
+    let fixture = "v0_3_m10_dynamic_two_shapes";
+    at_both_optimization_levels(|no_optimize| {
+        let built = build(fixture, no_optimize);
+        let (run, counters) = run_counted(&built);
+        assert_eq!(run.exit_code, 0, "stderr:\n{}", run.stderr);
+        assert_eq!(
+            run.stdout, "9\nhello tom\n6\nhello rex the dog\n2\ncrowd tom\ncrowd rex the dog\n",
+            "no_optimize={no_optimize}: each shape must reach its own file's functions"
+        );
+        assert_heap_balanced(fixture, &counters, no_optimize);
+        assert_strings_balanced(fixture, &counters, no_optimize);
     });
 }

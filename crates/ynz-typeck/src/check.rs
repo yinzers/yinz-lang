@@ -2224,7 +2224,7 @@ impl<'b> Checker<'b> {
         // `main` existence and signature are validated in `collect_signatures`.
         // Body checking just iterates all functions with the signature table available.
         // P3b: verify follows contracts after both tables are available.
-        self.check_follows_contracts();
+        self.check_follows_contracts(module);
         for item in &module.items {
             match item {
                 Item::Function(f) => self.check_function(f),
@@ -11337,13 +11337,21 @@ impl<'b> Checker<'b> {
     /// For each contract sig `method(self, params...) -> Ret` in Y, there must be
     /// a standalone function `method` in `sig_table` whose first param is
     /// `Type::Shape { name: X }` and whose return type matches.
-    fn check_follows_contracts(&mut self) {
+    fn check_follows_contracts(&mut self, module: &Module) {
+        let declared_here: HashSet<&str> = module
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::ShapeDecl(declaration) => Some(declaration.name.as_str()),
+                _ => None,
+            })
+            .collect();
         // Collect (shape_name, follows_list) to avoid borrow conflicts.
         let follows_list: Vec<(String, Vec<String>, Vec<crate::shapes::ContractSigDef>)> = self
             .shape_table
             .shapes
             .iter()
-            .filter(|(_, def)| !def.follows.is_empty())
+            .filter(|(name, def)| !def.follows.is_empty() && declared_here.contains(name.as_str()))
             .map(|(name, def)| (name.clone(), def.follows.clone(), def.contract_sigs.clone()))
             .collect();
 

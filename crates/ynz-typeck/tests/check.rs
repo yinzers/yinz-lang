@@ -1561,6 +1561,61 @@ function entrypoint() -> Nothing {
 
 // ── multi-file programs ─────────────────────────────────────────────────────
 
+const SPEAKER_CONTRACT_FILE: &str = "export shape Speaker { speak(share self) -> Int }";
+const CAT_FOLLOWING_IMPORTED_CONTRACT: &str = "import { Speaker } from `speaker`\n\
+     export shape Cat follows Speaker { lives: Int }\n\
+     function speak(share self: Cat) -> Int { return self.lives }";
+const ENTRYPOINT_IMPORTING_CONTRACT_AND_SHAPE: &str = "import { Speaker } from `speaker`\n\
+     import { Cat } from `cat`\n\
+     function introduce(item: dynamic Speaker) -> Nothing { print(`${item.speak()}`) }\n\
+     function entrypoint() -> Nothing {\n\
+         let tom: Cat = { lives: 9 }\n\
+         introduce(tom)\n\
+     }";
+
+check_cases! {
+    a_shape_following_a_contract_imported_from_another_file_is_clean: run_project(
+        &[
+            ("speaker.ynz", SPEAKER_CONTRACT_FILE),
+            ("cat.ynz", CAT_FOLLOWING_IMPORTED_CONTRACT),
+            ("entrypoint.ynz", ENTRYPOINT_IMPORTING_CONTRACT_AND_SHAPE),
+        ],
+        "cat.ynz",
+    ) => clean;
+    a_file_importing_both_the_contract_and_a_shape_that_follows_it_is_clean: run_project(
+        &[
+            ("speaker.ynz", SPEAKER_CONTRACT_FILE),
+            ("cat.ynz", CAT_FOLLOWING_IMPORTED_CONTRACT),
+            ("entrypoint.ynz", ENTRYPOINT_IMPORTING_CONTRACT_AND_SHAPE),
+        ],
+        "entrypoint.ynz",
+    ) => clean;
+    a_shape_missing_a_function_of_an_imported_contract_is_one_error: run_project(
+        &[
+            ("speaker.ynz", SPEAKER_CONTRACT_FILE),
+            (
+                "cat.ynz",
+                "import { Speaker } from `speaker`\n\
+                 export shape Cat follows Speaker { lives: Int }",
+            ),
+            ("entrypoint.ynz", "function entrypoint() -> Nothing { }"),
+        ],
+        "cat.ynz",
+    ) => (errors 1);
+    a_shape_following_a_contract_that_is_not_imported_is_one_error: run_project(
+        &[
+            ("speaker.ynz", SPEAKER_CONTRACT_FILE),
+            (
+                "cat.ynz",
+                "export shape Cat follows Speaker { lives: Int }\n\
+                 function speak(share self: Cat) -> Int { return self.lives }",
+            ),
+            ("entrypoint.ynz", "function entrypoint() -> Nothing { }"),
+        ],
+        "cat.ynz",
+    ) => (errors 1);
+}
+
 check_cases! {
     building_a_shape_with_a_hidden_field_from_another_file_is_rejected: run_project(
         &[

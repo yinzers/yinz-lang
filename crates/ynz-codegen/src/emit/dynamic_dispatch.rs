@@ -280,14 +280,28 @@ fn source_of<'ctx>(
         })
 }
 
+fn own_pair<'ctx, 'generator>(
+    cg: &Cg<'ctx, 'generator>,
+    pair: PointerValue<'ctx>,
+    site: &str,
+    take_shape: impl Fn(
+        &Cg<'ctx, 'generator>,
+        PointerValue<'ctx>,
+        &str,
+        &str,
+    ) -> Result<PointerValue<'ctx>, String>,
+) -> Result<PointerValue<'ctx>, String> {
+    let source = source_of(cg, pair, site)?;
+    let owned = take_shape(cg, source.raw_shape, &source.shape, site)?;
+    build_pair(cg, owned, source.table, site)
+}
+
 pub(super) fn own_in_frame<'ctx>(
     cg: &Cg<'ctx, '_>,
     pair: PointerValue<'ctx>,
     site: &str,
 ) -> Result<PointerValue<'ctx>, String> {
-    let source = source_of(cg, pair, site)?;
-    let owned = cg.shape_bytes_to_owned(source.raw_shape, &source.shape, site)?;
-    build_pair(cg, owned, source.table, site)
+    own_pair(cg, pair, site, Cg::shape_bytes_to_owned)
 }
 
 pub(super) fn own_in_cell<'ctx>(
@@ -295,9 +309,7 @@ pub(super) fn own_in_cell<'ctx>(
     pair: PointerValue<'ctx>,
     site: &str,
 ) -> Result<PointerValue<'ctx>, String> {
-    let source = source_of(cg, pair, site)?;
-    let cell = cg.shape_bytes_to_heap_cell(source.raw_shape, &source.shape, site)?;
-    build_pair(cg, cell, source.table, site)
+    own_pair(cg, pair, site, Cg::shape_bytes_to_heap_cell)
 }
 
 fn load_pointer<'ctx>(
