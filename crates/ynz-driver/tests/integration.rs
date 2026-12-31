@@ -176,13 +176,13 @@ source_loading_high_case! {
     }
 }
 
-// bug: integer precedence or boolean `&&` lowering prints a wrong value | tier: Medium
+// bug: integer precedence or boolean `and` lowering prints a wrong value | tier: Medium
 #[test]
 fn m2_smoke_prints_expected_stdout() {
     // WHY: this is the M2 success criterion. `0.3` verifies decimal128 exactness
     // (0.1 + 0.2 in floating-point would give 0.30000000000000004). `1763` verifies
     // integer overflow-checked arithmetic + Pratt precedence (* before -). `true`
-    // verifies boolean expression lowering with short-circuit `&&`.
+    // verifies boolean expression lowering with short-circuit `and`.
     let (stdout, stderr, code) = ynz_run_stdout(&fixture("m2_smoke.ynz"));
     assert_eq!(code, 0, "M2 smoke must exit 0; stderr:\n{stderr}");
     assert_eq!(

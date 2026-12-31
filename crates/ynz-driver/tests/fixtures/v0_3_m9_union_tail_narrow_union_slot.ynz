@@ -23,7 +23,7 @@ function genericName<T>(share t: Thing, share extra: T) -> String {
 }
 
 function pass(share t: Thing) -> Thing {
-  if (!(t is Tiny)) {
+  if (not (t is Tiny)) {
     return t
   }
   return t
@@ -35,7 +35,7 @@ function nameLater(share t: Thing) -> Nothing {
 }
 
 function suspendingHost(share thing: Thing) -> Nothing {
-  if (!(thing is Tiny)) {
+  if (not (thing is Tiny)) {
     return
   }
   wait nameLater(thing)
@@ -43,7 +43,7 @@ function suspendingHost(share thing: Thing) -> Nothing {
 }
 
 function hostPair(share thing: Thing) -> Nothing {
-  if (!(thing is Tiny)) {
+  if (not (thing is Tiny)) {
     return
   }
   print(name(thing))

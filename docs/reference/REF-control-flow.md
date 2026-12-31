@@ -196,20 +196,20 @@ shape Player {
 function entrypoint() -> Nothing {
   let player: Player = { name: `Ana`, health: 80, score: 120, active: true, banned: false }
 
-  if (player.active && player.health > 0) {
+  if (player.active and player.health > 0) {
     print(`both must be true`)
   }
 
-  if (player.banned || !player.active) {
+  if (player.banned or not player.active) {
     print(`either can be true`)
   }
 
-  if (!player.active) {
+  if (not player.active) {
     print(`negation`)
   }
 
   // Combined
-  if (player.active && (player.score > 100 || player.health > 50) && !player.banned) {
+  if (player.active and (player.score > 100 or player.health > 50) and not player.banned) {
     print(`full access`)
   }
 }
@@ -222,15 +222,15 @@ both must be true
 full access
 ```
 
-Boolean conditions use three symbols:
+Boolean conditions use three words:
 
-| Symbol | Meaning |
-|--------|---------|
-| `&&` | and: both sides must be true |
-| `\|\|` | or: at least one side must be true |
-| `!` | not: flips true to false and false to true |
+| Word | Meaning |
+|------|---------|
+| `and` | both sides must be true |
+| `or` | at least one side must be true |
+| `not` | flips true to false and false to true |
 
-A single `|` is for union types (`shape Figure = Circle | Square`), not for "or". In conditions, use `||` for "or".
+A single `|` is for union types (`shape Figure = Circle | Square`), not for "or". In conditions, use `or`.
 
 ---
 

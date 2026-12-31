@@ -106,11 +106,11 @@ The `none` literal produces a type `Maybe<T>` for some unknown T. T is resolved 
 | Form | `.value` permitted? | Notes |
 |---|---|---|
 | `if (m.exists()) { m.value }` | YES — flag set on `m` inside then-block | The bread-and-butter case. |
-| `if (!m.exists()) { ... } else { m.value }` | YES — flag set on `m` inside else-block | Symmetric to positive form. |
-| `if (m.exists() && other) { m.value }` | YES — short-circuit AND propagates the flag | Both RHS and body see `m` narrowed. |
-| `if (other && m.exists()) { m.value }` | YES — same | Order doesn't matter for AND. |
-| `if (m.exists() \|\| other) { m.value }` | NO — OR doesn't guarantee `m` narrows | Compile error suggests `.or(default)`. |
-| `if (a.exists() && b.exists()) { b.value }` | YES — independent flags per binding | Independent maybes each get their own flag. |
+| `if (not m.exists()) { ... } else { m.value }` | YES — flag set on `m` inside else-block | Symmetric to positive form. |
+| `if (m.exists() and other) { m.value }` | YES — short-circuit AND propagates the flag | Both RHS and body see `m` narrowed. |
+| `if (other and m.exists()) { m.value }` | YES — same | Order doesn't matter for AND. |
+| `if (m.exists() or other) { m.value }` | NO — OR doesn't guarantee `m` narrows | Compile error suggests `.or(default)`. |
+| `if (a.exists() and b.exists()) { b.value }` | YES — independent flags per binding | Independent maybes each get their own flag. |
 | `if (m.exists()) { return ... } m.value` | NO — early-return narrowing is M6 | Teaching error points to M6. Workaround: `if (m.exists()) { use(m.value) } else { return ... }`. |
 | `for (i in range(3)) { if (m.exists()) { m.value } }` | YES — flag scoped to if-block | Loop doesn't change `m`. |
 | `if (m.exists()) { m = newMaybe(); m.value }` | NO — reassignment invalidates flag | Compile error citing the offending reassign site. |

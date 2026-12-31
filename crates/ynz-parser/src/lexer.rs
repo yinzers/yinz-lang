@@ -385,7 +385,15 @@ impl<'src> Lexer<'src> {
                     self.push_token(Token::NotEq, start, self.pos);
                 } else {
                     self.pos += 1;
-                    self.push_token(Token::Bang, start, self.pos);
+                    self.emit_boolean_symbol_error(
+                        start,
+                        self.pos,
+                        "!",
+                        "not",
+                        "Write `not`: `if (not banned)`. `!=` still means \"is not equal to\".",
+                        "a `!` in front of a name is easy to read as emphasis",
+                    );
+                    self.push_token(Token::Not, start, self.pos);
                 }
             }
 
@@ -422,7 +430,15 @@ impl<'src> Lexer<'src> {
             b'&' => {
                 if self.peek(1) == Some(b'&') {
                     self.pos += 2;
-                    self.push_token(Token::AmpAmp, start, self.pos);
+                    self.emit_boolean_symbol_error(
+                        start,
+                        self.pos,
+                        "&&",
+                        "and",
+                        "Write `and`: `if (active and verified)`.",
+                        "a doubled symbol is easy to misread",
+                    );
+                    self.push_token(Token::And, start, self.pos);
                 } else {
                     self.pos += 1;
                     self.push_token(Token::Amp, start, self.pos);
@@ -432,7 +448,15 @@ impl<'src> Lexer<'src> {
             b'|' => {
                 if self.peek(1) == Some(b'|') {
                     self.pos += 2;
-                    self.push_token(Token::PipePipe, start, self.pos);
+                    self.emit_boolean_symbol_error(
+                        start,
+                        self.pos,
+                        "||",
+                        "or",
+                        "Write `or`: `if (isAdmin or isModerator)`.",
+                        "`||` is easy to read as two letter Ls",
+                    );
+                    self.push_token(Token::Or, start, self.pos);
                 } else {
                     self.pos += 1;
                     self.push_token(Token::Pipe, start, self.pos);
@@ -572,6 +596,9 @@ impl<'src> Lexer<'src> {
             // M6 keywords
             "options" => Token::Options,
             "is" => Token::Is,
+            "and" => Token::And,
+            "or" => Token::Or,
+            "not" => Token::Not,
             // M7 keywords
             "errors" => Token::Errors,
             // M8 keywords
@@ -1289,6 +1316,25 @@ impl<'src> Lexer<'src> {
             format!("Use `{}` instead.", suggestion),
             "Compound assignment and increment operators are not part of the Yinz language. \
              Step-by-step assignment on its own line makes the intent explicit.",
+        ));
+    }
+
+    fn emit_boolean_symbol_error(
+        &mut self,
+        start: usize,
+        end: usize,
+        symbol: &str,
+        word: &str,
+        what_instead: &str,
+        misreading: &str,
+    ) {
+        self.diags.push(Diagnostic::error(
+            SourceSpan::new(self.file, start, end),
+            format!("`{symbol}` is not how Yinz writes \"{word}\"."),
+            what_instead,
+            format!(
+                "Yinz writes this kind of check with the words `and`, `or` and `not`, so a condition reads like a sentence, and {misreading}."
+            ),
         ));
     }
 

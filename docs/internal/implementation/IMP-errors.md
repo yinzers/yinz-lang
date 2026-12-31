@@ -182,7 +182,7 @@ Auto-propagation re-uses the snapshot — no re-capture at each propagation site
 
 ## M7 `.message` Access Guard (Safety Invariant)
 
-`.message` (and `.suggestions`, `.trace`, `.source`) access requires the binding to be flow-narrowed to the "failed" state — i.e., inside the true-branch of an `if (x.failed())` check, or after an early-return on `!x.failed()`. Direct `err.message` without flow-narrowing is a compile error.
+`.message` (and `.suggestions`, `.trace`, `.source`) access requires the binding to be flow-narrowed to the "failed" state — i.e., inside the true-branch of an `if (x.failed())` check, or after an early-return on `not x.failed()`. Direct `err.message` without flow-narrowing is a compile error.
 
 This uses M6's narrowing infrastructure extended with a new "errors-capable" narrowing fact (parallel to `Maybe<T>`'s exists-fact). See [`docs/internal/implementation/IMP-narrowing.md`](IMP-narrowing.md) for the added rows.
 

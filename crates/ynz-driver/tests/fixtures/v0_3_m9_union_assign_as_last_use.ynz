@@ -21,7 +21,7 @@ function mk(index: Int) -> Figure {
 
 function replaceAfterCheck(index: Int) -> Figure {
   let current: Figure = mk(index)
-  if (!(current is Circle)) {
+  if (not (current is Circle)) {
     return mk(1)
   }
   print(current.label)

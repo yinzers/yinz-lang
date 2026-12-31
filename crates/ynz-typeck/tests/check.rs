@@ -269,10 +269,10 @@ check_cases! {
     a_percent_on_numbers_is_one_error: run("function entrypoint() -> Nothing { let a = 0.1\nlet b = 0.2\nlet c = a % b }") => (errors 1);
     a_chained_comparison_is_one_error: run("function entrypoint() -> Nothing { let x = 1 < 2 < 3 }") => (errors 1);
     a_comparison_result_is_a_bool: run("function entrypoint() -> Nothing { let x: Int = 1\nlet y: Int = 2\nlet z = x < y\nprint(z) }") => clean;
-    and_on_bools_is_clean: run("function entrypoint() -> Nothing { let a = true\nlet b = false\nlet c = a && b\nprint(c) }") => clean;
-    and_on_an_int_is_one_error: run("function entrypoint() -> Nothing { let x = 42 && true }") => (errors 1);
+    and_on_bools_is_clean: run("function entrypoint() -> Nothing { let a = true\nlet b = false\nlet c = a and b\nprint(c) }") => clean;
+    and_on_an_int_is_one_error: run("function entrypoint() -> Nothing { let x = 42 and true }") => (errors 1);
     negating_an_int_is_clean: run("function entrypoint() -> Nothing { let x: Int = 5\nlet y = -x\nprint(y) }") => clean;
-    not_on_a_bool_is_clean: run("function entrypoint() -> Nothing { let a = true\nlet b = !a\nprint(b) }") => clean;
+    not_on_a_bool_is_clean: run("function entrypoint() -> Nothing { let a = true\nlet b = not a\nprint(b) }") => clean;
     negating_a_bool_is_one_error: run("function entrypoint() -> Nothing { let x = -true }") => (errors 1);
     reassigning_a_const_is_one_error: run("function entrypoint() -> Nothing { const x = 1\nx = 2 }") => (errors 1);
     calling_an_undefined_function_is_one_error: run(r#"function entrypoint() -> Nothing { unknownIdent() }"#) => (errors 1);

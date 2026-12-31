@@ -126,7 +126,7 @@
 4 crates/ynz-fmt/src/error.rs
 65 crates/ynz-fmt/src/lib.rs
 3 crates/ynz-fmt/src/render.rs
-163 crates/ynz-fmt/src/walker.rs
+161 crates/ynz-fmt/src/walker.rs
 19 crates/ynz-fmt/tests/comment_golden.rs
 40 crates/ynz-fmt/tests/common/mod.rs
 5 crates/ynz-fmt/tests/idempotency.rs
@@ -196,7 +196,7 @@
 25 crates/ynz-parser/src/lib.rs
 527 crates/ynz-parser/src/parser.rs
 25 crates/ynz-parser/src/queries.rs
-125 crates/ynz-parser/src/token.rs
+122 crates/ynz-parser/src/token.rs
 8 crates/ynz-parser/src/trivia.rs
 25 crates/ynz-parser/src/type_positions.rs
 3 crates/ynz-parser/tests/common/mod.rs

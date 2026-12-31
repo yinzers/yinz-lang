@@ -18,15 +18,15 @@ function isCircle(share fig: Figure) -> Boolean {
 }
 
 function check(share fig: Figure) -> Boolean {
-  return fig is Circle && roundLabel(fig) && isCircle(fig)
+  return fig is Circle and roundLabel(fig) and isCircle(fig)
 }
 
 function checkLater(share fig: Figure) -> Boolean {
   wait sleep(1)
-  let before = fig is Circle && fig.label == `round`
+  let before = fig is Circle and fig.label == `round`
   wait sleep(1)
-  let after = fig is Circle && fig.label == `round` && fig.radius > 4.0
-  return before && after
+  let after = fig is Circle and fig.label == `round` and fig.radius > 4.0
+  return before and after
 }
 
 function entrypoint() -> Nothing {

@@ -131,7 +131,7 @@ pub extern "C-unwind" fn ynz_decimal_from_float(
         eprintln!(
             "RUNTIME ERROR: {what} at {src}:{line}:{col}\n\n  \
              Check that the Float holds a real value before converting it:\n    \
-             if (value >= Float.min && value <= Float.max) {{ let converted = value.toNumber() }}\n\n  \
+             if (value >= Float.min and value <= Float.max) {{ let converted = value.toNumber() }}\n\n  \
              Why: A `Number` always holds a real value, and this Float holds {kind}. \
              Yinz stops here instead of inventing a `Number` for it."
         );

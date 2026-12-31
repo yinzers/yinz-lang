@@ -55,7 +55,7 @@ The table and the traps below follow this list, in this order:
 | Named value sets | `class Status(Enum):`<br>`ACTIVE = 1` | `options Status { active, banned }` |
 | Collections and reading by position | `list[str]`, `dict[str, int]`<br>`scores[3]` raises `IndexError` | `Array<String>`, `Fixed<String>`, `Map<String, Int>`<br>`scores[3]` stops the task with an error<br>`hit_leaders[key]` is a `Maybe<Int>` |
 | Numbers | `0.1 + 0.2` is `0.30000000000000004`<br>`7 / 2` is `3.5`, `7 // 2` is `3` | `0.1 + 0.2` is `0.3`<br>`7 / 2` is `3`; `//` starts a comment |
-| Operators | `and`, `or`, `not`<br>`score += 5` | `&&`, `\|\|`, `!`<br>`score = score + 5` |
+| Operators | `and`, `or`, `not`<br>`score += 5` | `and`, `or`, `not`<br>`score = score + 5` |
 | Branching | `if:` / `elif:` / `else:`<br>`match code:` | early `return`<br>`if (code) { 200 => ... else => ... }` |
 | Chaining | `[player.name for player in players if player.health > 0]` | a `for` loop, one named step per line |
 | Files and imports | `from services.users import fetch_user`<br>`from .users import fetch_user`<br>`if __name__ == "__main__":` | `` import { fetchUser } from `services/users` ``<br>`export function`<br>`function entrypoint()` |
@@ -551,16 +551,16 @@ print(total)    // 0.3
 
 Use `Int` for whole numbers, `Number` for anything where the exact value matters, and `Float` only when you want fast binary arithmetic and can accept tiny rounding differences. A Python `int` has no size limit. A Yinz `Int` holds about ±9.2 × 10^18, and a result that does not fit stops the whole program with `RUNTIME ERROR: Int overflow in '<op>' at …`.
 
-### Operators: `&&`, `||`, `!`, `==` checks types, and no `+=`
+### Operators: `and`, `or`, `not` are the same, `==` checks types, and no `+=`
 
-Python's `and`, `or` and `not` are `&&`, `||` and `!`:
+Python's `and`, `or` and `not` work the same way in Yinz, including stopping early when the left side already decides the answer:
 
 ```ynz
 function canEnter(score: Int, banned: Boolean, isAdmin: Boolean) -> Boolean {
   if (isAdmin) {
     return true
   }
-  return score >= 10 && !banned
+  return score >= 10 and not banned
 }
 ```
 
