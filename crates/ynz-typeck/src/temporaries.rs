@@ -866,7 +866,7 @@ impl Walk<'_> {
                 for (index, arg) in call.args.iter().enumerate() {
                     let usage = if self.facts.callable_fns.contains(name) {
                         self.argument_use(name, index)
-                    } else if name == "sensitive" {
+                    } else if name == "sensitive" || name == "some" {
                         // Identity at the ABI level: the result is the argument.
                         Use::Taken
                     } else {

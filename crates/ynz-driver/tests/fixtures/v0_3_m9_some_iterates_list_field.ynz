@@ -1,0 +1,26 @@
+shape Scores {
+  items: Array<Int>
+  hidden position: Int = 0
+}
+
+function next(lend self: Scores) -> Maybe<Int> {
+  if (self.position >= self.items.count()) {
+    return none
+  }
+  let found = some(self.items[self.position])
+  self.position = self.position + 1
+  return found
+}
+
+function entrypoint() -> Nothing {
+  let scores: Scores = { items: [10, 20, 30] }
+  for (score in scores) {
+    print(score)
+  }
+  let nothing: Scores = { items: [] }
+  for (score in nothing) {
+    print(score)
+  }
+  let total = 7
+  print(some(total).or(0))
+}
