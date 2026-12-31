@@ -64,6 +64,7 @@ mod large_background_copy;
 pub mod lint;
 pub mod lints;
 pub mod loop_row_handover;
+pub mod loop_unroll;
 pub mod may_block;
 pub mod non_owned_reads;
 pub mod options_table;

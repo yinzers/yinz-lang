@@ -4,6 +4,7 @@ use ynz_parser::{CompilerDb, SourceFile};
 
 const INT_OVERFLOW_CHECKS_REMOVED: &str = "int-overflow-checks-removed";
 const INT_LOOP_CHECKS_BATCHED: &str = "int-loop-checks-batched";
+const LOOP_UNROLLED_BY_TWO: &str = "loop-unrolled-by-two";
 
 const COUNTED_LOOP: &str =
     include_str!("../../ynz-driver/tests/int_range_programs/counted_loop.ynz");
@@ -52,6 +53,26 @@ fn batched_loop_program() -> String {
 fn medium_tier_the_batched_loop_lint_reaches_the_codegen_query_diagnostic_bucket() {
     let lints =
         lints_riding_the_codegen_query_bucket(&batched_loop_program(), INT_LOOP_CHECKS_BATCHED);
+    assert_eq!(
+        lints, 1,
+        "exactly one lint must ride codegen_query's bucket"
+    );
+}
+
+const RANGE_LOOP: &str = "function entrypoint() -> Nothing {
+  let values: Array<Int> = [1, 2, 3]
+  values.add(4)
+  let acc: Int = 0
+  for (i in range(0, 1000)) {
+    acc = acc + values[i % 3]
+  }
+  print(acc.toString())
+}
+";
+
+#[test]
+fn medium_tier_the_two_turns_lint_reaches_the_codegen_query_diagnostic_bucket() {
+    let lints = lints_riding_the_codegen_query_bucket(RANGE_LOOP, LOOP_UNROLLED_BY_TWO);
     assert_eq!(
         lints, 1,
         "exactly one lint must ride codegen_query's bucket"

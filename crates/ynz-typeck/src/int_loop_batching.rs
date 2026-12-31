@@ -62,7 +62,7 @@ fn is_structure_of_arrays_binding(
     })
 }
 
-fn for_each_statement<'tree>(block: &'tree Block, visit: &mut impl FnMut(&'tree Stmt)) {
+pub(crate) fn for_each_statement<'tree>(block: &'tree Block, visit: &mut impl FnMut(&'tree Stmt)) {
     for statement in &block.stmts {
         visit(statement);
         match statement {

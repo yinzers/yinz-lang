@@ -4,6 +4,7 @@ mod function_fingerprint;
 mod int_loop_checks_batched;
 mod int_overflow_checks_removed;
 mod long_parameter_list;
+mod loop_unrolled_by_two;
 mod magic_numbers;
 mod max_function_length;
 mod max_nesting_depth;
@@ -33,6 +34,7 @@ pub fn builtin_passes() -> Vec<Box<dyn LintPass>> {
         Box::new(duplicate_code::DuplicateCode),
         Box::new(int_loop_checks_batched::IntLoopChecksBatched),
         Box::new(int_overflow_checks_removed::IntOverflowChecksRemoved),
+        Box::new(loop_unrolled_by_two::LoopUnrolledByTwo),
         Box::new(prefer_fixed_when_immutable::PreferFixedWhenImmutable),
         Box::new(unused_imports::UnusedImports),
         Box::new(unused_variables::UnusedVariables),

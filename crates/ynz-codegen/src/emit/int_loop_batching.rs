@@ -6,7 +6,14 @@ use inkwell::{
 use ynz_ast::nodes::{Block, Expr, Stmt};
 use ynz_typeck::{int_loop_batching::BatchedLoop, int_ranges::accumulator_spine, types::Type};
 
-use super::{lower_array_for, lower_expr, Cg};
+use super::{lower_array_for, lower_expr, Cg, LoopOptions};
+
+fn plain_loop_options(hands_rows_over: bool) -> LoopOptions {
+    LoopOptions {
+        hands_rows_over,
+        unroll_by_two: false,
+    }
+}
 
 const LARGEST_START_MAGNITUDE: u64 = 1 << 62;
 const SAFE_BITS_FOR_SUM: u64 = 62;
@@ -220,7 +227,7 @@ pub(super) fn lower_batched_for<'ctx>(
         var,
         iter,
         body,
-        hands_rows_over,
+        plain_loop_options(hands_rows_over),
         iter_ty,
         Some(&fast_body),
     )?;
@@ -265,7 +272,15 @@ pub(super) fn lower_batched_for<'ctx>(
         cg.builder.build_store(budget_slot, budget_before),
         "budget restore",
     )?;
-    lower_array_for(cg, var, iter, body, hands_rows_over, iter_ty, None)?;
+    lower_array_for(
+        cg,
+        var,
+        iter,
+        body,
+        plain_loop_options(hands_rows_over),
+        iter_ty,
+        None,
+    )?;
     built(
         cg.builder.build_unconditional_branch(done_bb),
         "replay exit",
