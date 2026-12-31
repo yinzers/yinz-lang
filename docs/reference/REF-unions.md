@@ -159,18 +159,6 @@ function radiusOf(share figure: Figure) -> Number {
   }
   return figure.radius
 }
-
-function entrypoint() -> Nothing {
-  let square: Square = { side: 3.0 }
-  let figure: Figure = square
-  print(radiusOf(figure))
-}
-```
-
-Output:
-
-```text
-0.0
 ```
 
 The type is known only until the end of the block that holds the `if`. After that block closes, `figure` is the whole union again.
