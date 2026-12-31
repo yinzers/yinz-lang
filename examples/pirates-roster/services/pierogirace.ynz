@@ -1,0 +1,11 @@
+import { Announceable } from `services/players`
+
+/// The pierogi race between innings.
+export shape PierogiRace follows Announceable {
+  winner: String
+  lane: Int
+}
+
+function announce(share self: PierogiRace) -> String {
+  return `${self.winner} wins the pierogi race from lane ${self.lane}!`
+}
