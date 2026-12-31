@@ -13,6 +13,7 @@
 
 ### Changed (breaking)
 
+- Boolean logic is written with words: `and`, `or` and `not` replace `&&`, `||` and `!`. They stop early and bind as before, except that `not` covers a whole comparison: `not a == b` means `not (a == b)`, and `x == not y` needs parentheses (`x == (not y)`). The old symbols are a compile error that names the word to write. `!=` and the single `|` and `&` are unchanged, and `.or(default)` still works on a `Maybe` and on an `errors` value. `and`, `or` and `not` can no longer be names of your own.
 - Every built-in type now starts with a capital letter: `Int`, `Float`, `Number` (and `Number<N>`), `Boolean`, `String`, `Range`, `Maybe<T>`, `Array<T>`, `Fixed<T>`, `Map<K, V>`, `Channel<T>` and `Nothing`. Functions, modules, methods and variables stay lowercase, so `range(a, b)` still creates a `Range` and `.map(...)` is still a method. Type constants follow the type name: `Int.max`.
 - The old lowercase spellings (`int`, `string`, `array<T>`, ...) are a compile error. The message names the replacement ("`int` is not a type name. Write `Int`.") and the editor offers a quick-fix. There are no aliases, so update existing code.
 - `Boolean` is the one name for the true/false type; `Bool` is not a type.

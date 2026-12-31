@@ -143,12 +143,34 @@ When a union has two types, "not a `Square`" means "a `Circle`", so the body of 
 You can also leave early. When the body always ends with `return`, the rest of the block knows the type:
 
 ```ynz
+shape Circle {
+  radius: Number
+}
+
+shape Square {
+  side: Number
+}
+
+shape Figure = Circle | Square
+
 function radiusOf(share figure: Figure) -> Number {
   if (not (figure is Circle)) {
     return 0.0
   }
   return figure.radius
 }
+
+function entrypoint() -> Nothing {
+  let square: Square = { side: 3.0 }
+  let figure: Figure = square
+  print(radiusOf(figure))
+}
+```
+
+Output:
+
+```text
+0.0
 ```
 
 The type is known only until the end of the block that holds the `if`. After that block closes, `figure` is the whole union again.
@@ -156,9 +178,29 @@ The type is known only until the end of the block that holds the `if`. After tha
 The right side of `and` knows the type too, so you can check and use a field in one condition:
 
 ```ynz
-if (figure is Circle and figure.radius > 4.0) {
-  print(figure.radius)
+shape Circle {
+  radius: Number
 }
+
+shape Square {
+  side: Number
+}
+
+shape Figure = Circle | Square
+
+function entrypoint() -> Nothing {
+  let circle: Circle = { radius: 5.0 }
+  let figure: Figure = circle
+  if (figure is Circle and figure.radius > 4.0) {
+    print(figure.radius)
+  }
+}
+```
+
+Output:
+
+```text
+5.0
 ```
 
 The right side of `or` knows the opposite: in `not (figure is Square) or figure.side > 2.0`, the `figure.side` part runs only when `figure` is a `Square`.
