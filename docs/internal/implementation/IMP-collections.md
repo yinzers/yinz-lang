@@ -66,16 +66,14 @@ The lowering functions `lower_array_method`, `lower_fixed_method` and `lower_map
 
 | Type | Built (`ynz build` compiles) | Designed, not built |
 |---|---|---|
-| `Array<T>` | `count`, `add`, `get`, `first`, `last`, `set`, `contains`, `copy`, `freeze` | `removeFirst`, `removeLast`, `clear`, `sort`, `sortFast`, `sortStrict`, `filter`, `unique`, `limit`, `map`, `concat`, `append`, `prepend`, `find` (refused), `remove` (accepted, no lowering yet) |
+| `Array<T>` | `count`, `add`, `get`, `first`, `last`, `set`, `contains`, `remove`, `copy`, `freeze` | `removeFirst`, `removeLast`, `clear`, `sort`, `sortFast`, `sortStrict`, `filter`, `unique`, `limit`, `map`, `concat`, `append`, `prepend`, `find` (refused) |
 | `Fixed<T>` | `count`, `get`, `first`, `last`, `set`, `copy`, `freeze` | `contains`, `concat`, `append`, `prepend`, `filter`, `sort`, `sortFast`, `sortStrict`, `unique`, `limit`, `find` (refused); `map` (not in the registry, so a call is an unknown method) |
-| `Map<K, V>` | `count`, `has`, `get`, `set` | `clear`, `find` (refused); `remove`, `keys`, `values`, `entries` (accepted, no lowering yet); `update`, `filter`, `sort` (not in the registry, so a call is an unknown method) |
+| `Map<K, V>` | `count`, `has`, `get`, `set`, `remove` | `clear`, `find` (refused); `keys`, `values`, `entries` (accepted, no lowering yet); `update`, `filter`, `sort` (not in the registry, so a call is an unknown method) |
 
-Designed array methods that change the array (so only `Array<T>` has them):
+Array methods that change the array (so only `Array<T>` has them):
 
-- `remove(index)`: removes the element at `index`.
-- `removeFirst()` and `removeLast()`: remove and return the first or last element as `Maybe<T>`.
-
-(The registry currently types `remove` with an element argument and `removeFirst` / `removeLast` as returning `Nothing`; the design above is the intended signature and the registry entry has to change when these are built.)
+- `remove(index)` (built): removes the element at `index` and returns it as a plain `T` (not a `Maybe<T>`); the caller owns it, the array releases nothing, and the later elements move up one place. An index outside `0..count` stops the task with the teaching failure `ynz_panic_array_remove_out_of_range` (Chief's ruling, option B), raised through the same task-isolated path as an out-of-range write (`raise_unless_array_position_exists`, file:line:col of the call); card #4372 moves the list reads to the same behavior.
+- `removeFirst()` and `removeLast()` (designed, not built): remove and return the first or last element as `Maybe<T>`. The registry types them as returning `Nothing`; the registry entry has to change when these are built.
 
 Designed methods that return a new collection and leave the original untouched, on both `Array<T>` and `Fixed<T>` (a `Fixed<T>` is size-locked, so only methods that build a new collection apply to it):
 
@@ -87,7 +85,19 @@ Designed map methods:
 
 - `keys()` returns `Array<K>` and `values()` returns `Array<V>`.
 - `entries()` returns an array of entries; each entry has `.key` and `.value`.
-- `remove(key)` deletes one key.
+- `remove(key)` (built): deletes one key and returns its value as `Maybe<V>`; a key that is absent returns nothing and changes nothing. The caller owns the returned value, and the map releases the key it stored. The remaining entries keep their insertion order (`for` walks that order).
+
+Removal storage (`ynz-runtime`): the key leaves the insertion-order buffer (a shift of the later keys, O(count)); its slot becomes empty when the next slot is empty and deleted otherwise. Deleted slots are counted in the map header (`deleted_slots`; map header 80 bytes, array header 32) and growth fires on live plus deleted slots at the 75% load, so insert/remove churn rebuilds the table instead of leaving it with no empty slot.
+
+Removal from the collection a `for` loop walks is a compile error (`WalkedCollectionRemovedFromInLoop`, `Checker::check_walked_collection_not_removed_from`). The loop reads the collection's count once before its first pass (`FOR_COUNT_SLOT_PREFIX` in a suspending loop), so a removal would skip the next item and then read places past the shortened end. Decided: compile time, no runtime check or header counter: `git log --grep=WalkedCollectionRemovedFromInLoop`. One predicate decides (`walked_place::removal_shortens_walked_collection`: the removed place is the walked place or a prefix of it, since removing from a prefix can free the walked list). Two sources feed it:
+- a `.remove` written in the body whose receiver is typed as an array or map;
+- a call to a function that removes from the argument it receives, through any depth of calls, plain or generic: `walked_place::analyze_param_places` with `ParamEffect::Removes`, a fixpoint over the module's call graph like the assignment summary, stored as `FunctionSig::removed_param_places` and `GenericFnSig::removed_param_places` and exported with the signature. `Checker::callee_effects_on_parameters` looks in `sig_table.fns` and then `generic_fn_table.fns` and matches a method-form receiver against a generic first parameter with `generics::parameter_type_accepts`; `WalkedListWrittenInLoop` reads the same lookup, so a generic function that assigns the walked list is refused too.
+
+The summary reads bodies syntactically, so `remove(items, position)` or `items.remove(position)` on a parameter place counts whatever the receiver's type; a user function named `remove` is summarised as well, and a coincidence between the two can only refuse more, never miss. Compile cost: a second fixpoint of the same shape as the assignment summary, O(rounds x functions x body size) once per module in `check_query`, plus one walk of each `for` body over an array or map. A call through a `dynamic` contract is resolved by function name like any call. A function that adds to the walked collection is not refused: the loop walks the count it started with.
+
+Ownership: `Array.remove` joins `string_ownership::is_user_call` and `Map.remove` joins `builtin_method_returns_fresh` and `builtin_method_returns_fresh_maybe`, so a binding takes the item, an unbound result is released at statement end, and the item is released exactly once (`v03_m9_collection_remove.rs`).
+
+Auto-promotion checklist (Yinz Auto-Promotion Protocol): no stricter or faster form of `remove` applies. The one a compiler could prove is a swap-with-last removal on an array whose order is never read, which changes observable order and needs an order-reliance analysis that does not exist; `removeLast` already is the cheap form for the caller who knows they want the end. So there is no lint rule, IDE hint or override for `remove`, and the omission is deliberate.
 
 ---
 
@@ -647,7 +657,7 @@ Open perf and safety work on SoA:
 
 ## Auto-promotion: `Array<T>` → `Set<T>` (membership-only usage; DESIGN NOT YET BUILT — needs `Set<T>`)
 
-When the compiler proves an `Array<T>` is used ONLY for membership — `.contains()` / `.add()` / `.remove()` / `.size`, with NO indexing, NO reliance on element order, and NO reliance on duplicate storage — the array is doing a set's job at an array's O(n²) cost. Promoting it to `Set<T>` storage takes membership + uniqueness from O(n²) → O(n). Real perf win.
+When the compiler proves an `Array<T>` is used ONLY for membership — `.contains()` / `.add()` / `.size`, with NO indexing and NO removal by position, NO reliance on element order, and NO reliance on duplicate storage — the array is doing a set's job at an array's O(n²) cost. Promoting it to `Set<T>` storage takes membership + uniqueness from O(n²) → O(n). Real perf win.
 
 Surfaces (same hybrid model as `Array → Fixed`, with one key difference):
 - **Codegen auto-promotion**: when the proof holds, emit `Set<T>` storage. Because the proof needs whole-program escape/usage analysis, it's gated to `--release` (like auto-SoA), not every dev build.

@@ -107,7 +107,8 @@ pub fn string_method_return(method: &str) -> Option<Type> {
 pub fn array_method_return(method: &str, elem: &Type) -> Option<Type> {
     let elem = elem.clone();
     match method {
-        "add" | "remove" | "removeFirst" | "removeLast" | "clear" => Some(Type::Nothing),
+        "remove" => Some(elem),
+        "add" | "removeFirst" | "removeLast" | "clear" => Some(Type::Nothing),
         "get" | "first" | "last" | "find" => Some(Type::Maybe {
             inner: Box::new(elem),
         }),
@@ -189,11 +190,11 @@ pub fn maybe_method_return(method: &str, inner: &Type) -> Option<Type> {
 /// Returns `None` if the method does not exist on maps.
 pub fn map_method_return(method: &str, key: &Type, val: &Type) -> Option<Type> {
     match method {
-        "get" | "find" => Some(Type::Maybe {
+        "get" | "find" | "remove" => Some(Type::Maybe {
             inner: Box::new(val.clone()),
         }),
         "has" => Some(Type::Bool),
-        "set" | "remove" | "clear" => Some(Type::Nothing),
+        "set" | "clear" => Some(Type::Nothing),
         "count" => Some(Type::Int),
         "keys" => Some(Type::BuiltinArray {
             elem: Box::new(key.clone()),
@@ -235,24 +236,26 @@ pub fn map_method_is_mutating(method: &str) -> bool {
 /// (`keys`/`values`/`entries` are typed as fresh arrays but have no codegen lowering yet —
 /// "not yet lowered in P4b" — so they carry no evidence and stay out until they do.)
 pub fn builtin_method_returns_fresh(method: &str) -> bool {
-    matches!(method, "receive" | "split")
+    matches!(method, "receive" | "split" | "remove")
 }
 
-/// True when the built-in `method` on a `receiver` of this type returns a `maybe<string>` whose string
-/// payload is a fresh allocation nobody else holds: `string.get(index)` and `string.graphemeAt(index)`
-/// build a new string for the character (`ynz_string_codepoint_at`, `ynz_string_grapheme_at`), unlike
+/// True when the built-in `method` on a `receiver` of this type returns a `maybe` whose payload is a
+/// fresh allocation nobody else holds: `string.get(index)` and `string.graphemeAt(index)` build a
+/// new string for the character, and `map.remove(key)` hands over the value it took out, unlike
 /// `array.get` and `map.get`, whose payload is a cell of the receiver. Such a `maybe` is held the way a
-/// `maybe` a Yinz function returned is: the binding takes the payload, and a `maybe` nothing binds frees it
-/// (`temporaries`).
+/// `maybe` a Yinz function returned is: the binding takes the payload, and a `maybe` nothing binds
+/// frees it (`temporaries`).
 ///
 /// O(1) time.
-pub fn builtin_method_returns_fresh_maybe_string(receiver: &Type, method: &str) -> bool {
-    let on_a_string = match receiver {
-        Type::String => true,
-        Type::Sensitive { inner } => matches!(inner.as_ref(), Type::String),
+pub fn builtin_method_returns_fresh_maybe(receiver: &Type, method: &str) -> bool {
+    match receiver {
+        Type::String => matches!(method, "get" | "graphemeAt"),
+        Type::Sensitive { inner } => {
+            matches!(inner.as_ref(), Type::String) && matches!(method, "get" | "graphemeAt")
+        }
+        Type::BuiltinMap { .. } => method == "remove",
         _ => false,
-    };
-    on_a_string && matches!(method, "get" | "graphemeAt")
+    }
 }
 
 /// The typed argument positions of the built-in methods and the type each must have: the
@@ -275,8 +278,8 @@ pub fn builtin_method_returns_fresh_maybe_string(receiver: &Type, method: &str) 
 pub fn builtin_method_argument_slots(receiver: &Type, method: &str) -> Vec<(usize, Type)> {
     match receiver {
         Type::BuiltinArray { elem } => match method {
-            "add" | "contains" | "remove" => vec![(0, elem.as_ref().clone())],
-            "get" => vec![(0, Type::Int)],
+            "add" | "contains" => vec![(0, elem.as_ref().clone())],
+            "get" | "remove" => vec![(0, Type::Int)],
             "set" => vec![(0, Type::Int), (1, elem.as_ref().clone())],
             _ => Vec::new(),
         },
