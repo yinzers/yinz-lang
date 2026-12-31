@@ -86,3 +86,6 @@ jobs:
 
       - name: Test the artifact download script (a stall aborts and retries)
         run: script/test-download-run-artifact.sh
+
+      - name: Test the pre-push checks (a failure blocks, a missing tool is skipped, the base branch is fetched)
+        run: script/test-pre-push-checks.sh
