@@ -55,7 +55,7 @@ The table and the traps below follow this list, in this order:
 | Failures | `(int, error)`, `errors.New("...")`<br>`if err != nil { return 0, err }`, `panic("...")` | `function load() -> String errors { }`<br>`content.failed()`, `content.or(...)` |
 | Choosing between kinds of values | `switch circle := outline.(type) { case Circle: ... }`<br>`interface`, `any` | `shape Shape = Circle \| Square`<br>`if (shape) { is Circle => ... }` |
 | Named value sets | `const ( StatusActive Status = iota; StatusBanned )` | `options Status { active, banned }` |
-| Collections and reading by position | `[]int`, `[3]int`, `map[string]int`<br>`scores[5]` panics; a missing map key gives `0` | `Array<Int>`, `Fixed<Int>`, `Map<String, Int>`<br>`scores[5]` is a `Maybe<Int>` |
+| Collections and reading by position | `[]int`, `[3]int`, `map[string]int`<br>`scores[5]` panics; a missing map key gives `0` | `Array<Int>`, `Fixed<Int>`, `Map<String, Int>`<br>`scores[5]` stops the task with an error<br>`hitLeaders[key]` is a `Maybe<Int>` |
 | Numbers | `int`, `int32`, `uint8`, `float64`<br>overflow wraps around silently | `Int`, `Number`, `Float`<br>overflow stops the program |
 | Operators | `&&`, `\|\|`, `!`, `==`<br>`score++`, `score += 5` | `&&`, `\|\|`, `!`, `==`<br>`score = score + 5` |
 | Branching | `if { } else if { } else { }`<br>`switch code { case 200: ... default: ... }` | early `return`<br>`if (code) { 200 => ... else => ... }` |
@@ -550,7 +550,7 @@ enum Status {
 // Use `options` to declare a set of named values: `options Status { active, inactive, banned }`
 ```
 
-### Collections and reading by position: reading never panics
+### Collections and reading by position: a position past the end stops the task with a clear error
 
 Every Yinz type starts with a capital letter, built-in collections included:
 
@@ -560,7 +560,7 @@ Every Yinz type starts with a capital letter, built-in collections included:
 | `[3]int`, size fixed | `Fixed<Int>`, size set at creation |
 | `map[string]int` | `Map<String, Int>` |
 
-In Go, `scores[5]` on a slice with three items panics, and a missing map key quietly gives the zero value, so a player with `0` hits and a player who is not in the map look the same. To tell them apart you write `hits, found := hitLeaders[key]`. In Yinz, reading by position or by key gives a `Maybe`, so the plain `[ ]` is already the safe form.
+In Go, `scores[5]` on a slice with three items panics, and a missing map key quietly gives the zero value, so a player with `0` hits and a player who is not in the map look the same. To tell them apart you write `hits, found := hitLeaders[key]`. In Yinz, reading a list by position gives the item itself, and a position the list does not hold stops the task with an error that names the position and the list length. Reading a map by key gives a `Maybe`, so "missing" and `0` are different answers.
 
 Go:
 
@@ -588,8 +588,10 @@ Yinz:
 
 ```
 let scores: Array<Int> = [70, 85, 92]
-let foundScore = scores[5]
-let score = foundScore.or(0)
+let score = 0
+if (scores.count() > 5) {
+  score = scores[5]
+}
 print(score)    // 0
 
 let hitLeaders: Map<String, Int> = { `clemente`: 3000, `wagner`: 3420 }
@@ -605,7 +607,7 @@ The everyday functions have new names, and they are called with a dot:
 | `len(scores)` | `scores.count()` |
 | `scores = append(scores, 88)` | `scores.add(88)` |
 | `slices.Contains(scores, 88)` | `scores.contains(88)` |
-| `scores[len(scores)-1]`, panics when empty | `scores.last()`, a `Maybe` |
+| `scores[len(scores)-1]`, panics when empty | `scores.last()`, which stops the task with an error when the list is empty |
 
 Go's collection names are not valid. `[]Int` gives only general errors, so remember the rule: write `Array<Int>`. There is no `len(...)` either; write `scores.count()`.
 

@@ -412,11 +412,10 @@ function classifyRoster(decision: RosterDecision) -> String {
 }
 
 function firstOrDefault(share nums: Array<Int>) -> Int {
-  let r = nums.first()
-  if (!r.exists()) {
+  if (nums.count() == 0) {
     return -1
   }
-  return r.value
+  return nums.first()
 }
 
 // ────── M7: strings, errors, iterables ──────
@@ -436,10 +435,13 @@ shape InningClock {
 // next: standalone function satisfying the Iterable<int> protocol for InningClock.
 // Returns the next out count or none when the inning is over.
 function next(lend self: InningClock) -> Maybe<Int> {
+  let outs: Fixed<Int> = [3, 2, 1]
   if (self.current >= self.startOuts) {
     return none
   }
-  let outs: Fixed<Int> = [3, 2, 1]
+  if (self.current >= outs.count()) {
+    return none
+  }
   let result = outs.get(self.current)
   self.current = self.current + 1
   return result

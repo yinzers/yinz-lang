@@ -120,8 +120,7 @@ function m8ConsumedViaAliasLet() -> Nothing {
   let rows: Array<Array<Int>> = [[1, 2, 3]]
   let first = rows.first()
   wire.send(rows)
-  let firstIsPresent = first.exists()
-  print(firstIsPresent.toString())
+  print(first.count().toString())
 }
 
 // WHY: ConsumedByStore through REASSIGNMENT — `rows = other` is a store: it hands `other` to

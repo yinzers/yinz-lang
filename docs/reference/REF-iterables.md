@@ -203,6 +203,9 @@ shape Scoreboard {
 }
 
 function next(lend self: Scoreboard) -> Maybe<Int> {
+  if (self.position >= self.scores.count()) {
+    return none
+  }
   let result = self.scores.get(self.position)
   self.position = self.position + 1
   return result

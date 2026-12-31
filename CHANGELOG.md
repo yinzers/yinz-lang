@@ -13,6 +13,8 @@
 - Runtime messages use the new names: `Int overflow in '+'`, `division by zero (Int)`, `division by zero (Number)`.
 - The VS Code grammar highlights built-in type names (scope `support.type.builtin.ynz`) and no longer highlights `nothing` as a keyword.
 - Five lint rules are compile errors, each with a rule name that shows in the terminal and the editor: `type-naming` (a `shape` or `options` name must start with a capital letter), `variable-naming` (a function, parameter, variable, constant or module name must start with a lowercase letter, so `MAX_ORDERS` becomes `maxOrders`), `duplicate-import-name`, `out-of-bounds-literal` (a `Fixed` list read or written at a number index past its last item) and `out-of-precision-literal` (`Number<N>` outside 1 to 4096). The two naming rules report only once the file has no other error.
+- Reading a list by position gives the item itself, not a `Maybe`. `list[i]`, `list.get(i)`, `list.first()` and `list.last()` on an `Array<T>` or `Fixed<T>` return `T`, so `.or(...)`, `.exists()` and `.value` on them no longer compile. A position the list does not hold (or `first()` and `last()` of an empty list) stops the task with a message that names the position and how many items the list holds. Check `list.count()` first when you are not sure. `Map.get`, `Map.remove` and `String` reads still give a `Maybe`.
+- The `out-of-bounds-literal` check now covers an `Array` the compiler stores as a `Fixed` list too, because reading past the end of an `Array` stops the task like writing past it.
 
 ### Performance
 

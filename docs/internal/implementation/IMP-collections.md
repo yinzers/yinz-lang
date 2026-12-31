@@ -53,8 +53,8 @@ Several method names chosen for plain-English readability over functional progra
 - `.filter(fn)` over `.where(fn)` — more standard, clearer to non-FP developers
 - `.limit(n)` over `.take(n)` — "limit to N results" reads like English; `.take` is FP jargon
 - `.prepend(item)` added — mirrors `.append()`, non-mutating, works on both `Fixed` and `Array`
-- `.get(index)` over `items[n]` — safe access returning `Maybe<T>`; brackets are sugar for `.get()`
-- `.last()` added — mirrors `.first()`, returns `Maybe<T>`
+- `.get(index)` over `items[n]` — on a list it returns the item itself and stops the task when the position holds no item; brackets are sugar for `.get()`
+- `.last()` added — mirrors `.first()`, returns the item itself like `.first()`
 
 Plain English names are the rule (Golden Rule 5): `.limit`, `.filter`, `.prepend` are instructions anyone can guess.
 
@@ -72,8 +72,8 @@ The lowering functions `lower_array_method`, `lower_fixed_method` and `lower_map
 
 Array methods that change the array (so only `Array<T>` has them):
 
-- `remove(index)` (built): removes the element at `index` and returns it as a plain `T` (not a `Maybe<T>`); the caller owns it, the array releases nothing, and the later elements move up one place. An index outside `0..count` stops the task with the teaching failure `ynz_panic_array_remove_out_of_range` (Chief's ruling, option B), raised through the same task-isolated path as an out-of-range write (`raise_unless_array_position_exists`, file:line:col of the call); card #4372 moves the list reads to the same behavior.
-- `removeFirst()` and `removeLast()` (designed, not built): remove and return the first or last element as `Maybe<T>`. The registry types them as returning `Nothing`; the registry entry has to change when these are built.
+- `remove(index)` (built): removes the element at `index` and returns it as a plain `T` (not a `Maybe<T>`); the caller owns it, the array releases nothing, and the later elements move up one place. An index outside `0..count` stops the task with the teaching failure `ynz_panic_array_remove_out_of_range` (Chief's ruling, option B), raised through the same task-isolated path as an out-of-range write and a list read (`raise_unless_array_position_exists`, file:line:col of the call).
+- `removeFirst()` and `removeLast()` (designed, not built): remove and return the first or last element as a plain `T`, and stop the task on an empty array (Chief's ruling, option B, the same as `first()` and `last()`). The registry types them as returning `Nothing`; the registry entry has to change when these are built.
 
 Designed methods that return a new collection and leave the original untouched, on both `Array<T>` and `Fixed<T>` (a `Fixed<T>` is size-locked, so only methods that build a new collection apply to it):
 
@@ -106,7 +106,7 @@ Auto-promotion checklist (Yinz Auto-Promotion Protocol): no stricter or faster f
 Brackets at a value position desugar to `.get()` (read) or `.set()` (write):
 
 ```ynz
-let p = players[3]              // sugar for players.get(3)         → Maybe<Player>
+let p = players[3]              // sugar for players.get(3)         → Player (stops the task if there is no item 3)
 let s = scores[`alice`]         // sugar for scores.get(`alice`)    → Maybe<Number>
 let c = name[0]                 // sugar for name.get(0)            → Maybe<String>
 
@@ -119,12 +119,15 @@ Works on: `Array<T>`, `Fixed<T>`, `Map<K,V>`, `String` (read only — strings ar
 Does NOT work on: shape values. Shapes use dot access for fields, and functions are called with dot sugar — brackets at a value position on a shape value are a compile error. This forces the visual distinction between "compile-time-known field name" (dot) and "runtime value lookup" (bracket).
 
 **Bracket sugar:**
-- It still returns `Maybe<T>`, so the type system enforces handling the absent case.
+- On a list (`Array<T>`, `Fixed<T>`) it returns the item itself, and a position the list does not hold stops the task (Chief's ruling, option B: a position past the end is a mistake, and a `Maybe` would put an `if` on every read). On a `Map<K, V>` and a `String` it still returns a `Maybe`, because a missing key or a short word is an ordinary answer.
+- `list.get(i)` and `list[i]` are one capability: both go through `lower_list_read` in codegen, with the same check and the same failure (decided: one API per capability, brackets as sugar, as for `.set()` and `Map.get`).
 - It does not conflict with type parameters: `Array<Player>` is a type (in a type annotation), `players[0]` is a value (in an expression).
 
 Brackets work on all four collection types for read, and on Map/Array/Fixed for write. `map["key"]` is allowed.
 
 **Map keys use brackets, never dot.** Maps have methods (`.count()`, `.get()`, `.set()`, `.keys()`, `.values()`, `.filter()`, etc.), so a key named `count` accessed by dot would collide with `.count()`. Map keys are runtime data and method names are compile-time built-ins; brackets keep them apart: `` m[`count`] `` is a key lookup, `m.count()` is a method call. Shapes use dot because the compiler checks their declared field names against the functions callable through dot sugar.
+
+**Out-of-bounds on a list read:** `list[i]`, `.get(i)`, `.first()` and `.last()` check the position before they read. Codegen emits one unsigned compare of the position against the count (a negative position is a huge unsigned number, so one compare covers both) and a branch to a cold block that calls `ynz_panic_list_read_out_of_range(kind, index, count, file, line, col)`; `kind` says `get`, `first` or `last`, so `first()` of an empty list names `first()` and not position 0. The function shares `array_holds_text` and `task_failure::raise` with the write and remove failures, so the task-isolation rules are the same: outside a task the program flushes and aborts, inside any task, `background` included, only that task stops. A `Fixed` read with a constant position inside the list emits no check; a `for` loop reads without an index and emits no check. The check is the same compare and branch as Rust's `v[i]`; a `Maybe` read paid for the same compare plus an envelope. `--kernel`: the failure is one more call into the runtime's task-failure function, like division by zero and overflow, so it follows them when the no-runtime mode routes failures to the user's panic handler.
 
 **Out-of-bounds on `.set()`:**
 

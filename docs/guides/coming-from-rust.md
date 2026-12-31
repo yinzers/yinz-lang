@@ -53,7 +53,7 @@ The table and the traps below follow this list, in this order:
 | Failures | `Result<i32, String>`, `Err(...)`, `?`<br>`panic!("...")` | `function load() -> String errors { }`<br>`content.failed()`, `content.or(...)` |
 | Choosing between kinds of values | `enum Shape { Circle { radius: i32 }, Square { side: i32 } }`<br>`match shape { Shape::Circle { .. } => ... }` | `shape Shape = Circle \| Square`<br>`if (shape) { is Circle => ... }` |
 | Named value sets | `enum Status { Active, Banned }` | `options Status { active, banned }` |
-| Collections and reading by position | `Vec<i32>`, `[i32; 3]`, `HashMap<String, i32>`<br>`scores[5]` panics; `scores.get(5)` is an `Option` | `Array<Int>`, `Fixed<Int>`, `Map<String, Int>`<br>`scores[5]` is a `Maybe<Int>` |
+| Collections and reading by position | `Vec<i32>`, `[i32; 3]`, `HashMap<String, i32>`<br>`scores[5]` panics; `scores.get(5)` is an `Option` | `Array<Int>`, `Fixed<Int>`, `Map<String, Int>`<br>`scores[5]` stops the task with an error<br>`hitLeaders[key]` is a `Maybe<Int>` |
 | Numbers | `i32`, `i64`, `u8`, `usize`, `f64`<br>`0.1 + 0.2` is `0.30000000000000004` | `Int`, `Number`, `Float`<br>`0.1 + 0.2` is `0.3` |
 | Operators | `&&`, `\|\|`, `!`, `==`<br>`score += 5` | `&&`, `\|\|`, `!`, `==`<br>`score = score + 5` |
 | Branching | `if { } else if { } else { }`<br>`match code { 200 => ..., _ => ... }` | early `return`<br>`if (code) { 200 => ... else => ... }` |
@@ -498,7 +498,7 @@ enum Status {
 // Use `options` to declare a set of named values: `options Status { active, inactive, banned }`
 ```
 
-### Collections and reading by position: reading never panics
+### Collections and reading by position: a position past the end stops the task with a clear error
 
 Every Yinz type starts with a capital letter, built-in collections included:
 
@@ -508,7 +508,7 @@ Every Yinz type starts with a capital letter, built-in collections included:
 | `[i32; 3]`, size fixed, on the stack | `Fixed<Int>`, size set at creation |
 | `HashMap<String, i32>` | `Map<String, Int>` |
 
-In Rust, `scores[5]` on a list with three items panics, and you reach for `.get(5)` to get an `Option`. In Yinz, reading by position or by key gives a `Maybe`, so the plain `[ ]` is already the safe form:
+In Rust, `scores[5]` on a list with three items panics, and you reach for `.get(5)` to get an `Option`. In Yinz, `scores[5]` and `scores.get(5)` do the same thing: they give the item itself, and a position the list does not hold stops the task with an error that names the position and how many items the list holds. Check `scores.count()` first when you are not sure. A map is different, because a missing key is an ordinary answer: reading by key gives a `Maybe`:
 
 ```rust
 fn main() {
@@ -521,8 +521,10 @@ fn main() {
 
 ```
 let scores: Array<Int> = [70, 85, 92]
-let foundScore = scores[5]
-let score = foundScore.or(0)
+let score = 0
+if (scores.count() > 5) {
+  score = scores[5]
+}
 print(score)    // 0
 
 let hitLeaders: Map<String, Int> = { `clemente`: 3000, `wagner`: 3420 }
@@ -538,7 +540,7 @@ The everyday functions have new names:
 | `scores.len()` | `scores.count()` |
 | `scores.push(88)` | `scores.add(88)` |
 | `scores.contains(&88)` | `scores.contains(88)` |
-| `scores.last()`, an `Option` | `scores.last()`, a `Maybe` |
+| `scores.last()`, an `Option` | `scores.last()`, the item itself; an empty list stops the task |
 
 Rust's collection names are not valid:
 

@@ -145,11 +145,11 @@ Cross-reference: [`docs/reference/REF-variables.md`](../../reference/REF-variabl
 
 ---
 
-## No Direct Array Indexing — `.get(index)` Returns `Maybe<T>`
+## List Reads By Position Are Checked — `.get(index)` Returns `T`
 
-`items[5]` is a compile error. Every collection access by index uses `.get(index)`, which returns `Maybe<T>`, and `.first()` and `.last()` also return `Maybe<T>`; Maps already use `.get(key)` returning `Maybe<V>`.
+`items[5]` is sugar for `.get(5)`. On an `Array<T>` or a `Fixed<T>` both return the item itself, and `.first()` and `.last()` do too; a position that holds no item stops the task with a teaching error. Maps already use `.get(key)` returning `Maybe<V>`.
 
-**Why**: out-of-bounds access is a common crash and security hole, and one rule for all collections removes the whole category at the cost of slightly more verbose access.
+**Why**: out-of-bounds access is a common crash and security hole, so every list position is checked before it is read. A `Maybe` on every list read would put an `if` on every access, and a forgotten `if` is a bug.
 
 ---
 
