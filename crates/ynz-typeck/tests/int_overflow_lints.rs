@@ -1,6 +1,7 @@
+mod lint_support;
+
+use lint_support::lints_for_rule;
 use ynz_diagnostics::{DiagnosticKind, Severity};
-use ynz_parser::{CompilerDb, SourceFile};
-use ynz_typeck::lint_query;
 
 const INT_OVERFLOW_CHECKS_REMOVED: &str = "int-overflow-checks-removed";
 
@@ -49,16 +50,7 @@ function entrypoint() -> Nothing {
 ";
 
 fn lints_for(program: &str) -> Vec<ynz_diagnostics::Diagnostic> {
-    let mut db = CompilerDb::default();
-    let source = SourceFile::new(&db, "program.ynz".to_string(), program.to_string());
-    db.register_source(source);
-    lint_query(&db, source)
-        .iter()
-        .filter(|lint| {
-            matches!(&lint.kind, Some(DiagnosticKind::LintRule { rule }) if *rule == INT_OVERFLOW_CHECKS_REMOVED)
-        })
-        .cloned()
-        .collect()
+    lints_for_rule(program, INT_OVERFLOW_CHECKS_REMOVED)
 }
 
 #[test]

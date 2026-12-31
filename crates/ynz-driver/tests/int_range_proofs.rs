@@ -1,8 +1,9 @@
 mod support;
 
 use support::{
-    at_both_optimization_levels, build_source, build_source_keeping_all_overflow_checks,
-    check_named_cases, named_case, run_built, Built, RunOutput,
+    assert_same_run, at_both_optimization_levels, build_source,
+    build_source_keeping_all_overflow_checks, check_named_cases, named_case, run_built, Built,
+    RunOutput,
 };
 
 const COUNTED_LOOP_ACCUMULATOR: &str = include_str!("int_range_programs/counted_loop.ynz");
@@ -38,29 +39,6 @@ fn overflow_check_calls(built: &Built) -> usize {
         .lines()
         .filter(|line| line.contains("call") && line.contains("with.overflow"))
         .count()
-}
-
-fn without_temporary_directory(stderr: &str) -> String {
-    stderr
-        .split_inclusive(char::is_whitespace)
-        .map(|word| match word.find("program.ynz") {
-            Some(position) => word[position..].to_string(),
-            None => word.to_string(),
-        })
-        .collect()
-}
-
-fn assert_same_run(label: &str, pruned: &RunOutput, kept: &RunOutput) {
-    assert_eq!(pruned.stdout, kept.stdout, "{label}: stdout differs");
-    assert_eq!(
-        without_temporary_directory(&pruned.stderr),
-        without_temporary_directory(&kept.stderr),
-        "{label}: stderr differs"
-    );
-    assert_eq!(
-        pruned.exit_code, kept.exit_code,
-        "{label}: exit code differs"
-    );
 }
 
 fn build_and_run_both(

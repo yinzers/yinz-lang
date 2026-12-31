@@ -3166,6 +3166,20 @@ why_template = "The compiler worked out the smallest and largest value each of t
 since = "v0.3-M9"
 design_doc = "docs/internal/implementation/IMP-numeric-types.md"
 
+# Card #4382: fires once per loop that codegen checks for overflow once after the loop instead of
+# on every addition (`int_loop_batching.rs` in ynz-typeck decides which loops). Deliberately NO
+# [[muted_hint_domain]] sibling: no source form says "check once after the loop", so per
+# auto-promotion.md the lint alone is the teaching surface.
+[[lint_rule]]
+name = "int-loop-checks-batched"
+severity = "suggestion"
+description = "A loop over a large list that only adds and subtracts `Int` values: the compiler checks for overflow once after the loop instead of on every addition. A compiler choice with no typeable source form; program behavior is identical."
+what_template = "The loop over `{array}` in `{function}` checks for overflow once, after the loop ends, instead of on every addition."
+what_instead_template = "Nothing is needed: the program gives the same answer, and a sum that gets too big still stops the program with the same error on the same line. To keep this speed when you change the loop, keep its body to additions and subtractions of the item's fields, plain numbers and values the loop never changes. A multiplication, an `if`, a call or a write to the list inside the loop makes the compiler check every addition again."
+why_template = "Checking each addition on its own stops the computer from adding several items at the same time. The compiler adds without checking, then confirms afterwards that no sum could have gone too big. If that confirmation fails, it runs the loop again with every check, so you get the same error at the same place."
+since = "v0.3-M9"
+design_doc = "docs/internal/implementation/IMP-numeric-types.md"
+
 [[lint_rule]]
 name = "prefer-fixed-when-immutable"
 severity = "suggestion"

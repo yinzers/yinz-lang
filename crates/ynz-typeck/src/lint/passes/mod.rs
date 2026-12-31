@@ -1,6 +1,7 @@
 mod avoid_float_for_finance;
 mod duplicate_code;
 mod function_fingerprint;
+mod int_loop_checks_batched;
 mod int_overflow_checks_removed;
 mod long_parameter_list;
 mod magic_numbers;
@@ -30,6 +31,7 @@ pub fn builtin_passes() -> Vec<Box<dyn LintPass>> {
         Box::new(single_letter_variables::SingleLetterVariables),
         Box::new(magic_numbers::MagicNumbers),
         Box::new(duplicate_code::DuplicateCode),
+        Box::new(int_loop_checks_batched::IntLoopChecksBatched),
         Box::new(int_overflow_checks_removed::IntOverflowChecksRemoved),
         Box::new(prefer_fixed_when_immutable::PreferFixedWhenImmutable),
         Box::new(unused_imports::UnusedImports),

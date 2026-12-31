@@ -185,3 +185,69 @@ Per the auto-promotion design checklist:
 - `crates/ynz-driver/tests/int_range_proofs.rs`: a counted loop loses both adds and prints what the checked build prints; a runtime trip count keeps its accumulator checks; an add on a call result that can reach `Int.max` still panics with the same message; proof boundaries at `Int.max` hold exactly where the sum fits; an add in a `while` condition that overflows on the final check still fails loudly.
 - `crates/ynz-typeck/tests/int_range_soundness.rs`: a property test over generated straight-line and counted-loop programs against an independent interpreter, checking that every proven node never overflows.
 - `crates/ynz-typeck/tests/int_overflow_lints.rs` and `crates/ynz-codegen/tests/int_lint_consumer_seam.rs`: the lint text, one lint per function, and delivery through `codegen_query`.
+
+---
+
+## `Int` Accumulation Loops: One Batched Overflow Check (v0.3-M9, card #4382)
+
+Decided (Chief, 2026-12-29, option B): a pure `Int` accumulation loop over a struct-of-arrays `Array` proves before it runs that no add in it can overflow, adds without per-add checks, and tests once after the loop. If the proof fails, the original checked loop runs from the saved start state, so every panic keeps its message and source location. No check is removed: the panic rule of `Int` above is unchanged, and so is the range-proof rule of the previous section. Tested on spike #4343 (the other forms are in the commit that wrote this section): a per-add flag, or removing the checks alone, does not vectorise; the method below does.
+
+**Why**: one `sadd.with.overflow` and branch per add keep LLVM's vectoriser out of the loop. `soa_physics_large` is `acc = acc + p.x + p.y` over 1024 elements; the batched form reaches 0.40x of main's time before #4344 and 0.69x of the time with #4344's read change (spike session 1, interleaved, load 21 to 25, ratios only).
+
+### Which loops qualify
+
+All of these, decided by one producer (below), never by codegen:
+
+- A plain `for (x in array)` over a binding of type `Array<Shape>` that codegen lays out as struct-of-arrays (`LayoutKind::Soa`, `layout_decisions_query`). Other layouts decline: the spike measured the method only where each field is a contiguous run, and the batched form without vector code was slower than main (`flag_defer` 38.0 ms against 33.2 ms). An `Array<Int>` and an array of structs stay as built today until a measurement says otherwise.
+- The body holds only assignments `acc = acc + t1 - t2 ...` to `Int` locals, recognised by `accumulator_spine` of `int_ranges.rs`: `acc` is the leftmost operand and appears in no term. At least one assignment.
+- Every term is a leaf: an `Int` literal, a field of the loop variable whose type is `Int`, or an `Int` local that the body never assigns. A term with its own `+`, `-` or `*`, a call, an index, an `if`, a write to an element or a nested loop declines the whole loop.
+- The loop is lowered by the plain `for` path. The state-machine path (a function that waits) declines.
+- At least one of the loop's accumulation nodes is not in `IntRangeFacts::is_proven`. A node that #4342 proved is already a plain `add nsw` and LLVM vectorises that loop today, so nothing is batched.
+
+### The proof
+
+Let `N` be the iteration count (`array.count()`, read once before the loop) times the number of terms in the body, summed over all its assignments. `bits = 64 - ctlz(N)`, so `N < 2^bits`. `K = 62 - bits`. If `K < 0` the proof fails. All of this is integer arithmetic on 64-bit values; no 128-bit value is needed.
+
+1. **Before the loop**: save every accumulator's start value `acc0` and the preemption budget; compute `bound = 1 << K`; let `largest_start` be the largest `|acc0|` (unsigned, so `Int.min` is `2^63`). When `K < 0` or `largest_start > 2^62` the proof cannot hold, and the loop goes straight to the replay below without running the batched body.
+2. **In the loop**: for each term `t`, compute `shifted = t + bound` with a wrapping add, `seen = seen | shifted`, and add `t` to (or subtract it from) `acc` with a wrapping add. No `nsw` flag: the proof is only known after the loop, and a flagged add that overflowed would be poison in the vector code.
+3. **After the loop**: the proof holds when `seen >> (K + 1) == 0` (unsigned shift).
+
+Why it is sound. `shifted` is a non-negative number below `2^(K+1)` exactly when `-2^K <= t < 2^K`; any `t` outside that range, including one where `t + bound` wraps, sets a bit at `K+1` or above, because a wrapped sum has the top bit set. So every term has `|t| <= 2^K`. Every partial sum of any accumulator is `acc0` plus at most `N` terms, so its magnitude is below `2^62 + N * 2^K < 2^62 + 2^(bits+K) = 2^63`. No add, in any order, overflowed, so the wrapping result is the exact result, and every add the checked loop would have done passes its check. Subtraction uses `-t`, with the same bound.
+
+### Fallback replay
+
+- When the proof fails, codegen restores each accumulator and the preemption budget from the saved values and runs the original, checked loop body (the same lowering that runs today, with its own spans) from the start. The first overflow panics with the message and source offset main gives; a loop whose terms cancel, or whose proof failed only because a term was large, finishes with the exact checked result.
+- The replay is safe because a qualifying body writes only the accumulators it saved: no call, no element write, no output, no allocation.
+- Restoring the budget keeps the replayed loop's preemption ticks equal to a single run.
+- The cost of a failed proof is one extra pass over the loop, and a loop over 65 or more elements (the SoA threshold) spends the proof's few instructions once per run of the loop, not once per element.
+
+### Where it lives
+
+- **One producer, `crates/ynz-typeck/src/int_loop_batching.rs`, a new file**: one concern, recognising qualifying loops. It calls `accumulator_spine` and the typed expression types that `int_ranges.rs` already uses (`accumulator_spine` is public), takes the proven-node set of `int_ranges.rs` for the proven-node test, `LayoutDecisions` for the SoA test and the pausing set (`cpu_promotion_query`'s `pausing`, the set codegen routes to the state-machine path) for the wait test, and returns the batchable loops keyed by the loop statement's full span, each with its array name, accumulator names, term count and loop header span. It builds no interval of its own: the proof is the runtime test above, and the only static fact it reads is "this node is proven".
+- **Same switch and same lifetime as #4342**: the result sits in `IntRangeFacts` (one more field, built by the same `int_range_query`), so `--keep-all-overflow-checks` and a module with type errors both give an empty set with no new flag, and the differential tests compare the batched and the plain build with the switch that exists. `int_range_query` then reads `layout_decisions_query` and `cpu_promotion_query`, so a layout or promotion change re-runs it.
+- **One consumer**: `lower_stmt_for` in `crates/ynz-codegen/src/emit.rs` asks `IntRangeFacts` whether the loop is batchable, and lowers it through a new module `crates/ynz-codegen/src/int_loop_batching.rs`, not inside `emit.rs`. It re-checks only that its binding has an SoA decision and returns an error naming the loop when the producer and the layout disagree. It never decides whether a loop qualifies; it calls the same `accumulator_spine` only to read the terms in order, and returns an error when that disagrees with the producer.
+
+### How it fits #4344 (SoA loop element read)
+
+#4344 (PR #217) makes the element read of every `for (x in array)` over an SoA array skip the capacity compare, because the loop already bounds its index by the header length and an admitted array's length equals its capacity (`IMP-collections.md`, "Element reads: the loop's own bound replaces the capacity check"). The spike had to add its own `count <= capacity` test with a fallback loop to get the same read; with #4344 in, this design adds no capacity test and needs no second copy of the loop for it. With the capacity compare in place the loop does not vectorise even with unchecked adds (spike: no `vector.body`), so Stage 2 starts from main after #217 lands. The spike measured the two changes together as 0.40x of the pre-#4344 time; #4344 alone is 0.60x, so this change is the rest, 0.69x of the time with #4344.
+
+### Not handled
+
+Terms with `+`, `-` or `*` inside them, multiplication (it needs the overflow intrinsic and does not vectorise), calls, `if`, element writes, nested loops, `while` and `for (i in range(...))` loops (the last two are #4342's, where a known trip count removes the checks outright), arrays of structs and `Array<Int>`, and loops in a function that waits.
+
+### Teaching surface
+
+Per the auto-promotion design checklist:
+
+- A stricter or faster form the compiler can prove fits: yes, the batched check.
+- Codegen promotion: yes. IDE muted hint: no, because no source form says "check once after the loop". Tier 3 lint: yes, because the loop's shape decides whether the user gets the speed, and the user can keep it.
+- Lint rule `int-loop-checks-batched` (`registry/features.toml`), one per loop, anchored on the loop header (`for (x in list`). WHAT: the compiler checks the loop over the list once after the loop, not on every addition. WHAT INSTEAD: nothing is needed; to keep it, keep the loop to additions and subtractions of the element's fields and of values the loop does not change. WHY: a check on every addition stops the processor from adding several elements at once, and the single check after the loop gives the same panic. It is an `IntLoopChecksBatched` pass beside `IntOverflowChecksRemoved`, fed by the producer's result through `LintAnalyses`. Plain words only (jargon audit). The name follows `int-overflow-checks-removed`, not the `prefer-X-when-Y` pattern, because the user is told what happened and not what to write.
+- The teaching error when the proof fails: there is none. A failed proof is a runtime event that falls back to the checked loop, and the program is correct either way.
+- Overrides: force the batched form on a loop that declines: omitted, the loop would not be correct or would not vectorise. Force the plain checked form: omitted, no observable difference except speed; `--keep-all-overflow-checks` does it for the differential tests only.
+
+### Tests the build carries
+
+- `crates/ynz-driver/tests/int_loop_batching.rs`: positive and negative overflow, terms that cancel (with and without an overflow before they cancel), overflow at an intermediate step with a final sum that fits, and large and `Int.min` start values. Each compares the batched build with the `--keep-all-overflow-checks` build on stdout, stderr (message and source place) and exit code, at both optimisation levels, and asserts the batched build holds the `batch_fast` block; each fails with the producer's set emptied. The optimised IR of `soa_physics_large` holds a `vector.body` and the checked build holds none.
+- `crates/ynz-typeck/tests/int_loop_batching_qualify.rs`: each decline in "Which loops qualify" and "Not handled".
+- `crates/ynz-typeck/tests/int_loop_batching_lints.rs` and `crates/ynz-codegen/tests/int_lint_consumer_seam.rs`: the lint text, one lint per loop, and delivery through `codegen_query`.
+- `crates/ynz-driver/benches/sweep/sweep.sh`, interleaved in one session, reports ratios against main: `soa_physics_large` faster, nothing else slower beyond noise, outputs identical.
