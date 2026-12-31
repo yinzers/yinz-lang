@@ -51,3 +51,8 @@ fn medium_loop_over_a_map_get_iterable_of_arrays_leaks_each_item() {
 fn medium_return_of_an_array_item_from_inside_a_custom_iterable_loop_leaks_or_double_frees() {
     assert_balanced("v0_4771_iter_return_inside_loop.ynz", "3\n");
 }
+
+#[test]
+fn medium_loop_over_a_shape_imported_from_another_file_cannot_find_its_next() {
+    assert_balanced("v0_4771_iter_imported_next", "2\n3\n");
+}

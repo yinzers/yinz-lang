@@ -22128,7 +22128,10 @@ fn lower_stmt_for<'ctx>(
         let shape_name = shape_name.clone();
         let obj_ptr = lower_expr(cg, iter)?;
 
-        let next_fn = cg.module.get_function("next").ok_or_else(|| {
+        let next_symbol = cg
+            .imported_function_symbol("next")
+            .unwrap_or_else(|| "next".to_string());
+        let next_fn = cg.module.get_function(&next_symbol).ok_or_else(|| {
             format!("codegen: shape `{shape_name}` follows Iterable<T> but `next` is not compiled")
         })?;
 
