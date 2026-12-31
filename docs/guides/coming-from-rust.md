@@ -55,7 +55,7 @@ The table and the traps below follow this list, in this order:
 | Named value sets | `enum Status { Active, Banned }` | `options Status { active, banned }` |
 | Collections and reading by position | `Vec<i32>`, `[i32; 3]`, `HashMap<String, i32>`<br>`scores[5]` panics; `scores.get(5)` is an `Option` | `Array<Int>`, `Fixed<Int>`, `Map<String, Int>`<br>`scores[5]` stops the task with an error<br>`hitLeaders[key]` is a `Maybe<Int>` |
 | Numbers | `i32`, `i64`, `u8`, `usize`, `f64`<br>`0.1 + 0.2` is `0.30000000000000004` | `Int`, `Number`, `Float`<br>`0.1 + 0.2` is `0.3` |
-| Operators | `&&`, `\|\|`, `!`, `==`<br>`score += 5` | `&&`, `\|\|`, `!`, `==`<br>`score = score + 5` |
+| Operators | `&&`, `\|\|`, `!`, `==`<br>`score += 5` | `and`, `or`, `not`, `==`<br>`score = score + 5` |
 | Branching | `if { } else if { } else { }`<br>`match code { 200 => ..., _ => ... }` | early `return`<br>`if (code) { 200 => ... else => ... }` |
 | Chaining | `players.iter().filter(is_alive).map(to_name).collect()` | a `for` loop, one named step per line |
 | Files and imports | `mod services;`<br>`use crate::services::users::fetch_user;`<br>`pub fn`, `fn main()` | `` import { fetchUser } from `services/users` ``<br>`export function`<br>`function entrypoint()` |
@@ -611,20 +611,20 @@ print(total)    // 0.3
 
 Use `Int` for whole numbers, `Number` for anything where the exact value matters, and `Float` only when you want speed and can accept rounding differences.
 
-### Operators: `&&`, `||`, `!` and `==` match Rust, and `+=` does not exist
+### Operators: `and`, `or` and `not` replace `&&`, `||` and `!`, and `+=` does not exist
 
-The logic operators are the same as in Rust:
+The logic operators are words, not symbols:
 
 ```
 function canEnter(score: Int, banned: Boolean, isAdmin: Boolean) -> Boolean {
   if (isAdmin) {
     return true
   }
-  return score >= 10 && !banned
+  return score >= 10 and not banned
 }
 ```
 
-A single `|` is for unions, not for "or".
+A single `|` is for unions, not for "or". Writing `&&`, `||` or `!` is a compile error that names the word to use. `!=` is unchanged.
 
 As in Rust, `==` never converts types silently, and comparing different types is an error:
 

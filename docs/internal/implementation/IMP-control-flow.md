@@ -76,7 +76,7 @@ For value matching (numbers, strings), exhaustiveness is not enforced — the se
 
 When the condition of an `if` block proves something about a binding's type (e.g., `x is Circle`, or `m.exists()`), the compiler narrows the binding's type inside the then-block. This is flow-sensitive analysis — the narrowed type is only valid in the scope where the proof holds.
 
-The full narrowing rules table (all forms, including early-return narrowing, `&&`/`||` propagation, reassignment invalidation, and closure non-propagation) lives in [`docs/internal/implementation/IMP-narrowing.md`](IMP-narrowing.md).
+The full narrowing rules table (all forms, including early-return narrowing, `and`/`or` propagation, reassignment invalidation, and closure non-propagation) lives in [`docs/internal/implementation/IMP-narrowing.md`](IMP-narrowing.md).
 
 ---
 

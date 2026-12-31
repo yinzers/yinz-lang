@@ -138,13 +138,13 @@ Output:
 
 `figure is Circle` is `true` when the value is a `Circle`. This is the same check an `is Circle =>` arm makes, and it runs just as fast.
 
-When a union has two types, "not a `Square`" means "a `Circle`", so the body of `if (!(figure is Square))` can use `figure.radius` too. A union of three types needs an arm or a check for each type you want to read.
+When a union has two types, "not a `Square`" means "a `Circle`", so the body of `if (not (figure is Square))` can use `figure.radius` too. A union of three types needs an arm or a check for each type you want to read.
 
 You can also leave early. When the body always ends with `return`, the rest of the block knows the type:
 
 ```ynz
 function radiusOf(share figure: Figure) -> Number {
-  if (!(figure is Circle)) {
+  if (not (figure is Circle)) {
     return 0.0
   }
   return figure.radius
@@ -153,19 +153,19 @@ function radiusOf(share figure: Figure) -> Number {
 
 The type is known only until the end of the block that holds the `if`. After that block closes, `figure` is the whole union again.
 
-The right side of `&&` knows the type too, so you can check and use a field in one condition:
+The right side of `and` knows the type too, so you can check and use a field in one condition:
 
 ```ynz
-if (figure is Circle && figure.radius > 4.0) {
+if (figure is Circle and figure.radius > 4.0) {
   print(figure.radius)
 }
 ```
 
-The right side of `||` knows the opposite: in `!(figure is Square) || figure.side > 2.0`, the `figure.side` part runs only when `figure` is a `Square`.
+The right side of `or` knows the opposite: in `not (figure is Square) or figure.side > 2.0`, the `figure.side` part runs only when `figure` is a `Square`.
 
 After you store a value in `figure`, the compiler knows what `figure` holds from that line on. Store a plain `Square` and `figure` is a `Square` there, so `figure.side` works and `figure.radius` is an error that marks the assignment. Store a `Circle | Square` value and `figure` is a `Circle | Square` again, so you check it before reading a field. This also holds inside a loop: if any pass of the loop stores a new value, `figure` is a `Circle | Square` at the top of the loop and after it, and you check it again there. After an `if` or `match` in which one path stored a new value, `figure` is a `Circle | Square` too. If `figure` shouldn't change, declare it with `const`, so it can't be replaced.
 
-`is` narrows only when the check alone decides the type. `figure is Circle || other is Circle` does not, because either side could be the one that is true, so `figure.radius` is still refused inside it.
+`is` narrows only when the check alone decides the type. `figure is Circle or other is Circle` does not, because either side could be the one that is true, so `figure.radius` is still refused inside it.
 
 ---
 

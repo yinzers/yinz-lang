@@ -335,7 +335,20 @@ print(total)    // 0.3
 
 Use `Int` for whole numbers and `Float` only when you want fast binary arithmetic and can accept tiny rounding differences.
 
-### Operators: `==` only, and no shortcuts
+### Operators: `and`, `or` and `not`, `==` only, and no shortcuts
+
+`&&`, `||` and `!` are words in Yinz:
+
+```
+function canEnter(score: Int, banned: Boolean, isAdmin: Boolean) -> Boolean {
+  if (isAdmin) {
+    return true
+  }
+  return score >= 10 and not banned
+}
+```
+
+Writing `&&`, `||` or `!` is a compile error that names the word to use. `!=` is unchanged. A single `|` is for unions.
 
 `==` compares values and never converts types silently. Comparing different types is an error:
 

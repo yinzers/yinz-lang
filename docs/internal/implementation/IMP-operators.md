@@ -162,7 +162,7 @@ The wording is per-site text in the lexer, like the `+=` handlers, and each hand
 
 ### Where it lives
 
-- **Registry:** three `[[keyword]]` entries. The editor grammars (`tooling/vscode-ynz`, `website/app/assets/grammars`) regenerate from the registry through `ynz-tmgrammar`.
+- **Registry:** three `[[keyword]]` entries. The editor grammar `tooling/vscode-ynz/syntaxes/ynz.tmLanguage.json` regenerates from the registry through `ynz-tmgrammar`, and `website/app/assets/grammars/ynz.tmLanguage.json` is its copy.
 - **Lexer:** `Token::And`, `Token::Or`, `Token::Not` from the keyword table; `AmpAmp`, `PipePipe` and `Bang` become error-and-recover handlers.
 - **Parser:** `infix_bp` and `consume_bin_op` map the new tokens to the existing `BinOpKind::And` / `Or`; the prefix arm maps `Not` to `UnaryOpKind::Not` and parses its operand above the `and` level (`IS_CHECK_BP` and the comparison levels bind inside it), refusing `not` when it is met inside a tighter operator; `parse_dot_postfix` accepts the three words after `.`.
 - **Formatter:** `binop_str` and the unary arm print the words, with a space after `not`; `not` counts as the `and` level + 1 when the formatter decides on parentheses, so `(not a) == b` keeps its parentheses and `not (a and b)` keeps its own.

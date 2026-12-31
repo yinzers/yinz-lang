@@ -57,7 +57,7 @@ The table and the traps below follow this list, in this order:
 | Named value sets | `enum class Status { Active, Banned };` | `options Status { active, banned }` |
 | Collections and reading by position | `std::vector<int>`, `std::array<int, 3>`, `std::map<std::string, int>`<br>`scores[5]` is undefined behavior; `scores.at(5)` throws | `Array<Int>`, `Fixed<Int>`, `Map<String, Int>`<br>`scores[5]` stops the task with an error<br>`hitLeaders[key]` is a `Maybe<Int>` |
 | Numbers | `int`, `long long`, `unsigned`, `double`<br>signed overflow is undefined behavior | `Int`, `Number`, `Float`<br>overflow stops the program |
-| Operators | `&&`, `\|\|`, `!`, `==`<br>`score++`, `score += 5` | `&&`, `\|\|`, `!`, `==`<br>`score = score + 5` |
+| Operators | `&&`, `\|\|`, `!`, `==`<br>`score++`, `score += 5` | `and`, `or`, `not`, `==`<br>`score = score + 5` |
 | Branching | `if { } else if { } else { }`<br>`switch (code) { case 200: ... break; default: ... }` | early `return`<br>`if (code) { 200 => ... else => ... }` |
 | Chaining | `players \| std::views::filter(isAlive) \| std::views::transform(toName)` | a `for` loop, one named step per line |
 | Files and imports | `#include "services/users.hpp"`<br>a header (`.hpp`) plus a source file (`.cpp`), `namespace`<br>`int main()` | `` import { fetchUser } from `services/users` ``<br>`export function`, one file<br>`function entrypoint()` |
@@ -695,20 +695,20 @@ let price: double = 24.5
 
 Use `Float` or `Number`.
 
-### Operators: `&&`, `||`, `!` and `==` match C++, and `++` and `+=` do not exist
+### Operators: `and`, `or` and `not` replace `&&`, `||` and `!`, and `++` and `+=` do not exist
 
-The logic operators are the same as in C++:
+The logic operators are words, not symbols:
 
 ```
 function canEnter(score: Int, banned: Boolean, isAdmin: Boolean) -> Boolean {
   if (isAdmin) {
     return true
   }
-  return score >= 10 && !banned
+  return score >= 10 and not banned
 }
 ```
 
-A single `|` is for unions, not for "or".
+A single `|` is for unions, not for "or". Writing `&&`, `||` or `!` is a compile error that names the word to use. `!=` is unchanged.
 
 C++ converts types silently when it compares, so `5 == 5.0` is `true`, and comparing a signed number with an unsigned one can give a wrong answer. In Yinz, comparing different types is an error:
 
