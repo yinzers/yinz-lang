@@ -205,7 +205,7 @@ Plugin loading, custom rules and config are v1.x. v0.4 ships the in-compiler hal
 
 ## v0.4 Rule Audit
 
-Rows marked *pending DoE* wait for a ruling that no written source settles; the system does not depend on them. Each of the 34 rules checked against the auto-promotion rule (a lint suggestion needs a codegen promotion wherever one is possible; the lint alone is banned) and the teaching-surfaces rule (WHAT, a copyable WHAT INSTEAD, a contextual WHY, no jargon). State is on `main`.
+Each of the 34 rules checked against the auto-promotion rule (a lint suggestion needs a codegen promotion wherever one is possible; the lint alone is banned) and the teaching-surfaces rule (WHAT, a copyable WHAT INSTEAD, a contextual WHY, no jargon). State is on `main`.
 
 | Rule | On main today | Verdict |
 |------|---------------|---------|
@@ -224,9 +224,9 @@ Rows marked *pending DoE* wait for a ruling that no written source settles; the 
 | `unused-follows` | registry pass; a shape's `follows X` counts as used when a `dynamic X` or a `<T follows X>` appears in the file, or one of `X`'s methods is called; skips exported shapes and shapes named in an exported signature | ships; says "shape", not "type" |
 | `assignment-in-condition` | `Assign` is a statement, so `if (x = 5)` already stops the parser at "Expected `)`" | not a lint: a parse error with the three Teaching Surfaces slots (WHAT: `=` assigns here, WHAT INSTEAD: `==` to compare, WHY). Today `if (x = 5)` prints three unrelated errors (`Expected )`, `Expected {`, `` `=` cannot appear here``), which fails Teaching Surfaces; the better message is not built on card #4447 |
 | `empty-error-handling`, `identical-branches`, `constant-condition` | missing | ship; `constant-condition` skips `while (true)` |
-| `unnecessary-wait` | warnings when the awaited call cannot suspend (`check.rs`) | ships with the meaning the code has, a `wait` on a call that cannot suspend. Pending DoE: no written source settles it. `REF-concurrency.md` calls a `wait` on a data-dependent call "redundant" (the doc's old meaning) and also says a `wait` "makes that intent clear", and the registry's `WaitOnNonMayBlockWarning` says the `wait` "has no effect" in its WHAT and "is an ordering barrier" in its WHY, so the message contradicts itself |
+| `unnecessary-wait` | warnings when the awaited call cannot suspend (`check.rs`) | ships with the meaning the code has: a `wait` on a call that cannot suspend is *redundant*, because the call has finished before the next line runs, and the `wait` is fine to keep for clarity (`REF-concurrency.md` says both: "redundant" for a data-dependent call, "makes that intent clear" for a loop). The registry's `WaitOnNonMayBlockWarning` and `check.rs` render one wording ("This `wait` is redundant"); the rule itself belongs to card #4357 |
 | `string-concat-in-loop` | missing; the registry text and the Tier 2 list name `result = result + chunk`, which does not compile (Yinz has no `+` for strings, `REF-strings.md`), and a `strings.builder`, which does not exist | renamed `string-appended-in-place`, Tier 3 (a performance suggestion; Tier 2 is for what "indicates bugs"), built on card #4447 with its promotion: a `let` string whose every later write is `` name = `${name}...` `` and sits in a loop is grown in place instead of rebuilt each pass. Codegen promotion plus lint, no IDE hint (no typeable form: the language has no builder). Design and measurement in [`IMP-strings.md`](IMP-strings.md) "Strings Grown in Place by a Loop" |
-| `use-int-for-whole-numbers` | missing | renamed `prefer-int-when-whole-number`; pending DoE: recommended deferred, not built on card #4447. The promotion pays where it applies (a `Number` counter measured about 24 times slower than an `Int` one), but the proof that keeps it behavior-identical does not exist: the range analysis tracks `Int` only, and its loop bounds do not cover a loop over a list, so almost no real loop would qualify. Trigger and design in [`IMP-numeric-types.md`](IMP-numeric-types.md) "`Number` Counters Held as `Int` (deferred)" |
+| `use-int-for-whole-numbers` | missing | renamed `prefer-int-when-whole-number`; deferred, not built on card #4447. The promotion pays where it applies (a `Number` counter measured about 24 times slower than an `Int` one), but the proof that keeps it behavior-identical does not exist: the range analysis tracks `Int` only, and its loop bounds do not cover a loop over a list, so almost no real loop would qualify. Trigger and design in [`IMP-numeric-types.md`](IMP-numeric-types.md) "`Number` Counters Held as `Int` (deferred)" |
 | `avoid-float-for-finance` | pass `avoid_float_for_finance.rs` | ships: fires on a `let` or `const` annotated `Float` whose name holds a word from `MONEY_WORDS` (split at capital letters and `_`, so `unitTax` fires and `syntax` does not) and whose value is a decimal literal (any other initializer is a `Float` expression, and a one-line `Number` declaration of it would not build); no promotion is possible because the values differ, and the user wrote `Float` explicitly |
 | `use-shape-for-static-keys` | missing | renamed `prefer-shape-when-static-keys`, built on card #4447 with its promotion: a never-grown `Map` literal read and written only by literal keys is stored as one fixed slot per key, so each read is a constant offset. Codegen promotion, muted Replacement hint and Tier 3 lint (a shape is typeable). Design and measurement in [`IMP-collections.md`](IMP-collections.md) "Auto-promotion: `Map<K, V>` → `shape` (static keys)" |
 | `prefer-fixed-when-immutable` | muted Replacement hint plus codegen promotion (both built) | ships, built: the lint reads the hint's analysis, `promoted_array_lets`, through one function (`promoted_array_lets_of_function`), so it never fires where the compiler does not promote |
@@ -238,13 +238,13 @@ Rows marked *pending DoE* wait for a ruling that no written source settles; the 
 | `int-loop-checks-batched` | One per loop that codegen checks for overflow once after the loop (a pure `Int` accumulation `for` loop over a struct-of-arrays list, found by `int_loop_batching.rs`). Codegen promotion plus lint, no IDE hint (no typeable form). A `LintPass` in `lint/passes/` reading the loop facts through `LintAnalyses.int_ranges`. See [`IMP-numeric-types.md`](IMP-numeric-types.md) "`Int` Accumulation Loops: One Batched Overflow Check" |
 | `loop-unrolled-by-two` | One per loop that codegen asks LLVM to run two turns per pass (a plain, innermost, call-free loop that reads a list item and has no known trip count of 32 or less, decided by `loop_unroll.rs`). Codegen promotion plus lint, no IDE hint (no typeable form). A `FunctionLintPass` in `lint/passes/` reading the loop list through `LintAnalyses.int_ranges`. See [`IMP-control-flow.md`](IMP-control-flow.md) "Loops Unrolled by 2, Only Where It Pays" |
 | `debug-prints-in-production` | missing | deferred. Its WHAT INSTEAD names `log.info()`, which does not exist until the `log` module ships in v0.11 (`REF-mvp-scope.md`), so no copyable fix exists today (Teaching Surfaces). Trigger: `log` ships (v0.11), as `prefer-log-over-print` |
-| `large-background-copy` | registered; both `check.rs` sites report it through `large_background_copy.rs` | ships as a warning, the tier the code and `REF-linting.md` give it; the promotion exists: a value not read after the `background` call is handed to the task without a copy. Pending DoE: the tier move from Tier 3 to Tier 2 is not settled by a rule. This section's own tier text ("Tier 2 indicates bugs", Tier 3 "performance") and Auto-Promotion's "Tier 3 lint suggestion" put it in Tier 3, and only the code and `REF-linting.md` say warning |
+| `large-background-copy` | registered; both `check.rs` sites report it through `large_background_copy.rs` | ships as a Tier 3 suggestion: this section's tier text ("Tier 2 indicates bugs", Tier 3 "performance") and Auto-Promotion's "Tier 3 lint suggestion" put it there; the promotion exists: a value not read after the `background` call is handed to the task without a copy. The registry severity, the code, `REF-linting.md` and the tests say suggestion |
 
 Lint rule IDs are fixed once a rule ships. No rule above has shipped, so the changes in this table are free now.
 
 ## Initial Rule Set (v0.4 launch)
 
-The full curated initial set, organized by tier. The audit above says which rules ship in v0.4. The tier of `large-background-copy` below, and the meaning of `unnecessary-wait`, are pending DoE (see the audit).
+The full curated initial set, organized by tier. The audit above says which rules ship in v0.4.
 
 ### Tier 1 — Errors (block compile)
 
@@ -278,8 +278,7 @@ Real problems that don't break immediately but indicate bugs.
 | `empty-error-handling` | Catching `.failed()` and doing nothing — silent failure |
 | `identical-branches` | Both `if` arms return the same value — condition has no effect |
 | `constant-condition` | `if (debug)` where `debug` is a known-`false` const — code never runs |
-| `unnecessary-wait` | `wait` on a call that cannot suspend — the `wait` has no effect |
-| `large-background-copy` | `background fn(largeData)` where the data is reused after — `.give` or restructure. Ships as a warning, as in the code |
+| `unnecessary-wait` | `wait` on a call that cannot suspend — the `wait` is redundant |
 
 ### Tier 3 — Suggestions (lowest urgency)
 
@@ -287,8 +286,9 @@ The "compiler-as-teacher" tier. About code quality, performance, and pedagogy, n
 
 | Rule | Suggests |
 |------|----------|
-| `prefer-int-when-whole-number` | Deferred (pending DoE), see the audit: a `Number` counter written `0.0` and only ever stepped by whole numbers — suggest `Int` (faster) |
+| `prefer-int-when-whole-number` | Deferred, see the audit: a `Number` counter written `0.0` and only ever stepped by whole numbers — suggest `Int` (faster) |
 | `string-appended-in-place` | One per `let` string that a loop grows with `` name = `${name}...` `` and the compiler grows in place. Codegen promotion plus lint, no IDE hint (no typeable form). See [`IMP-strings.md`](IMP-strings.md) "Strings Grown in Place by a Loop" |
+| `large-background-copy` | `background fn(largeData)` where the data is reused after — the compiler already hands over a value that is not read again; restructure so it is not read after the call |
 | `avoid-float-for-finance` | `let price: Float = 19.99` — suggest `Number` (exact decimal) |
 | `prefer-shape-when-static-keys` | A `Map<String, V>` literal whose keys are all literals and that is only read and written by literal keys — the compiler already stores it as one slot per key; the lint suggests the `shape` that says so. See [`IMP-collections.md`](IMP-collections.md) "Auto-promotion: `Map<K, V>` → `shape` (static keys)" |
 | `prefer-fixed-when-immutable` | `Array<T>` that `promoted_array_lets` proves never grown — the compiler already promotes it to `Fixed<T>` codegen; the lint suggests writing `Fixed<T>` explicitly for source clarity. Hybrid model — see [`docs/internal/implementation/IMP-collections.md`](IMP-collections.md) "Auto-promotion" section |

@@ -1991,9 +1991,9 @@ why_template = "v0.3-M2 can only preserve function parameters across a `wait` po
 
 [[diagnostic_template]]
 kind_name = "WaitOnNonMayBlockWarning"
-what_template = "`wait` on a function that does not suspend — the `wait` has no effect."
-what_instead_template = "Remove the `wait` keyword — call `{callee_name}({args})` directly."
-why_template = "`wait` only has effect when the expression being waited on can suspend (calls a may-block intrinsic or another function whose body contains `wait`). Calling a purely CPU-bound callee with explicit `wait` is an ordering barrier — it ends any parallel group that `{callee_name}` could have joined — so removing `wait` lets the compiler overlap this call with adjacent independent calls when that is safe."
+what_template = "This `wait` is redundant: `{callee_name}` does not suspend, so it has already finished when the next line runs."
+what_instead_template = "Remove the `wait` keyword and call `{call}` directly."
+why_template = "`wait` pauses this function until the call it is written on has finished, which only matters when that call can suspend (it calls `sleep`, or a function whose body contains `wait`). `{callee_name}` cannot suspend, so there is nothing to pause for. Leaving `wait` out also lets the compiler run this call alongside nearby calls that do not depend on it, when that is safe."
 
 [[diagnostic_template]]
 kind_name = "WaitOnNonCallExpression"
@@ -3310,7 +3310,7 @@ design_doc = "docs/internal/implementation/IMP-linting.md"
 # of copying when it is not read after the spawn, so the promotion this lint teaches exists.
 [[lint_rule]]
 name = "large-background-copy"
-severity = "warning"
+severity = "suggestion"
 description = "A `background` call that copies a value larger than 64 bytes into the task: suggests handing the value over instead of copying it."
 what_template = "Copying {bytes} bytes into a background task{reason}."
 what_instead_template = "{fix}"

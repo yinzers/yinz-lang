@@ -260,8 +260,7 @@ Today `ynz_string_eq` takes pointer equality, then a byte compare for two ASCII 
 | Operation | Result `is_nfc_known`? | Why |
 |---|---|---|
 | String literal (parser) | TRUE — compiler pre-normalizes at compile time | The parser runs an NFC pass |
-| Backtick-interpolation result | TRUE only if every segment was NFC-known | One non-NFC segment poisons the result |
-| `s1 + s2` | TRUE only if BOTH were NFC-known AND s2 doesn't start with a combining-class code point | `` `e` + `́` `` produces NFD even if both sides are individually NFC-normal. Conservative: force false when s2 first code point has combining class > 0. |
+| Backtick-interpolation result | TRUE only if every segment was NFC-known AND no segment after the first starts with a combining-class code point | One non-NFC segment poisons the result. `` `${base}${mark}` `` with `base` = `e` and `mark` = U+0301 produces NFD even if both segments are individually NFC-normal, so the result is conservatively false when a later segment's first code point has combining class > 0 |
 | `.substring(start, end)` | TRUE if source was NFC-known AND boundaries are code-point boundaries | Substring of NFC is NFC |
 | `.trim()` | TRUE if source was NFC-known | Trim is byte-level on whitespace; preserves NFC |
 | `.split(sep)` | TRUE for each piece if source was NFC-known | Split is byte-level; preserves NFC per piece |
