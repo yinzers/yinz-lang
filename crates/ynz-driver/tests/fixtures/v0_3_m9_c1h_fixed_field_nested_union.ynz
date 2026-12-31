@@ -13,18 +13,18 @@ shape Choice = Bag | Outer
 function entrypoint() -> Nothing {
   let inner: Bag = { names: [`i`.toUpperCase(), `j`.toUpperCase()] }
   let outer: Outer = { bag: inner, pair: [5, 6] }
-  print(outer.bag.names[1].or(`?`))
-  print(outer.pair[1].or(-1))
+  print(outer.bag.names[1])
+  print(outer.pair[1])
   let backup = outer.copy()
-  print(backup.bag.names[0].or(`?`))
+  print(backup.bag.names[0])
   let choice: Choice = backup
   if (choice) {
     is Bag => {
-      print(choice.names[0].or(`?`))
+      print(choice.names[0])
     }
     is Outer => {
-      print(choice.pair[0].or(-1))
-      print(choice.bag.names[1].or(`?`))
+      print(choice.pair[0])
+      print(choice.bag.names[1])
     }
   }
 }

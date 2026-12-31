@@ -13,7 +13,7 @@ shape Parcel {
 
 function scratch(depth: Int) -> Int {
   let filler: Fixed<Int> = [depth, depth, depth, depth]
-  return filler[3].or(0)
+  return filler[3]
 }
 
 function entrypoint() -> Nothing {
@@ -29,14 +29,14 @@ function entrypoint() -> Nothing {
   counts.set(1, 20)
   let overwritten = scratch(9)
   wait sleep(1)
-  print(counts[0].or(-1))
-  print(counts[1].or(-1))
-  print(counts[2].or(-1))
-  print(widths[1].or(0.0))
-  print(flags[0].or(false))
-  print(prices[1].or(0.0))
-  print(names[0].or(`?`))
-  print(names[1].or(`?`))
+  print(counts[0])
+  print(counts[1])
+  print(counts[2])
+  print(widths[1])
+  print(flags[0])
+  print(prices[1])
+  print(names[0])
+  print(names[1])
   let total = 0
   for (count in counts) {
     total = total + count

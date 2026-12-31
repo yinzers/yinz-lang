@@ -18,6 +18,6 @@ function entrypoint() -> Nothing {
     print(name)
   }
   print(total)
-  print(counts[2].or(-1))
-  print(names[0].or(`?`))
+  print(counts[2])
+  print(names[0])
 }

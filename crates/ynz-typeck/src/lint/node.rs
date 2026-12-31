@@ -1,4 +1,4 @@
-use ynz_ast::nodes::{Block, Expr, FunctionDecl, Stmt};
+use ynz_ast::nodes::{Block, Expr, FunctionDecl, Stmt, Type};
 use ynz_diagnostics::SourceSpan;
 
 use crate::array_promotion::{promoted_array_lets_of_function, PromotedArrayLet};
@@ -98,6 +98,15 @@ impl<'a> ExprRef<'a> {
 
     pub fn span(self) -> &'a SourceSpan {
         self.0.span()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct TypeRef<'a>(pub(super) &'a Type);
+
+impl TypeRef<'_> {
+    pub fn is_float(self) -> bool {
+        matches!(self.0, Type::Float)
     }
 }
 
@@ -212,6 +221,7 @@ pub struct LetBindingNode<'a> {
     pub name_span: &'a SourceSpan,
     pub is_const: bool,
     pub has_type_annotation: bool,
+    pub type_annotation: Option<TypeRef<'a>>,
     pub value: ExprRef<'a>,
     pub span: &'a SourceSpan,
 }

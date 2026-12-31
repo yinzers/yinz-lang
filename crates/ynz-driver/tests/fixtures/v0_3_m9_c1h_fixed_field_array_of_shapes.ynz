@@ -15,9 +15,9 @@ function entrypoint() -> Nothing {
   let sum: Int = 0
   for (bag in bags) {
     sum = sum + bag.tag
-    print(bag.names[1].or(`?`))
+    print(bag.names[1])
   }
   print(sum)
-  let first = bags[0].or({ tag: -1, names: [`z`, `z`] })
-  print(first.names[0].or(`?`))
+  let first = bags[0]
+  print(first.names[0])
 }

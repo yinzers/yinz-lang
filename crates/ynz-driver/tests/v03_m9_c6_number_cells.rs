@@ -58,8 +58,8 @@ fn spawned_numbers_program(suspending_callee: bool) -> String {
     };
     format!(
         "function show(values: Array<Number>) -> Nothing {{\n{wait_for_the_spawner}  \
-         let fallback: Number = 0.0\n  let first: Number = values[0].or(fallback)\n  \
-         let second: Number = values[1].or(fallback)\n  print(`${{first}} ${{second}}`)\n}}\n\n\
+         let fallback: Number = 0.0\n  let first: Number = values[0]\n  \
+         let second: Number = values[1]\n  print(`${{first}} ${{second}}`)\n}}\n\n\
          function launch(amount: Number) -> Nothing {{\n  let doubled: Number = amount * 2.0\n  \
          let values: Array<Number> = [amount, doubled]\n  \
          for (round in range(0, 3)) {{\n    background show(values)\n  }}\n  \
@@ -207,7 +207,7 @@ number_cells_high_case! {
              return values\n}\n",
             "  let seed: Number = 1.5\n  let amount: Number = seed + 1.0\n  let values = make(amount)\n  \
              let scratch = clobber(5)\n  let fallback: Number = 0.0\n  \
-             print(`${values[0].or(fallback)} ${values[1].or(fallback)} ${scratch}`)\n",
+             print(`${values[0]} ${values[1]} ${scratch}`)\n",
         );
         assert_prints(&source, "2.5 5.00 54\n");
     }
@@ -229,9 +229,9 @@ number_cells_high_case! {
             "",
             "  let seed: Number = 1.5\n  let doubled: Number = seed * 2.0\n  \
              let values: Array<Number> = [seed, doubled]\n  let copy: Array<Number> = values.copy()\n  \
-             let fallback: Number = 0.0\n  let before: Number = values[0].or(fallback)\n  \
+             let fallback: Number = 0.0\n  let before: Number = values[0]\n  \
              let replacement: Number = 100.0\n  values.set(0, replacement)\n  \
-             print(`${before} ${copy[0].or(fallback)} ${values[0].or(fallback)}`)\n",
+             print(`${before} ${copy[0]} ${values[0]}`)\n",
         );
         assert_prints(&source, "1.5 1.5 100.0\n");
     }
@@ -254,18 +254,18 @@ number_cells_high_case! {
              let doubled: Number = amount * 2.0\n  let inner: Array<Number> = [amount, doubled]\n  \
              let outer: Array<Array<Number>> = [inner]\n  return outer\n}\n",
             "  let seed: Number = 1.5\n  let amount: Number = seed + 1.0\n  let outer = make(amount)\n  \
-             let scratch = clobber(5)\n  let fallback: Number = 0.0\n  let row = outer[0].or([])\n  \
-             print(`${row[1].or(fallback)} ${scratch}`)\n",
+             let scratch = clobber(5)\n  let fallback: Number = 0.0\n  let row = outer[0]\n  \
+             print(`${row[1]} ${scratch}`)\n",
         );
         assert_prints(&source, "5.00 54\n");
     }
     // case: a `maybe<number>` bound from an element read keeping a pointer into the per-site read buffer, which the next read at the same site overwrites.
     maybe_number_read_from_an_element_survives_its_array_and_the_next_read => {
         let source = program(
-            "function pick(share values: Array<Number>, position: Int) -> Maybe<Number> {\n  \
+            "function pick(share values: Map<Int, Number>, position: Int) -> Maybe<Number> {\n  \
              return values.get(position)\n}\n\
-             function make(amount: Number) -> Array<Number> {\n  \
-             let doubled: Number = amount * 2.0\n  let values: Array<Number> = [amount, doubled]\n  \
+             function make(amount: Number) -> Map<Int, Number> {\n  \
+             let doubled: Number = amount * 2.0\n  let values: Map<Int, Number> = {0: amount, 1: doubled}\n  \
              return values\n}\n",
             "  let seed: Number = 1.5\n  let amount: Number = seed + 1.0\n  let values = make(amount)\n  \
              let first = pick(values, 0)\n  let second = pick(values, 1)\n  \
@@ -281,11 +281,11 @@ number_cells_high_case! {
         let source = program(
             "",
             "  let seed: Number = 1.5\n  let cells: Fixed<Number> = [seed, seed * 2.0]\n  seed = 9.0\n  \
-             let fallback: Number = 0.0\n  print(`${cells[0].or(fallback)}`)\n  \
+             let fallback: Number = 0.0\n  print(`${cells[0]}`)\n  \
              for (round in range(0, 2)) {\n    let step: Number = seed * 2.0\n    cells.set(round, step)\n    \
              seed = seed + 1.0\n  }\n  let total: Number = 0.0\n  for (cell in cells) {\n    \
              total = total + cell\n  }\n  \
-             print(`${cells[0].or(fallback)} ${cells[1].or(fallback)} ${total}`)\n",
+             print(`${cells[0]} ${cells[1]} ${total}`)\n",
         );
         assert_prints(&source, "1.5\n18.00 20.00 38.00\n");
     }
@@ -309,7 +309,7 @@ number_cells_high_case! {
              table.set(`a`, seed)\n  table.set(`b`, doubled)\n  return table\n}\n",
             "  let seed: Number = 1.5\n  let table = make(seed)\n  let kept: Array<Number> = []\n  \
              for (entry in table) {\n    kept.add(entry.value)\n  }\n  let scratch = clobber(5)\n  \
-             let fallback: Number = 0.0\n  print(`${kept[0].or(fallback)} ${kept[1].or(fallback)} ${scratch}`)\n",
+             let fallback: Number = 0.0\n  print(`${kept[0]} ${kept[1]} ${scratch}`)\n",
         );
         assert_prints(&source, "1.5 3.00 54\n");
     }
@@ -368,7 +368,7 @@ number_cells_high_case! {
              background slow(wrapped)\n}\n",
             "  let seed: Number = 1.5\n  let items = make(seed)\n  let single = produce(seed)\n  \
              launch(seed)\n  let scratch = clobber(5)\n  let spare: Boxed = { value: 0.0 }\n  \
-             let fallback: Thing = spare\n  let one = items[1].or(fallback)\n  \
+             let fallback: Thing = spare\n  let one = items[1]\n  \
              print(`${describe(one)} ${describe(single)} ${scratch}`)\n  wait sleep(400)\n",
         );
         at_both_optimization_levels(|no_optimize| {

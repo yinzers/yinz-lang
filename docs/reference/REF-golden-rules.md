@@ -142,10 +142,9 @@ shape Player {
 }
 
 function entrypoint() -> Nothing {
-  let fallback: Player = { name: `Guest`, health: 1 }
   let first: Player = { name: `Ana`, health: 100 }
   let players: Array<Player> = [first]
-  let health = players.get(0).or(fallback).health
+  let health = players.get(0).health
   print(health.toString())
 }
 ```
@@ -159,11 +158,9 @@ shape Player {
 }
 
 function entrypoint() -> Nothing {
-  let fallback: Player = { name: `Guest`, health: 1 }
   let first: Player = { name: `Ana`, health: 100 }
   let players: Array<Player> = [first]
-  let found = players.get(0)
-  let player = found.or(fallback)
+  let player = players.get(0)
   let health = player.health
   print(health.toString())
 }

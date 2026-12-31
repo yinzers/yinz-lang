@@ -31,7 +31,7 @@ function entrypoint() -> Nothing {
   if (got.exists()) {
     print(got.value.count().toString())
     let first = got.value[0]
-    print(first.or(0).toString())
+    print(first.toString())
   }
   print(`end`)
 }

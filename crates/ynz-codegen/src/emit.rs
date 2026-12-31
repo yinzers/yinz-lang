@@ -3342,29 +3342,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         self.i64_bits_to(bits, elem_ty)
     }
 
-    /// The i64 a `{flag, bits}` maybe envelope carries for cell `index`: the cell's address for a
-    /// decimal, the cell's bits otherwise.
-    fn fixed_cell_envelope_bits(
-        &self,
-        cells: PointerValue<'ctx>,
-        index: inkwell::values::IntValue<'ctx>,
-        elem_ty: &Type,
-        site: &str,
-    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
-        let cell = self.fixed_cell_ptr(cells, index, elem_ty, site)?;
-        if self.is_inline_decimal(elem_ty) {
-            return self
-                .builder
-                .build_ptr_to_int(cell, self.i64(), &format!("{site}_addr"))
-                .map_err(|err| format!("{site} fixed cell address: {err}"));
-        }
-        Ok(self
-            .builder
-            .build_load(self.i64(), cell, &format!("{site}_bits"))
-            .map_err(|err| format!("{site} fixed cell load: {err}"))?
-            .into_int_value())
-    }
-
     /// Write the decimal at `value` into cell `index` of a `fixed<number>` block: the 16 bytes
     /// are copied, so the source slot may be reused by the next statement.
     fn fixed_cell_store_decimal(
@@ -3964,14 +3941,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         idx: inkwell::values::IntValue<'ctx>,
         soa: Option<&SoaArrayInfo<'ctx>>,
         source_offset: usize,
-        raise_with: FunctionValue<'ctx>,
+        failure: PositionFailure<'ctx>,
         site: &str,
     ) -> Result<(), String> {
         let count = match soa {
             Some(info) => self.i64().const_int(info.cap, false),
             None => self.inline_array_count(arr, &format!("{site}_bound"))?,
         };
-        self.raise_unless_position_below_count(idx, count, source_offset, raise_with, site)
+        self.raise_unless_position_below_count(idx, count, source_offset, failure, site)
     }
 
     fn raise_unless_fixed_position_exists(
@@ -3979,6 +3956,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         idx: inkwell::values::IntValue<'ctx>,
         item_count: usize,
         source_offset: usize,
+        failure: PositionFailure<'ctx>,
         site: &str,
     ) -> Result<(), String> {
         let count = self.i64().const_int(item_count as u64, false);
@@ -3988,8 +3966,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         {
             return Ok(());
         }
-        let raise_with = self.rt.panic_array_write_out_of_range;
-        self.raise_unless_position_below_count(idx, count, source_offset, raise_with, site)
+        self.raise_unless_position_below_count(idx, count, source_offset, failure, site)
     }
 
     fn raise_unless_position_below_count(
@@ -3997,7 +3974,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         idx: inkwell::values::IntValue<'ctx>,
         count: inkwell::values::IntValue<'ctx>,
         source_offset: usize,
-        raise_with: FunctionValue<'ctx>,
+        failure: PositionFailure<'ctx>,
         site: &str,
     ) -> Result<(), String> {
         let position_exists = self
@@ -4012,15 +3989,19 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
 
         self.builder.position_at_end(raise_bb);
         let (line, column) = line_and_column(&self.globals.source_text, source_offset);
-        let raise_arguments: [BasicValueEnum<'ctx>; 5] = [
+        let mut raise_arguments: Vec<BasicValueEnum<'ctx>> = Vec::with_capacity(6);
+        if let Some(kind) = failure.read_kind {
+            raise_arguments.push(self.i64().const_int(kind as u64, false).into());
+        }
+        raise_arguments.extend::<[BasicValueEnum<'ctx>; 5]>([
             idx.into(),
             count.into(),
             self.globals.source_file.as_pointer_value().into(),
             self.i32().const_int(line, false).into(),
             self.i32().const_int(column, false).into(),
-        ];
+        ]);
         self.call_that_may_raise(
-            raise_with,
+            failure.raise_with,
             &raise_arguments,
             &Vec::new(),
             &format!("{site}_raise"),
@@ -4370,29 +4351,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         self.bits_from_out(out, is_pointer_kind, &pointer_name, &format!("{site}_bits"))
     }
 
-    /// get + `{i64 flag, i64 bits}` maybe-envelope packing — the shared read path
-    /// for `arr[i]`, `.get()`, `.first()`, `.last()`. Preserves the pre-M5 envelope
-    /// shape every maybe consumer relies on (flag in slot 0, bits in slot 1; OOB
-    /// yields bits 0 for non-shape cells because the runtime zeroes the out buffer).
-    ///
-    /// The envelope alloca is per-site ENTRY-BLOCK storage reused across reads,
-    /// and for shape elements its bits point at the equally-reused out buffer —
-    /// the same get-side ownership contract as `array_elem_out_buffer` applies:
-    /// escaping bindings copy at the binding point (`store_binding`).
-    fn array_elem_get_maybe(
-        &self,
-        arr: PointerValue<'ctx>,
-        idx: inkwell::values::IntValue<'ctx>,
-        elem_ty: &Type,
-        site: &str,
-        soa: Option<&SoaArrayInfo<'ctx>>,
-    ) -> Result<PointerValue<'ctx>, String> {
-        let out = self.array_elem_out_buffer(elem_ty, site)?;
-        let flag = self.array_elem_get_into(arr, idx, out, elem_ty, site, soa)?;
-        let bits = self.array_elem_bits_from_out(out, elem_ty, site)?;
-        self.build_maybe_envelope(flag, bits, site)
-    }
-
     fn array_elem_remove(
         &self,
         arr: PointerValue<'ctx>,
@@ -4508,7 +4466,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// maybe envelope — and, for a shape payload, the payload bytes — into
     /// per-site variable-owned ENTRY-BLOCK storage. Returns the owned envelope.
     ///
-    /// `array_elem_get_maybe`'s envelope is per-site storage reused across reads,
+    /// A map read's envelope is per-site storage reused across reads,
     /// and for shape elements its bits point at the equally-reused out buffer. An
     /// escaping maybe binding therefore needs BOTH copied: the envelope by value,
     /// and (shape and decimal payloads, guarded on the flag — a `none`'s bits may be 0)
@@ -8386,7 +8344,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// get + `{i64 flag, i64 bits}` maybe-envelope packing — the shared read path
     /// for `m[key]` and `.get()`: out buffer + get_into + bits-from-out, packed by
     /// `build_maybe_envelope` into a per-site ENTRY-BLOCK maybe slot (the same
-    /// reuse/ownership contract as `array_elem_get_maybe`).
+    /// reuse/ownership contract as every maybe read).
     fn map_val_get_maybe(
         &self,
         map: PointerValue<'ctx>,
@@ -21413,7 +21371,7 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                     idx_val,
                     soa_info.as_ref(),
                     span.start,
-                    cg.rt.panic_array_write_out_of_range,
+                    PositionFailure::write(cg),
                     "arr_set",
                 )?;
                 Some((idx_val, soa_info))
@@ -21430,7 +21388,11 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                         )
                     })?;
                     cg.raise_unless_fixed_position_exists(
-                        idx_val, item_count, span.start, "fixed_ia",
+                        idx_val,
+                        item_count,
+                        span.start,
+                        PositionFailure::write(cg),
+                        "fixed_ia",
                     )?;
                     Some(idx_val)
                 }
@@ -25187,7 +25149,10 @@ fn lower_expr_node<'ctx>(
                         method,
                         args,
                         soa_info,
-                        takes_out,
+                        ArrayCallSite {
+                            takes_out,
+                            call_offset: expr.span().start,
+                        },
                     )
                 }
                 Type::BuiltinFixed { elem, size } => {
@@ -25478,110 +25443,34 @@ fn lower_expr_node<'ctx>(
                 return Ok(maybe_slot.into());
             }
 
-            let idx_val = lower_expr(cg, index)?;
-            let idx = idx_val.into_int_value();
-
             match &recv_ty {
                 Type::BuiltinArray { elem } => {
-                    // v0.3-M5 P5: SoA receiver → gather at the same choke point.
-                    let soa_info = cg.soa_expr_info(receiver);
-                    let maybe_slot = cg.array_elem_get_maybe(
+                    let soa = cg.soa_expr_info(receiver);
+                    let takes_element_out = cg.moves_element_out(expr);
+                    lower_list_read(
+                        cg,
                         recv_val.into_pointer_value(),
-                        idx,
                         elem,
-                        "arr_get",
-                        soa_info.as_ref(),
-                    )?;
-                    if cg.moves_element_out(expr) {
-                        cg.take_element_out(
-                            maybe_slot,
-                            HandoverCell::ArrayItem {
-                                list: recv_val.into_pointer_value(),
-                                index: idx,
-                            },
-                            "arr_get",
-                        )?;
-                    }
-                    Ok(maybe_slot.into())
+                        ListReceiver::Array {
+                            soa,
+                            takes_element_out,
+                        },
+                        ListReadKind::ByPosition,
+                        Some(index),
+                        expr.span().start,
+                    )
                 }
-                Type::BuiltinFixed { elem, size } => {
-                    let fixed_elem_ty = elem.as_ref().clone();
-                    let item_count = size.known().unwrap_or(0) as u64;
-                    let maybe_slot = cg
-                        .builder
-                        .build_alloca(cg.maybe_type(), "fixed_get")
-                        .map_err(|e| format!("{e}"))?;
-
-                    let in_bounds = if item_count > 0 {
-                        let idx_ext = cg
-                            .builder
-                            .build_int_z_extend_or_bit_cast(idx, cg.i64(), "ie")
-                            .map_err(|e| format!("{e}"))?;
-                        cg.builder
-                            .build_int_compare(
-                                IntPredicate::ULT,
-                                idx_ext,
-                                cg.i64().const_int(item_count, false),
-                                "in_bounds",
-                            )
-                            .map_err(|e| format!("{e}"))?
-                    } else {
-                        cg.bool().const_int(0, false)
-                    };
-
-                    let ok_bb = cg.append_block("fixed_ok");
-                    let oob_bb = cg.append_block("fixed_oob");
-                    let merge_bb = cg.append_block("fixed_merge");
-                    cg.builder
-                        .build_conditional_branch(in_bounds, ok_bb, oob_bb)
-                        .map_err(|e| format!("{e}"))?;
-
-                    // ok: load element and write maybe_some
-                    cg.builder.position_at_end(ok_bb);
-                    let arr_ptr = recv_val.into_pointer_value();
-                    let elem_bits =
-                        cg.fixed_cell_envelope_bits(arr_ptr, idx, &fixed_elem_ty, "fixed_elem_ok")?;
-                    let has_ok = cg
-                        .builder
-                        .build_struct_gep(cg.maybe_type(), maybe_slot, 0, "has_ok")
-                        .map_err(|e| format!("{e}"))?;
-                    cg.builder
-                        .build_store(has_ok, cg.i64().const_int(1, false))
-                        .map_err(|e| format!("{e}"))?;
-                    let val_ok = cg
-                        .builder
-                        .build_struct_gep(cg.maybe_type(), maybe_slot, 1, "val_ok")
-                        .map_err(|e| format!("{e}"))?;
-                    cg.builder
-                        .build_store(val_ok, elem_bits)
-                        .map_err(|e| format!("{e}"))?;
-                    cg.builder
-                        .build_unconditional_branch(merge_bb)
-                        .map_err(|e| format!("{e}"))?;
-
-                    // oob: write maybe_none
-                    cg.builder.position_at_end(oob_bb);
-                    let has_oob = cg
-                        .builder
-                        .build_struct_gep(cg.maybe_type(), maybe_slot, 0, "has_oob")
-                        .map_err(|e| format!("{e}"))?;
-                    cg.builder
-                        .build_store(has_oob, cg.i64().const_zero())
-                        .map_err(|e| format!("{e}"))?;
-                    let val_oob = cg
-                        .builder
-                        .build_struct_gep(cg.maybe_type(), maybe_slot, 1, "val_oob")
-                        .map_err(|e| format!("{e}"))?;
-                    cg.builder
-                        .build_store(val_oob, cg.i64().const_zero())
-                        .map_err(|e| format!("{e}"))?;
-                    cg.builder
-                        .build_unconditional_branch(merge_bb)
-                        .map_err(|e| format!("{e}"))?;
-
-                    cg.builder.position_at_end(merge_bb);
-                    Ok(maybe_slot.into())
-                }
+                Type::BuiltinFixed { elem, size } => lower_list_read(
+                    cg,
+                    recv_val.into_pointer_value(),
+                    elem,
+                    ListReceiver::Fixed {
+                        known_length: size.known(),
+                    },
+                    ListReadKind::ByPosition,
+                    Some(index),
+                    expr.span().start,
+                ),
                 _ => Err(format!("IndexAccess on unsupported type: {:?}", recv_ty)),
             }
         }
@@ -30255,6 +30144,53 @@ fn emit_fixed_item_cells_copy<'ctx>(
     )
 }
 
+fn copy_what_a_map_cell_owns<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    cell: PointerValue<'ctx>,
+    cell_ty: &Type,
+    site: &str,
+) -> Result<(), String> {
+    let cell_ty = cg.resolve_type(cell_ty);
+    if !cg.field_needs_deepen(&cell_ty) {
+        return Ok(());
+    }
+    let i64_ty = cg.i64();
+    if let Some(variants) = cg.envelope_union_variants(&cell_ty) {
+        let deepen = cg.union_deepen_fn(&variants)?;
+        cg.builder
+            .build_call(deepen, &[cell.into()], "")
+            .map_err(|err| format!("{site} map cell union: {err}"))?;
+    } else if let Type::Shape { name } = &cell_ty {
+        cg.deepen_shape_fields(cell, name)?;
+    } else {
+        let bits = cg
+            .builder
+            .build_load(i64_ty, cell, &format!("{site}_bits"))
+            .map_err(|err| format!("{site} map cell bits: {err}"))?
+            .into_int_value();
+        let original = cg
+            .builder
+            .build_int_to_ptr(bits, cg.ptr(), &format!("{site}_item"))
+            .map_err(|err| format!("{site} map cell inttoptr: {err}"))?;
+        let (copied, _) = emit_owned_copy(
+            cg,
+            None,
+            original.into(),
+            &cell_ty,
+            CopyMode::Body,
+            &format!("{site}_item"),
+        )?;
+        let copied_bits = cg
+            .builder
+            .build_ptr_to_int(copied.into_pointer_value(), i64_ty, &format!("{site}_new"))
+            .map_err(|err| format!("{site} map cell ptrtoint: {err}"))?;
+        cg.builder
+            .build_store(cell, copied_bits)
+            .map_err(|err| format!("{site} map cell store: {err}"))?;
+    }
+    Ok(())
+}
+
 /// Give every entry of an already-cloned map a copy of the heap its value owns, when the value is
 /// not a plain string (strings are copied by `ynz_map_clone_strings`): a counted loop over the
 /// insertion order that reads the entry, copies the value (`deepen_shape_fields` for a shape,
@@ -30286,43 +30222,7 @@ fn emit_map_values_deep_copy<'ctx>(
             value_buffer,
             &format!("{site}_values_get"),
         )?;
-        if let Some(variants) = cg.envelope_union_variants(&value_ty) {
-            let deepen = cg.union_deepen_fn(&variants)?;
-            cg.builder
-                .build_call(deepen, &[value_buffer.into()], "")
-                .map_err(|err| format!("{site} map values union: {err}"))?;
-        } else if let Type::Shape { name } = &value_ty {
-            cg.deepen_shape_fields(value_buffer, name)?;
-        } else {
-            let bits = cg
-                .builder
-                .build_load(i64_ty, value_buffer, &format!("{site}_values_bits"))
-                .map_err(|err| format!("{site} map values bits: {err}"))?
-                .into_int_value();
-            let original = cg
-                .builder
-                .build_int_to_ptr(bits, cg.ptr(), &format!("{site}_values_item"))
-                .map_err(|err| format!("{site} map values inttoptr: {err}"))?;
-            let (copied, _) = emit_owned_copy(
-                cg,
-                None,
-                original.into(),
-                &value_ty,
-                CopyMode::Body,
-                &format!("{site}_values_item"),
-            )?;
-            let copied_bits = cg
-                .builder
-                .build_ptr_to_int(
-                    copied.into_pointer_value(),
-                    i64_ty,
-                    &format!("{site}_values_new"),
-                )
-                .map_err(|err| format!("{site} map values ptrtoint: {err}"))?;
-            cg.builder
-                .build_store(value_buffer, copied_bits)
-                .map_err(|err| format!("{site} map values store: {err}"))?;
-        }
+        copy_what_a_map_cell_owns(cg, value_buffer, &value_ty, &format!("{site}_values"))?;
         let null = cg.ptr().const_null();
         let zero = cg.i32().const_zero();
         match key_kind {
@@ -32568,10 +32468,10 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
 
     fn moves_element_out(&self, expr: &Expr) -> bool {
         let span = expr.span();
-        let holds_a_container = matches!(
-            self.resolve_type(&self.expr_type(expr)),
-            Type::Maybe { inner } if is_container_type(&self.resolve_type(&inner))
-        );
+        let holds_a_container = match self.resolve_type(&self.expr_type(expr)) {
+            Type::Maybe { inner } => is_container_type(&self.resolve_type(&inner)),
+            element => is_container_type(&element),
+        };
         holds_a_container
             && self
                 .typed
@@ -36593,6 +36493,144 @@ mod recorded_generic_instance_tests {
 
 // ── BuiltinArray method dispatch ─────────────────────────────────────────────
 
+#[derive(Clone, Copy)]
+struct PositionFailure<'ctx> {
+    raise_with: FunctionValue<'ctx>,
+    read_kind: Option<ListReadKind>,
+}
+
+impl<'ctx> PositionFailure<'ctx> {
+    fn write(cg: &Cg<'ctx, '_>) -> Self {
+        Self {
+            raise_with: cg.rt.panic_array_write_out_of_range,
+            read_kind: None,
+        }
+    }
+
+    fn remove(cg: &Cg<'ctx, '_>) -> Self {
+        Self {
+            raise_with: cg.rt.panic_array_remove_out_of_range,
+            read_kind: None,
+        }
+    }
+
+    fn read(cg: &Cg<'ctx, '_>, kind: ListReadKind) -> Self {
+        Self {
+            raise_with: cg.rt.panic_list_read_out_of_range,
+            read_kind: Some(kind),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ArrayCallSite {
+    takes_out: bool,
+    call_offset: usize,
+}
+
+#[derive(Clone, Copy)]
+enum ListReadKind {
+    ByPosition = 0,
+    First = 1,
+    Last = 2,
+}
+
+enum ListReceiver<'ctx> {
+    Array {
+        soa: Option<SoaArrayInfo<'ctx>>,
+        takes_element_out: bool,
+    },
+    Fixed {
+        known_length: Option<usize>,
+    },
+}
+
+/// The one lowering of a list read (`list[i]`, `.get(i)`, `.first()`, `.last()`) on an `Array`
+/// or a `Fixed`: the position is checked (no check when it is a constant inside a `Fixed`), a
+/// missing position stops the task through `ynz_panic_list_read_out_of_range`, and the result is
+/// the element itself.
+fn lower_list_read<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    list: PointerValue<'ctx>,
+    elem: &Type,
+    receiver: ListReceiver<'ctx>,
+    kind: ListReadKind,
+    position: Option<&Expr>,
+    call_offset: usize,
+) -> Result<BasicValueEnum<'ctx>, String> {
+    let failure = PositionFailure::read(cg, kind);
+    let read_site = match kind {
+        ListReadKind::ByPosition => "list_read",
+        ListReadKind::First => "list_first",
+        ListReadKind::Last => "list_last",
+    };
+    match receiver {
+        ListReceiver::Array {
+            soa,
+            takes_element_out,
+        } => {
+            let idx = match (kind, position) {
+                (ListReadKind::ByPosition, Some(position)) => {
+                    lower_expr(cg, position)?.into_int_value()
+                }
+                (ListReadKind::First, _) => cg.i64().const_zero(),
+                (ListReadKind::Last, _) => {
+                    let count = cg.inline_array_count(list, "list_last_count")?;
+                    cg.builder
+                        .build_int_sub(count, cg.i64().const_int(1, false), "list_last_idx")
+                        .map_err(|err| format!("list last index: {err}"))?
+                }
+                (ListReadKind::ByPosition, None) => {
+                    return Err("internal: a list read by position has no position".to_string())
+                }
+            };
+            cg.raise_unless_array_position_exists(
+                list,
+                idx,
+                soa.as_ref(),
+                call_offset,
+                failure,
+                read_site,
+            )?;
+            let out = cg.array_elem_out_buffer(elem, read_site)?;
+            cg.array_elem_get_into(list, idx, out, elem, read_site, soa.as_ref())?;
+            if takes_element_out {
+                cg.blank_handover_cell(HandoverCell::ArrayItem { list, index: idx })?;
+            }
+            let item = cg.array_elem_from_out(out, elem, read_site)?;
+            if takes_element_out && item.is_pointer_value() {
+                cg.moved_cell_values.insert(item.as_value_ref() as usize);
+            }
+            Ok(item)
+        }
+        ListReceiver::Fixed { known_length } => {
+            let item_count = known_length.ok_or_else(|| {
+                format!("internal: read from a Fixed list of unknown length at byte {call_offset}")
+            })?;
+            let idx = match (kind, position) {
+                (ListReadKind::ByPosition, Some(position)) => {
+                    lower_expr(cg, position)?.into_int_value()
+                }
+                (ListReadKind::First, _) => cg.i64().const_zero(),
+                (ListReadKind::Last, _) => cg
+                    .i64()
+                    .const_int((item_count as u64).wrapping_sub(1), false),
+                (ListReadKind::ByPosition, None) => {
+                    return Err("internal: a list read by position has no position".to_string())
+                }
+            };
+            cg.raise_unless_fixed_position_exists(
+                idx,
+                item_count,
+                call_offset,
+                failure,
+                read_site,
+            )?;
+            cg.fixed_cell_value(list, idx, elem, read_site)
+        }
+    }
+}
+
 fn lower_array_set<'ctx>(
     cg: &mut Cg<'ctx, '_>,
     arr: PointerValue<'ctx>,
@@ -36601,13 +36639,12 @@ fn lower_array_set<'ctx>(
     call_offset: usize,
 ) -> Result<BasicValueEnum<'ctx>, String> {
     let idx = lower_expr(cg, &args[0])?.into_int_value();
-    let raise_with = cg.rt.panic_array_write_out_of_range;
     cg.raise_unless_array_position_exists(
         arr,
         idx,
         soa.as_ref(),
         call_offset,
-        raise_with,
+        PositionFailure::write(cg),
         "arr_set_m",
     )?;
     let val = lower_expr(cg, &args[1])?;
@@ -36624,8 +36661,14 @@ fn lower_array_remove<'ctx>(
     call_offset: usize,
 ) -> Result<BasicValueEnum<'ctx>, String> {
     let idx = lower_expr(cg, &args[0])?.into_int_value();
-    let raise_with = cg.rt.panic_array_remove_out_of_range;
-    cg.raise_unless_array_position_exists(arr, idx, None, call_offset, raise_with, "arr_remove")?;
+    cg.raise_unless_array_position_exists(
+        arr,
+        idx,
+        None,
+        call_offset,
+        PositionFailure::remove(cg),
+        "arr_remove",
+    )?;
     cg.array_elem_remove(arr, idx, elem, "arr_remove")
 }
 
@@ -36636,8 +36679,12 @@ fn lower_array_method<'ctx>(
     method: &str,
     args: &[Expr],
     soa: Option<SoaArrayInfo<'ctx>>,
-    takes_out: bool,
+    call_site: ArrayCallSite,
 ) -> Result<BasicValueEnum<'ctx>, String> {
+    let ArrayCallSite {
+        takes_out,
+        call_offset,
+    } = call_site;
     match method {
         // `count` reads the header len — honest for SoA too (len == cap, D3).
         "count" => Ok(cg.inline_array_count(arr, "arr_count")?.into()),
@@ -36647,54 +36694,24 @@ fn lower_array_method<'ctx>(
             cg.array_elem_push(arr, val, &elem_ty, "arr_add", soa.as_ref())?;
             Ok(cg.i64().const_zero().into())
         }
-        "get" => {
-            let idx = lower_expr(cg, &args[0])?.into_int_value();
-            let out = cg.array_elem_get_maybe(arr, idx, elem, "arr_get_m", soa.as_ref())?;
-            if takes_out {
-                cg.take_element_out(
-                    out,
-                    HandoverCell::ArrayItem {
-                        list: arr,
-                        index: idx,
-                    },
-                    "arr_get_m",
-                )?;
-            }
-            Ok(out.into())
-        }
-        "first" => {
-            let idx = cg.i64().const_zero();
-            let out = cg.array_elem_get_maybe(arr, idx, elem, "arr_first", soa.as_ref())?;
-            if takes_out {
-                cg.take_element_out(
-                    out,
-                    HandoverCell::ArrayItem {
-                        list: arr,
-                        index: idx,
-                    },
-                    "arr_first",
-                )?;
-            }
-            Ok(out.into())
-        }
-        "last" => {
-            let cnt = cg.inline_array_count(arr, "cnt")?;
-            let idx = cg
-                .builder
-                .build_int_sub(cnt, cg.i64().const_int(1, false), "last_idx")
-                .map_err(|e| format!("{e}"))?;
-            let out = cg.array_elem_get_maybe(arr, idx, elem, "arr_last", soa.as_ref())?;
-            if takes_out {
-                cg.take_element_out(
-                    out,
-                    HandoverCell::ArrayItem {
-                        list: arr,
-                        index: idx,
-                    },
-                    "arr_last",
-                )?;
-            }
-            Ok(out.into())
+        "get" | "first" | "last" => {
+            let kind = match method {
+                "get" => ListReadKind::ByPosition,
+                "first" => ListReadKind::First,
+                _ => ListReadKind::Last,
+            };
+            lower_list_read(
+                cg,
+                arr,
+                elem,
+                ListReceiver::Array {
+                    soa,
+                    takes_element_out: takes_out,
+                },
+                kind,
+                args.first(),
+                call_offset,
+            )
         }
         "contains" => {
             // Linear scan: bool result.
@@ -36873,90 +36890,33 @@ fn lower_fixed_method<'ctx>(
             Ok(cg.i64().const_int(n, false).into())
         }
         "get" | "first" | "last" => {
-            let n = size.unwrap_or(0) as u64;
-            let idx = if method == "first" {
-                cg.i64().const_zero()
-            } else if method == "last" && n > 0 {
-                cg.i64().const_int(n - 1, false)
-            } else {
-                lower_expr(cg, &args[0])?.into_int_value()
+            let kind = match method {
+                "get" => ListReadKind::ByPosition,
+                "first" => ListReadKind::First,
+                _ => ListReadKind::Last,
             };
-            let maybe_slot = cg
-                .builder
-                .build_alloca(cg.maybe_type(), "fg")
-                .map_err(|e| format!("{e}"))?;
-            let in_bounds = if n > 0 {
-                let idx_ext = cg
-                    .builder
-                    .build_int_z_extend_or_bit_cast(idx, cg.i64(), "ie")
-                    .map_err(|e| format!("{e}"))?;
-                cg.builder
-                    .build_int_compare(
-                        IntPredicate::ULT,
-                        idx_ext,
-                        cg.i64().const_int(n, false),
-                        "ib",
-                    )
-                    .map_err(|e| format!("{e}"))?
-            } else {
-                cg.bool().const_int(0, false)
-            };
-            let ok_bb = cg.append_block("fg_ok");
-            let oob_bb = cg.append_block("fg_oob");
-            let merge_bb = cg.append_block("fg_merge");
-            cg.builder
-                .build_conditional_branch(in_bounds, ok_bb, oob_bb)
-                .map_err(|e| format!("{e}"))?;
-
-            cg.builder.position_at_end(ok_bb);
-            let bits = cg.fixed_cell_envelope_bits(arr, idx, elem, "fg_elem")?;
-            let has0 = cg
-                .builder
-                .build_struct_gep(cg.maybe_type(), maybe_slot, 0, "has_ok")
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_store(has0, cg.i64().const_int(1, false))
-                .map_err(|e| format!("{e}"))?;
-            let val0 = cg
-                .builder
-                .build_struct_gep(cg.maybe_type(), maybe_slot, 1, "val_ok")
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_store(val0, bits)
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_unconditional_branch(merge_bb)
-                .map_err(|e| format!("{e}"))?;
-
-            cg.builder.position_at_end(oob_bb);
-            let has1 = cg
-                .builder
-                .build_struct_gep(cg.maybe_type(), maybe_slot, 0, "has_oob")
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_store(has1, cg.i64().const_zero())
-                .map_err(|e| format!("{e}"))?;
-            let val1 = cg
-                .builder
-                .build_struct_gep(cg.maybe_type(), maybe_slot, 1, "val_oob")
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_store(val1, cg.i64().const_zero())
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_unconditional_branch(merge_bb)
-                .map_err(|e| format!("{e}"))?;
-
-            cg.builder.position_at_end(merge_bb);
-            let _ = elem;
-            Ok(maybe_slot.into())
+            lower_list_read(
+                cg,
+                arr,
+                elem,
+                ListReceiver::Fixed { known_length: size },
+                kind,
+                args.first(),
+                call_offset,
+            )
         }
         "set" => {
             let idx = lower_expr(cg, &args[0])?.into_int_value();
             let item_count = size.ok_or_else(|| {
                 format!("internal: write to a Fixed list of unknown length at byte {call_offset}")
             })?;
-            cg.raise_unless_fixed_position_exists(idx, item_count, call_offset, "fs")?;
+            cg.raise_unless_fixed_position_exists(
+                idx,
+                item_count,
+                call_offset,
+                PositionFailure::write(cg),
+                "fs",
+            )?;
             let val = lower_expr(cg, &args[1])?;
             let vty = cg.expr_type(&args[1]);
             if cg.is_inline_decimal(&vty) {
@@ -37520,8 +37480,59 @@ fn lower_map_method<'ctx>(
             let removed = cg.map_val_remove_maybe(map, key_operand, key_kind, val_ty, "mrm")?;
             Ok(removed.into())
         }
+        "keys" => lower_map_keys_or_values(cg, map, key_ty, val_ty, MapItems::Keys),
+        "values" => lower_map_keys_or_values(cg, map, key_ty, val_ty, MapItems::Values),
         other => Err(format!("map method `{other}` not yet lowered in P4b")),
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MapItems {
+    Keys,
+    Values,
+}
+
+fn lower_map_keys_or_values<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    map: PointerValue<'ctx>,
+    key_ty: &Type,
+    val_ty: &Type,
+    items: MapItems,
+) -> Result<BasicValueEnum<'ctx>, String> {
+    let cg: &Cg<'ctx, '_> = cg;
+    let key_kind = cg.map_key_kind(key_ty)?;
+    let (item_ty, site) = match items {
+        MapItems::Keys => (key_ty, "map_keys"),
+        MapItems::Values => (val_ty, "map_values"),
+    };
+    let array = cg.array_new(item_ty, &format!("{site}_array"))?;
+    let count = cg.map_count_val(map, &format!("{site}_count"))?;
+    let key_slot = cg.map_key_out_buffer(key_ty, &format!("{site}_key"))?;
+    let value_buffer = cg.array_elem_out_buffer(val_ty, &format!("{site}_value"))?;
+    let item_cell = match items {
+        MapItems::Keys => key_slot,
+        MapItems::Values => value_buffer,
+    };
+    cg.emit_counted_loop(count, site, |position| {
+        cg.map_iter_get_into(
+            map,
+            position,
+            key_kind,
+            key_slot,
+            value_buffer,
+            &format!("{site}_get"),
+        )?;
+        copy_what_a_map_cell_owns(cg, item_cell, item_ty, site)?;
+        cg.builder
+            .build_call(
+                cg.rt.ynz_array_push,
+                &[array.into(), item_cell.into()],
+                &format!("{site}_push"),
+            )
+            .map_err(|err| format!("{site} push: {err}"))?;
+        Ok(())
+    })?;
+    Ok(array.into())
 }
 
 // ── M6: options + fallible-conversion codegen helpers ────────────────────────
@@ -38418,7 +38429,7 @@ fn store<'ctx>(
 /// ownership funnel (v0.3-M5 P2 fix-loop).
 ///
 /// Shape and maybe values are POINTERS in codegen, and the array read choke
-/// points (`array_elem_out_buffer` / `array_elem_get_maybe`) hand out pointers
+/// points (`array_elem_out_buffer` / `map_val_get_maybe`) hand out pointers
 /// to per-site entry-block staging that the next read at the same site
 /// overwrites. A binding must therefore take a byte COPY into variable-owned
 /// storage at the binding point — pointer-storing the staging buffer is the

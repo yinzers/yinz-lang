@@ -114,7 +114,7 @@ const ARRAY_ARG: TypedMemberCase = TypedMemberCase {
   let total = 0
   let i = 0
   while (i < __ITER__) {
-    total = (total * 31 + values[i % 5].or(0)) % 1000003
+    total = (total * 31 + values[i % 5]) % 1000003
     i = i + 1
   }
   return total
@@ -134,7 +134,7 @@ const TWO_ARGS: TypedMemberCase = TypedMemberCase {
   let total = 0
   let i = 0
   while (i < __ITER__) {
-    total = (total * 31 + values[i % 5].or(0) + step) % 1000003
+    total = (total * 31 + values[i % 5] + step) % 1000003
     i = i + 1
   }
   return total
@@ -228,8 +228,8 @@ const ARRAY_RESULT: TypedMemberCase = TypedMemberCase {
     setup: "",
     calls: &["member(3)", "member(5)"],
     shows: &[
-        "  print({r}[0].or(0).toString())\n  print({r}[2].or(0).toString())\n",
-        "  print({r}[0].or(0).toString())\n  print({r}[1].or(0).toString())\n",
+        "  print({r}[0].toString())\n  print({r}[2].toString())\n",
+        "  print({r}[0].toString())\n  print({r}[1].toString())\n",
     ],
     expected: "411208\n411211\n693323\n5\n",
     timed_iterations: STEADY_TIMED_MEMBER_ITERATIONS,
@@ -344,8 +344,8 @@ const FIXED_ERRORS_RESULT: TypedMemberCase = TypedMemberCase {
     setup: "  let fallback: Fixed<Int> = [0, 0, 0]\n",
     calls: &["member(3)", "member(5)"],
     shows: &[
-        "  print({r}.or(fallback)[0].or(0).toString())\n",
-        "  print({r}.or(fallback)[0].or(0).toString())\n  print({r}.or(fallback)[1].or(0).toString())\n",
+        "  print({r}.or(fallback)[0].toString())\n",
+        "  print({r}.or(fallback)[0].toString())\n  print({r}.or(fallback)[1].toString())\n",
     ],
     expected: "411208\n693323\n5\n",
     timed_iterations: STEADY_TIMED_MEMBER_ITERATIONS,

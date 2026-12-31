@@ -6,7 +6,7 @@ function find(start: Array<Array<Int>>) -> Int {
   let total = 0
   for (row in matrix) {
     matrix = [[9]]
-    total = total + row[0].or(0)
+    total = total + row[0]
     if (total > 3) {
       return total
     }

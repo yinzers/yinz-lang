@@ -16,7 +16,7 @@ function worker(give rows: Array<Int>, tag: Int) -> Nothing {
   let mine: Array<Int> = [tag]
   wait sleep(1)
   print(rows.count().toString())
-  print(mine[0].or(-1).toString())
+  print(mine[0].toString())
 }
 
 function entrypoint() -> Nothing {

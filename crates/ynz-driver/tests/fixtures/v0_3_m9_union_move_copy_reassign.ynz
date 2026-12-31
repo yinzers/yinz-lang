@@ -73,14 +73,10 @@ function entrypoint() -> Nothing {
   holders.add(pushed.copy())
   holders.add(pushed)
   let fromArray = holders.get(0)
-  if (fromArray.exists()) {
-    let element = fromArray.value
-    let another: Node | End = shortChain()
-    element.chain = another
-    let again = holders.get(0)
-    if (again.exists()) {
-      print(`${length(again.value.chain)} ${length(element.chain)}`)
-    }
-  }
+  let element = fromArray.copy()
+  let another: Node | End = shortChain()
+  element.chain = another
+  let again = holders.get(0)
+  print(`${length(again.chain)} ${length(element.chain)}`)
   print(`end`)
 }

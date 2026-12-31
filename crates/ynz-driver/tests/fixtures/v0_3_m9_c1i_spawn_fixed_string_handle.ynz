@@ -6,7 +6,7 @@
 function crunch(xs: Fixed<String, 2>) -> Nothing {
   wait sleep(1)
   print(xs.count())
-  print(xs[0].or(`?`))
+  print(xs[0])
 }
 
 function entrypoint() -> Nothing {

@@ -44,15 +44,15 @@ function slowFigure(kind: Int) -> Figure {
 
 function slowParcel(index: Int) -> Maybe<Parcel> {
   wait sleep(1)
-  let parcels: Array<Parcel> = []
+  let parcels: Map<Int, Parcel> = {}
   let one: Parcel = { label: `one`, weight: 1 }
-  parcels.add(one)
+  parcels.set(0, one)
   return parcels.get(index)
 }
 
 function slowNumber(value: Int) -> Maybe<Float> {
   wait sleep(1)
-  let floats: Array<Float> = [1.5, 2.5]
+  let floats: Map<Int, Float> = { 0: 1.5, 1: 2.5 }
   return floats.get(value)
 }
 

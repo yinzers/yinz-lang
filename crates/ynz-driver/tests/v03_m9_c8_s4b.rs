@@ -17,7 +17,7 @@ shape Big {
 
 function pickShape(index: Int) -> Maybe<Big> {
   wait sleep(1)
-  let items: Array<Big> = [{ label: `a`, count: 1 }]
+  let items: Map<Int, Big> = {0: { label: `a`, count: 1 }}
   let found = items.get(index)
   return found
 }
@@ -25,7 +25,7 @@ function pickShape(index: Int) -> Maybe<Big> {
 function pickNumber(index: Int) -> Maybe<Number> {
   wait sleep(1)
   let seed = 5.25
-  let fees: Fixed<Number> = [seed, seed]
+  let fees: Map<Int, Number> = {0: seed, 1: seed}
   let found = fees.get(index)
   return found
 }
@@ -282,7 +282,7 @@ function entrypoint() -> Nothing {{
     a_given_maybe_call_result_is_staged_in_the_frame_for_a_suspending_callee => {
     let source = "
 function makeNote() -> Maybe<String> {
-  let items: Array<String> = [`note`.toUpperCase()]
+  let items: Map<Int, String> = {0: `note`.toUpperCase()}
   let found = items.get(0)
   return found
 }
@@ -311,7 +311,7 @@ shape Big {
 }
 shape Thing = Tiny | Big
 
-function find(share things: Array<Thing>, index: Int) -> Maybe<Thing> {
+function find(share things: Map<Int, Thing>, index: Int) -> Maybe<Thing> {
   let found = things.get(index)
   return found
 }
@@ -325,9 +325,9 @@ function later(present: Boolean) -> Int {
 }
 
 function entrypoint() -> Nothing {
-  let things: Array<Thing> = []
+  let things: Map<Int, Thing> = {}
   let big: Big = { label: `kept`, count: 1 }
-  things.add(big)
+  things.set(0, big)
   let hit: Int = wait later(find(things, 0).exists())
   let miss: Int = wait later(find(things, 5).exists())
   print(hit)

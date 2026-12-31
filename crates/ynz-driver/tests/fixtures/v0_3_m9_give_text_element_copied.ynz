@@ -1,13 +1,17 @@
 // Card #2018: the advised `.copy()` of a text element given away is the callee's own, so each
 // list still frees its elements once. Expected output: `3`, `2`, `3`, `5`, `2`, `3`, `2`, `3`.
 
-function takeIt(give name: Maybe<String>) -> Int {
+function takeIt(give name: String) -> Int {
+  return name.count()
+}
+
+function takeMaybe(give name: Maybe<String>) -> Int {
   return name.or(`none`).count()
 }
 
-function takeAfterWait(give name: Maybe<String>) -> Int {
+function takeAfterWait(give name: String) -> Int {
   wait sleep(1)
-  return name.or(`none`).count()
+  return name.count()
 }
 
 function entrypoint() -> Nothing {
@@ -17,7 +21,7 @@ function entrypoint() -> Nothing {
   print(takeIt(names.get(1).copy()))
   print(takeIt(names.first().copy()))
   print(takeIt(names.last().copy()))
-  print(takeIt(table.get(1).copy()))
+  print(takeMaybe(table.get(1).copy()))
   let size = wait takeAfterWait(names.get(0).copy())
   print(size)
   let handle = background takeAfterWait(names.get(1).copy())

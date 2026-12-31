@@ -16,7 +16,7 @@ function build(count: Int) -> Array<String> {
 
 function show(items: Array<String>) -> Nothing {
   print(items.count())
-  print(items[0].or(`none`))
+  print(items[0])
 }
 
 function entrypoint() -> Nothing {

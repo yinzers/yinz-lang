@@ -21,8 +21,8 @@ function collect() -> Nothing errors {
   print(name)
   let first = list.get(0)
   let second = list.get(1)
-  print(first.or(``))
-  print(second.or(``))
+  print(first)
+  print(second)
 }
 
 function entrypoint() -> Nothing {

@@ -50,6 +50,7 @@ pub struct RuntimeDecls<'ctx> {
     pub panic_div_by_zero: FunctionValue<'ctx>,
     pub panic_array_write_out_of_range: FunctionValue<'ctx>,
     pub panic_array_remove_out_of_range: FunctionValue<'ctx>,
+    pub panic_list_read_out_of_range: FunctionValue<'ctx>,
 
     // LLVM overflow intrinsics: (i64, i64) → {i64, i1}
     pub sadd_overflow: FunctionValue<'ctx>,
@@ -487,6 +488,21 @@ impl<'ctx> RuntimeDecls<'ctx> {
                 "ynz_panic_array_remove_out_of_range",
                 void.fn_type(
                     &[i64.into(), i64.into(), ptr.into(), i32.into(), i32.into()],
+                    false,
+                ),
+            ),
+            panic_list_read_out_of_range: declare_fn(
+                module,
+                "ynz_panic_list_read_out_of_range",
+                void.fn_type(
+                    &[
+                        i64.into(),
+                        i64.into(),
+                        i64.into(),
+                        ptr.into(),
+                        i32.into(),
+                        i32.into(),
+                    ],
                     false,
                 ),
             ),

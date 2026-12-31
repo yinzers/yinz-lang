@@ -232,7 +232,7 @@ function collect() -> Array<String> {
 function entrypoint() -> Nothing {
   let rows: Array<String> = collect()
   print(rows.count().toString())
-  print(rows[3].or(`none`))
+  print(rows[3])
 }
 ";
 
@@ -251,7 +251,7 @@ function entrypoint() -> Nothing {
   let b: Array<String> = keep(false)
   print(a.count().toString())
   print(b.count().toString())
-  print(a[0].or(`none`))
+  print(a[0])
 }
 ";
 
@@ -312,15 +312,15 @@ shape Row {
   name: String
   vals: Array<Int>
 }
-function find(share rows: Array<Row>, index: Int) -> Maybe<Row> {
+function find(share rows: Map<Int, Row>, index: Int) -> Maybe<Row> {
   return rows.get(index)
 }
-function findName(share names: Array<String>, index: Int) -> Maybe<String> {
+function findName(share names: Map<Int, String>, index: Int) -> Maybe<String> {
   return names.get(index)
 }
 function entrypoint() -> Nothing {
-  let rows: Array<Row> = [{ name: `a${1}`, vals: [1] }, { name: `b${2}`, vals: [2, 3] }]
-  let names: Array<String> = [`x${1}`, `y${2}`]
+  let rows: Map<Int, Row> = {0: { name: `a${1}`, vals: [1] }, 1: { name: `b${2}`, vals: [2, 3] }}
+  let names: Map<Int, String> = {0: `x${1}`, 1: `y${2}`}
   let total: Int = 0
   for (index in range(0, 6)) {
     let fallback: Row = { name: `d`, vals: [] }

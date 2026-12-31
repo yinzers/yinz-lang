@@ -12,5 +12,5 @@ function slow(share row: Array<Int>) -> Nothing {
 function entrypoint() -> Nothing {
   let rows: Array<Array<Int>> = [[1, 2]]
   let fallback: Array<Int> = []
-  slow(rows[0].or(fallback))
+  slow(rows[0])
 }

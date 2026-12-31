@@ -11,7 +11,7 @@ function or(first: String, second: String) -> String {
 
 function entrypoint() -> Nothing {
   let names: Array<String> = [`a`]
-  let got = names[0].or(`none`)
+  let got = names[0]
   let more: Array<String> = [got]
-  print(more[0].or(`z`))
+  print(more[0])
 }

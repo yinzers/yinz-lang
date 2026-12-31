@@ -141,8 +141,8 @@ shape Tag {
   id: Int
 }
 function entrypoint() -> Nothing {
-  let tags: Array<Tag> = [{ name: `a${1}`, id: 1 }, { name: `b${2}`, id: 2 }]
-  let names: Array<String> = [`aa-${1}`, `bb-${2}`]
+  let tags: Map<Int, Tag> = {0: { name: `a${1}`, id: 1 }, 1: { name: `b${2}`, id: 2 }}
+  let names: Map<Int, String> = {0: `aa-${1}`, 1: `bb-${2}`}
   let total: Int = 0
   for (round in range(0, 50)) {
     let held: Maybe<Tag> = tags.get(0)
@@ -228,10 +228,10 @@ case!(
 // ── Item 2: a function hands back an owned channel reference ────────────────────────────────
 
 const CHANNELS_HANDED_BACK_AND_RELAYED: &str = "
-function firstChan(share chans: Array<Channel<Int>>) -> Maybe<Channel<Int>> {
-  return chans.first()
+function firstChan(share chans: Map<Int, Channel<Int>>) -> Maybe<Channel<Int>> {
+  return chans.get(0)
 }
-function relay(share chans: Array<Channel<Int>>) -> Maybe<Channel<Int>> {
+function relay(share chans: Map<Int, Channel<Int>>) -> Maybe<Channel<Int>> {
   let held = firstChan(chans)
   return held
 }
@@ -245,10 +245,10 @@ function relayChannel(share ch: Channel<Int>) -> Channel<Int> {
 function entrypoint() -> Nothing {
   let total: Int = 0
   for (round in range(0, 20)) {
-    let chans: Array<Channel<Int>> = [Channel<Int>()]
+    let chans: Map<Int, Channel<Int>> = {0: Channel<Int>()}
     let got = relay(chans)
-    for (item in chans) {
-      let same = relayChannel(item)
+    for (entry in chans) {
+      let same = relayChannel(entry.value)
       let again = passOn(same)
     }
     firstChan(chans)

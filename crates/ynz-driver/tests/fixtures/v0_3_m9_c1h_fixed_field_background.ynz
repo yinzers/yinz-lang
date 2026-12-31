@@ -9,7 +9,7 @@ shape Bag {
 
 function work(give bag: Bag) -> Int {
   wait sleep(1)
-  return bag.nums[2].or(-1) + bag.tag
+  return bag.nums[2] + bag.tag
 }
 
 function entrypoint() -> Nothing {
@@ -23,5 +23,5 @@ function entrypoint() -> Nothing {
   wait sleep(20)
   let second = task2.receive()
   print(second.or(-1))
-  print(bag.names[1].or(`?`))
+  print(bag.names[1])
 }

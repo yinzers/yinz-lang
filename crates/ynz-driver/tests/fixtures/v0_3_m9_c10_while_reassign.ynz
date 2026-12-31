@@ -6,7 +6,7 @@ function entrypoint() -> Nothing {
   let kept: Array<Array<Int>> = []
   let index = 0
   while (index < 3) {
-    let row = matrix[index].or([1])
+    let row = matrix[index]
     kept.add(row.copy())
     matrix = [[9], [8], [7]]
     index = index + 1
@@ -14,7 +14,7 @@ function entrypoint() -> Nothing {
   print(kept.count())
   let total = 0
   for (row in kept) {
-    total = total + row[0].or(0)
+    total = total + row[0]
   }
   print(total)
   print(matrix.count())

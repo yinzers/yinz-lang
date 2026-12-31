@@ -1,11 +1,9 @@
-// #4210: array element reads are inline bounds-checked loads. In-bounds and out-of-bounds (past len, far past, negative, i64 minimum) reads of string elements print what the `ynz_array_get` call printed.
+// #4210: array element reads are inline bounds-checked loads. In-bounds reads of string elements print the elements.
 function entrypoint() -> Nothing {
   let seed: Int = 1
   let names: Array<String> = [`ada ${seed}`, `grace ${seed}`]
-  let past: Int = seed * 2
-  let before: Int = 0 - seed
-  print(names[0].or(`none`))
-  print(names[1].or(`none`))
-  print(names[past].or(`none`))
-  print(names[before].or(`none`))
+  let inside: Int = seed
+  print(names[0])
+  print(names[1])
+  print(names[inside])
 }

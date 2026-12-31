@@ -11,8 +11,8 @@ function entrypoint() -> Nothing {
   value.set(0, third)
   value[1] = fourth
   let fallback: Array<Int> = []
-  let firstItem: Array<Int> = value[0].or(fallback)
-  let secondItem: Array<Int> = value[1].or(fallback)
+  let firstItem: Array<Int> = value[0]
+  let secondItem: Array<Int> = value[1]
   print(firstItem.count())
   print(secondItem.count())
 }

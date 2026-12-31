@@ -31,7 +31,8 @@ function pickArray<T>(share items: Array<T>, share second: T) -> T {
 
 function entrypoint() -> Nothing {
   let numbers: Array<Int> = [5]
-  let found = numbers.first()
+  let table: Map<Int, Int> = { 0: 5 }
+  let found = table.get(0)
   print(pickMaybe(found, 3).toString())
   print(pickMaybe<Int>(found, 3).toString())
   print(pickArray(numbers, 3).toString())

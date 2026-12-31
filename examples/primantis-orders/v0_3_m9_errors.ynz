@@ -121,7 +121,7 @@ function entrypoint() -> Nothing {
   for (ticketRow in ticketBook.tickets) {
     let fresh: Book = { tickets: [[9]] }
     ticketBook = fresh
-    spent = spent + ticketRow[0].or(0)
+    spent = spent + ticketRow[0]
   }
   print(spent.toString())
 }

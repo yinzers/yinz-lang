@@ -17,8 +17,8 @@ function entrypoint() -> Nothing {
   if (delivered.exists()) {
     let got = delivered.value
     print(got.count().toString())
-    let first = got[0].or(-1)
-    let last = got[2].or(-1)
+    let first = got[0]
+    let last = got[2]
     print(first.toString())
     print(last.toString())
   }

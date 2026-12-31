@@ -60,6 +60,7 @@ pub mod inlay_hint_passes;
 pub mod int_loop_batching;
 pub mod int_ranges;
 pub mod intrinsics;
+mod large_background_copy;
 pub mod lint;
 pub mod lints;
 pub mod loop_row_handover;

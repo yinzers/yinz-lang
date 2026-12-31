@@ -40,7 +40,7 @@ mod fixed_lengths;
 
 use crate::binding_names::{decl_key, DeclKey};
 use crate::fixed_length::{close_instances, length_parameters, FixedCalls, FixedInstances};
-use crate::out_of_bounds_literal::{out_of_bounds_literal_error, IndexAccessKind};
+use crate::out_of_bounds_literal::out_of_bounds_literal_error;
 use crate::release_plan::{
     heap_class_of, slot_held_type, EdgeKind, HeapClass, Moved, RawEntry, ReleaseReads, TypeTables,
 };
@@ -1260,6 +1260,7 @@ fn check_one_pass(
         imported_fn_names,
         local_fn_names: local_fn_names(module),
         expr_types: HashMap::new(),
+        list_read_bindings: HashSet::new(),
         diags,
         scope: Scope::new(),
         current_fn_name: String::new(),
@@ -1290,7 +1291,6 @@ fn check_one_pass(
         current_fn_suspends: false,
         current_fn_reassigned_names: HashSet::new(),
         promoted_array_lengths: HashMap::new(),
-        promoted_array_names: HashSet::new(),
         may_pause_after_promotion: crate::cpu_hosts::may_pause_after_promotion(
             module,
             sig_table,
@@ -1445,6 +1445,7 @@ pub fn check_with_kernel_mode(
         imported_fn_names: &no_imports,
         local_fn_names: local_fn_names(module),
         expr_types: HashMap::new(),
+        list_read_bindings: HashSet::new(),
         diags,
         scope: Scope::new(),
         current_fn_name: String::new(),
@@ -1475,7 +1476,6 @@ pub fn check_with_kernel_mode(
         current_fn_suspends: false,
         current_fn_reassigned_names: HashSet::new(),
         promoted_array_lengths: HashMap::new(),
-        promoted_array_names: HashSet::new(),
         may_pause_after_promotion: HashSet::new(),
         bg_inferred: HashMap::new(),
         arc_loop_hoists: HashMap::new(),
@@ -1902,6 +1902,7 @@ struct Checker<'b> {
     // These accumulate results across the entire module; they are NOT reset
     // between functions.
     expr_types: HashMap<(usize, usize), Type>,
+    list_read_bindings: HashSet<(usize, usize)>,
     diags: DiagnosticBucket,
     /// Accumulated monomorphization entries for all generic call sites in this module.
     mono_table: MonomorphizationTable,
@@ -2011,7 +2012,6 @@ struct Checker<'b> {
     current_fn_suspends: bool,
     current_fn_reassigned_names: HashSet<String>,
     promoted_array_lengths: HashMap<(usize, usize), usize>,
-    promoted_array_names: HashSet<String>,
     /// The functions that may be state machines although they do not suspend: CPU-promotion
     /// candidates and their callers (`queries::may_pause_after_promotion`).
     may_pause_after_promotion: HashSet<String>,
@@ -2284,10 +2284,6 @@ impl<'b> Checker<'b> {
         self.current_fn_reassigned_names.clear();
         collect_reassigned_names(&f.body.stmts, &mut self.current_fn_reassigned_names);
         let promoted_lets = crate::array_promotion::promoted_array_lets(&f.body);
-        self.promoted_array_names = promoted_lets
-            .iter()
-            .map(|promoted| promoted.name.clone())
-            .collect();
         self.promoted_array_lengths = promoted_lets
             .into_iter()
             .map(|promoted| {
@@ -2912,7 +2908,6 @@ impl<'b> Checker<'b> {
     /// analysis at P3a — the generic signature is trusted; codegen verifies per-instantiation.
     fn check_generic_function_body(&mut self, f: &FunctionDecl) {
         self.promoted_array_lengths.clear();
-        self.promoted_array_names.clear();
         self.binding_names.begin_function(&f.span);
         self.transfers.begin_function(&f.name);
         self.release.begin_function(&f.name, &f.body.span);
@@ -3989,6 +3984,10 @@ impl<'b> Checker<'b> {
         };
         let declaration = decl_key(name_span, name);
         let value_span = Some((value.span().start, value.span().end));
+        if self.is_list_position_read(value) {
+            self.list_read_bindings
+                .insert((name_span.start, name_span.end));
+        }
         self.declare_binding_of(
             name.to_string(),
             ScopeEntry {
@@ -5438,18 +5437,28 @@ impl<'b> Checker<'b> {
         };
         let walked_text = expr_source_text(iter);
         let copy_name = walked_copy_name(&walked);
-        self.diags.push(registry_diag(
-            call_span,
-            DiagnosticKind::WalkedCollectionRemovedFromInLoop,
-            &[
-                ("loopVariable", loop_variable),
-                ("walked", walked_text.as_str()),
-                ("walkedKind", walked_kind),
-                ("call", call_text.as_str()),
-                ("removedFrom", removed_from.as_str()),
-                ("copyName", copy_name.as_str()),
-            ],
-        ));
+        let slots = [
+            ("loopVariable", loop_variable),
+            ("walked", walked_text.as_str()),
+            ("walkedKind", walked_kind),
+            ("call", call_text.as_str()),
+            ("removedFrom", removed_from.as_str()),
+            ("copyName", copy_name.as_str()),
+        ];
+        let diagnostic = match iter_ty {
+            Type::BuiltinMap { .. } => registry_diag_template(
+                call_span,
+                DiagnosticKind::WalkedCollectionRemovedFromInLoop,
+                "WalkedCollectionRemovedFromInLoopMap",
+                &slots,
+            ),
+            _ => registry_diag(
+                call_span,
+                DiagnosticKind::WalkedCollectionRemovedFromInLoop,
+                &slots,
+            ),
+        };
+        self.diags.push(diagnostic);
     }
 
     fn removal_from_walked_collection(
@@ -6061,19 +6070,13 @@ impl<'b> Checker<'b> {
             } => {
                 let recv_ty = self.infer_expr(receiver, None);
                 let _idx_ty = self.infer_expr(index, Some(&Type::Int));
-                if let Some(diagnostic) = out_of_bounds_literal_error(
-                    &recv_ty,
-                    receiver,
-                    index,
-                    IndexAccessKind::Read,
-                    &self.promoted_array_names,
-                ) {
+                if let Some(diagnostic) = out_of_bounds_literal_error(&recv_ty, index) {
                     self.diags.push(diagnostic);
                 }
                 match &recv_ty {
-                    Type::BuiltinArray { elem } | Type::BuiltinFixed { elem, .. } => Type::Maybe {
-                        inner: elem.clone(),
-                    },
+                    Type::BuiltinArray { elem } | Type::BuiltinFixed { elem, .. } => {
+                        elem.as_ref().clone()
+                    }
                     Type::BuiltinMap { key, val } => {
                         // Int literal as a `number` bracket key (`names[5]` on a
                         // `map<number, V>`) — the index is inferred with an
@@ -6466,11 +6469,11 @@ impl<'b> Checker<'b> {
                                 let arg_ty = self.infer_expr(receiver, None);
                                 let size = self.estimate_type_size_bytes(&arg_ty);
                                 if size > BACKGROUND_LARGE_COPY_BYTES {
-                                    self.diags.push(Diagnostic::warning(
-                                        arg.span().clone(),
-                                        format!("Copying {} bytes into a background task.", size),
-                                        "If you don't need the value after the spawn, remove the `.copy()` — the compiler will transfer ownership to the task without copying.",
-                                        "Transferring ownership is faster than copying for large values — the compiler does it automatically when the value is not used after the spawn. Use `.copy()` only when you need to keep using the value in the caller after the spawn.",
+                                    self.diags.push(crate::large_background_copy::diagnostic(
+                                        arg.span(),
+                                        size,
+                                        "",
+                                        "If you do not read the value after this line, remove the `.copy()` and the compiler hands the value to the task without copying it.",
                                     ));
                                 }
                             }
@@ -6483,11 +6486,11 @@ impl<'b> Checker<'b> {
                                 let arg_ty = self.infer_expr(arg, None);
                                 let size = self.estimate_type_size_bytes(&arg_ty);
                                 if size > BACKGROUND_LARGE_COPY_BYTES {
-                                    self.diags.push(Diagnostic::warning(
-                                        arg.span().clone(),
-                                        format!("Copying {} bytes into a background task (the compiler chose copy because the value is used after the spawn).", size),
-                                        "If you don't need the value after the spawn, restructure so the value is not read again — the compiler will transfer ownership instead of copying.",
-                                        "When a value is not read after the spawn point, the compiler transfers ownership to the background task without copying. When the value IS read after the spawn, the compiler makes a copy so both the caller and the task have their own independent value.",
+                                    self.diags.push(crate::large_background_copy::diagnostic(
+                                        arg.span(),
+                                        size,
+                                        " (the compiler chose to copy because the value is read after this line)",
+                                        "Restructure the code so the value is not read after this line, and the compiler hands it to the task without copying it.",
                                     ));
                                 }
                             }
@@ -6872,20 +6875,67 @@ impl<'b> Checker<'b> {
 
     fn returns_a_container_maybe(&self, value: &Expr) -> bool {
         let span = value.span();
-        matches!(
-            self.expr_types.get(&(span.start, span.end)),
-            Some(Type::Maybe { inner })
-                if crate::owned_copy::maybe_payload(inner)
+        match self.expr_types.get(&(span.start, span.end)) {
+            Some(Type::Maybe { inner }) => {
+                crate::owned_copy::maybe_payload(inner)
                     == crate::owned_copy::MaybePayload::Container
-        )
+            }
+            Some(element) => {
+                crate::owned_copy::maybe_payload(element)
+                    == crate::owned_copy::MaybePayload::Container
+                    && (self.reads_one_list_element(value) || self.is_list_read_binding(value))
+            }
+            None => false,
+        }
+    }
+
+    fn reads_one_list_element(&self, value: &Expr) -> bool {
+        let type_of = |expr: &Expr| {
+            let span = expr.span();
+            self.expr_types.get(&(span.start, span.end)).cloned()
+        };
+        crate::returned_containers::element_taken_from(value, &type_of).is_some()
+    }
+
+    fn is_list_read_binding(&self, value: &Expr) -> bool {
+        let Expr::Ident(name, _) = value else {
+            return false;
+        };
+        self.scope.lookup(name).is_some_and(|entry| {
+            self.list_read_bindings
+                .contains(&(entry.defined_at.start, entry.defined_at.end))
+        })
+    }
+
+    fn is_list_position_read(&self, value: &Expr) -> bool {
+        if matches!(value, Expr::Ident(..)) {
+            return self.is_list_read_binding(value);
+        }
+        let type_of = |expr: &Expr| {
+            let span = expr.span();
+            self.expr_types.get(&(span.start, span.end)).cloned()
+        };
+        crate::returned_containers::reads_one_list_position(value, &type_of)
+    }
+
+    fn push_list_read_gives_item(&mut self, span: SourceSpan, used: &str) {
+        self.diags.push(Diagnostic::error(
+            span,
+            format!(
+                "`.{used}` has nothing to check here: reading a list position gives the item itself."
+            ),
+            "Drop it and use the item directly. To read a position that may not exist, check it first: `if (position < items.count()) { ... }`.",
+            "A list read gives the item itself and stops the task when the position is past the end, so there is never a missing item to check for or to replace.",
+        ));
     }
 
     fn returns_a_maybe_of_type_parameter(&self, value: &Expr) -> bool {
         let span = value.span();
-        matches!(
-            self.expr_types.get(&(span.start, span.end)),
-            Some(Type::Maybe { inner }) if matches!(inner.as_ref(), Type::TypeParam { .. })
-        )
+        match self.expr_types.get(&(span.start, span.end)) {
+            Some(Type::Maybe { inner }) => matches!(inner.as_ref(), Type::TypeParam { .. }),
+            Some(Type::TypeParam { .. }) => self.reads_one_list_element(value),
+            _ => false,
+        }
     }
 
     fn holder_after_return(&self, name: &str) -> crate::returned_containers::HolderAfterReturn {
@@ -9850,6 +9900,16 @@ impl<'b> Checker<'b> {
             return Type::Error;
         }
 
+        if let Some(list_read) = receiver_expr {
+            if matches!(method, "or" | "exists")
+                && !matches!(receiver_ty, Type::Maybe { .. })
+                && self.is_list_position_read(list_read)
+            {
+                self.push_list_read_gives_item(method_span.clone(), method);
+                return Type::Error;
+            }
+        }
+
         // M6: reject `.toInt()` on bool — no silent 0/1 coercion.
         if *receiver_ty == Type::Bool && method == "toInt" {
             self.diags.push(Diagnostic::error(
@@ -11455,6 +11515,10 @@ impl<'b> Checker<'b> {
             Type::Dynamic { contract } => contract.clone(),
             Type::Error => return Type::Error,
             other => {
+                if field == "value" && self.is_list_position_read(receiver) {
+                    self.push_list_read_gives_item(field_span.clone(), field);
+                    return Type::Error;
+                }
                 self.diags.push(Diagnostic::error(
                     field_span.clone(),
                     format!("`{}` values do not have fields.", type_name(other)),
@@ -12382,13 +12446,7 @@ impl<'b> Checker<'b> {
 
         let recv_ty = self.infer_expr(receiver, None);
         let _idx_ty = self.infer_expr(index, Some(&Type::Int));
-        if let Some(diagnostic) = out_of_bounds_literal_error(
-            &recv_ty,
-            receiver,
-            index,
-            IndexAccessKind::Write,
-            &self.promoted_array_names,
-        ) {
+        if let Some(diagnostic) = out_of_bounds_literal_error(&recv_ty, index) {
             self.diags.push(diagnostic);
         }
         match &recv_ty {

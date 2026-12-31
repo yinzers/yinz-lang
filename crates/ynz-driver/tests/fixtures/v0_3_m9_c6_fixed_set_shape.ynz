@@ -20,8 +20,8 @@ function entrypoint() -> Nothing {
   let fallback: Tag = { name: `none`, id: 0 }
   let value: Fixed<Tag> = [first, second]
   value.set(0, replacement)
-  let firstItem: Tag = value[0].or(fallback)
-  let secondItem: Tag = value[1].or(fallback)
+  let firstItem: Tag = value[0]
+  let secondItem: Tag = value[1]
   print(firstItem.name)
   print(secondItem.name)
 }

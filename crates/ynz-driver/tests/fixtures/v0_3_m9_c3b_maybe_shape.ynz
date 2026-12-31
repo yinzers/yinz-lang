@@ -12,13 +12,13 @@ shape Tag {
   id: Int
 }
 
-function pick(tags: Array<Tag>) -> Maybe<Tag> {
+function pick(tags: Map<Int, Tag>) -> Maybe<Tag> {
   return tags.get(0)
 }
 
 function entrypoint() -> Nothing {
   let count: Int = 1
-  let tags: Array<Tag> = [{ name: `t-${count}`, id: 1 }]
+  let tags: Map<Int, Tag> = { 0: { name: `t-${count}`, id: 1 } }
   let found = tags.get(0)
   if (found.exists()) {
     print(found.value.name)

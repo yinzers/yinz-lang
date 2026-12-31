@@ -17,11 +17,11 @@ function entrypoint() -> Nothing {
   let qa: Int = seed * 1
   let qb: Int = seed * 2
   let qc: Int = seed * 3
-  let parts: Array<Part> = [
-    { qty: qa, price: qa * 10 },
-    { qty: qb, price: qb * 10 },
-    { qty: qc, price: qc * 10 }
-  ]
+  let parts: Map<Int, Part> = {
+    0: { qty: qa, price: qa * 10 },
+    1: { qty: qb, price: qb * 10 },
+    2: { qty: qc, price: qc * 10 }
+  }
   let empty: Maybe<Part> = parts[9]
   // Inference route: element type comes from `empty`'s maybe<Part>.
   let inferred = [empty.copy()]
@@ -36,20 +36,14 @@ function entrypoint() -> Nothing {
     }
     i = i + 1
   }
-  let entryA = inferred.get(0)
-  if (entryA.exists()) {
-    let gotA: Maybe<Part> = entryA.value
-    if (gotA.exists()) {
-      print(gotA.value.qty)
-      print(gotA.value.price)
-    }
+  let gotA: Maybe<Part> = inferred.get(0)
+  if (gotA.exists()) {
+    print(gotA.value.qty)
+    print(gotA.value.price)
   }
-  let entryB = annotated.get(0)
-  if (entryB.exists()) {
-    let gotB: Maybe<Part> = entryB.value
-    if (gotB.exists()) {
-      print(gotB.value.qty)
-      print(gotB.value.price)
-    }
+  let gotB: Maybe<Part> = annotated.get(0)
+  if (gotB.exists()) {
+    print(gotB.value.qty)
+    print(gotB.value.price)
   }
 }

@@ -19,13 +19,14 @@ function entrypoint() -> Nothing {
   let inner: Array<Int> = [1, 2, 3]
   let outer: Array<Array<Int>> = [inner.copy()]
   let clone: Array<Array<Int>> = outer.copy()
-  let cloneRow: Array<Int> = clone[0].or(inner)
+  let cloneRow: Array<Int> = clone[0]
   cloneRow.set(0, 99)
-  let originalRow: Array<Int> = outer[0].or(inner)
-  print(`original row 0 starts at ${originalRow[0].or(-1).toString()}`)
-  print(`clone row 0 starts at ${cloneRow[0].or(-1).toString()}`)
+  let originalRow: Array<Int> = outer[0]
+  print(`original row 0 starts at ${originalRow[0].toString()}`)
+  print(`clone row 0 starts at ${cloneRow[0].toString()}`)
 
-  let held: Maybe<Int> = inner[1]
+  let table: Map<Int, Int> = { 1: inner[1] }
+  let held: Maybe<Int> = table[1]
   let heldCopy: Maybe<Int> = held.copy()
   print(`held copy is ${heldCopy.or(-1).toString()}`)
 }

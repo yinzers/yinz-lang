@@ -113,7 +113,7 @@ call_argument_count_refusal_high_case! {
         "`set` takes 3 argument(s), but 2 were given.",
         "`get` takes 2 argument(s), but 3 were given.",
     ];
-    // case: `xs.first().or()` panicked the code generator
+    // case: `xs.get(1).or()` panicked the code generator
     v03_m9_c1g_rework_builtin_maybe_method_with_wrong_argument_count_is_rejected, "v0_3_m9_c1g_rework_builtin_arity_maybe.ynz", &[
         "`or` takes 2 argument(s), but 1 were given.",
         "`exists` takes 1 argument(s), but 2 were given.",

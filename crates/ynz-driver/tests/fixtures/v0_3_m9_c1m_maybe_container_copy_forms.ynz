@@ -2,15 +2,15 @@
 // and as a temporary, and the `none` case. Each copy is freed once.
 // Expected output: `true`, `false`, `true`, `true`, `2`.
 
-function firstOf(share rows: Array<Array<Int>>) -> Maybe<Array<Int>> {
+function firstOf(share rows: Map<Int, Array<Int>>) -> Maybe<Array<Int>> {
   return rows.get(0).copy()
 }
 
 function entrypoint() -> Nothing {
-  let rows: Array<Array<Int>> = [[1, 2]]
+  let rows: Map<Int, Array<Int>> = { 0: [1, 2] }
   let kept = rows.get(0).copy()
   print(kept.exists())
-  let empty: Array<Array<Int>> = []
+  let empty: Map<Int, Array<Int>> = {}
   let missing = empty.get(0).copy()
   print(missing.exists())
   print(rows.get(0).copy().exists())

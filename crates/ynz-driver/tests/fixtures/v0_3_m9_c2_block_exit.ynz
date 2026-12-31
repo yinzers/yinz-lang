@@ -18,7 +18,7 @@ function scoped(enter: Boolean) -> Int {
       let deeper: Array<Int> = [6]
       print(deeper.count().toString())
     }
-    print(inner[1].or(-1).toString())
+    print(inner[1].toString())
   }
   return outer.count()
 }

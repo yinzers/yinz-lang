@@ -9,20 +9,19 @@ function entrypoint() -> Nothing {
   let d: Int = seed * 4
   nums.add(d)
   print(nums.count())
-  print(nums[0].or(-1))
-  print(nums[3].or(-1))
-  print(nums[9].or(-1))
-  print(nums.get(1).or(-1))
-  print(nums.first().or(-1))
-  print(nums.last().or(-1))
+  print(nums[0])
+  print(nums[3])
+  print(nums.get(1))
+  print(nums.first())
+  print(nums.last())
   let present: Int = seed * 3
   let absent: Int = seed * 99
   print(nums.contains(present))
   print(nums.contains(absent))
   let newVal: Int = seed * 2 + 5
   nums.set(1, newVal)
-  print(nums[1].or(-1))
+  print(nums[1])
   let newVal2: Int = seed * 3 + 5
   nums[2] = newVal2
-  print(nums[2].or(-1))
+  print(nums[2])
 }

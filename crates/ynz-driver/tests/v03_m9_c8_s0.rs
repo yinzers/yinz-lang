@@ -448,7 +448,7 @@ function use(share first: Array<Int>, lend rows: Array<Array<Int>>) -> Int {
 function entrypoint() -> Nothing {
   let rows: Array<Array<Int>> = [[1, 2, 3]]
   let fallback: Array<Int> = [0]
-  let counted = wait use(rows[0].or(fallback), rows)
+  let counted = wait use(rows[0], rows)
   print(counted.toString())
 }
 ";

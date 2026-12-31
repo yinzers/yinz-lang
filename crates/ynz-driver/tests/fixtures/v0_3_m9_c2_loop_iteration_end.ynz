@@ -28,7 +28,7 @@ function loopedSuspending() -> Int {
   while (i < 3) {
     let per: Array<Int> = [i, i + 1]
     wait sleep(1)
-    print(per[0].or(-1).toString())
+    print(per[0].toString())
     i = i + 1
   }
   return kept.count()

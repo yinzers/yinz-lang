@@ -9,5 +9,5 @@ function show(share first: Array<Int>, share second: Array<Int>) -> Nothing {
 function entrypoint() -> Nothing {
   let rows: Array<Array<Int>> = [[1], [2, 3]]
   let fallback: Array<Int> = []
-  show(rows[0].or(fallback), rows[1].or(fallback))
+  show(rows[0], rows[1])
 }

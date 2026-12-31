@@ -18,8 +18,8 @@ function makeParts() -> Fixed<Part> {
 function entrypoint() -> Nothing {
   let parts = makeParts()
   let nobody: Part = { name: `none` }
-  let firstPart: Part = parts[0].or(nobody)
-  let secondPart: Part = parts[1].or(nobody)
+  let firstPart: Part = parts[0]
+  let secondPart: Part = parts[1]
   print(parts.count())
   print(firstPart.name)
   print(secondPart.name)

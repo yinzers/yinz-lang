@@ -20,5 +20,5 @@ function entrypoint() -> Nothing {
       total = total + got.value
     }
   }
-  print(`${total} ${rows[0].or([]).count()}`)
+  print(`${total} ${rows[0].count()}`)
 }

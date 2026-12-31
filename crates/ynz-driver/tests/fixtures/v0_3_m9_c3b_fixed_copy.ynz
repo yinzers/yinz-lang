@@ -8,7 +8,7 @@ function entrypoint() -> Nothing {
   let list: Fixed<String> = [`p`, `q`]
   let copy = list.copy()
   copy.set(0, `changed`)
-  print(list[0].or(`none`))
-  print(copy[0].or(`none`))
-  print(copy[1].or(`none`))
+  print(list[0])
+  print(copy[0])
+  print(copy[1])
 }

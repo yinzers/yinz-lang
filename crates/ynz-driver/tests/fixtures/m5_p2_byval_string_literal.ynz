@@ -9,16 +9,15 @@ function entrypoint() -> Nothing {
   let names: Array<String> = [`alpha`, `beta`, `gamma`]
   names.add(`delta`)
   print(names.count())
-  print(names[0].or(`none`))
-  print(names[3].or(`none`))
-  print(names[9].or(`none`))
-  print(names.get(1).or(`none`))
-  print(names.first().or(`none`))
-  print(names.last().or(`none`))
+  print(names[0])
+  print(names[3])
+  print(names.get(1))
+  print(names.first())
+  print(names.last())
   print(names.contains(`beta`))
   print(names.contains(`omega`))
   names.set(1, `epsilon`)
-  print(names[1].or(`none`))
+  print(names[1])
   names[2] = `zeta`
-  print(names[2].or(`none`))
+  print(names[2])
 }

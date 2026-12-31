@@ -40,7 +40,7 @@ function describe(share figure: Figure) -> String {
   return `none`
 }
 
-function pickFigure(share figures: Array<Figure>, index: Int) -> Maybe<Figure> {
+function pickFigure(share figures: Map<Int, Figure>, index: Int) -> Maybe<Figure> {
   return figures.get(index)
 }
 
@@ -56,11 +56,11 @@ function movePerson(person: Person) -> Int {
 }
 
 function entrypoint() -> Nothing {
-  let figures: Array<Figure> = []
+  let figures: Map<Int, Figure> = {}
   let circle: Circle = { label: `ring`, radius: 2.0 }
-  figures.add(circle)
+  figures.set(0, circle)
   let square: Square = { side: 3 }
-  figures.add(square)
+  figures.set(1, square)
   let hit: Maybe<Figure> = pickFigure(figures, 1)
   let miss: Maybe<Figure> = pickFigure(figures, 7)
   let hit2: Maybe<Figure> = pickFigure(figures, 0)
@@ -88,14 +88,14 @@ function entrypoint() -> Nothing {
   let wfigure: Figure = wfig
   let wnum: Fixed<Int> = [1, 2]
   let wdwelling: Address = { street: `pine`, number: 1 }
-  let names: Array<String> = [`zed`]
+  let names: Map<Int, String> = { 0: `zed` }
   let wname: Maybe<String> = names.get(0)
   let wperson: Person = { name: `cy`, home: wdwelling }
   let wrapper: Wrapper = { figure: wfigure, maybeName: wname, nums: wnum, person: wperson }
   wait sleep(1)
   print(describe(wrapper.figure))
   print(wrapper.maybeName.or(`?`))
-  print(wrapper.nums[1].or(0))
+  print(wrapper.nums[1])
   print(wrapper.person.home.street)
   let people: Array<Person> = []
   let h3: Address = { street: `ash`, number: 2 }
