@@ -459,16 +459,9 @@ impl Scope {
     /// the join (`end_branches`) decides what is true after it. No-op if the name is not found.
     /// O(frames + open branch points) time.
     pub fn rebind(&mut self, name: &str, origin: Origin, alias_class: u64) {
-        let Some(frame_index) = self.frame_of(name) else {
+        let Some(key) = self.key_of(name) else {
             return;
         };
-        let Some(defined_at) = self.frames[frame_index]
-            .get(name)
-            .map(|entry| entry.defined_at.clone())
-        else {
-            return;
-        };
-        let key = entry_key(frame_index, name, &defined_at);
         self.touch(&key);
         if let Some(branch) = self.branches.last_mut() {
             if key.0 < branch.arm_frame {
@@ -523,20 +516,19 @@ impl Scope {
     }
 
     pub fn set_held(&mut self, name: &str, held: Held) {
-        let Some(frame_index) = self.frame_of(name) else {
+        let Some(key) = self.key_of(name) else {
             return;
         };
-        let Some(defined_at) = self.frames[frame_index]
-            .get(name)
-            .map(|entry| entry.defined_at.clone())
-        else {
-            return;
-        };
-        let key = entry_key(frame_index, name, &defined_at);
         self.touch(&key);
         if let Some(entry) = self.entry_mut(&key) {
             entry.held = held;
         }
+    }
+
+    fn key_of(&self, name: &str) -> Option<EntryKey> {
+        let frame_index = self.frame_of(name)?;
+        let entry = self.frames[frame_index].get(name)?;
+        Some(entry_key(frame_index, name, &entry.defined_at))
     }
 
     pub fn swap_held_for_expression(&mut self, name: &str, held: Held) -> Option<Held> {
