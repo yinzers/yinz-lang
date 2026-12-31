@@ -171,5 +171,8 @@ pub fn collect_diagnostics(
             bucket.push(lint.clone());
         }
     }
+    for lint in ynz_typeck::project_lint_query(db, ynz_parser::ProjectFiles::get(db)).iter() {
+        bucket.push(lint.clone());
+    }
     bucket
 }

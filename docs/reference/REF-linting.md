@@ -437,6 +437,20 @@ function entrypoint() -> Nothing {
 
 Delete `follows Greeter`, or use the contract: call `greet`, or take a `dynamic Greeter` parameter. An exported shape is never reported, because other files may use it.
 
+**Unused export:**
+
+```ynz
+export function helper() -> Int {
+  return 1
+}
+```
+
+```
+The function `helper` is exported, but no other file in this project uses it.
+```
+
+Remove `export` if only this file uses it, delete `helper` if nothing uses it, or import it in the file that needs it. Importing the whole file under one name, re-exporting the name, or naming it in the signature of an export that is used all count as using it. The rule runs when you build a project (a folder with a `yinz.toml`) whose files include the `entrypoint` function. A library has no `entrypoint`, so its exports are never reported, and neither is a single file built on its own.
+
 **A banned keyword:**
 
 ```ynz
