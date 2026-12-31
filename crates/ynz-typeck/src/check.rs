@@ -40,7 +40,7 @@ mod fixed_lengths;
 
 use crate::binding_names::{decl_key, DeclKey};
 use crate::fixed_length::{close_instances, length_parameters, FixedCalls, FixedInstances};
-use crate::out_of_bounds_literal::{out_of_bounds_literal_error, IndexAccessKind};
+use crate::out_of_bounds_literal::out_of_bounds_literal_error;
 use crate::release_plan::{
     heap_class_of, slot_held_type, EdgeKind, HeapClass, Moved, RawEntry, ReleaseReads, TypeTables,
 };
@@ -1290,7 +1290,6 @@ fn check_one_pass(
         current_fn_suspends: false,
         current_fn_reassigned_names: HashSet::new(),
         promoted_array_lengths: HashMap::new(),
-        promoted_array_names: HashSet::new(),
         may_pause_after_promotion: crate::cpu_hosts::may_pause_after_promotion(
             module,
             sig_table,
@@ -1475,7 +1474,6 @@ pub fn check_with_kernel_mode(
         current_fn_suspends: false,
         current_fn_reassigned_names: HashSet::new(),
         promoted_array_lengths: HashMap::new(),
-        promoted_array_names: HashSet::new(),
         may_pause_after_promotion: HashSet::new(),
         bg_inferred: HashMap::new(),
         arc_loop_hoists: HashMap::new(),
@@ -2011,7 +2009,6 @@ struct Checker<'b> {
     current_fn_suspends: bool,
     current_fn_reassigned_names: HashSet<String>,
     promoted_array_lengths: HashMap<(usize, usize), usize>,
-    promoted_array_names: HashSet<String>,
     /// The functions that may be state machines although they do not suspend: CPU-promotion
     /// candidates and their callers (`queries::may_pause_after_promotion`).
     may_pause_after_promotion: HashSet<String>,
@@ -2284,10 +2281,6 @@ impl<'b> Checker<'b> {
         self.current_fn_reassigned_names.clear();
         collect_reassigned_names(&f.body.stmts, &mut self.current_fn_reassigned_names);
         let promoted_lets = crate::array_promotion::promoted_array_lets(&f.body);
-        self.promoted_array_names = promoted_lets
-            .iter()
-            .map(|promoted| promoted.name.clone())
-            .collect();
         self.promoted_array_lengths = promoted_lets
             .into_iter()
             .map(|promoted| {
@@ -2912,7 +2905,6 @@ impl<'b> Checker<'b> {
     /// analysis at P3a — the generic signature is trusted; codegen verifies per-instantiation.
     fn check_generic_function_body(&mut self, f: &FunctionDecl) {
         self.promoted_array_lengths.clear();
-        self.promoted_array_names.clear();
         self.binding_names.begin_function(&f.span);
         self.transfers.begin_function(&f.name);
         self.release.begin_function(&f.name, &f.body.span);
@@ -6061,19 +6053,13 @@ impl<'b> Checker<'b> {
             } => {
                 let recv_ty = self.infer_expr(receiver, None);
                 let _idx_ty = self.infer_expr(index, Some(&Type::Int));
-                if let Some(diagnostic) = out_of_bounds_literal_error(
-                    &recv_ty,
-                    receiver,
-                    index,
-                    IndexAccessKind::Read,
-                    &self.promoted_array_names,
-                ) {
+                if let Some(diagnostic) = out_of_bounds_literal_error(&recv_ty, index) {
                     self.diags.push(diagnostic);
                 }
                 match &recv_ty {
-                    Type::BuiltinArray { elem } | Type::BuiltinFixed { elem, .. } => Type::Maybe {
-                        inner: elem.clone(),
-                    },
+                    Type::BuiltinArray { elem } | Type::BuiltinFixed { elem, .. } => {
+                        elem.as_ref().clone()
+                    }
                     Type::BuiltinMap { key, val } => {
                         // Int literal as a `number` bracket key (`names[5]` on a
                         // `map<number, V>`) — the index is inferred with an
@@ -6872,20 +6858,35 @@ impl<'b> Checker<'b> {
 
     fn returns_a_container_maybe(&self, value: &Expr) -> bool {
         let span = value.span();
-        matches!(
-            self.expr_types.get(&(span.start, span.end)),
-            Some(Type::Maybe { inner })
-                if crate::owned_copy::maybe_payload(inner)
+        match self.expr_types.get(&(span.start, span.end)) {
+            Some(Type::Maybe { inner }) => {
+                crate::owned_copy::maybe_payload(inner)
                     == crate::owned_copy::MaybePayload::Container
-        )
+            }
+            Some(element) => {
+                crate::owned_copy::maybe_payload(element)
+                    == crate::owned_copy::MaybePayload::Container
+                    && self.reads_one_list_element(value)
+            }
+            None => false,
+        }
+    }
+
+    fn reads_one_list_element(&self, value: &Expr) -> bool {
+        let type_of = |expr: &Expr| {
+            let span = expr.span();
+            self.expr_types.get(&(span.start, span.end)).cloned()
+        };
+        crate::returned_containers::element_taken_from(value, &type_of).is_some()
     }
 
     fn returns_a_maybe_of_type_parameter(&self, value: &Expr) -> bool {
         let span = value.span();
-        matches!(
-            self.expr_types.get(&(span.start, span.end)),
-            Some(Type::Maybe { inner }) if matches!(inner.as_ref(), Type::TypeParam { .. })
-        )
+        match self.expr_types.get(&(span.start, span.end)) {
+            Some(Type::Maybe { inner }) => matches!(inner.as_ref(), Type::TypeParam { .. }),
+            Some(Type::TypeParam { .. }) => self.reads_one_list_element(value),
+            _ => false,
+        }
     }
 
     fn holder_after_return(&self, name: &str) -> crate::returned_containers::HolderAfterReturn {
@@ -12382,13 +12383,7 @@ impl<'b> Checker<'b> {
 
         let recv_ty = self.infer_expr(receiver, None);
         let _idx_ty = self.infer_expr(index, Some(&Type::Int));
-        if let Some(diagnostic) = out_of_bounds_literal_error(
-            &recv_ty,
-            receiver,
-            index,
-            IndexAccessKind::Write,
-            &self.promoted_array_names,
-        ) {
+        if let Some(diagnostic) = out_of_bounds_literal_error(&recv_ty, index) {
             self.diags.push(diagnostic);
         }
         match &recv_ty {
