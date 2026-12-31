@@ -1,17 +1,17 @@
-// v0.3-M9 C3b fixture: a function that shares a built-in method's name (`or`) does not make the
-// built-in's borrowed result look fresh. `names[0].or(`none`)` is the element itself, so `got`
+// v0.3-M9 C3b fixture: a function that shares a built-in method's name (`first`) does not make the
+// built-in's borrowed result look fresh. `names.first()` is the element itself, so `got`
 // must hold a copy of it.
-// Allocations: the array literal copies the literal `a` 1; `let got` copies the `.or()` result 1;
+// Allocations: the array literal copies the literal `a` 1; `let got` copies the `.first()` result 1;
 // `[got]` stores `got` at its last use by move 0. Total 1+1 = 2.
 // Expected output: one value per line below.
 
-function or(first: String, second: String) -> String {
-  return second
+function first(left: String, right: String) -> String {
+  return right
 }
 
 function entrypoint() -> Nothing {
   let names: Array<String> = [`a`]
-  let got = names[0]
+  let got = names.first()
   let more: Array<String> = [got]
   print(more[0])
 }

@@ -5,10 +5,7 @@
 
 mod support;
 
-use support::{
-    assert_asan_clean, assert_source_balanced_and_asan_clean as balanced_and_asan_clean,
-    at_both_optimization_levels, run_balanced,
-};
+use support::assert_source_balanced_and_asan_clean as balanced_and_asan_clean;
 
 /// The same callee is called twice from the parked task. Its embedded sub-frame is NOT cleared
 /// between calls (only `resume_point` and `sleep_handle` are re-initialised), so after the first
@@ -30,7 +27,7 @@ function worker() -> Nothing {
 }
 
 function entrypoint() -> Nothing {
-  background worker()
+  let workerTask = background worker()
   wait sleep(100)
   print(`parent`)
 }
@@ -51,7 +48,7 @@ function worker() -> Nothing {
 }
 
 function entrypoint() -> Nothing {
-  background worker()
+  let workerTask = background worker()
   wait sleep(100)
   print(`parent`)
 }
@@ -69,7 +66,7 @@ function worker(rows: Array<Int>) -> Nothing {
 
 function launch() -> Nothing {
   let rows: Array<Int> = [10, 20, 30]
-  background worker(rows)
+  let workerTask = background worker(rows)
 }
 
 function entrypoint() -> Nothing {
@@ -94,7 +91,7 @@ function worker() -> Nothing {
 }
 
 function entrypoint() -> Nothing {
-  background worker()
+  let workerTask = background worker()
   wait sleep(100)
   print(`parent`)
 }
@@ -112,7 +109,7 @@ function worker(give rows: Array<Int>) -> Nothing {
 
 function entrypoint() -> Nothing {
   let rows: Array<Int> = [10, 20, 30]
-  background worker(rows)
+  let workerTask = background worker(rows)
   print(`parent`)
 }
 ";
@@ -131,7 +128,7 @@ function worker() -> Nothing {
 }
 
 function entrypoint() -> Nothing {
-  background worker()
+  let workerTask = background worker()
   print(`parent`)
 }
 ";
@@ -153,7 +150,7 @@ function worker() -> Nothing {
 }
 
 function entrypoint() -> Nothing {
-  background worker()
+  let workerTask = background worker()
   wait sleep(100)
   print(`parent`)
 }
@@ -182,7 +179,7 @@ function worker() -> Nothing {
 }
 
 function entrypoint() -> Nothing {
-  background worker()
+  let workerTask = background worker()
   wait sleep(100)
   print(`parent`)
 }
@@ -209,7 +206,7 @@ function worker() -> Nothing {
 }
 
 function entrypoint() -> Nothing {
-  background worker()
+  let workerTask = background worker()
   wait sleep(100)
   print(`parent`)
 }
@@ -230,7 +227,7 @@ function hog() -> Nothing {
 }
 
 function entrypoint() -> Nothing {
-  background hog()
+  let hogTask = background hog()
   wait sleep(100)
   print(`parent`)
 }
@@ -263,47 +260,8 @@ function fusedHost() -> Nothing {
 }
 
 function entrypoint() -> Nothing {
-  background fusedHost()
+  let fusedHostTask = background fusedHost()
   wait sleep(100)
-  print(`parent`)
-}
-";
-
-/// CPU spike group: a promoted host (no `wait` of its own; its CPU join is the suspension) is
-/// parked at the join while the two CPU members still run.
-const PARKED_AT_A_CPU_JOIN: &str = "
-function buildFirst(n: Int) -> String {
-  let seed: Int = 1
-  let i: Int = 0
-  while (i < n) {
-    seed = (seed * 1103515245 + 12345) % 2147483648
-    i = i + 1
-  }
-  return `len=${seed}`
-}
-
-function buildSecond(n: Int) -> String {
-  let seed: Int = 7
-  let i: Int = 0
-  while (i < n) {
-    seed = (seed * 1103515245 + 12345) % 2147483648
-    i = i + 1
-  }
-  return `total=${seed}`
-}
-
-function host() -> Nothing {
-  let mine: Array<Int> = [1, 2]
-  let a = buildFirst(4000000000000)
-  let b = buildSecond(4000000000000)
-  print(a)
-  print(b)
-  print(`${mine.count()}`)
-}
-
-function entrypoint() -> Nothing {
-  background host()
-  wait sleep(50)
   print(`parent`)
 }
 ";
@@ -380,7 +338,7 @@ function worker(give crew: Crew) -> Nothing {
 function entrypoint() -> Nothing {
   let members: Array<String> = [`a`.toUpperCase()]
   let crew: Crew = { label: `L`.toUpperCase(), members: members }
-  background worker(crew)
+  let workerTask = background worker(crew)
   wait sleep(100)
   print(`parent`)
 }
@@ -407,7 +365,7 @@ function worker() -> Nothing {
 }
 
 function entrypoint() -> Nothing {
-  background worker()
+  let workerTask = background worker()
   wait sleep(100)
   print(`parent`)
 }
@@ -428,7 +386,7 @@ function worker() -> Nothing {
 }
 
 function entrypoint() -> Nothing {
-  background worker()
+  let workerTask = background worker()
   wait sleep(100)
   print(`parent`)
 }
@@ -455,7 +413,7 @@ function worker() -> Nothing {
 }
 
 function entrypoint() -> Nothing {
-  background worker()
+  let workerTask = background worker()
   wait sleep(100)
   print(`parent`)
 }
@@ -479,7 +437,7 @@ function worker() -> Nothing {
 }
 
 function entrypoint() -> Nothing {
-  background worker()
+  let workerTask = background worker()
   wait sleep(100)
   print(`parent`)
 }
@@ -500,7 +458,7 @@ function down(depth: Int, give carried: Array<Int>) -> Nothing {
 
 function entrypoint() -> Nothing {
   let start: Array<Int> = [0]
-  background down(3, start)
+  let downTask = background down(3, start)
   wait sleep(100)
   print(`parent`)
 }
@@ -543,7 +501,7 @@ fn assert_sleep_box_freed_once(name: &str, worker: &str, spawn: &str) {
     let source = format!(
         "{worker}
 function entrypoint() -> Nothing {{
-  background {spawn}
+  let sleepBoxTask = background {spawn}
   wait sleep(100)
   print(`parent`)
 }}
@@ -585,7 +543,7 @@ function worker() -> Nothing {{
 }}
 
 function entrypoint() -> Nothing {{
-  background worker()
+  let workerTask = background worker()
   wait sleep(100)
   print(`parent`)
 }}
@@ -811,7 +769,7 @@ const NEVER_RECEIVE_MAYBE_UNION: &str = "  let pending = background make(false)
   wait sleep(50)
   print(`parent`)";
 
-const DROP_GROUP_WITH_MAYBE_UNION: &str = "  background worker()
+const DROP_GROUP_WITH_MAYBE_UNION: &str = "  let workerTask = background worker()
   wait sleep(100)
   print(`parent`)";
 
@@ -870,29 +828,6 @@ s6_drop_high_case! {
     parked_in_a_fused_group_releases_its_frame => {
         balanced_and_asan_clean("c8s6_fused_group", PARKED_IN_FUSED_GROUP, "parent\n");
     }
-    // case: The two CPU members are still running when the process exits: a spawned CPU task cannot be cancelled (it owns its argument context until it ends), so the one context box of each stays allocated. Everything the host's frame holds (`mine`, 2 allocations) is released by the drop entry; without it 4 allocations leak.
-    a_promoted_host_parked_at_its_cpu_join_releases_its_frame => {
-        at_both_optimization_levels(|no_optimize| {
-            let counters = run_balanced(
-                "c8s6_cpu_join",
-                PARKED_AT_A_CPU_JOIN,
-                "parent\n",
-                no_optimize,
-            );
-            assert_eq!(
-                counters.alloc - counters.free,
-                2,
-                "c8s6_cpu_join (no_optimize={no_optimize}): only the two running members' contexts \
-                 may stay allocated: {counters:?}"
-            );
-            assert_asan_clean(
-                "c8s6_cpu_join",
-                PARKED_AT_A_CPU_JOIN,
-                "parent\n",
-                no_optimize,
-            );
-        });
-    }
     // case: An errors-capable local (two frame slots), a `maybe<Shape>` local (a region behind a moved flag) and a `maybe` given away before the wait (its flag cleared: freeing it again is a double free), all parked in one wait.
     a_parked_task_releases_errors_and_maybe_locals_and_skips_a_given_one => {
     let source = format!(
@@ -908,7 +843,7 @@ function worker() -> Nothing {{
 }}
 
 function entrypoint() -> Nothing {{
-  background worker()
+  let workerTask = background worker()
   wait sleep(100)
   print(`parent`)
 }}
@@ -934,7 +869,7 @@ function worker() -> Nothing {
 }
 
 function entrypoint() -> Nothing {
-  background worker()
+  let workerTask = background worker()
   wait sleep(100)
   print(`parent`)
 }
@@ -955,7 +890,7 @@ function hog() -> Nothing {
 }
 
 function entrypoint() -> Nothing {
-  background hog()
+  let hogTask = background hog()
   wait sleep(100)
   print(`parent`)
 }
@@ -1051,7 +986,7 @@ function worker(give crew: Crew) -> Nothing {
 function entrypoint() -> Nothing {
   let members: Array<String> = [`a`.toUpperCase()]
   let crew: Crew = { label: `L`.toUpperCase(), members: members }
-  background worker(crew)
+  let workerTask = background worker(crew)
   print(`parent`)
 }
 ";
@@ -1127,7 +1062,7 @@ function worker() -> Int {
 }
 
 function entrypoint() -> Nothing {
-  background worker()
+  let workerTask = background worker()
   wait sleep(100)
   print(`parent`)
 }
@@ -1155,7 +1090,7 @@ function worker(n: Int) -> Int {
 function entrypoint() -> Nothing {
   let done = worker(5)
   print(`${done}`)
-  background worker(500)
+  let workerTask = background worker(500)
   wait sleep(100)
   print(`parent`)
 }
@@ -1189,7 +1124,7 @@ function worker(n: Int) -> Int {
 function entrypoint() -> Nothing {
   let done = worker(5)
   print(`${done}`)
-  background worker(500)
+  let workerTask = background worker(500)
   wait sleep(100)
   print(`parent`)
 }

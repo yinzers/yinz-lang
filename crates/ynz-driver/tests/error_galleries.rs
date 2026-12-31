@@ -569,6 +569,32 @@ fn low_v0_4_tier1_lint_gallery_loses_an_out_of_bounds_or_out_of_precision_error(
 }
 
 #[test]
+fn low_v0_4_boolean_words_gallery_loses_a_symbol_refusal_or_the_not_parentheses_error() {
+    let (stderr, code) = compile_gallery(&gallery("v0_4_boolean_words_errors.ynz"));
+    assert_ne!(code, 0, "v0_4 boolean words gallery must exit non-zero");
+
+    let error_count = count_errors(&stderr);
+    assert_eq!(
+        error_count, 4,
+        "v0_4 boolean words gallery must produce exactly 4 errors, one per trigger; got \
+         {error_count}.\nstderr:\n{stderr}"
+    );
+
+    for (label, phrase) in [
+        ("`&&` names `and`", "`&&` is not how Yinz writes \"and\"."),
+        ("`||` names `or`", "`||` is not how Yinz writes \"or\"."),
+        ("`!` names `not`", "`!` is not how Yinz writes \"not\"."),
+        ("`not` needs parentheses", "`not` needs parentheses here."),
+        ("what-instead", "Write `and`: `if (active and verified)`."),
+    ] {
+        assert!(
+            stderr.contains(phrase),
+            "v0_4 boolean words gallery must include the {label} diagnostic (`{phrase}`); got:\n{stderr}"
+        );
+    }
+}
+
+#[test]
 fn low_v0_3_m10_gallery_loses_a_dynamic_contract_refusal() {
     let (stderr, code) = compile_gallery(&gallery("v0_3_m10_dynamic_errors.ynz"));
     assert_ne!(code, 0, "v0_3_m10 gallery must exit non-zero");

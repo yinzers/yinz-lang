@@ -35,7 +35,7 @@ function countdown(n: Int) -> Nothing {
 }
 
 function entrypoint() -> Nothing {
-  background countdown(3)
+  let countdownTask = background countdown(3)
   wait sleep(500)
   print(`done`)
 }

@@ -5,7 +5,7 @@ use std::{
 
 use lsp_types::Url;
 use salsa::Setter as _;
-use ynz_parser::db::{CompilerDb, SourceFile};
+use ynz_parser::db::{CompilerDb, ProjectFiles, SourceFile, SourceFileRegistry};
 
 use crate::{capabilities::PositionEncoding, position::LineTable};
 
@@ -122,6 +122,20 @@ impl ServerState {
                 }
             }
         }
+    }
+
+    pub fn project_lints(&mut self) -> Vec<ynz_diagnostics::Diagnostic> {
+        if self.project_root.is_none() {
+            return Vec::new();
+        }
+        let mut paths = SourceFileRegistry::all_source_paths(&self.db);
+        paths.sort();
+        let project_files: Vec<SourceFile> = paths
+            .iter()
+            .filter_map(|path| self.db.source_by_path(path))
+            .collect();
+        self.db.set_project_files(project_files);
+        ynz_typeck::project_lint_query(&self.db, ProjectFiles::get(&self.db)).to_vec()
     }
 
     /// Register a new document. Creates the salsa SourceFile input and warms

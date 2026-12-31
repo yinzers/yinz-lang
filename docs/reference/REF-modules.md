@@ -57,7 +57,7 @@ function entrypoint() -> Nothing {
 
 Name the items you need, in braces:
 
-```ynz
+```ynz excerpt
 import { fetchUser, User } from `services/users`
 
 function entrypoint() -> Nothing {
@@ -87,7 +87,7 @@ my-project/
     helpers.ynz
 ```
 
-```ynz
+```ynz excerpt
 // From anywhere in the project:
 import { fetchUser, User } from `services/users`
 import { Player } from `models/player`
@@ -113,7 +113,7 @@ Write the full path to the file: `services/users`.
 
 A relative path is an error:
 
-```ynz
+```ynz error
 import { fetchUser } from `../services/users`
 ```
 
@@ -140,7 +140,7 @@ export function fetchAdmin(id: Int) -> Admin {
 }
 ```
 
-```ynz
+```ynz excerpt
 // entrypoint.ynz
 import { fetchUser as getUser, User } from `services/users`
 import { fetchAdmin as getAdmin, Admin } from `services/admins`
@@ -155,7 +155,7 @@ function entrypoint() -> Nothing {
 
 If two imports use the same name and you don't rename one, the compiler refuses to guess:
 
-```ynz
+```ynz excerpt
 import { Player } from `models/game`
 import { Player } from `external/legacy`
 
@@ -170,7 +170,7 @@ function entrypoint() -> Nothing {
 
 Rename one of them:
 
-```ynz
+```ynz excerpt
 import { Player } from `models/game`
 import { Player as legacyPlayer } from `external/legacy`
 
@@ -188,7 +188,7 @@ function entrypoint() -> Nothing {
 
 Two files that import each other are an error:
 
-```ynz
+```ynz excerpt
 // services/orders.ynz
 import { loadCustomer } from `services/customers`
 
@@ -197,7 +197,7 @@ export function loadOrder(id: Int) -> Int {
 }
 ```
 
-```ynz
+```ynz excerpt
 // services/customers.ynz
 import { loadOrder } from `services/orders`
 
@@ -220,7 +220,7 @@ Move the shared shapes into a third file that both files import.
 
 **No default exports:**
 
-```ynz
+```ynz error
 export default function fetchUser() { }
 ```
 
@@ -232,7 +232,7 @@ Write `export function fetchUser() { }`.
 
 **No `*` imports:**
 
-```ynz
+```ynz error
 import * as users from `services/users`
 ```
 
@@ -246,7 +246,7 @@ Write ``import { fetchUser } from `services/users` ``.
 
 **No imports without a name:**
 
-```ynz
+```ynz error
 import `some-module`
 ```
 
@@ -273,7 +273,7 @@ export function createUser(id: Int) -> String {
 }
 ```
 
-```ynz
+```ynz excerpt
 // entrypoint.ynz
 import { fetchUser, createUser } from `services/users`
 

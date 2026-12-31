@@ -1,0 +1,9 @@
+function worker() -> Nothing {
+  wait sleep(300)
+  print(`worker: done`)
+}
+
+function entrypoint() -> Nothing {
+  let h = background worker()
+  print(`entrypoint: returning`)
+}

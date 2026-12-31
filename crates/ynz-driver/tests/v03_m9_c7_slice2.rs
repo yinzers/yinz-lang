@@ -596,28 +596,27 @@ case!(
 
 // ── Item 8: provenance must not read a builtin as a user function ───────────────────────────
 
-const BUILTIN_OR_SHADOWED: &str = "
-function or(share first: Array<Int>, share second: Array<Int>) -> Array<Int> {
-  return first.copy()
+const BUILTIN_FIRST_SHADOWED: &str = "
+function first(share left: Array<Int>, share right: Array<Int>) -> Array<Int> {
+  return left.copy()
 }
 
 function entrypoint() -> Nothing {
-  let rows: Map<Int, Array<Int>> = {0: [1, 2]}
-  let found = rows.get(0)
+  let rows: Array<Array<Int>> = [[1, 2]]
+  let picked = rows.first()
   let backup: Array<Int> = [7]
-  let picked = found.or(backup)
-  let again = or(backup, backup)
+  let again = first(backup, backup)
   print(picked.count())
   print(again.count())
 }
 ";
 
 case!(
-    a_builtin_or_is_not_classified_by_a_user_function_of_the_same_name,
-    BUILTIN_OR_SHADOWED,
+    a_builtin_first_is_not_classified_by_a_user_function_of_the_same_name,
+    BUILTIN_FIRST_SHADOWED,
     "2\n1\n",
     Balance::Heap,
-    "`found.or(backup)` read as a call of the user's `or` is `Fresh`: `picked` becomes a second owner of `backup` and frees it twice (High)"
+    "`rows.first()` read as a call of the user's `first` is `Fresh`: `picked` becomes a second owner of the list's item and frees it twice (High)"
 );
 
 // ── Item 2: a field read that outlives its owner is a copy, released once ──────────────────

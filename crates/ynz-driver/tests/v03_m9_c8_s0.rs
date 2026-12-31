@@ -132,7 +132,7 @@ function worker(give rows: Array<Int>) -> Nothing {
 
 function entrypoint() -> Nothing {
   let rows: Array<Int> = [10, 20, 30]
-  background worker(rows)
+  let workerTask = background worker(rows)
   print(`parent`)
 }
 ";
@@ -160,7 +160,7 @@ function worker() -> Nothing {
 }
 
 function entrypoint() -> Nothing {
-  background worker()
+  let workerTask = background worker()
   print(`parent`)
 }
 ";

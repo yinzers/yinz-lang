@@ -1,0 +1,10 @@
+function worker() -> Nothing {
+  wait sleep(300)
+  print(`worker: done`)
+}
+
+function entrypoint() -> Nothing {
+  background worker()
+  let zero = 0
+  print((10 / zero).toString())
+}

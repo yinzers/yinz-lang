@@ -36,11 +36,20 @@ impl UnusedVariables {
             ) else {
                 return;
             };
-            format!(
-                "Keep the call and delete `{}`, so the line becomes `{}`. The call still runs; only its unused result is dropped.",
-                declaration.trim(),
-                first_line(value)
-            )
+            if matches!(binding.value.node(), LintNode::Background(_)) {
+                format!(
+                    "Delete `{}`, so the line becomes `{}`. The task then has no handle, so it runs to its end and the program waits for it when `entrypoint` returns. With the handle, the task is stopped when `{}` goes out of scope, so keep the line as it is if you want that.",
+                    declaration.trim(),
+                    first_line(value),
+                    binding.name
+                )
+            } else {
+                format!(
+                    "Keep the call and delete `{}`, so the line becomes `{}`. The call still runs; only its unused result is dropped.",
+                    declaration.trim(),
+                    first_line(value)
+                )
+            }
         } else {
             format!("Delete the line `{}`.", first_line(statement))
         };

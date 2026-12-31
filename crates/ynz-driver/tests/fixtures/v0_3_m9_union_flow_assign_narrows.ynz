@@ -1,0 +1,74 @@
+shape Circle {
+  radius: Number
+  label: String
+}
+
+shape Square {
+  side: Number
+  label: String
+}
+
+shape Figure = Circle | Square
+
+function mk(index: Int) -> Figure {
+  if (index % 2 == 0) {
+    let circle: Circle = { radius: 5.0, label: `circle${index}` }
+    return circle
+  }
+  let square: Square = { side: 2.0, label: `square${index}` }
+  return square
+}
+
+function describe(share held: Square) -> String {
+  return held.label
+}
+
+function inIfBody() -> Nothing {
+  let fig: Figure = mk(0)
+  if (fig is Circle) {
+    print(fig.label)
+    let swapped: Square = { side: 4.0, label: `swapped` }
+    fig = swapped
+    print(fig.side)
+    print(describe(fig))
+    let copied: Square = fig.copy()
+    print(copied.label)
+    fig = mk(1)
+    let again: Square = { side: 5.0, label: `again` }
+    fig = again
+    print(fig.label)
+  }
+}
+
+function inArm() -> Nothing {
+  let fig: Figure = mk(2)
+  if (fig) {
+    is Circle => {
+      let swapped: Square = { side: 6.0, label: `arm swapped` }
+      fig = swapped
+      print(fig.side)
+      print(fig.label)
+    }
+    is Square => {
+      print(`square`)
+    }
+  }
+}
+
+function inEarlyReturnTail() -> Nothing {
+  let fig: Figure = mk(3)
+  if (not (fig is Square)) {
+    return
+  }
+  let swapped: Circle = { radius: 7.0, label: `tail swapped` }
+  fig = swapped
+  print(fig.radius)
+  print(fig.label)
+}
+
+function entrypoint() -> Nothing {
+  inIfBody()
+  inArm()
+  inEarlyReturnTail()
+  print(`end`)
+}

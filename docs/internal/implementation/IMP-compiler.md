@@ -123,13 +123,13 @@ The language server (LSP implementation) does incremental analysis, not full-pro
 - **Type errors** — per function, re-runs when function body changes
 - **Ownership violations** — per function, re-runs when function body or its callees change
 - **Unused imports** — per file, lightweight
+- **Unused exports** — project-wide, one query that joins each file's memoized export and import lists; an edit re-reads only the edited file's lists
 - **Missing return paths** — per function
 - **Autocomplete** — served from the export index (always cached, updated on save)
 
 ### What's NOT incremental (runs on save, not on keystroke):
 - Duplicate code detection — requires cross-file analysis, heavier
 - Execution plan visualization — requires full dependency graph for the function
-- Project-wide unused export analysis — requires full import graph traversal
 
 ### Performance targets:
 - Autocomplete response: < 50ms

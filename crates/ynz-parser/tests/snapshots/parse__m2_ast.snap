@@ -220,35 +220,35 @@ Module {
                                                     "count",
                                                     SourceSpan {
                                                         file: "test.ynz",
-                                                        start: 162,
-                                                        end: 167,
+                                                        start: 163,
+                                                        end: 168,
                                                     },
                                                 ),
                                                 rhs: IntLit(
                                                     0,
                                                     SourceSpan {
                                                         file: "test.ynz",
-                                                        start: 170,
-                                                        end: 171,
+                                                        start: 171,
+                                                        end: 172,
                                                     },
                                                 ),
                                                 span: SourceSpan {
                                                     file: "test.ynz",
-                                                    start: 162,
-                                                    end: 171,
+                                                    start: 163,
+                                                    end: 172,
                                                 },
                                             },
                                             span: SourceSpan {
                                                 file: "test.ynz",
                                                 start: 151,
-                                                end: 171,
+                                                end: 172,
                                             },
                                         },
                                     ],
                                     span: SourceSpan {
                                         file: "test.ynz",
                                         start: 145,
-                                        end: 173,
+                                        end: 174,
                                     },
                                 },
                             ),
@@ -257,13 +257,13 @@ Module {
                     span: SourceSpan {
                         file: "test.ynz",
                         start: 37,
-                        end: 175,
+                        end: 176,
                     },
                 },
                 span: SourceSpan {
                     file: "test.ynz",
                     start: 0,
-                    end: 175,
+                    end: 176,
                 },
                 name_span: SourceSpan {
                     file: "test.ynz",
@@ -279,6 +279,6 @@ Module {
     span: SourceSpan {
         file: "test.ynz",
         start: 0,
-        end: 175,
+        end: 176,
     },
 }

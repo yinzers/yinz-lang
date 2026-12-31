@@ -1,0 +1,95 @@
+shape Circle {
+  radius: Number
+}
+
+shape Square {
+  side: Number
+}
+
+shape Triangle {
+  width: Number
+}
+
+shape Figure = Circle | Square
+
+shape Solid = Circle | Square | Triangle
+
+function radiusOf(share fig: Figure) -> Number {
+  if (not (fig is Circle)) {
+    return 0.0
+  }
+  return fig.radius
+}
+
+function sideOf(share fig: Figure) -> Number {
+  if (fig is Circle) {
+    return 0.0
+  }
+  return fig.side
+}
+
+function bothOf(share left: Figure, share right: Figure) -> Number {
+  if (not (left is Circle) or not (right is Square)) {
+    return 0.0
+  }
+  return left.radius + right.side
+}
+
+function notTriangle(share solid: Solid) -> Number {
+  if (solid is Triangle) {
+    return 0.0
+  }
+  if (solid is Square) {
+    return solid.side
+  }
+  return 7.0
+}
+
+function nested(share fig: Figure, share flag: Boolean) -> Number {
+  if (flag) {
+    if (not (fig is Circle)) {
+      return 1.0
+    }
+    print(fig.radius)
+  }
+  print(radiusOf(fig))
+  return 2.0
+}
+
+function matched(share fig: Figure, share code: Int) -> Number {
+  if (code) {
+    1 => {
+      if (not (fig is Circle)) {
+        return 1.0
+      }
+      print(fig.radius)
+    }
+    2 => {
+      print(radiusOf(fig))
+    }
+  }
+  return 3.0
+}
+
+function entrypoint() -> Nothing {
+  let c: Circle = { radius: 5.0 }
+  let s: Square = { side: 3.0 }
+  let t: Triangle = { width: 4.0 }
+  let fig: Figure = c
+  let other: Figure = s
+  let solid: Solid = t
+  print(radiusOf(fig))
+  print(radiusOf(other))
+  print(sideOf(fig))
+  print(sideOf(other))
+  print(bothOf(fig, other))
+  print(bothOf(other, fig))
+  print(notTriangle(solid))
+  print(nested(fig, true))
+  print(nested(other, true))
+  print(nested(fig, false))
+  print(matched(fig, 1))
+  print(matched(other, 1))
+  print(matched(other, 2))
+  print(`end`)
+}

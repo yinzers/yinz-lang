@@ -119,7 +119,7 @@ function entrypoint() -> Nothing {
 const STRING_LOOP_KEEPS: &str = "
 function firstVowel(word: String) -> String {
   for (letter in word) {
-    if (letter == `e` || letter == `o`) {
+    if (letter == `e` or letter == `o`) {
       return letter
     }
   }

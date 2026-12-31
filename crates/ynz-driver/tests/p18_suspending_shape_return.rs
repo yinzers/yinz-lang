@@ -304,7 +304,7 @@ function worker() -> Nothing {
 }
 
 function entrypoint() -> Nothing {
-  background worker()
+  let workerTask = background worker()
   wait sleep(100)
   print(`parent`)
 }

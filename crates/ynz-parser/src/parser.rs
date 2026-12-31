@@ -1762,37 +1762,7 @@ impl<'a> Parser<'a> {
             ));
         }
 
-        let mut cond = self.parse_expr(0);
-
-        // M6: `if (x is TypeName)` condition form — wrap as Expr::Is after condition parse.
-        if matches!(self.peek(), Token::Is) {
-            let is_start = cond.span().start;
-            self.advance(); // consume `is`
-            let ty_span = self.current_span();
-            let ty_name = if let Token::Identifier(n) = self.peek().clone() {
-                self.record_type_name(&ty_span);
-                let n2 = n.clone();
-                self.advance();
-                n2
-            } else {
-                self.diags.push(Diagnostic::error(
-                    self.current_span(),
-                    "Expected a type name after `is`.",
-                    "Write `if (x is Circle)` where `Circle` is a union variant type.",
-                    "`is` checks which variant of a union type a value is at runtime.",
-                ));
-                String::new()
-            };
-            let is_end = self.current_span().start;
-            cond = Expr::Is {
-                expr: Box::new(cond),
-                ty: TypePath {
-                    name: ty_name,
-                    span: ty_span,
-                },
-                span: SourceSpan::new(self.file, is_start, is_end),
-            };
-        }
+        let cond = self.parse_expr(0);
 
         if self.expect(&Token::RParen).is_none() {
             self.diags.push(Diagnostic::error(
@@ -2633,13 +2603,13 @@ impl<'a> Parser<'a> {
     /// Parse an expression with the given minimum binding power.
     ///
     /// Binding powers follow the operator precedence table in `spec/operators.md`:
-    ///   `||`=2  `&&`=4  `|`=6  `^`=8  `&`=10  `==`/`!=`=12
+    ///   `or`=2  `and`=4  `|`=6  `^`=8  `&`=10  `==`/`!=`=12
     ///   `<`/`>`/`<=`/`>=`=14  `<<`/`>>`=16  `+`/`-`=18  `*`/`/`/`%`=20
     ///
     /// Call (postfix `(`) and method-call (postfix `.`) have the highest
     /// effective priority: they are consumed greedily before any infix check.
     ///
-    /// Unary prefix operators (`-`, `!`, `~`) use right-BP=21 (higher than `*`/`/`).
+    /// Unary prefix operators (`-`, `~`) use right-BP=21 (higher than `*`/`/`).
     pub fn parse_expr(&mut self, min_bp: u8) -> Expr {
         if self.expr_depth >= 256 {
             let span = self.current_span();
@@ -2661,7 +2631,7 @@ impl<'a> Parser<'a> {
             return Expr::Error(span);
         }
         self.expr_depth += 1;
-        let mut lhs = self.parse_prefix();
+        let mut lhs = self.parse_prefix(min_bp);
 
         loop {
             // Postfix (highest precedence): call `(`, method `.`, index `[`, generic call `<`
@@ -2690,6 +2660,14 @@ impl<'a> Parser<'a> {
                 _ => {}
             }
 
+            if matches!(self.peek(), Token::Is) && !self.peek_is_arm_pattern() {
+                if IS_CHECK_BP <= min_bp {
+                    break;
+                }
+                lhs = self.parse_is_check(lhs);
+                continue;
+            }
+
             // Binary infix
             let Some((lbp, rbp)) = infix_bp(self.peek()) else {
                 break;
@@ -2714,7 +2692,45 @@ impl<'a> Parser<'a> {
         lhs
     }
 
-    fn parse_prefix(&mut self) -> Expr {
+    fn peek_is_arm_pattern(&self) -> bool {
+        matches!(self.peek(), Token::Is)
+            && matches!(self.peek_ahead(1), Token::Identifier(_))
+            && *self.peek_ahead(2) == Token::FatArrow
+    }
+
+    fn parse_is_check(&mut self, lhs: Expr) -> Expr {
+        let is_start = lhs.span().start;
+        self.advance(); // consume `is`
+        let ty_span = self.current_span();
+        let ty_name = if let Token::Identifier(name) = self.peek().clone() {
+            self.record_type_name(&ty_span);
+            self.advance();
+            name
+        } else {
+            self.diags.push(Diagnostic::error(
+                self.current_span(),
+                "Expected a type name after `is`.",
+                "Write `if (x is Circle)` where `Circle` is a union variant type.",
+                "`is` checks which variant of a union type a value is at runtime.",
+            ));
+            String::new()
+        };
+        let is_end = if ty_name.is_empty() {
+            ty_span.start
+        } else {
+            ty_span.end
+        };
+        Expr::Is {
+            expr: Box::new(lhs),
+            ty: TypePath {
+                name: ty_name,
+                span: ty_span,
+            },
+            span: SourceSpan::new(self.file, is_start, is_end),
+        }
+    }
+
+    fn parse_prefix(&mut self, min_bp: u8) -> Expr {
         match self.peek() {
             Token::Minus => {
                 let span = self.current_span();
@@ -2727,10 +2743,18 @@ impl<'a> Parser<'a> {
                     span: SourceSpan::new(self.file, span.start, end),
                 }
             }
-            Token::Bang => {
+            Token::Not => {
                 let span = self.current_span();
+                if min_bp > NOT_OPERAND_MAX_CONTEXT_BP {
+                    self.diags.push(Diagnostic::error(
+                        span.clone(),
+                        "`not` needs parentheses here.",
+                        "Put the `not` part in parentheses: `x == (not y)`.",
+                        "`not` covers everything to its right, so without parentheses it would also cover the rest of the comparison, and the line would not mean what it reads like.",
+                    ));
+                }
                 self.advance();
-                let operand = self.parse_expr(21);
+                let operand = self.parse_expr(NOT_OPERAND_BP);
                 let end = operand.span().end;
                 Expr::UnaryOp {
                     op: UnaryOpKind::Not,
@@ -3380,6 +3404,12 @@ impl<'a> Parser<'a> {
                 let span = self.current_span();
                 self.advance();
                 (n, span)
+            }
+            Token::And | Token::Or | Token::Not => {
+                let span = self.current_span();
+                let word = token_display(self.peek()).to_string();
+                self.advance();
+                (word, span)
             }
             _ => {
                 let span = self.current_span();
@@ -4350,8 +4380,8 @@ impl<'a> Parser<'a> {
             Token::GtEq => BinOpKind::GtEq,
             Token::EqEq => BinOpKind::EqEq,
             Token::NotEq => BinOpKind::NotEq,
-            Token::AmpAmp => BinOpKind::And,
-            Token::PipePipe => BinOpKind::Or,
+            Token::And => BinOpKind::And,
+            Token::Or => BinOpKind::Or,
             Token::Amp => BinOpKind::BitAnd,
             Token::Pipe => BinOpKind::BitOr,
             Token::Caret => BinOpKind::BitXor,
@@ -4371,8 +4401,8 @@ impl<'a> Parser<'a> {
 /// making rbp = lbp + 1 so the same-level operator on the right stops recursion.
 ///
 /// `spec/operators.md` level → BP mapping (level 12 = loosest, level 3 = tightest):
-///   level 12 `||`         → lbp=2,  rbp=3
-///   level 11 `&&`         → lbp=4,  rbp=5
+///   level 12 `or`         → lbp=2,  rbp=3
+///   level 11 `and`        → lbp=4,  rbp=5
 ///   level 10 `|`          → lbp=6,  rbp=7
 ///   level  9 `^`          → lbp=8,  rbp=9
 ///   level  8 `&`          → lbp=10, rbp=11
@@ -4381,10 +4411,16 @@ impl<'a> Parser<'a> {
 ///   level  5 `<<` `>>`    → lbp=16, rbp=17
 ///   level  4 `+` `-`      → lbp=18, rbp=19
 ///   level  3 `*` `/` `%`  → lbp=20, rbp=21
+pub const IS_CHECK_BP: u8 = 12;
+
+const NOT_OPERAND_BP: u8 = 4;
+
+const NOT_OPERAND_MAX_CONTEXT_BP: u8 = 5;
+
 pub fn infix_bp(tok: &Token) -> Option<(u8, u8)> {
     match tok {
-        Token::PipePipe => Some((2, 3)),
-        Token::AmpAmp => Some((4, 5)),
+        Token::Or => Some((2, 3)),
+        Token::And => Some((4, 5)),
         Token::Pipe => Some((6, 7)),
         Token::Caret => Some((8, 9)),
         Token::Amp => Some((10, 11)),
@@ -4427,6 +4463,9 @@ fn token_as_keyword_name(tok: &Token) -> Option<&'static str> {
         Token::Import => Some("import"),
         Token::Export => Some("export"),
         Token::Sensitive => Some("sensitive"),
+        Token::And => Some("and"),
+        Token::Or => Some("or"),
+        Token::Not => Some("not"),
         _ => None,
     }
 }
@@ -4459,9 +4498,9 @@ fn token_display(tok: &Token) -> &str {
         Token::LtEq => "<=",
         Token::Gt => ">",
         Token::GtEq => ">=",
-        Token::AmpAmp => "&&",
-        Token::PipePipe => "||",
-        Token::Bang => "!",
+        Token::And => "and",
+        Token::Or => "or",
+        Token::Not => "not",
         Token::Amp => "&",
         Token::Pipe => "|",
         Token::Caret => "^",

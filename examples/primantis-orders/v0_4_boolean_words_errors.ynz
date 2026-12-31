@@ -1,0 +1,19 @@
+// v0.4 boolean-words error gallery: `and`, `or` and `not` are the words for boolean logic.
+//
+// Every block below intentionally triggers one error.
+// Run `ynz build v0_4_boolean_words_errors.ynz` to see all the diagnostics.
+
+function entrypoint() -> Nothing {
+  const active = true
+  const verified = false
+  const banned = false
+
+  // WHY: `&&` is not Yinz; the error names `and`.
+  print(active && verified)
+  // WHY: `||` is not Yinz; the error names `or`.
+  print(active || verified)
+  // WHY: `!` is not Yinz; the error names `not`.
+  print(!banned)
+  // WHY: `not` covers everything to its right, so on the right side of `==` it needs parentheses.
+  print(active == not banned)
+}

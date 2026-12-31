@@ -154,9 +154,13 @@ function entrypoint() -> Nothing {{
 }
 
 #[test]
-fn high_a_parent_dropped_while_borrowing_members_run_frees_nothing_they_still_read() {
+fn high_exit_waits_for_a_host_whose_members_still_run_so_nothing_they_read_is_freed() {
     at_both_optimization_levels(|no_optimize| {
-        let rounds = if no_optimize { "2000000" } else { "60000000" };
+        let (rounds, total) = if no_optimize {
+            ("2000000", "30000000")
+        } else {
+            ("60000000", "900000000")
+        };
         let program = dropped_parent_program(rounds);
         let built = build_source(&program, "typed_member_dropped_parent", no_optimize);
         let ir = std::fs::read_to_string(&built.ir).expect("read IR");
@@ -164,13 +168,14 @@ fn high_a_parent_dropped_while_borrowing_members_run_frees_nothing_they_still_re
         let sanitized = support::run_asan_binary_until_tasks_finish(&support::build_asan(&built));
         assert!(
             !sanitized.stderr.contains("AddressSanitizer"),
-            "no_optimize={no_optimize}: a member read memory its dropped parent freed:\n{}",
+            "no_optimize={no_optimize}: a member read memory its parent freed:\n{}",
             sanitized.stderr
         );
         assert_eq!(sanitized.exit_code, 0, "{}", sanitized.stderr);
         assert_eq!(
-            sanitized.stdout, "start\nstill running\n",
-            "the host must still have been running when the program ended"
+            sanitized.stdout,
+            format!("start\nstill running\n{total}\n{total}\n"),
+            "the program must wait for the host and its members, then print what they computed"
         );
     });
 }

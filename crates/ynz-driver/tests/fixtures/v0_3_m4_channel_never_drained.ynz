@@ -8,7 +8,7 @@ function stubbornProducer(lend out: Channel<Int>) -> Nothing {
 
 function entrypoint() -> Nothing {
   let ch: Channel<Int> = Channel<Int>(1)
-  background stubbornProducer(ch)
+  let producerTask = background stubbornProducer(ch)
   wait sleep(30)
   print(`parent exits while producer stays backpressured`)
 }

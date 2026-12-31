@@ -682,7 +682,7 @@ fn expr_source_text(expr: &Expr) -> String {
         Expr::UnaryOp { op, operand, .. } => {
             let symbol = match op {
                 UnaryOpKind::Neg => "-",
-                UnaryOpKind::Not => "!",
+                UnaryOpKind::Not => "not ",
                 UnaryOpKind::BitNot => "~",
             };
             format!("{symbol}{}", operand_text(operand))
@@ -717,8 +717,8 @@ fn binop_symbol(op: &BinOpKind) -> &'static str {
         BinOpKind::Gt => ">",
         BinOpKind::EqEq => "==",
         BinOpKind::NotEq => "!=",
-        BinOpKind::And => "&&",
-        BinOpKind::Or => "||",
+        BinOpKind::And => "and",
+        BinOpKind::Or => "or",
         BinOpKind::BitAnd => "&",
         BinOpKind::BitOr => "|",
         BinOpKind::BitXor => "^",
@@ -1055,6 +1055,7 @@ pub struct TypedModule {
     /// `return`, shape field, built-in method argument); codegen wraps exactly these
     /// expressions, at the one place it lowers an expression, and nowhere else.
     pub union_coercions: std::collections::HashMap<(usize, usize), UnionCoercion>,
+    pub union_flow: crate::narrow::UnionFlow,
     /// Every expression typeck accepted as a concrete shape where a `dynamic Contract` value is
     /// expected (call argument, annotated `let`, array literal item, array method argument),
     /// keyed by the expression's `(span.start, span.end)`. Codegen builds the `{ data, table }`
@@ -1156,6 +1157,7 @@ impl TypedModule {
             background_arg_sole_holder: self.background_arg_sole_holder.clone(),
             stores_handed_over: self.stores_handed_over.clone(),
             union_coercions: self.union_coercions.clone(),
+            union_flow: self.union_flow.clone(),
             dynamic_widenings: self.dynamic_widenings.clone(),
             cross_thread_padded_shapes: self.cross_thread_padded_shapes.clone(),
             back_edge_yield_admitted: self.back_edge_yield_admitted.clone(),
@@ -1317,7 +1319,6 @@ fn check_one_pass(
         mono_table: MonomorphizationTable::default(),
         generic_call_instances: crate::generics::GenericCallInstances::default(),
         maybe_non_none: HashSet::new(),
-        union_narrowed: HashMap::new(),
         union_aliases: shape_table.union_aliases.clone(),
         errors_success_narrowed: HashSet::new(),
         errors_consumed: HashSet::new(),
@@ -1348,6 +1349,7 @@ fn check_one_pass(
         loop_row_handovers: Default::default(),
         handover_string_last_read: HashMap::new(),
         union_coercions: HashMap::new(),
+        union_flow: crate::narrow::UnionFlow::default(),
         dynamic_widenings: HashMap::new(),
         next_arc_group: 0,
         conduit_root_spans: HashSet::new(),
@@ -1432,6 +1434,7 @@ fn check_one_pass(
         background_arg_sole_holder: checker.bg_sole_holder,
         stores_handed_over: checker.stores_handed_over,
         union_coercions: checker.union_coercions,
+        union_flow: checker.union_flow,
         dynamic_widenings: checker.dynamic_widenings,
         cross_thread_padded_shapes: checker.padded_shapes,
         back_edge_yield_admitted: checker.back_edge_yield_admitted,
@@ -1518,7 +1521,6 @@ pub fn check_with_kernel_mode(
         mono_table: MonomorphizationTable::default(),
         generic_call_instances: crate::generics::GenericCallInstances::default(),
         maybe_non_none: HashSet::new(),
-        union_narrowed: HashMap::new(),
         union_aliases: shape_table.union_aliases.clone(),
         errors_success_narrowed: HashSet::new(),
         errors_consumed: HashSet::new(),
@@ -1544,6 +1546,7 @@ pub fn check_with_kernel_mode(
         loop_row_handovers: Default::default(),
         handover_string_last_read: HashMap::new(),
         union_coercions: HashMap::new(),
+        union_flow: crate::narrow::UnionFlow::default(),
         dynamic_widenings: HashMap::new(),
         next_arc_group: 0,
         conduit_root_spans: HashSet::new(),
@@ -1616,6 +1619,7 @@ pub fn check_with_kernel_mode(
         background_arg_sole_holder: checker.bg_sole_holder,
         stores_handed_over: checker.stores_handed_over,
         union_coercions: checker.union_coercions,
+        union_flow: checker.union_flow,
         dynamic_widenings: checker.dynamic_widenings,
         cross_thread_padded_shapes: checker.padded_shapes,
         back_edge_yield_admitted: checker.back_edge_yield_admitted,
@@ -1999,9 +2003,9 @@ struct Checker<'b> {
 
     // ── Flow-sensitive sets (reset per function; persist through if/else branches) ──
     //
-    // `maybe_non_none` and `union_narrowed` are intentionally NOT reset between
-    // functions — they track narrowing that may span nested scope levels within a
-    // single function and are cleared at the start of each new function by
+    // `maybe_non_none` is intentionally NOT reset between
+    // functions — it tracks narrowing that may span nested scope levels within a
+    // single function and is cleared at the start of each new function by
     // `check_function`.  `errors_success_narrowed` and `errors_consumed` are
     // explicitly cleared in `check_function` (see lines ~165-166).
     //
@@ -2009,14 +2013,8 @@ struct Checker<'b> {
     //   errors_success_narrowed — cleared at the start of each function
     //   errors_consumed          — cleared at the start of each function
     //   maybe_non_none           — managed per scope-push/pop inside if-guards
-    //   union_narrowed           — managed per is-arm scope
     /// Flow-sensitive tracking: binding names known to be non-none inside an `.exists()` guard.
     maybe_non_none: HashSet<String>,
-    /// M6: binding names narrowed to a specific union variant inside an `is`-arm body.
-    /// Maps binding name → (narrowed variant type, the narrowed binding's `defined_at`). The
-    /// overlay applies only while the name still resolves to that binding: a `let` in the arm
-    /// that reuses the name is a different binding (`active_union_narrowing`).
-    union_narrowed: HashMap<String, (Type, SourceSpan)>,
     /// Flow-sensitive: binding IDENTITIES (`ScopeEntry::alias_class`, not names) known to be
     /// in the success state after a `.failed() == false` check or after auto-propagation
     /// fired. These bindings have narrowed from `ErrorsCapable<T>` to `T`.
@@ -2109,6 +2107,7 @@ struct Checker<'b> {
     handover_string_last_read: HashMap<(usize, usize), (usize, usize)>,
     /// The record `TypedModule::union_coercions` is moved from (`record_union_coercion`).
     union_coercions: HashMap<(usize, usize), UnionCoercion>,
+    union_flow: crate::narrow::UnionFlow,
     dynamic_widenings: HashMap<(usize, usize), crate::dynamic_use::DynamicWidening>,
 
     /// v0.3-M8 Phase 5: the next Auto-Arc group id (minted per admitted group, module-wide).
@@ -2409,6 +2408,7 @@ impl<'b> Checker<'b> {
                     origin: Origin::Param(param.ownership.clone()),
                     alias_class,
                     defined_at: param.name_span.clone(),
+                    held: crate::narrow::Held::Declared,
                 },
             );
         }
@@ -3028,6 +3028,7 @@ impl<'b> Checker<'b> {
                     origin: Origin::Param(param.ownership.clone()),
                     alias_class,
                     defined_at: param.name_span.clone(),
+                    held: crate::narrow::Held::Declared,
                 },
             );
         }
@@ -3822,7 +3823,13 @@ impl<'b> Checker<'b> {
                             early_return_narrowed.push(name.clone());
                         }
                     }
-                    self.check_stmt_if(cond, body);
+                    let widened = self.check_stmt_if(cond, body);
+                    self.record_union_flow_after(stmt.span(), widened);
+                    let proved_after = crate::narrow::facts_after_if(cond, body);
+                    for (name, variant) in self.union_variants_proved_by(&proved_after) {
+                        self.scope
+                            .set_held(&name, crate::narrow::Held::after_check(&variant));
+                    }
                 }
                 Stmt::Match {
                     scrutinee,
@@ -3830,19 +3837,23 @@ impl<'b> Checker<'b> {
                     else_arm,
                     ..
                 } => {
-                    self.check_stmt_match(scrutinee, arms, else_arm.as_ref());
+                    let widened = self.check_stmt_match(scrutinee, arms, else_arm.as_ref());
+                    self.record_union_flow_after(stmt.span(), widened);
                 }
-                Stmt::While { cond, body, .. } => {
-                    self.check_stmt_while(cond, body);
+                Stmt::While { cond, body, span } => {
+                    let widened = self.check_stmt_while(cond, body, span);
+                    self.record_union_flow_after(stmt.span(), widened);
                 }
                 Stmt::For {
                     var,
                     var_span,
                     iter,
                     body,
+                    span,
                     ..
                 } => {
-                    self.check_stmt_for(var, var_span, iter, body);
+                    let widened = self.check_stmt_for(var, var_span, iter, body, span);
+                    self.record_union_flow_after(stmt.span(), widened);
                 }
                 Stmt::Return { value, span } => {
                     self.check_stmt_return(value.as_ref(), span);
@@ -3935,6 +3946,7 @@ impl<'b> Checker<'b> {
                     origin: Origin::Owned,
                     alias_class,
                     defined_at: name_span.clone(),
+                    held: crate::narrow::Held::Declared,
                 },
             );
             return;
@@ -3983,6 +3995,7 @@ impl<'b> Checker<'b> {
                         origin: Origin::Owned,
                         alias_class,
                         defined_at: name_span.clone(),
+                        held: crate::narrow::Held::Declared,
                     },
                 );
                 return;
@@ -4089,6 +4102,7 @@ impl<'b> Checker<'b> {
                 origin: event.origin,
                 alias_class: event.alias_class,
                 defined_at: name_span.clone(),
+                held: crate::narrow::Held::Declared,
             },
             value_span,
         );
@@ -4917,7 +4931,12 @@ impl<'b> Checker<'b> {
                 // branch join decides what holds after it (`Scope::rebind`,
                 // `Scope::end_branches`).
                 self.scope.rebind(target, event.origin, event.alias_class);
-                if value_ty != Type::Error && value_ty != bound_ty {
+                let widens_into_union = matches!(bound_ty, Type::Union { .. })
+                    && !matches!(value_ty, Type::Union { .. })
+                    && can_assign(&bound_ty, &value_ty);
+                if widens_into_union {
+                    self.record_union_coercion(value, &bound_ty, &value_ty);
+                } else if value_ty != Type::Error && value_ty != bound_ty {
                     let (bound_name, value_name) = type_names_for_mismatch(&bound_ty, &value_ty);
                     self.diags.push(Diagnostic::error(
                         value.span().clone(),
@@ -4928,11 +4947,50 @@ impl<'b> Checker<'b> {
                         ),
                     ));
                 }
+                self.note_assignment_holds(
+                    target,
+                    target_span,
+                    &bound_ty,
+                    &value_ty,
+                    statement_span,
+                );
             }
         }
     }
 
-    fn check_stmt_if(&mut self, cond: &Expr, body: &Block) {
+    fn note_assignment_holds(
+        &mut self,
+        target: &str,
+        target_span: &SourceSpan,
+        bound_ty: &Type,
+        value_ty: &Type,
+        assignment: &SourceSpan,
+    ) {
+        let held = crate::narrow::Held::after_assignment(bound_ty, value_ty, assignment);
+        if self.scope.lookup(target).map(|entry| &entry.held) == Some(&held) {
+            return;
+        }
+        if held != crate::narrow::Held::Declared {
+            self.union_flow
+                .assigned_variant
+                .insert((assignment.start, assignment.end));
+            self.expr_types
+                .insert((target_span.start, target_span.end), bound_ty.clone());
+        }
+        self.scope.set_held(target, held);
+    }
+
+    fn union_variants_proved_by(&self, known: &crate::narrow::Known) -> Vec<(String, String)> {
+        known.narrowed_variants(|name| {
+            let entry = self.scope.lookup(name)?;
+            if entry.held != crate::narrow::Held::Declared {
+                return None;
+            }
+            crate::narrow::UnionView::of(&entry.ty)
+        })
+    }
+
+    fn check_stmt_if(&mut self, cond: &Expr, body: &Block) -> Vec<DeclKey> {
         let cond_ty = self.infer_expr(cond, None);
         if cond_ty != Type::Error && cond_ty != Type::Bool {
             self.diags.push(Diagnostic::error(
@@ -4977,10 +5035,13 @@ impl<'b> Checker<'b> {
             self.errors_failed_true_branch.push(*class);
         }
 
+        let proved_in_body =
+            self.union_variants_proved_by(&crate::narrow::facts_of_condition(cond).when_true);
+
         // The body runs on one path; the other path (condition false) enters no arm.
         self.scope.begin_branches(BranchKind::If);
-        self.check_branch_body(body);
-        self.scope.end_branches(true);
+        self.check_branch_body_narrowed(body, &proved_in_body);
+        let widened = self.scope.end_branches(true);
 
         for class in &failed_binding_classes {
             debug_assert_eq!(
@@ -5000,6 +5061,7 @@ impl<'b> Checker<'b> {
         for class in &failed_binding_classes {
             self.errors_success_narrowed.insert(*class);
         }
+        widened
     }
 
     /// M7 P3a: extract the binding name from a `.failed()` condition.
@@ -5065,7 +5127,12 @@ impl<'b> Checker<'b> {
         Vec::new()
     }
 
-    fn check_stmt_match(&mut self, scrutinee: &Expr, arms: &[MatchArm], else_arm: Option<&Block>) {
+    fn check_stmt_match(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[MatchArm],
+        else_arm: Option<&Block>,
+    ) -> Vec<DeclKey> {
         let scrutinee_ty = self.infer_expr(scrutinee, None);
         self.scope.begin_branches(BranchKind::Match);
 
@@ -5109,35 +5176,10 @@ impl<'b> Checker<'b> {
                     // Narrowing: inside this arm's body, the scrutinee binding is narrowed.
                     // We push a scope with the narrowed type for the binding if we can identify it.
                     // (Full binding-name extraction is P3b — basic case: scrutinee is a direct Ident)
-                    let narrowed_name = simple_ident_name(scrutinee).map(|s| s.to_string());
-                    // The overlay the arm replaces, put back at the arm's end: a nested arm on a
-                    // same-named shadowing binding must not drop the outer binding's narrowing.
-                    let mut enclosing_narrowing = None;
-                    if let Some(ref name) = narrowed_name {
-                        if let Some(narrowed_binding) = self.scope.lookup(name) {
-                            let defined_at = narrowed_binding.defined_at.clone();
-                            enclosing_narrowing = self.union_narrowed.insert(
-                                name.clone(),
-                                (
-                                    Type::Shape {
-                                        name: type_path.name.clone(),
-                                    },
-                                    defined_at,
-                                ),
-                            );
-                        }
-                    }
-                    self.check_branch_body(&arm.body);
-                    if let Some(ref name) = narrowed_name {
-                        match enclosing_narrowing {
-                            Some(enclosing) => {
-                                self.union_narrowed.insert(name.clone(), enclosing);
-                            }
-                            None => {
-                                self.union_narrowed.remove(name);
-                            }
-                        }
-                    }
+                    let narrowed: Vec<(String, String)> = simple_ident_name(scrutinee)
+                        .map(|name| vec![(name.to_string(), type_path.name.clone())])
+                        .unwrap_or_default();
+                    self.check_branch_body_narrowed(&arm.body, &narrowed);
                     continue; // skip the standard scope push/pop below
                 }
                 // OptionName: M6 options multi-case arm.
@@ -5251,7 +5293,7 @@ impl<'b> Checker<'b> {
         }
         // A path enters no arm unless the arms cover every value (`match_covers_every_value`).
         let exhaustive = else_arm.is_some() || self.match_covers_every_value(&scrutinee_ty, arms);
-        self.scope.end_branches(!exhaustive);
+        self.scope.end_branches(!exhaustive)
     }
 
     /// True only when `arms` (no `else`) provably cover every value of `scrutinee_ty`: an options
@@ -5285,8 +5327,16 @@ impl<'b> Checker<'b> {
     /// One arm of an open branch point (an `if` body, a match arm): its own frame, and what it
     /// revived is handed to the join. Not for loops, which interleave the loop-carried check.
     fn check_branch_body(&mut self, body: &Block) {
+        self.check_branch_body_narrowed(body, &[]);
+    }
+
+    fn check_branch_body_narrowed(&mut self, body: &Block, narrowed: &[(String, String)]) {
         self.scope.push();
         self.scope.begin_arm();
+        for (name, variant) in narrowed {
+            self.scope
+                .set_held(name, crate::narrow::Held::after_check(variant));
+        }
         self.check_stmts(&body.stmts);
         self.end_branch_arm(body);
         self.scope.pop();
@@ -5300,7 +5350,8 @@ impl<'b> Checker<'b> {
         self.scope.end_arm(returns);
     }
 
-    fn check_stmt_while(&mut self, cond: &Expr, body: &Block) {
+    fn check_stmt_while(&mut self, cond: &Expr, body: &Block, span: &SourceSpan) -> Vec<DeclKey> {
+        self.widen_union_holds_for_loop(span, body);
         // The loop is open before the condition is checked: the condition runs at the top of
         // EVERY pass, so a give made in it (`while (ok(x))` with `ok(give rows)`) reaches the next
         // pass exactly as a give in the body does.
@@ -5325,10 +5376,18 @@ impl<'b> Checker<'b> {
         self.end_loop_body(loop_mark, Some(cond), body);
         self.end_branch_arm(body);
         self.scope.pop();
-        self.scope.end_branches(true);
+        self.scope.end_branches(true)
     }
 
-    fn check_stmt_for(&mut self, var: &str, var_span: &SourceSpan, iter: &Expr, body: &Block) {
+    fn check_stmt_for(
+        &mut self,
+        var: &str,
+        var_span: &SourceSpan,
+        iter: &Expr,
+        body: &Block,
+        span: &SourceSpan,
+    ) -> Vec<DeclKey> {
+        self.widen_union_holds_for_loop(span, body);
         let iter_ty = self.infer_expr(iter, None);
 
         // M7 P3c: Iterable<T> protocol dispatch. Each built-in collection type
@@ -5409,6 +5468,7 @@ impl<'b> Checker<'b> {
                 },
                 alias_class,
                 defined_at: var_span.clone(),
+                held: crate::narrow::Held::Declared,
             },
         );
         if hands_rows_over {
@@ -5436,7 +5496,7 @@ impl<'b> Checker<'b> {
         self.end_loop_body(loop_mark, None, body);
         self.end_branch_arm(body);
         self.scope.pop();
-        self.scope.end_branches(true);
+        self.scope.end_branches(true)
     }
 
     /// Refuse a loop whose body frees the list it is walking (`crate::walked_place`): an
@@ -5979,7 +6039,28 @@ impl<'b> Checker<'b> {
 
             Expr::BinOp { op, lhs, rhs, span } => {
                 let lhs_ty = self.infer_expr(lhs, None);
+                let known_for_rhs = match op {
+                    BinOpKind::And => crate::narrow::facts_of_condition(lhs).when_true,
+                    BinOpKind::Or => crate::narrow::facts_of_condition(lhs).when_false,
+                    _ => crate::narrow::Known::default(),
+                };
+                let rhs_narrowings: Vec<(String, Option<crate::narrow::Held>)> = self
+                    .union_variants_proved_by(&known_for_rhs)
+                    .iter()
+                    .map(|(name, variant)| {
+                        let before = self.scope.swap_held_for_expression(
+                            name,
+                            crate::narrow::Held::after_check(variant),
+                        );
+                        (name.clone(), before)
+                    })
+                    .collect();
                 let rhs_ty = self.infer_expr(rhs, None);
+                for (name, before) in rhs_narrowings.into_iter().rev() {
+                    if let Some(before) = before {
+                        self.scope.swap_held_for_expression(&name, before);
+                    }
+                }
                 self.check_binop(op, &lhs_ty, &rhs_ty, span)
             }
 
@@ -7450,16 +7531,30 @@ impl<'b> Checker<'b> {
             .or_else(|| self.scope.lookup(name).map(|e| e.ty.clone()))
     }
 
-    /// The `is`-arm variant `name` is narrowed to, when `name` still resolves to the binding the
-    /// arm narrowed. A `let` inside the arm that reuses the name declares a different binding
-    /// (another `defined_at`), which keeps its own type: reading it as the arm's variant would
-    /// tag its value with the wrong variant wherever it enters a union slot.
-    ///
-    /// Time: O(s) for s scopes searched by `scope.lookup`  Space: O(1)
     fn active_union_narrowing(&self, name: &str) -> Option<Type> {
-        let (narrowed_ty, narrowed_binding) = self.union_narrowed.get(name)?;
-        let current = self.scope.lookup(name)?;
-        (current.defined_at == *narrowed_binding).then(|| narrowed_ty.clone())
+        let variant = self.scope.lookup(name)?.held.variant_name()?;
+        Some(Type::Shape {
+            name: variant.to_string(),
+        })
+    }
+
+    fn record_union_flow_after(&mut self, statement: &SourceSpan, widened: Vec<DeclKey>) {
+        if !widened.is_empty() {
+            self.union_flow
+                .widened_after
+                .insert((statement.start, statement.end), widened);
+        }
+    }
+
+    fn widen_union_holds_for_loop(&mut self, loop_span: &SourceSpan, body: &Block) {
+        let widened = self
+            .scope
+            .widen_held_for_loop(&crate::narrow::assigned_names(body));
+        if !widened.is_empty() {
+            self.union_flow
+                .widened_before
+                .insert((loop_span.start, loop_span.end), widened);
+        }
     }
 
     /// Report the read of `name` at `span` when its binding is consumed (given, sent or stored);
@@ -7502,10 +7597,8 @@ impl<'b> Checker<'b> {
         // The overlay branch reads through `binding_ty_narrowed` (the one narrowing-aware
         // source); only the narrowed case returns here — the un-narrowed path continues
         // below to the ErrorsCapable narrowing the overlay window bypasses.
-        if self.active_union_narrowing(name).is_some() {
-            if let Some(narrowed_ty) = self.binding_ty_narrowed(name) {
-                return narrowed_ty;
-            }
+        if let Some(narrowed_ty) = self.active_union_narrowing(name) {
+            return narrowed_ty;
         }
         if let Some(entry) = self.scope.lookup(name) {
             // M7 P3a: ErrorsCapable binding use handling.
@@ -9632,9 +9725,9 @@ impl<'b> Checker<'b> {
                 other => {
                     self.diags.push(Diagnostic::error(
                         span.clone(),
-                        format!("`!` cannot be used on a `{}` value.", type_name(other)),
-                        "Use `!` only with `Boolean` expressions.",
-                        "`!` is the boolean NOT operator — it flips `true` to `false` and vice versa.",
+                        format!("`not` cannot be used on a `{}` value.", type_name(other)),
+                        "Use `not` only with `Boolean` expressions.",
+                        "`not` flips `true` to `false` and `false` to `true`, so it needs a `Boolean`.",
                     ));
                     Type::Error
                 }
@@ -11676,6 +11769,30 @@ impl<'b> Checker<'b> {
             Type::Shape { name } => name.clone(),
             Type::Dynamic { contract } => contract.clone(),
             Type::Error => return Type::Error,
+            Type::Union { variants } => {
+                let holder = variants.iter().find_map(|variant| match variant {
+                    Type::Shape { name }
+                        if self
+                            .shape_table
+                            .get(name)
+                            .is_some_and(|shape_def| shape_def.field(field).is_some()) =>
+                    {
+                        Some(name.clone())
+                    }
+                    _ => None,
+                });
+                let check_to_write = holder.as_deref().unwrap_or("OneOfTheTypes");
+                self.diags.push(Diagnostic::error(
+                    field_span.clone(),
+                    format!(
+                        "`{}` values do not have fields until you know which type they hold.",
+                        type_name(&receiver_ty)
+                    ),
+                    format!("Check the type first, for example `if (value is {check_to_write}) {{ ... }}`, and read `.{field}` inside it."),
+                    "A union holds one of several types, and only some of them have this field, so the compiler allows a field read only where it knows the type.",
+                ));
+                return Type::Error;
+            }
             other => {
                 if field == "value" && self.is_list_position_read(receiver) {
                     self.push_list_read_gives_item(field_span.clone(), field);
@@ -11735,13 +11852,23 @@ impl<'b> Checker<'b> {
         };
         let Some(field_def) = shape_def.field(field) else {
             let available: Vec<&str> = shape_def.fields.iter().map(|f| f.name.as_str()).collect();
-            self.emit_unknown_field_error(
+            let available: Vec<String> = available.into_iter().map(str::to_string).collect();
+            if !self.report_field_of_assigned_variant(
+                receiver,
                 &shape_name,
                 field,
                 &available,
-                field_span.clone(),
-                false,
-            );
+                field_span,
+            ) {
+                let available: Vec<&str> = available.iter().map(String::as_str).collect();
+                self.emit_unknown_field_error(
+                    &shape_name,
+                    field,
+                    &available,
+                    field_span.clone(),
+                    false,
+                );
+            }
             return Type::Error;
         };
         // Hidden field visibility: only accessible inside the declaring shape's functions.
@@ -11758,6 +11885,40 @@ impl<'b> Checker<'b> {
             }
         }
         field_def.ty.clone()
+    }
+
+    fn report_field_of_assigned_variant(
+        &mut self,
+        receiver: &Expr,
+        shape_name: &str,
+        field: &str,
+        available: &[String],
+        field_span: &SourceSpan,
+    ) -> bool {
+        let Expr::Ident(binding, _) = receiver else {
+            return false;
+        };
+        let Some(crate::narrow::Held::Variant {
+            name: variant,
+            since: Some(assigned_at),
+        }) = self.scope.lookup(binding).map(|entry| entry.held.clone())
+        else {
+            return false;
+        };
+        if variant != shape_name {
+            return false;
+        }
+        let first_field = available.first().map(String::as_str).unwrap_or("a field");
+        self.diags.push(
+            Diagnostic::error(
+                field_span.clone(),
+                format!("`{binding}` holds a `{variant}` since it was assigned, and a `{variant}` has no field called `{field}`."),
+                format!("Read a field of `{variant}` instead, for example `{binding}.{first_field}`. If `{binding}` shouldn't change, declare it with `const`."),
+                format!("The assignment stored a `{variant}` in `{binding}`, so every read after it sees a `{variant}`, and `{variant}` has these fields: {}.", available.join(", ")),
+            )
+            .with_related(assigned_at, format!("`{binding}` became a `{variant}` here")),
+        );
+        true
     }
 
     /// Emit a "shape X does not have a field called Y" diagnostic.
@@ -12964,9 +13125,8 @@ impl<'b> Checker<'b> {
                 }
             }
             Type::Error => {}
+            other if crate::narrow::check_is_always_true(other, &type_path.name) => {}
             other => {
-                // INFO-level: is-check on non-union (always true or wrong).
-                // For now emit a regular error for structural correctness.
                 self.diags.push(Diagnostic::error(
                     type_path.span.clone(),
                     format!("`is {}` used on `{}` which is not a union type.", type_path.name, type_name(other)),
@@ -17831,8 +17991,8 @@ fn binop_display(op: &BinOpKind) -> &'static str {
         GtEq => ">=",
         EqEq => "==",
         NotEq => "!=",
-        And => "&&",
-        Or => "||",
+        And => "and",
+        Or => "or",
         BitAnd => "&",
         BitOr => "|",
         BitXor => "^",

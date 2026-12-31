@@ -50,7 +50,7 @@ false
 
 `none` is the built-in value for "nothing here." It only works with `Maybe` types:
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let name: String = none
   print(name)
@@ -147,7 +147,7 @@ Ana
 
 A value that is already a `Maybe` does not go inside another `Maybe`:
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let nickname: Maybe<String> = none
   let again = some(nickname)
@@ -244,7 +244,7 @@ Anonymous
 
 **`.value` without checking — compile error:**
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let nicknames: Map<String, String> = { `Patrick`: `Pat` }
   let nickname = nicknames.get(`Patrick`)
@@ -336,7 +336,7 @@ After an early return, the compiler also knows `.value` is safe. You don't need 
 ```ynz
 function scoreOr(share scores: Map<String, Int>, name: String) -> Int {
   let r = scores.get(name)           // Maybe<Int>
-  if (!r.exists()) { return -1 }     // leaves the function — below this line r must have a value
+  if (not r.exists()) { return -1 }     // leaves the function — below this line r must have a value
   return r.value                     // safe: you only get here if r.exists() was true
 }
 

@@ -361,7 +361,7 @@ A specialized version per concrete type grows binary size with the number of con
 
 `shape DrawableShape = Circle | Square | Triangle` with `is` for type checking and narrowing.
 
-**Why `|` over `or`**: the Golden Rule 5 exception: `or` is a prose word, while `|` is unambiguous. `is` reads as plain English ("if shape is Circle").
+**Why `|` over `or`**: the Golden Rule 5 exception: `|` keeps a list of types short, and `or` already means a yes/no check, so each keeps one job. `is` reads as plain English ("if shape is Circle").
 
 **`is` in a union is an exact-type test**: `Admin` does not match `is User` in a union even if `Admin extends User`. Outside unions, normal subtype rules apply. Each variant stays distinct.
 

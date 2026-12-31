@@ -96,7 +96,7 @@ The absolute minimum: the language compiles and runs a hello-world program. No s
 - Main entry (`function entrypoint()`)
 - Doc comments (`///`)
 - Sensitive type modifier (auto-redact in output)
-- Operators (built-in `+`, `-`, `*`, `/`, `%`, `&&`, `||`, `!`, comparison, bitwise). Operator overloading is v1.0.
+- Operators (built-in `+`, `-`, `*`, `/`, `%`, `and`, `or`, `not`, comparison, bitwise). Operator overloading is v1.0.
 - Test keyword reserved in parser (rejected at compile until v0.13)
 
 **Built-in globals:**

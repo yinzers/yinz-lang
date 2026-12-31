@@ -1,0 +1,12 @@
+function entrypoint() -> Nothing {
+  const a = true
+  const b = false
+  const c = 2
+  print(not a and b)
+  print(not (a and b))
+  print((not a) == b)
+  print(not c < 3)
+  print(a or not b and a)
+  print(a == (not b))
+  print(not not a)
+}

@@ -1,0 +1,38 @@
+shape Circle {
+  radius: Number
+}
+
+shape Square {
+  side: Number
+}
+
+shape Figure = Circle | Square
+
+function bigCircle(share fig: Figure) -> Boolean {
+  return fig is Circle and fig.radius > 4.0
+}
+
+function notSmallSquare(share fig: Figure) -> Boolean {
+  return not (fig is Square) or fig.side > 2.0
+}
+
+function entrypoint() -> Nothing {
+  let c: Circle = { radius: 5.0 }
+  let s: Square = { side: 3.0 }
+  let fig: Figure = c
+  let other: Figure = s
+  print(bigCircle(fig))
+  print(bigCircle(other))
+  print(notSmallSquare(fig))
+  print(notSmallSquare(other))
+  if (fig is Circle and fig.radius > 4.0) {
+    print(fig.radius)
+  }
+  if (other is Circle and other.radius > 4.0) {
+    print(`never`)
+  }
+  if (other is Square and fig is Circle and other.side + fig.radius > 7.0) {
+    print(`both`)
+  }
+  print(`end`)
+}

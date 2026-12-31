@@ -25,7 +25,7 @@ Each message the compiler prints has three parts: WHAT happened, WHAT to do inst
 
 **A value you gave away:**
 
-```ynz
+```ynz error
 shape Player {
   name: String
   health: Int
@@ -50,7 +50,7 @@ Call `.copy()` before giving the value away if you need it in both places.
 
 **A path that does not return:**
 
-```ynz
+```ynz error
 shape Player {
   name: String
   active: Boolean
@@ -74,7 +74,7 @@ function entrypoint() -> Nothing {
 
 **A value of the wrong type:**
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let count: Int = `hello`
 }
@@ -86,7 +86,7 @@ This value is `String`, but `count` is declared as `Int`.
 
 **A failure that nothing handles:**
 
-```ynz
+```ynz error
 function loadScore() -> Int errors {
   return 42
 }
@@ -104,7 +104,7 @@ Mark the calling function `errors`, give a fallback with `.or(default)`, or chec
 
 **A `Maybe` used as if it always had a value:**
 
-```ynz
+```ynz error
 shape User {
   name: String
 }
@@ -127,7 +127,7 @@ Check `user.exists()` first and then read `user.value`, or give a fallback with 
 
 **Changing a `const`:**
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   const name = `Patrick`
   name = `Alice`
@@ -140,7 +140,7 @@ function entrypoint() -> Nothing {
 
 **Mixed types in a collection:**
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let stuff = [42, `hello`]
 }
@@ -154,7 +154,7 @@ All elements of an array must have the same type.
 
 **Adding to a fixed array:**
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let nums: Fixed<Int> = [1, 2, 3]
   nums.add(4)
@@ -169,7 +169,7 @@ function entrypoint() -> Nothing {
 
 **Sharing with a background task:**
 
-```ynz
+```ynz error
 shape Report {
   title: String
 }
@@ -243,7 +243,7 @@ Write `fetchUser`, in the declaration and everywhere it is used.
 
 **The same name imported twice:**
 
-```ynz error
+```ynz excerpt
 import { Player } from `models/game`
 import { Player } from `external/legacy`
 
@@ -325,7 +325,7 @@ export function createUser(id: Int) -> String {
 }
 ```
 
-```ynz
+```ynz excerpt
 // entrypoint.ynz
 import { fetchUser, createUser } from `services/users`
 
@@ -437,6 +437,20 @@ function entrypoint() -> Nothing {
 
 Delete `follows Greeter`, or use the contract: call `greet`, or take a `dynamic Greeter` parameter. An exported shape is never reported, because other files may use it.
 
+**Unused export:**
+
+```ynz
+export function helper() -> Int {
+  return 1
+}
+```
+
+```
+The function `helper` is exported, but no other file in this project uses it.
+```
+
+Remove `export` if only this file uses it, delete `helper` if nothing uses it, or import it in the file that needs it. Importing the whole file under one name, re-exporting the name, or naming it in the signature of an export that is used all count as using it. The rule runs when you build a project (a folder with a `yinz.toml`) whose files include the `entrypoint` function. A library has no `entrypoint`, so its exports are never reported, and neither is a single file built on its own.
+
 **A banned keyword:**
 
 ```ynz
@@ -522,6 +536,33 @@ function entrypoint() -> Nothing {
 ```
 
 Nothing needs to change. To keep this speed, write every change to the string with the string first, and give it no other value after it is created. A change that puts the new text in front, or gives the string another value, builds a new string on every pass, and the rule stays silent.
+
+**A check that cannot fail.** The rule `prefer-no-redundant-is` fires on `value is Circle` when `value` is already known to be a `Circle`: it was declared as one, or an earlier `is` check or assignment showed it:
+
+```ynz
+shape Circle {
+  radius: Number
+}
+
+shape Square {
+  side: Number
+}
+
+shape Figure = Circle | Square
+
+function entrypoint() -> Nothing {
+  let circle: Circle = { radius: 2.0 }
+  if (circle is Circle) {
+    print(circle.radius)
+  }
+}
+```
+
+```
+The check `circle is Circle` is always true: `circle` is already known to be a `Circle` here.
+```
+
+Delete the `if` and keep the lines inside it. The program runs the same either way. Asking `circle is Square` of a `Circle` is an error, because that check is always false.
 
 **Blocking sleep.** The rule `prefer-yielding-sleep` fires on `sleepBlocking` in programs that have a scheduler:
 

@@ -18,7 +18,7 @@ source $HOME/.cargo/env
 | Milestone | Status | New features in the demo |
 |---|---|---|
 | **M1** | ✅ shipped | `function entrypoint()`, `print(String)`, string literals |
-| **M2** | ✅ shipped | Variables (`let`/`const`), arithmetic (`+ - * / %`), comparison, boolean (`&& \|\| !`), bitwise (`& \| ^ ~ << >>`), primitives (`Int`, `Float`, `Number`, `Boolean`), polymorphic `print`, `.toString()`/`.toNumber()`/`.toFloat()` intrinsics |
+| **M2** | ✅ shipped | Variables (`let`/`const`), arithmetic (`+ - * / %`), comparison, boolean (`and or not`), bitwise (`& \| ^ ~ << >>`), primitives (`Int`, `Float`, `Number`, `Boolean`), polymorphic `print`, `.toString()`/`.toNumber()`/`.toFloat()` intrinsics |
 | **M3** | ✅ shipped | `if`/multi-case `if`/`else =>`, `while`, `for (x in range(...))`, early `return`, user-defined functions with params + return types, mutual recursion |
 | **M4** | ✅ shipped | shapes (data + contract signatures), standalone functions taking receivers (UFCS dot-call sugar), ownership (`share`/`lend`/`give` in signatures, inferred at call sites), `.copy()`/`.freeze()`, `extends` (data-only), `follows` contracts, `hidden` fields, `dynamic Foo` runtime polymorphism, M2 catch-up (`Int.max`/`Int.min`/`Number.epsilon`, `.wrappingAdd()`/`.saturatingAdd()`) |
 | **M5** | ✅ shipped | generics (`<T>`), collections (`Array<T>`, `Fixed<T>`, `Map<K,V>`), bracket sugar (`arr[i]`, `` m[`key`] ``) |

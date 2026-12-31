@@ -132,7 +132,7 @@ Spawns a `background` task with a panic handler attached. Does NOT auto-restart 
 - The `onPanic` callback runs in the supervisor's task, not the panicked task — the panicked task is already dead.
 - Pool semantics: if all workers panic simultaneously, backoff applies per-worker, not globally. Otherwise a single bad input could drain all 8 workers' restart budgets simultaneously.
 
-The v0.2 milestone plan must address: cancellation (how does `supervise.alwaysRestart` stop?), task identity (how does `onPanic:` know which worker?), graceful shutdown. Answered for handle-less tasks, designed and not built: the program waits for every fire-and-forget task when `entrypoint` returns ([`IMP-concurrency.md`](../implementation/IMP-concurrency.md) "Program Exit and Fire-and-Forget Tasks"). Still open: how a supervisor, which loops forever, is stopped at exit, since the wait has no deadline and a handle is what stops a task.
+The v0.2 milestone plan must address: cancellation (how does `supervise.alwaysRestart` stop?), task identity (how does `onPanic:` know which worker?), graceful shutdown. Answered for handle-less tasks: the program waits for every fire-and-forget task when `entrypoint` returns ([`IMP-concurrency.md`](../implementation/IMP-concurrency.md) "Program Exit and Fire-and-Forget Tasks"). Still open: how a supervisor, which loops forever, is stopped at exit, since the wait has no deadline and a handle is what stops a task.
 
 ---
 

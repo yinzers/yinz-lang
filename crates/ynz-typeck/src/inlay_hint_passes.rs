@@ -1776,7 +1776,13 @@ fn collect_background_routing_hints_block(
 ) {
     for_each_stmt_deep(block, &mut |stmt| {
         if let Stmt::Expr(Expr::Background(inner, bg_span)) = stmt {
-            emit_background_routing_hint(inner, bg_span, suspends_set, out);
+            emit_background_routing_hint(
+                inner,
+                bg_span,
+                suspends_set,
+                ExitBehavior::ProgramWaits,
+                out,
+            );
             // Recurse into the inner call's args for nested background/wait sites.
             collect_background_routing_hints_expr(inner, suspends_set, out);
         } else {
@@ -1787,11 +1793,18 @@ fn collect_background_routing_hints_block(
     });
 }
 
+#[derive(Clone, Copy)]
+enum ExitBehavior {
+    ProgramWaits,
+    Unstated,
+}
+
 /// Emit a `BackgroundRoutingHint` for a `background inner` spawn site.
 fn emit_background_routing_hint(
     inner: &Expr,
     bg_span: &SourceSpan,
     suspends_set: &HashSet<String>,
+    exit_behavior: ExitBehavior,
     out: &mut Vec<BackgroundRoutingHint>,
 ) {
     let callee_name = match inner {
@@ -1814,6 +1827,11 @@ fn emit_background_routing_hint(
         "// routed to CPU pool — no may-block calls in call graph".to_string()
     };
 
+    let label = match exit_behavior {
+        ExitBehavior::ProgramWaits => format!("{label}; the program waits for it at exit"),
+        ExitBehavior::Unstated => label,
+    };
+
     out.push(BackgroundRoutingHint {
         position: bg_span.end,
         label,
@@ -1833,7 +1851,7 @@ fn collect_background_routing_hints_expr(
 ) {
     match expr {
         Expr::Background(inner, bg_span) => {
-            emit_background_routing_hint(inner, bg_span, suspends_set, out);
+            emit_background_routing_hint(inner, bg_span, suspends_set, ExitBehavior::Unstated, out);
             collect_background_routing_hints_expr(inner, suspends_set, out);
         }
         Expr::Wait(inner, _) => {
