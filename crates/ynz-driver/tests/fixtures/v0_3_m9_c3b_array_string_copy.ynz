@@ -10,8 +10,8 @@ function entrypoint() -> Nothing {
   let names: Array<String> = [`a-${count}`, `b-${count}`]
   let copied = names.copy()
   copied[0] = `c-${count}`
-  print(names[0].or(`none`))
-  print(names[1].or(`none`))
-  print(copied[0].or(`none`))
-  print(copied[1].or(`none`))
+  print(names[0])
+  print(names[1])
+  print(copied[0])
+  print(copied[1])
 }

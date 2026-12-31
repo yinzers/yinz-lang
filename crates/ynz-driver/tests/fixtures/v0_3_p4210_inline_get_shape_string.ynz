@@ -13,9 +13,9 @@ function entrypoint() -> Nothing {
   ]
   let past: Int = seed * 2
   let before: Int = 0 - seed
-  let found = people[1].or(fallback)
-  let beyond = people[past].or(fallback)
-  let negative = people[before].or(fallback)
+  let found = people[1]
+  let beyond = people[past]
+  let negative = people[before]
   print(`${found.name} ${found.age}`)
   print(`${beyond.name} ${beyond.age}`)
   print(`${negative.name} ${negative.age}`)

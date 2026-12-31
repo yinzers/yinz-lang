@@ -4,8 +4,8 @@ function entrypoint() -> Nothing {
   let names: Array<String> = [`ada ${seed}`, `grace ${seed}`]
   let past: Int = seed * 2
   let before: Int = 0 - seed
-  print(names[0].or(`none`))
-  print(names[1].or(`none`))
-  print(names[past].or(`none`))
-  print(names[before].or(`none`))
+  print(names[0])
+  print(names[1])
+  print(names[past])
+  print(names[before])
 }

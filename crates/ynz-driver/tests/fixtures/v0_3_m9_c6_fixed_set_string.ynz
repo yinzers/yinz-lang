@@ -12,6 +12,6 @@ function entrypoint() -> Nothing {
   value.set(0, `c-${3}`)
   value[1] = `d-${4}`
   let fallback: String = `none`
-  print(value[0].or(fallback))
-  print(value[1].or(fallback))
+  print(value[0])
+  print(value[1])
 }

@@ -42,7 +42,7 @@ function describe(share figure: Figure) -> String {
 function entrypoint() -> Nothing {
   let i: Inner = { v: 1, name: `in` }
   let w: Outer = { inner: i, tag: 2 }
-  let names: Array<String> = [`ann`, `bob`]
+  let names: Map<Int, String> = { 0: `ann`, 1: `bob` }
   let maybeName: Maybe<String> = names.get(1)
   let counts: Fixed<Int> = [4, 5, 6]
   let strs: Fixed<String> = [`x`.toUpperCase(), `y`.toUpperCase()]
@@ -56,7 +56,7 @@ function entrypoint() -> Nothing {
   print(w.inner.v)
   print(w.tag)
   print(maybeName.or(`?`))
-  print(counts[2].or(0))
-  print(strs[1].or(`?`))
+  print(counts[2])
+  print(strs[1])
   print(describe(figure))
 }

@@ -235,14 +235,14 @@ const FIXED_OF_STRINGS: Case = Case {
     declarations: "",
     value_type: "Fixed<String>",
     setup: "  let value: Fixed<String> = [`p`, `q`]\n",
-    read: "  print(value[0].or(`none`))\n",
+    read: "  print(value[0])\n",
 };
 
 const FIXED_OF_SHAPES: Case = Case {
         declarations: TAG,
         value_type: "Fixed<Tag>",
         setup: "  let first: Tag = { name: `a`, id: 1 }\n  let second: Tag = { name: `b`, id: 2 }\n  let fallback: Tag = { name: `none`, id: 0 }\n  let value: Fixed<Tag> = [first, second]\n",
-        read: "  let item: Tag = value[0].or(fallback)\n  print(item.id)\n",
+        read: "  let item: Tag = value[0]\n  print(item.id)\n",
     };
 
 const SHAPE_WITH_A_UNION_FIELD: Case = Case {

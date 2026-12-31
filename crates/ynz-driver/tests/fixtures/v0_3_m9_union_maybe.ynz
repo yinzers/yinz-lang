@@ -25,17 +25,17 @@ function describe(share thing: Thing) -> String {
   return `none`
 }
 
-function fetch(share things: Array<Thing>, index: Int) -> Maybe<Thing> {
+function fetch(share things: Map<Int, Thing>, index: Int) -> Maybe<Thing> {
   let found = things.get(index)
   return found
 }
 
 function entrypoint() -> Nothing {
-  let things: Array<Thing> = []
+  let things: Map<Int, Thing> = {}
   let tiny: Tiny = { flag: true }
-  things.add(tiny)
+  things.set(0, tiny)
   let big: Big = { label: `kept`, count: 1 }
-  things.add(big)
+  things.set(1, big)
   let index = 0
   while (index < 3) {
     let picked = fetch(things, index)

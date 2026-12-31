@@ -17,7 +17,7 @@ shape Holder {
   slot: Maybe<String>
 }
 
-function pick(names: Array<String>) -> Maybe<String> {
+function pick(names: Map<Int, String>) -> Maybe<String> {
   return names.get(0)
 }
 
@@ -30,7 +30,7 @@ function entrypoint() -> Nothing {
   let tableCopy = table.copy()
   let tableValue = tableCopy.get(`a`)
   print(tableValue.or(`none`))
-  let names: Array<String> = [`x-${count}`]
+  let names: Map<Int, String> = { 0: `x-${count}` }
   let firstName = names.get(0)
   let holder: Holder = { slot: firstName }
   print(holder.slot.or(`none`))

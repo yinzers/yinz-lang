@@ -980,7 +980,7 @@ function entrypoint() -> Nothing {
 function burn<T>(share value: T) -> Nothing {
   let items: Array<T> = []
   value.copy()
-  items.get(0).or(value.copy())
+  items.get(0)
   print(1)
 }
 

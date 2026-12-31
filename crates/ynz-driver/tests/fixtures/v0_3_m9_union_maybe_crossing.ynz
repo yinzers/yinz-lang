@@ -26,7 +26,7 @@ function describe(share thing: Thing) -> String {
   return `none`
 }
 
-function slowFetch(share things: Array<Thing>, index: Int) -> Maybe<Thing> {
+function slowFetch(share things: Map<Int, Thing>, index: Int) -> Maybe<Thing> {
   wait sleep(1)
   let found = things.get(index)
   return found
@@ -38,11 +38,11 @@ function clobber(depth: Int) -> Int {
 }
 
 function entrypoint() -> Nothing {
-  let things: Array<Thing> = []
+  let things: Map<Int, Thing> = {}
   let tiny: Tiny = { flag: true }
-  things.add(tiny)
+  things.set(0, tiny)
   let big: Big = { label: `slow`, count: 2 }
-  things.add(big)
+  things.set(1, big)
   let first = wait slowFetch(things, 0)
   if (first.exists()) {
     print(describe(first.value))

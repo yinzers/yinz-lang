@@ -8,7 +8,7 @@
 // Expected output: one value per line below.
 
 function pick(names: Array<String>, index: Int) -> String {
-  return names[index].or(`none`)
+  return names[index]
 }
 
 function build(count: Int) -> String {

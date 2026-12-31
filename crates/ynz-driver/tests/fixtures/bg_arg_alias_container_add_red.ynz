@@ -24,7 +24,7 @@
 // mutating, so the assertions are about ownership rather than timing.
 function stash(bucket: Array<Array<Int>>, rows: Array<Int>) -> Nothing {
   bucket.add(rows)
-  let mine: Array<Int> = bucket[0].or(rows)
+  let mine: Array<Int> = bucket[0]
   mine.set(0, 999)
   print(`task sees ${bucket.count().toString()} rows`)
 }
@@ -36,6 +36,6 @@ function entrypoint() -> Nothing {
   background stash(bucket, rows)
   wait sleep(80)
   print(`parent sees ${bucket.count().toString()} rows`)
-  let first: Array<Int> = bucket[0].or(rows)
-  print(`parent row 0 starts at ${first[0].or(-1).toString()}`)
+  let first: Array<Int> = bucket[0]
+  print(`parent row 0 starts at ${first[0].toString()}`)
 }

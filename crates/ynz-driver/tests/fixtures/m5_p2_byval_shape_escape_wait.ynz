@@ -25,10 +25,7 @@ function entrypoint() -> Nothing {
     { qty: qb, price: qb * 10 }
   ]
   let m = parts.get(1)
-  let p: Part = { qty: 0, price: 0 }
-  if (m.exists()) {
-    p = m.value
-  }
+  let p: Part = m.copy()
   wait sleep(10)
   print(p.qty)
   print(p.price)

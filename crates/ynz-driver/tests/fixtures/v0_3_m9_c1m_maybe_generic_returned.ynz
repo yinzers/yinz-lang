@@ -2,23 +2,23 @@
 // array, a string and an int, and each call frees what it allocated.
 // Expected output: `true`, `abc`, `7`, `x`, `true`.
 
-function wrapFirst<T>(give item: T) -> Maybe<T> {
+function wrapFirst<T>(give item: T) -> T {
   let rows: Array<T> = []
   rows.add(item)
   return rows.get(0)
 }
 
-function pickShared<T>(share rows: Array<T>) -> Maybe<T> {
+function pickShared<T>(share rows: Array<T>) -> T {
   return rows.get(0)
 }
 
 function entrypoint() -> Nothing {
   let row: Array<Int> = [1, 2, 3]
-  print(wrapFirst(row).exists())
-  print(wrapFirst(`abc`).or(`none`))
-  print(wrapFirst(7).or(0))
+  print(wrapFirst(row).count() == 3)
+  print(wrapFirst(`abc`))
+  print(wrapFirst(7))
   let words: Array<String> = [`x`, `y`]
-  print(pickShared<String>(words).or(`z`))
+  print(pickShared<String>(words))
   let rows: Array<Array<Int>> = [[1, 2]]
-  print(pickShared<Array<Int>>(rows).exists())
+  print(pickShared<Array<Int>>(rows).count() == 2)
 }

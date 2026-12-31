@@ -5,8 +5,8 @@ function entrypoint() -> Nothing {
   let fallback: Number = 9.5
   let past: Int = seed * 3
   let before: Int = 0 - seed
-  print(prices[0].or(fallback).toString())
-  print(prices[2].or(fallback).toString())
-  print(prices[past].or(fallback).toString())
-  print(prices[before].or(fallback).toString())
+  print(prices[0].toString())
+  print(prices[2].toString())
+  print(prices[past].toString())
+  print(prices[before].toString())
 }

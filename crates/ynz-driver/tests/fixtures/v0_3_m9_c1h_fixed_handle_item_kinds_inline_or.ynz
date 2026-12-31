@@ -28,9 +28,9 @@ function entrypoint() -> Nothing {
   let gotInts = ints.receive()
   let intList = gotInts.or([0, 0, 0])
   print(intList.count())
-  print(intList[2].or(-1))
+  print(intList[2])
   let gotParts = parts.receive()
   let partList = gotParts.or([{ name: `none`.toUpperCase() }, { name: `nn` }])
   print(partList.count())
-  print(partList[1].or({ name: `?` }).name)
+  print(partList[1].name)
 }

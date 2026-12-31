@@ -10,19 +10,18 @@ function entrypoint() -> Nothing {
   let names: Array<String> = [sa, sb, sc]
   names.add(sd)
   print(names.count())
-  print(names[0].or(`none`))
-  print(names[3].or(`none`))
-  print(names[9].or(`none`))
-  print(names.get(1).or(`none`))
-  print(names.first().or(`none`))
-  print(names.last().or(`none`))
+  print(names[0])
+  print(names[3])
+  print(names.get(1))
+  print(names.first())
+  print(names.last())
   print(names.contains(sb))
   let absent: String = `omega${suffix}`
   print(names.contains(absent))
   let se: String = `epsilon${suffix}`
   names.set(1, se)
-  print(names[1].or(`none`))
+  print(names[1])
   let sz: String = `zeta${suffix}`
   names[2] = sz
-  print(names[2].or(`none`))
+  print(names[2])
 }

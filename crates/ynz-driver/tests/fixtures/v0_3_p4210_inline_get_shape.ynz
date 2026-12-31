@@ -17,11 +17,11 @@ function entrypoint() -> Nothing {
   let past: Int = seed * 3
   let far: Int = seed * 1000000
   let before: Int = 0 - seed
-  let first = parts[0].or(fallback)
-  let last = parts[2].or(fallback)
-  let beyond = parts[past].or(fallback)
-  let distant = parts[far].or(fallback)
-  let negative = parts[before].or(fallback)
+  let first = parts[0]
+  let last = parts[2]
+  let beyond = parts[past]
+  let distant = parts[far]
+  let negative = parts[before]
   print(`${first.qty} ${first.price} ${first.weight} ${first.active}`)
   print(`${last.qty} ${last.price} ${last.weight} ${last.active}`)
   print(`${beyond.qty} ${beyond.price} ${beyond.weight} ${beyond.active}`)

@@ -2,11 +2,11 @@
 // arguments.
 // Correct behavior: does not compile — `.or()` without its fallback is refused with the arity text
 // of a plain call.
-// Pre-fix failure: `xs.first().or()` panicked the code generator (it reads the fallback argument
+// Pre-fix failure: `xs.get(1).or()` panicked the code generator (it reads the fallback argument
 // that was never passed).
 
 function entrypoint() -> Nothing {
-  let xs: Array<Int> = [1, 2, 3]
-  let head = xs.first().or()
-  let present = xs.first().exists(1)
+  let xs: Map<Int, Int> = {}
+  let head = xs.get(1).or()
+  let present = xs.get(1).exists(1)
 }

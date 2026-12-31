@@ -232,7 +232,7 @@ function collect() -> Array<String> {
 function entrypoint() -> Nothing {
   let rows: Array<String> = collect()
   print(rows.count().toString())
-  print(rows[3].or(`none`))
+  print(rows[3])
 }
 ";
 
@@ -251,7 +251,7 @@ function entrypoint() -> Nothing {
   let b: Array<String> = keep(false)
   print(a.count().toString())
   print(b.count().toString())
-  print(a[0].or(`none`))
+  print(a[0])
 }
 ";
 

@@ -13,6 +13,6 @@ function entrypoint() -> Nothing {
   let fallback: Array<Int> = []
   let arr = got.or(fallback)
   print(arr.count().toString())
-  let first = arr[0].or(-1)
+  let first = arr[0]
   print(first.toString())
 }

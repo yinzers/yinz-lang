@@ -10,11 +10,11 @@ shape Parcel {
   weight: Int
 }
 
-function pickInt(share items: Array<Int>, index: Int) -> Maybe<Int> {
+function pickInt(share items: Map<Int, Int>, index: Int) -> Maybe<Int> {
   return items.get(index)
 }
 
-function pickParcel(share parcels: Array<Parcel>, index: Int) -> Maybe<Parcel> {
+function pickParcel(share parcels: Map<Int, Parcel>, index: Int) -> Maybe<Parcel> {
   return parcels.get(index)
 }
 
@@ -31,18 +31,18 @@ function showParcel(share found: Maybe<Parcel>) -> String {
 }
 
 function entrypoint() -> Nothing {
-  let numbers: Array<Int> = [10, 20, 30]
+  let numbers: Map<Int, Int> = { 0: 10, 1: 20, 2: 30 }
   let someInt: Maybe<Int> = pickInt(numbers, 1)
   let noInt: Maybe<Int> = pickInt(numbers, 9)
-  let names: Array<String> = [`ann`, `bob`]
+  let names: Map<Int, String> = { 0: `ann`, 1: `bob` }
   let someName: Maybe<String> = names.get(1)
   let noName: Maybe<String> = names.get(5)
-  let parcels: Array<Parcel> = []
+  let parcels: Map<Int, Parcel> = {}
   let first: Parcel = { label: `crate`, weight: 7 }
-  parcels.add(first)
+  parcels.set(0, first)
   let someParcel: Maybe<Parcel> = pickParcel(parcels, 0)
   let noParcel: Maybe<Parcel> = pickParcel(parcels, 4)
-  let rows: Array<Array<Int>> = [[1, 2], [3]]
+  let rows: Map<Int, Array<Int>> = { 0: [1, 2], 1: [3] }
   let someRow: Maybe<Array<Int>> = rows.get(0)
   wait sleep(2)
   let overwritten = scratch(3)

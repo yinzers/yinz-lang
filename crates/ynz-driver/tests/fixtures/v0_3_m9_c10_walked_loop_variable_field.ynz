@@ -11,7 +11,7 @@ function entrypoint() -> Nothing {
   let total = 0
   for (leaf in tree.rows) {
     leaf.rows = [5]
-    total = total + leaf.rows[0].or(0)
+    total = total + leaf.rows[0]
   }
   print(total)
 }

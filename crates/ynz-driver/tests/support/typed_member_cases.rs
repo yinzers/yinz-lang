@@ -114,7 +114,7 @@ const ARRAY_ARG: TypedMemberCase = TypedMemberCase {
   let total = 0
   let i = 0
   while (i < __ITER__) {
-    total = (total * 31 + values[i % 5].or(0)) % 1000003
+    total = (total * 31 + values[i % 5]) % 1000003
     i = i + 1
   }
   return total
@@ -134,7 +134,7 @@ const TWO_ARGS: TypedMemberCase = TypedMemberCase {
   let total = 0
   let i = 0
   while (i < __ITER__) {
-    total = (total * 31 + values[i % 5].or(0) + step) % 1000003
+    total = (total * 31 + values[i % 5] + step) % 1000003
     i = i + 1
   }
   return total

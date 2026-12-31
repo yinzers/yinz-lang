@@ -20,14 +20,14 @@ balanced_return_cases! {
     high_copy_of_a_maybe_array_as_let_return_or_temporary_is_freed_twice_or_leaked => "v0_3_m9_c1m_maybe_container_copy_forms.ynz", "true\nfalse\ntrue\ntrue\n2\n";
     high_piece_of_a_parameter_is_not_copied_at_the_return_or_the_array_form_changes => "v0_3_m9_c1m_maybe_container_param_returned.ynz", "3\n3\n1\n0\n3\n1\n2\n1\n";
     high_returned_maybe_array_is_freed_twice_or_leaked_in_some_use => "v0_3_m9_c1m_maybe_container_returned_uses.ynz", "true\n3\n3\n3\n1\n1\n";
-    high_row_taken_out_of_a_local_list_by_get_first_or_last_is_copied_or_double_freed => "v0_3_m9_c1m_maybe_array_moved_out.ynz", "3\n3\n1\nfalse\n2\ntrue\n";
+    high_row_taken_out_of_a_local_list_by_get_first_or_last_is_copied_or_double_freed => "v0_3_m9_c1m_maybe_array_moved_out.ynz", "3\n3\n1\n2\n";
     high_row_taken_out_through_a_let_is_copied_or_double_freed => "v0_3_m9_c1m_maybe_array_let_moved_out.ynz", "3\n3\n1\n";
     high_row_taken_out_of_a_give_parameter_is_double_freed_or_a_share_parameter_stops_copying => "v0_3_m9_c1m_maybe_array_give_moved_out.ynz", "3\n3\n3\n";
-    high_row_taken_out_of_a_temporary_list_is_double_freed_or_leaked => "v0_3_m9_c1m_maybe_array_temporary_moved_out.ynz", "3\n1\nfalse\n";
+    high_row_taken_out_of_a_temporary_list_is_double_freed_or_leaked => "v0_3_m9_c1m_maybe_array_temporary_moved_out.ynz", "3\n1\n";
     high_value_taken_out_of_a_map_by_int_string_or_number_key_is_double_freed_or_leaked => "v0_3_m9_c1m_maybe_map_moved_out.ynz", "3\n3\n3\nfalse\ntrue\n";
     high_inner_map_taken_out_through_a_let_is_double_freed_or_leaked => "v0_3_m9_c1m_maybe_map_let_moved_out.ynz", "true\n3\n";
-    high_or_default_of_a_taken_out_element_copies_the_element_or_skips_the_default_copy => "v0_3_m9_c1m_maybe_or_default_taken_out.ynz", "3\n3\n1\n2\n3\n3\n3\n1\n1\n";
-    high_index_read_returned_from_a_dying_owner_is_double_freed_or_leaked => "v0_3_m9_c1m_maybe_index_read_moved_out.ynz", "3\n3\nfalse\n";
+    high_or_default_of_a_taken_out_element_copies_the_element_or_skips_the_default_copy => "v0_3_m9_c1m_maybe_or_default_taken_out.ynz", "3\n3\n3\n3\n3\n1\n1\n";
+    high_index_read_returned_from_a_dying_owner_is_double_freed_or_leaked => "v0_3_m9_c1m_maybe_index_read_moved_out.ynz", "3\n3\n";
     high_generic_function_returning_an_element_of_its_own_list_is_double_freed_or_leaked => "v0_3_m9_c1m_maybe_generic_returned.ynz", "true\nabc\n7\nx\ntrue\n";
 }
 
@@ -54,13 +54,13 @@ fn high_refusal_of_a_returned_const_element_names_a_partial_move_the_user_never_
 
 #[test]
 fn high_advised_copy_of_a_refused_return_does_not_compile_or_runs_unbalanced() {
-    let advised = "function firstRow() -> Maybe<Array<Int>> {
+    let advised = "function firstRow() -> Array<Int> {
   let row: Array<Int> = [1, 2, 3]
   let rows: Array<Array<Int>> = [row]
   let picked = rows.get(0)
   return picked.copy()
 }
-function bare() -> Maybe<Array<Int>> {
+function bare() -> Array<Int> {
   let rows: Array<Array<Int>> = [[4]]
   return rows.get(0).copy()
 }
@@ -73,22 +73,22 @@ function inner() -> Maybe<Map<Int, Int>> {
 function makeRows() -> Array<Array<Int>> {
   return [[1, 2, 3], [4]]
 }
-function firstOfTemporary() -> Maybe<Array<Int>> {
+function firstOfTemporary() -> Array<Int> {
   return makeRows().get(0).copy()
 }
-function pickGiven(give rows: Array<Array<Int>>) -> Maybe<Array<Int>> {
+function pickGiven(give rows: Array<Array<Int>>) -> Array<Int> {
   return rows.get(0).copy()
 }
 function entrypoint() -> Nothing {
   let literalRows: Array<Array<Int>> = [[1, 2], [3]]
   let wrapped = [literalRows.first().copy()]
   print(wrapped.count())
-  print(firstRow().exists())
-  print(bare().exists())
+  print(firstRow().count() == 3)
+  print(bare().count() == 1)
   print(inner().exists())
-  print(firstOfTemporary().exists())
+  print(firstOfTemporary().count() == 3)
   let rows: Array<Array<Int>> = [[1, 2, 3]]
-  print(pickGiven(rows).exists())
+  print(pickGiven(rows).count() == 3)
 }
 ";
     support::at_both_optimization_levels(|no_optimize| {
@@ -104,13 +104,13 @@ function entrypoint() -> Nothing {
 
 fn counted_allocations_of(returned: &str, no_optimize: bool) -> (u64, u64) {
     let source = format!(
-        "function firstRow() -> Maybe<Array<Int>> {{
+        "function firstRow() -> Array<Int> {{
   let row: Array<Int> = [1, 2, 3]
   let rows: Array<Array<Int>> = [row]
   return {returned}
 }}
 function entrypoint() -> Nothing {{
-  print(firstRow().exists())
+  print(firstRow().count() == 3)
 }}
 "
     );

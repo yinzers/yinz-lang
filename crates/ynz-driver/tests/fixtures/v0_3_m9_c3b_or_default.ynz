@@ -7,7 +7,7 @@
 function entrypoint() -> Nothing {
   let names: Array<String> = [`a`, `b`]
   for (index in range(0, 4)) {
-    let chosen: String = names[index].or(`none`)
+    let chosen: String = names[index]
     print(chosen)
   }
 }

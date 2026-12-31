@@ -155,7 +155,7 @@ function fill(flag: Boolean) -> Int {
   if (flag) {
     grid[0] = item
   }
-  return grid[0].or([]).count()
+  return grid[0].count()
 }
 
 function entrypoint() -> Nothing {
@@ -411,7 +411,7 @@ function entrypoint() -> Nothing {
   let total: Int = 0
   while (i < 10) {
     let fallback: Tag = makeTag(`z`)
-    let picked: Tag = tags[i % 2].or(fallback)
+    let picked: Tag = tags[i % 2]
     total = total + picked.name.count()
     i = i + 1
   }
@@ -443,7 +443,7 @@ function entrypoint() -> Nothing {
   let i: Int = 0
   let total: Int = 0
   while (i < 10) {
-    let picked: Tag = tags[0].or(makeTag(`z`))
+    let picked: Tag = tags[0]
     tags[0] = makeTag(`c`)
     total = total + picked.name.count()
     i = i + 1
@@ -702,7 +702,7 @@ function entrypoint() -> Nothing {
   while (i < 20) {
     let rows: Array<Array<Int>> = [[1, 2]]
     let backup: Array<Int> = [7]
-    let picked: Array<Int> = rows[0].or(backup)
+    let picked: Array<Int> = rows[0]
     let seen: Int = picked.count()
     total = total + eat(rows) + seen
     i = i + 1
@@ -722,7 +722,7 @@ case!(
 const JOINED_OWNERS_RETURNED: &str = "
 function choose(share rows: Array<Array<Int>>) -> Array<Int> {
   let backup: Array<Int> = [7]
-  let picked: Array<Int> = rows[0].or(backup)
+  let picked: Array<Int> = rows[0]
   return picked
 }
 
@@ -760,7 +760,7 @@ function pickSecond<T>(share first: T, share second: T) -> T {
 }
 
 function viaGet<T>(share all: Array<T>, share fallback: T) -> T {
-  return all.get(0).or(fallback)
+  return all.get(0)
 }
 
 function entrypoint() -> Nothing {
@@ -777,8 +777,8 @@ function entrypoint() -> Nothing {
   print(rows2.count())
   print(b.label)
   print(b.items.count())
-  print(all[0].or(a).label)
-  print(all[0].or(a).items.count())
+  print(all[0].label)
+  print(all[0].items.count())
 }
 ";
 

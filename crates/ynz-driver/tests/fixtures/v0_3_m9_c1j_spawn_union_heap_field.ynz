@@ -26,7 +26,7 @@ function f(choice: Circle | Names) -> Nothing {
     }
     is Names => {
       print(choice.items.count())
-      print(choice.items[0].or(`?`))
+      print(choice.items[0])
       print(choice.label)
     }
   }

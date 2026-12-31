@@ -16,12 +16,11 @@ function entrypoint() -> Nothing {
   let iNeg: Int = 0 - seed
   let fNeg: Float = iNeg.toFloat()
   print(vals.count())
-  print(vals[0].or(fNeg))
-  print(vals[3].or(fNeg))
-  print(vals[9].or(fNeg))
-  print(vals.get(1).or(fNeg))
-  print(vals.first().or(fNeg))
-  print(vals.last().or(fNeg))
+  print(vals[0])
+  print(vals[3])
+  print(vals.get(1))
+  print(vals.first())
+  print(vals.last())
   let iPresent: Int = seed * 6
   let fPresent: Float = iPresent.toFloat()
   print(vals.contains(fPresent))
@@ -31,9 +30,9 @@ function entrypoint() -> Nothing {
   let iSet: Int = seed * 5
   let fSet: Float = iSet.toFloat()
   vals.set(1, fSet)
-  print(vals[1].or(fNeg))
+  print(vals[1])
   let iSet2: Int = seed * 7
   let fSet2: Float = iSet2.toFloat()
   vals[2] = fSet2
-  print(vals[2].or(fNeg))
+  print(vals[2])
 }

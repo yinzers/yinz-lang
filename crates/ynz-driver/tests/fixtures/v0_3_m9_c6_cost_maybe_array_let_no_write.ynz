@@ -3,7 +3,7 @@
 // Allocations: the outer literal and its one inner literal (4) and the fallback literal (2).
 
 function entrypoint() -> Nothing {
-  let rows: Array<Array<Int>> = [[10, 20, 30]]
+  let rows: Map<Int, Array<Int>> = { 0: [10, 20, 30] }
   let picked = rows.get(0)
   let fallback: Array<Int> = []
   let found = picked.or(fallback)

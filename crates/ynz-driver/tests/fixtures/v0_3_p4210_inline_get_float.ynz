@@ -8,8 +8,8 @@ function entrypoint() -> Nothing {
   values.add(one + one + one)
   let past: Int = seed * 3
   let before: Int = 0 - seed
-  print(values[0].or(missing))
-  print(values[2].or(missing))
-  print(values[past].or(missing))
-  print(values[before].or(missing))
+  print(values[0])
+  print(values[2])
+  print(values[past])
+  print(values[before])
 }

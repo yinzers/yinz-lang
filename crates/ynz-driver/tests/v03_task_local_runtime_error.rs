@@ -169,6 +169,128 @@ const FIXED_WRITE_ERRORS: [&RuntimeError; 4] = [
     &FIXED_SHAPE_SET_OUT_OF_RANGE,
 ];
 
+const ARRAY_READ_OUT_OF_RANGE: RuntimeError = RuntimeError {
+    name: "array read out of range",
+    raising_expression: "readAt(seed)",
+    seed: "9",
+    message_start: "array read out of range (index 9, count 5) at ",
+    helper_functions: "
+function readAt(position: Int) -> Int {
+  let scores: Array<Int> = [1, 2, 3, 4, 5]
+  return scores[position] + position
+}
+",
+};
+
+const ARRAY_GET_OUT_OF_RANGE: RuntimeError = RuntimeError {
+    name: "array get out of range",
+    raising_expression: "readAt(seed)",
+    seed: "0 - 1",
+    message_start: "array read out of range (index -1, count 5) at ",
+    helper_functions: "
+function readAt(position: Int) -> Int {
+  let scores: Array<Int> = [1, 2, 3, 4, 5]
+  return scores.get(position) + position
+}
+",
+};
+
+const ARRAY_FIRST_OF_EMPTY: RuntimeError = RuntimeError {
+    name: "array first of an empty list",
+    raising_expression: "readFirst(seed)",
+    seed: "9",
+    message_start: "first() of an empty array at ",
+    helper_functions: "
+function readFirst(position: Int) -> Int {
+  let scores: Array<Int> = []
+  return scores.first() + position
+}
+",
+};
+
+const ARRAY_LAST_OF_EMPTY: RuntimeError = RuntimeError {
+    name: "array last of an empty list",
+    raising_expression: "readLast(seed)",
+    seed: "9",
+    message_start: "last() of an empty array at ",
+    helper_functions: "
+function readLast(position: Int) -> Int {
+  let scores: Array<Int> = []
+  return scores.last() + position
+}
+",
+};
+
+const STRING_ARRAY_READ_OUT_OF_RANGE: RuntimeError = RuntimeError {
+    name: "string array read out of range",
+    raising_expression: "readAt(seed)",
+    seed: "9",
+    message_start: "array read out of range (index 9, count 2) at ",
+    helper_functions: "
+function readAt(position: Int) -> Int {
+  let names: Array<String> = [`a`, `b`]
+  let picked = names[position]
+  return position + picked.byteCount()
+}
+",
+};
+
+const SHAPE_ARRAY_READ_OUT_OF_RANGE: RuntimeError = RuntimeError {
+    name: "shape array read out of range",
+    raising_expression: "readAt(seed)",
+    seed: "9",
+    message_start: "array read out of range (index 9, count 2) at ",
+    helper_functions: "
+shape Player {
+  name: String
+  health: Int
+}
+
+function readAt(position: Int) -> Int {
+  let roster: Array<Player> = [{ name: `a`, health: 1 }, { name: `b`, health: 2 }]
+  let picked = roster.get(position)
+  return position + picked.health
+}
+",
+};
+
+const FIXED_READ_OUT_OF_RANGE: RuntimeError = RuntimeError {
+    name: "fixed read out of range",
+    raising_expression: "readAt(seed)",
+    seed: "9",
+    message_start: "array read out of range (index 9, count 5) at ",
+    helper_functions: "
+function readAt(position: Int) -> Int {
+  let scores: Fixed<Int> = [1, 2, 3, 4, 5]
+  return scores[position] + position
+}
+",
+};
+
+const FIXED_NEGATIVE_GET_OUT_OF_RANGE: RuntimeError = RuntimeError {
+    name: "fixed get at a negative position",
+    raising_expression: "readAt(seed)",
+    seed: "0 - 1",
+    message_start: "array read out of range (index -1, count 5) at ",
+    helper_functions: "
+function readAt(position: Int) -> Int {
+  let scores: Fixed<Int> = [1, 2, 3, 4, 5]
+  return scores.get(position) + position
+}
+",
+};
+
+const LIST_READ_ERRORS: [&RuntimeError; 8] = [
+    &ARRAY_READ_OUT_OF_RANGE,
+    &ARRAY_GET_OUT_OF_RANGE,
+    &ARRAY_FIRST_OF_EMPTY,
+    &ARRAY_LAST_OF_EMPTY,
+    &STRING_ARRAY_READ_OUT_OF_RANGE,
+    &SHAPE_ARRAY_READ_OUT_OF_RANGE,
+    &FIXED_READ_OUT_OF_RANGE,
+    &FIXED_NEGATIVE_GET_OUT_OF_RANGE,
+];
+
 const SOA_ARRAY_WRITE_OUT_OF_RANGE: RuntimeError = RuntimeError {
     name: "split-layout array write out of range",
     raising_expression: "",
@@ -188,6 +310,20 @@ fn split_layout_array_program() -> String {
          print(`before`)\n  let spot = 70 + total - total + 5\n  \
          pts[spot] = {{ x: 1, y: 1 }}\n  print(total)\n}}\n"
     )
+}
+
+const SOA_ARRAY_READ_OUT_OF_RANGE: RuntimeError = RuntimeError {
+    name: "split-layout array read out of range",
+    raising_expression: "",
+    seed: "",
+    message_start: "array read out of range (index 75, count 72) at ",
+    helper_functions: "",
+};
+
+fn split_layout_array_read_program() -> String {
+    split_layout_array_program()
+        .replace("pts[spot] = { x: 1, y: 1 }", "let stray = pts[spot]")
+        .replace("print(total)\n}", "print(stray.x)\n}")
 }
 
 const CRUNCH: &str = "
@@ -422,6 +558,7 @@ fn every_runtime_error() -> impl Iterator<Item = &'static RuntimeError> {
     ]
     .into_iter()
     .chain(FIXED_WRITE_ERRORS)
+    .chain(LIST_READ_ERRORS)
 }
 
 fn task_fails_alone_cases(
@@ -505,6 +642,20 @@ fn high_runtime_error_in_fire_and_forget_task_kills_whole_program_instead_of_onl
                 &ARRAY_REMOVE_OUT_OF_RANGE,
             );
         }),
+        case("cpu task, array read out of range", || {
+            assert_fire_and_forget_task_fails_alone(
+                ARRAY_READ_OUT_OF_RANGE.name,
+                &fire_and_forget_cpu_program(&ARRAY_READ_OUT_OF_RANGE),
+                &ARRAY_READ_OUT_OF_RANGE,
+            );
+        }),
+        case("state machine task, array first of an empty list", || {
+            assert_fire_and_forget_task_fails_alone(
+                ARRAY_FIRST_OF_EMPTY.name,
+                &fire_and_forget_state_machine_program(&ARRAY_FIRST_OF_EMPTY),
+                &ARRAY_FIRST_OF_EMPTY,
+            );
+        }),
         case("cpu task, overflow", || {
             assert_fire_and_forget_task_fails_alone(
                 OVERFLOW.name,
@@ -535,15 +686,80 @@ fn high_runtime_error_on_write_past_end_of_split_layout_array_aborts_without_mes
 }
 
 #[test]
+fn high_read_past_the_end_of_split_layout_array_stops_with_the_read_message() {
+    assert_program_stops(
+        SOA_ARRAY_READ_OUT_OF_RANGE.name,
+        &split_layout_array_read_program(),
+        &SOA_ARRAY_READ_OUT_OF_RANGE,
+    );
+}
+
+#[test]
+fn high_fixed_read_at_a_constant_position_inside_the_list_needs_no_check() {
+    let program = "
+function entrypoint() -> Nothing {
+  let scores: Fixed<Int> = [1, 2, 3]
+  print(scores[0])
+  print(scores.get(1))
+  print(scores.first())
+  print(scores.last())
+}
+";
+    at_both_optimization_levels(|no_optimize| {
+        let built = build_source(program, "fixed read in range", no_optimize);
+        let ir = std::fs::read_to_string(&built.ir).expect("read emitted IR");
+        assert!(
+            ir.matches("@ynz_panic_list_read_out_of_range").count() <= 1,
+            "no_optimize={no_optimize}: a constant position inside the list needs no check"
+        );
+        let run = run_asan_binary_detecting_leaks(&build_asan(&built));
+        assert_eq!(run.exit_code, 0, "stderr:\n{}", run.stderr);
+        assert_eq!(run.stdout, "1\n2\n1\n3\n", "no_optimize={no_optimize}");
+    });
+}
+
+#[test]
+fn high_counting_loop_over_a_list_reads_with_no_check_once_optimized() {
+    let program = "
+function total(items: Array<Int>) -> Int {
+  let sum = 0
+  let position = 0
+  while (position < items.count()) {
+    sum = sum + items[position]
+    position = position + 1
+  }
+  return sum
+}
+
+function entrypoint() -> Nothing {
+  let items: Array<Int> = [1, 2, 3]
+  print(total(items))
+}
+";
+    at_both_optimization_levels(|no_optimize| {
+        let built = build_source(program, "counting loop read", no_optimize);
+        let ir = std::fs::read_to_string(&built.ir).expect("read emitted IR");
+        let checks = ir.matches("@ynz_panic_list_read_out_of_range").count();
+        if no_optimize {
+            assert!(checks > 1, "unoptimized code keeps the check");
+        } else {
+            assert_eq!(checks, 0, "the loop bound proves the position; IR:\n{ir}");
+        }
+        let run = run_built(&built);
+        assert_eq!(run.stdout, "6\n", "no_optimize={no_optimize}");
+    });
+}
+
+#[test]
 fn high_fixed_write_in_range_runs_without_a_bounds_check_and_stays_asan_clean() {
     let program = "
 function entrypoint() -> Nothing {
   let scores: Fixed<Int> = [1, 2, 3]
   scores[0] = 10
   scores.set(2, 30)
-  print(scores[0].or(0))
-  print(scores[1].or(0))
-  print(scores[2].or(0))
+  print(scores[0])
+  print(scores[1])
+  print(scores[2])
 }
 ";
     at_both_optimization_levels(|no_optimize| {

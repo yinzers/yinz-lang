@@ -24,19 +24,19 @@ function describe(share thing: Thing) -> String {
   return `none`
 }
 
-function slowFetch(share things: Array<Thing>, index: Int) -> Maybe<Thing> errors {
+function slowFetch(share things: Map<Int, Thing>, index: Int) -> Maybe<Thing> errors {
   wait sleep(1)
   let found = things.get(index)
   return found
 }
 
-function failingFetch(share things: Array<Thing>) -> Maybe<Thing> errors {
+function failingFetch(share things: Map<Int, Thing>) -> Maybe<Thing> errors {
   let marker = wait __testFallibleAsync(true)
   let found = things.get(marker)
   return found
 }
 
-function work(share things: Array<Thing>) -> Nothing {
+function work(share things: Map<Int, Thing>) -> Nothing {
   let big = wait slowFetch(things, 0)
   let tiny = wait slowFetch(things, 1)
   let miss = wait slowFetch(things, 5)
@@ -59,11 +59,11 @@ function work(share things: Array<Thing>) -> Nothing {
 }
 
 function entrypoint() -> Nothing {
-  let things: Array<Thing> = []
+  let things: Map<Int, Thing> = {}
   let big: Big = { label: `kept`, count: 7 }
-  things.add(big)
+  things.set(0, big)
   let tiny: Tiny = { flag: true }
-  things.add(tiny)
+  things.set(1, tiny)
   wait work(things)
   print(`end`)
 }

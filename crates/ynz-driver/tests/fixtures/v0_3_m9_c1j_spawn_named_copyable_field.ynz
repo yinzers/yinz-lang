@@ -11,7 +11,7 @@ shape Bag {
 function f(items: Array<String>) -> Nothing {
   wait sleep(100)
   print(items.count())
-  print(items[0].or(`?`))
+  print(items[0])
 }
 
 function launch() -> Nothing {

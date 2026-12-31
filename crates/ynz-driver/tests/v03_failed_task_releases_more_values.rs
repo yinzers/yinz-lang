@@ -151,7 +151,7 @@ fn literal_program(form: &str, suspends: bool, seed: i64) -> String {
     let (helpers, built) = match form {
         "array" => (
             "",
-            "let xs: Array<String> = [`ab`.toUpperCase(), (5 / seed).toString()]\n  print(xs[0].or(`?`))",
+            "let xs: Array<String> = [`ab`.toUpperCase(), (5 / seed).toString()]\n  print(xs[0])",
         ),
         "array_of_shapes" => (
             "",

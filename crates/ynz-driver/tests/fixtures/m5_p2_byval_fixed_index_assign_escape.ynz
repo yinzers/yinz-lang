@@ -25,20 +25,14 @@ function entrypoint() -> Nothing {
   let i: Int = 0
   while (i < 2) {
     let got = parts[i]
-    if (got.exists()) {
-      let cur: Part = got.value
-      pair[i] = cur.copy()
-    }
+    let cur: Part = got.copy()
+    pair[i] = cur.copy()
     i = i + 1
   }
   let s0 = pair[0]
-  if (s0.exists()) {
-    print(s0.value.qty)
-    print(s0.value.price)
-  }
+  print(s0.qty)
+  print(s0.price)
   let s1 = pair[1]
-  if (s1.exists()) {
-    print(s1.value.qty)
-    print(s1.value.price)
-  }
+  print(s1.qty)
+  print(s1.price)
 }

@@ -13,8 +13,8 @@ function entrypoint() -> Nothing {
   list[0] = fresh
   let named: String = `named`
   list[1] = named
-  list[2] = list[0].or(`none`)
-  print(list[0].or(`none`))
-  print(list[1].or(`none`))
-  print(list[2].or(`none`))
+  list[2] = list[0]
+  print(list[0])
+  print(list[1])
+  print(list[2])
 }
