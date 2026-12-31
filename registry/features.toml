@@ -3205,7 +3205,7 @@ severity = "suggestion"
 description = "An `is` check on a value that is already known to be that type, so the check is always true: suggests dropping the check."
 what_template = "The check `{checked} is {variant}` is always true: `{checked}` is already known to be a `{variant}` here."
 what_instead_template = "Remove the check and use `{checked}` directly: keep the lines inside the `if (...) {{ ... }}` and delete the `if` around them."
-why_template = "`is` tells apart the types a union can hold. `{checked}` is a `{variant}` at this point, either because it was declared as one or because an earlier check or assignment showed it, so asking again changes nothing and makes a reader look for a case that cannot happen."
+why_template = "`is` tells apart the types a union can hold. `{checked}` is a `{variant}` at this point: it was declared as one, or an earlier check or assignment showed it. So asking again changes nothing and makes a reader look for a case that cannot happen."
 since = "v0.4"
 design_doc = "docs/internal/implementation/IMP-narrowing.md"
 
