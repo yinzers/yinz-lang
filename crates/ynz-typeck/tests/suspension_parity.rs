@@ -1,9 +1,9 @@
+mod support;
+
 use std::collections::HashSet;
 
-use ynz_ast::nodes::Item;
-use ynz_parser::{parse_query, CompilerDb, SourceFile};
+use ynz_typeck::crossing_local_names_with_cpu_spike;
 use ynz_typeck::release_plan::ReleaseReads;
-use ynz_typeck::{check_query, crossing_local_names_with_cpu_spike};
 
 const DECLARATIONS: &str = "shape Holder {
   items: Array<Int>
@@ -64,19 +64,7 @@ fn the_read_is_a_view_and_the_scan_says_it_crosses(
 }}
 "
     );
-    let db = CompilerDb::default();
-    let source_file = SourceFile::new(&db, "test.ynz".to_string(), program.clone());
-    let checked = (*check_query(&db, source_file)).clone();
-    let errors: Vec<String> = checked
-        .diagnostics
-        .iter()
-        .filter(|diagnostic| matches!(diagnostic.severity, ynz_diagnostics::Severity::Error))
-        .map(|diagnostic| format!("{diagnostic:?}"))
-        .collect();
-    assert!(
-        errors.is_empty(),
-        "must check clean: {errors:#?}\n{program}"
-    );
+    let checked = support::checked_clean(&program);
     let read = "holder.items";
     let start = program.find(read).expect("the program reads holder.items");
     let is_view = checked
@@ -84,16 +72,7 @@ fn the_read_is_a_view_and_the_scan_says_it_crosses(
         .non_owned_reads
         .views()
         .any(|(from, to)| from == start && to == start + read.len());
-    let parsed = parse_query(&db, source_file);
-    let entrypoint = parsed
-        .module
-        .items
-        .iter()
-        .find_map(|item| match item {
-            Item::Function(function) if function.name == "entrypoint" => Some(function),
-            _ => None,
-        })
-        .expect("the program defines entrypoint");
+    let entrypoint = support::parsed_function(&program, "entrypoint");
     let suspending: HashSet<&str> = checked.suspends_set.iter().map(String::as_str).collect();
     let cpu_supported: HashSet<&str> = cpu_supported.iter().copied().collect();
     let crossing = crossing_local_names_with_cpu_spike(
