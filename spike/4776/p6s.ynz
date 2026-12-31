@@ -1,0 +1,51 @@
+function memberA(labels: Array<String>) -> Int {
+  let total = 0
+  let i = 0
+  while (i < 5000) {
+    let copies: Array<String> = []
+    copies.add(labels.get(0))
+    copies.add(labels.get(1))
+    total = total + copies.get(1).count()
+    i = i + 1
+  }
+  return total
+}
+
+function memberB(labels: Array<String>) -> Int {
+  let total = 0
+  let i = 0
+  while (i < 5000) {
+    let copies: Array<String> = []
+    copies.add(labels.get(1))
+    copies.add(labels.get(0))
+    total = total + copies.get(1).count() + 1
+    i = i + 1
+  }
+  return total
+}
+
+function returnsLabel(label: String) -> String {
+  return label
+}
+
+function returnsLabelAgain(label: String) -> String {
+  return label
+}
+
+function entrypoint() -> Nothing {
+  let tag = 7
+  let labels: Array<String> = []
+  labels.add(`alpha-a-fairly-long-shared-string-over-23-bytes-${tag}`)
+  labels.add(`omega-a-fairly-long-shared-string-over-23-bytes-${tag}`)
+  let r0 = memberA(labels)
+  let r1 = memberB(labels)
+  print(r0.toString())
+  print(r1.toString())
+  print(labels.get(0))
+  let first = `alpha-a-fairly-long-shared-string-over-23-bytes-${tag}`
+  let s0 = returnsLabel(first)
+  let s1 = returnsLabelAgain(first)
+  print(s0)
+  print(s1)
+  print(first)
+}

@@ -1,0 +1,33 @@
+function memberA(label: String) -> Int {
+  let total = 0
+  let i = 0
+  while (i < 2000000) {
+    let names: Array<String> = []
+    names.add(label)
+    total = total + names.get(0).count()
+    i = i + 1
+  }
+  return total
+}
+
+function memberB(label: String) -> Int {
+  let total = 0
+  let i = 0
+  while (i < 2000000) {
+    let names: Array<String> = []
+    names.add(label)
+    total = total + names.get(0).count() + 1
+    i = i + 1
+  }
+  return total
+}
+
+function entrypoint() -> Nothing {
+  let tag = 7
+  let first = `alpha-a-fairly-long-shared-string-over-23-bytes-${tag}`
+  let r0 = memberA(first)
+  let r1 = memberB(first)
+  print(r0.toString())
+  print(r1.toString())
+  print(first.count().toString())
+}

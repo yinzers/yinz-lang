@@ -1,0 +1,35 @@
+function burn(label: String) -> String {
+  let total = 0
+  let i = 0
+  while (i < 3000000) {
+    total = (total * 31 + i + label.count()) % 1000003
+    i = i + 1
+  }
+  if (total == 12345678) {
+    return `never`
+  }
+  return label
+}
+
+function burnAgain(label: String) -> String {
+  let total = 0
+  let i = 0
+  while (i < 3000000) {
+    total = (total * 29 + i + label.count()) % 1000003
+    i = i + 1
+  }
+  if (total == 12345678) {
+    return `never`
+  }
+  return label
+}
+
+function entrypoint() -> Nothing {
+  let tag = 7
+  let first = `alpha-a-fairly-long-shared-string-over-23-bytes-${tag}`
+  let s0 = burn(first)
+  let s1 = burnAgain(first)
+  print(s0)
+  print(s1)
+  print(first)
+}

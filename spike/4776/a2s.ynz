@@ -1,0 +1,36 @@
+shape Scene {
+  name: String
+  width: Int
+}
+
+function render(scene: Scene, results: Channel<Int>) -> Nothing {
+  wait sleep(1)
+  let total = 0
+  let i = 0
+  while (i < 5000) {
+    let names: Array<String> = []
+    names.add(scene.name)
+    total = total + names.get(0).count()
+    i = i + 1
+  }
+  results.send(total)
+}
+
+function entrypoint() -> Nothing {
+  let results: Channel<Int> = Channel<Int>()
+  let tag = 7
+  let scene: Scene = { name: `Three-Rivers-a-fairly-long-shared-string-over-23-bytes-${tag}`, width: 6 }
+  background render(scene, results)
+  let callerTotal = 0
+  let i = 0
+  while (i < 5000) {
+    let names: Array<String> = []
+    names.add(scene.name)
+    callerTotal = callerTotal + names.get(0).count()
+    i = i + 1
+  }
+  let got = results.receive()
+  print(got.or(0).toString())
+  print(callerTotal.toString())
+  print(scene.name)
+}
