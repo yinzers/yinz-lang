@@ -3252,6 +3252,83 @@ what_template = "The `for` loop over `{walked}` {write}. That frees the {walkedK
 what_instead_template = "Copy the {walkedKind} into a local before the loop and walk the copy: `let {copyName} = {walked}.copy()`, then `for ({loopVariable} in {copyName})`. The body can then assign `{released}` freely."
 why_template = "Assigning a place replaces its value and releases the old one. This loop reads `{walked}` straight from the value it started with, so once `{released}` is assigned, the next pass of `{loopVariable}` would read a {walkedKind} that was already released. A copy is a {walkedKind} of its own, so the body can change the original while the loop walks the copy."
 
+# v0.4 lint system: a function longer than MAX_FUNCTION_LINES (50) lines, counted from the line of
+# `function` to its closing brace. Code quality only: no codegen promotion applies, because the
+# compiler cannot pick a better way to split a function. The limit is a constant in the rule's pass,
+# not config (config arrives in v1.x). `{extraction}` is one sentence naming the biggest block of the
+# function (or, when no block is big enough, the step in the middle) to move into its own function.
+[[lint_rule]]
+name = "max-function-length"
+severity = "suggestion"
+description = "A function longer than 50 lines: suggests moving a named block of it into its own function."
+what_template = "`{function}` is {lines} lines long, more than the {limit} lines this check allows."
+what_instead_template = "{extraction}"
+why_template = "A function you can read from top to bottom without scrolling can be understood in one go. A long function usually does several jobs one after another, so to follow the last job you have to hold every earlier one in your head, and a change to one job can break another without anything pointing at it."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+# v0.4 lint system: a block nested inside more than MAX_NESTING_LEVELS (4) other `if`, `while`,
+# `for` or `match` blocks. Fires once, on the block that opens the fifth level; deeper blocks inside
+# it do not fire again. Code quality only: no codegen promotion applies. The parser's own hard limit
+# is 256 levels, far above this one.
+[[lint_rule]]
+name = "max-nesting-depth"
+severity = "suggestion"
+description = "A block nested more than 4 levels deep inside `if`, `while`, `for` or `match` blocks: suggests moving it into its own function."
+what_template = "In `{function}`, the {block} `{header}` sits inside more than {limit} other blocks."
+what_instead_template = "Move the {block} `{header}` and everything inside it into its own function, name that function for what it does, and call it from `{function}`. The code that calls it then reads one level up from where it is now."
+why_template = "Each block you open is one more condition the reader has to remember while reading the lines inside it. By the fifth level there are four conditions to keep in mind at once, and a missing bracket or a mistaken `if` is hard to spot. A function with its own name lets the reader skip the details until they need them."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+# v0.4 lint system: a one-letter `let` or `const` name whose initializer gives a better name (a field
+# read, a function call or a method call, with a leading verb like `get` dropped). It stays quiet when
+# no name can be taken from the initializer, such as `let i = 0`, and for names that are one letter
+# after the taking. Code quality only: no codegen promotion applies.
+[[lint_rule]]
+name = "single-letter-variables"
+severity = "suggestion"
+description = "A one-letter variable whose value says what it holds: suggests a descriptive name taken from that value."
+what_template = "`{name}` is a single letter, so a reader has to find the line that sets it to learn what it holds."
+what_instead_template = "Name it after what it holds: `{keyword} {better_name} = {initializer}`, and write `{better_name}` wherever you wrote `{name}`."
+why_template = "A name is read every time the variable is used, far from the line that sets it. `{better_name}` says what the value is where it is used, while `{name}` makes the reader scroll back up and work it out again."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+# v0.4 lint system: a number other than 0, 1 and -1 that is an operand of a calculation or a
+# comparison. A `let` or `const` initializer, an array, map or shape literal and an `export const`
+# are named or listed by their own line, a call argument is named by the parameter it fills, and a
+# `return` value is named by its function, so none of those fire. The fix is a local `const` on the
+# line above, because Yinz has no top-level `const` that is not exported. Code quality only: no
+# codegen promotion applies, since a named `const` and a bare number compile to the same program. `{name}` is made from the other side of the operation (or the
+# enclosing function) plus Limit for a comparison or Amount for a calculation.
+[[lint_rule]]
+name = "magic-numbers"
+severity = "suggestion"
+description = "A bare number other than 0, 1 and -1 in a calculation or comparison: suggests a named constant."
+what_template = "The number `{value}` is written here without saying what it means."
+what_instead_template = "Name the number on the line above, and use the name here: `const {name} = {value}`. Then write `{name}` where `{value}` is now. Pick a name that says what the number is for."
+why_template = "Someone reading `{value}` has to guess what it stands for. When it has to change, you must find every copy by hand and tell the ones that mean the same thing from the ones that only look the same. A named constant is written once, says what it means where it is read, and changes in one place."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+# v0.4 lint system: two functions in one file whose bodies are the same after the names of their
+# parameters and local variables are ignored, with at least SMALLEST_DUPLICATED_STATEMENTS (5)
+# statements. Per file only (no other file is read) and incremental: the pass runs inside
+# `lint_query`, which the compiler caches per file, so an unchanged file costs a cache lookup. It
+# costs one extra walk over each function body to build its fingerprint, plus one hash-table lookup
+# per function, which is O(N) in the file's statements. Nothing is deferred to release builds.
+# Code quality only: no codegen promotion applies.
+[[lint_rule]]
+name = "duplicate-code"
+severity = "suggestion"
+description = "Two functions in one file that do the same steps under different variable names: suggests keeping one and calling it from both places."
+what_template = "`{function}` does exactly the same {statements} steps as `{original}`; only the names of its values differ."
+what_instead_template = "Keep `{original}` and delete `{function}`, then call `{original}` wherever you called `{function}`."
+why_template = "When the same steps are written twice, a fix made in one copy is easy to forget in the other, and over time the two drift apart into behavior nobody planned. One function means one place to fix."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
 # v0.4 Tier 1 error rules (IMP-linting.md "Tier 1 — Errors"). `type-naming` and
 # `variable-naming` are LintPass rules (lint/passes); `duplicate-import-name`,
 # `out-of-bounds-literal` and `out-of-precision-literal` are fired where the compiler already

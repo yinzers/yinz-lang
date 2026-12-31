@@ -1,29 +1,18 @@
 use std::collections::HashMap;
 
-use crate::lint::{
-    context::LintContext,
-    node::{LintNode, NodeKind},
-    pass::LintPass,
-};
+use crate::lint::{context::LintContext, node::FunctionDefNode, pass::FunctionLintPass};
 
 const UNUSED_FUNCTION_PARAMETERS: &str = "unused-function-parameters";
 const RECEIVER_PARAMETER: &str = "self";
 
 pub(super) struct UnusedFunctionParameters;
 
-impl LintPass for UnusedFunctionParameters {
-    fn rule(&self) -> &'static str {
+impl FunctionLintPass for UnusedFunctionParameters {
+    fn function_rule(&self) -> &'static str {
         UNUSED_FUNCTION_PARAMETERS
     }
 
-    fn interested_in(&self) -> &'static [NodeKind] {
-        &[NodeKind::FunctionDef]
-    }
-
-    fn visit(&self, context: &LintContext, node: &LintNode) {
-        let LintNode::FunctionDef(function) = node else {
-            return;
-        };
+    fn visit_function(&self, context: &LintContext, function: &FunctionDefNode) {
         let analyses = context.analyses();
         if function.is_exported || super::is_contract_method(analyses, function.name) {
             return;
