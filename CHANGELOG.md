@@ -4,6 +4,8 @@
 
 ### Added
 
+- A call through a `dynamic Contract` value builds and runs, at a parameter, a local and an `Array` item. Before, `ynz build` stopped with "dynamic dispatch call sites not yet lowered". The call is two loads and one indirect call; code that does not write `dynamic` is unchanged. A `dynamic` value is refused with a teaching error in other places (a return type, a shape field, a `Maybe`, a `Map`, a union, a channel), and a contract that writes `Self` after its first parameter can never be `dynamic`. See `docs/reference/REF-dynamic-dispatch.md`.
+- A shape can follow a contract declared in another file (`import { Speaker } from `speaker``, then `shape Cat follows Speaker`). Before, `ynz build` said "`Speaker` is not defined — cannot follow it", and a file that imported both the contract and the shape got a second, false "missing function" error. Two shapes in two files can now follow one contract and share one `dynamic Speaker` list. A call through a `dynamic` value whose function is not defined in the calling file also leaked its result string; it is now freed.
 - Six style suggestions that the editor shows as hints and `ynz build` prints as `SUGGESTION:` lines: `max-function-length` (over 50 lines), `max-nesting-depth` (more than 4 levels of blocks), `single-letter-variables`, `magic-numbers`, `duplicate-code` (two functions in one file that differ only in the names of their values) and `long-parameter-list`. Each message says what to change and why. The limits are fixed until config files arrive in v1.x.
 - `ynz build --release` prints warnings but no `SUGGESTION:` lines. The editor and `--json` still show them.
 

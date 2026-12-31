@@ -59,8 +59,9 @@ use crate::{
         collect_suspending_callees, instance_symbol_set, signature_by_symbol, suspending_instances,
         CalleeResolver, SuspendingInstance,
     },
-    vtable::emit_vtable_globals,
 };
+
+mod dynamic_dispatch;
 
 // ── v0.3-M2: function-contains-wait analysis ──────────────────────────────────
 
@@ -101,6 +102,7 @@ fn empty_wait_cache() -> &'static WaitCache {
 
 /// The byte size of a decimal128 `number` stored inline in an array or map cell.
 const DECIMAL_CELL_SIZE: u64 = 16;
+const DYNAMIC_PAIR_SIZE: u64 = 16;
 const ARRAY_HEADER_LEN_OFFSET: u64 = 8;
 const ARRAY_DATA_ALIGN: u64 = 16;
 
@@ -997,8 +999,8 @@ struct ModuleGlobals<'ctx> {
 /// | 0.25 | Forward-declare imported (cross-module) functions as external LLVM declarations | Pass 0 (shape types for param/return type mapping) |
 /// | 1 | Forward-declare every non-generic function | Pass 0 (shape types used in param/return types) |
 /// | 1.5 | Forward-declare monomorphized generic functions | Pass 0 + Pass 1 (non-generic functions may be called from generic bodies) |
-/// | 1.6 | Emit vtable globals for `dynamic Foo` dispatch | Pass 1 (vtable entries point to forward-declared function values) |
-/// | 2 | Emit non-generic function bodies (and lower generic instances) | All prior passes (bodies call functions, construct shapes, dispatch via vtables) |
+/// | 2 | Emit non-generic function bodies (and lower generic instances) | All prior passes (bodies call functions, construct shapes, dispatch through `dynamic` tables) |
+/// | 2.7 | Emit the `dynamic Contract` dispatch table of every shape this module declares | Pass 2 (table entries point to function values, release glue is emitted on demand) |
 ///
 /// Generic functions are lowered during Pass 2 by iterating `mono_table` entries, not
 /// by walking the AST's `Item::Function` list — by Pass 2 every generic call site has
@@ -1288,7 +1290,7 @@ fn build_module<'ctx, 'g>(
         state_machine::declare_resume_fn(ctx, module, &resume_name);
     }
 
-    // Pass 1 — forward-declare every non-generic function so vtables and bodies can reference them.
+    // Pass 1 — forward-declare every non-generic function so tables and bodies can reference them.
     for item in &typed.module.items {
         match item {
             // A function with `fixed<T>` length parameters is declared once per specialised
@@ -1368,9 +1370,6 @@ fn build_module<'ctx, 'g>(
             module.add_function(&mangled, fn_ty, None);
         }
     }
-
-    // Pass 1.6 — emit vtable globals for `dynamic Foo` dispatch.
-    let _vtables = emit_vtable_globals(module, shape_table);
 
     // Pass 1.7 — forward-declare the hidden-defaults initializer of every shape THIS module
     // declares and that has hidden fields (own or inherited). The body (Pass 2.6) lowers each
@@ -1485,6 +1484,45 @@ fn build_module<'ctx, 'g>(
             int_ranges,
         )?;
     }
+
+    // Pass 2.7 — emit the `dynamic Contract` dispatch table of every shape this module declares.
+    // After every function is declared, because a table points at the functions of its contract.
+    let tables_scratch = module.add_function(
+        "dynamic_tables_scratch",
+        ctx.void_type().fn_type(&[], false),
+        None,
+    );
+    let tables_cg = plain_cg(
+        ctx,
+        module,
+        &rt,
+        &globals,
+        typed,
+        tables_scratch,
+        Type::Nothing,
+        false,
+        false,
+        shape_table,
+        &shape_types,
+        &shape_abi_sizes,
+        &shape_field_abi,
+        layout,
+        int_ranges,
+        &options_table,
+        &wait_cache,
+        suspend_set,
+        base_suspends,
+        cpu_hosts,
+        frame_layouts,
+        imported_fns,
+        sig_table,
+        m3d_spike,
+    );
+    let tables_defined = dynamic_dispatch::define_tables(&tables_cg);
+    drop(tables_cg);
+    // SAFETY: the scratch function has no body and nothing references it.
+    unsafe { tables_scratch.delete() };
+    tables_defined?;
 
     // Pass 2.5 — emit monomorphized generic function bodies.
     for (key, mono_sig) in &mono_table.entries {
@@ -2557,6 +2595,7 @@ struct Cg<'ctx, 'g> {
     // node lowers against its plain typeck type (`Cg::expr_type`); every other reader sees the
     // union the value was coerced to.
     coercion_inner: Option<(usize, usize)>,
+    dynamic_sources: HashMap<usize, dynamic_dispatch::DynamicSource<'ctx>>,
     // Counter tracking how many suspending for-loops have been emitted in this SM function.
     // Generates the matching synthetic crossing-local name `__ynz_for_idx_N` that
     // typeck pre-allocates a frame slot for. Must increment in the same order as
@@ -2788,6 +2827,11 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     fn expr_type(&self, expr: &Expr) -> Type {
         let key = (expr.span().start, expr.span().end);
         if self.coercion_inner != Some(key) {
+            if let Some(widening) = self.typed.dynamic_widenings.get(&key) {
+                return Type::Dynamic {
+                    contract: widening.contract.clone(),
+                };
+            }
             if let Some(coercion) = self.coercion_at(key) {
                 return self.resolve_type(&coercion.slot);
             }
@@ -3260,6 +3304,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             Type::Shape { ref name } => self.shape_abi_sizes.get(name).copied().ok_or_else(|| {
                 format!("array elem size: shape `{name}` missing from shape_abi_sizes")
             }),
+            Type::Dynamic { .. } => Ok(DYNAMIC_PAIR_SIZE),
             // C1f: an envelope union is stored BY VALUE as its slot, the size its `UnionLayout`
             // gives (tag + the largest variant, inline).
             Type::Union { .. } if self.envelope_union_variants(elem_ty).is_some() => {
@@ -3884,6 +3929,9 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             }
             return Ok(val.into_pointer_value());
         }
+        if let Type::Dynamic { .. } = self.resolve_type(elem_ty) {
+            return dynamic_dispatch::own_in_cell(self, val.into_pointer_value(), site);
+        }
         // A decimal128 value is a pointer to its 16 bytes; the runtime memcpys them into the cell
         // before this returns, so the source may be a slot the next statement reuses.
         if self.is_inline_decimal(elem_ty) {
@@ -4118,6 +4166,9 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 })?;
                 self.alloca_in_entry_llvm(struct_ty, &format!("{site}_out"))
             }
+            Type::Dynamic { .. } => {
+                self.alloca_in_entry_llvm(self.shape_types.fat_ptr, &format!("{site}_out"))
+            }
             Type::Union { .. } if self.envelope_union_variants(elem_ty).is_some() => {
                 let variants = self
                     .envelope_union_variants(elem_ty)
@@ -4297,8 +4348,10 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     }
 
     fn array_get_out_align(&self, elem_ty: &Type) -> u32 {
-        let by_value_slot = matches!(self.resolve_type(elem_ty), Type::Shape { .. })
-            || self.envelope_union_variants(elem_ty).is_some();
+        let by_value_slot = matches!(
+            self.resolve_type(elem_ty),
+            Type::Shape { .. } | Type::Dynamic { .. }
+        ) || self.envelope_union_variants(elem_ty).is_some();
         if by_value_slot {
             1
         } else {
@@ -4315,8 +4368,10 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         elem_ty: &Type,
         site: &str,
     ) -> Result<BasicValueEnum<'ctx>, String> {
-        if matches!(self.resolve_type(elem_ty), Type::Shape { .. })
-            || self.is_inline_decimal(elem_ty)
+        if matches!(
+            self.resolve_type(elem_ty),
+            Type::Shape { .. } | Type::Dynamic { .. }
+        ) || self.is_inline_decimal(elem_ty)
         {
             return Ok(out.into());
         }
@@ -4341,8 +4396,10 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         site: &str,
     ) -> Result<inkwell::values::IntValue<'ctx>, String> {
         let pointer_name = format!("{site}_ptrbits");
-        let is_pointer_kind = matches!(self.resolve_type(elem_ty), Type::Shape { .. })
-            || self.is_inline_decimal(elem_ty);
+        let is_pointer_kind = matches!(
+            self.resolve_type(elem_ty),
+            Type::Shape { .. } | Type::Dynamic { .. }
+        ) || self.is_inline_decimal(elem_ty);
         if !is_pointer_kind {
             if let Some(variants) = self.envelope_union_variants(elem_ty) {
                 let value = self.union_slot_to_value(out, &variants, site)?;
@@ -9410,6 +9467,7 @@ fn plain_cg<'ctx, 'g>(
         sm_scope_depth: 0,
         narrowed_unions: Vec::new(),
         coercion_inner: None,
+        dynamic_sources: HashMap::new(),
         sm_for_loop_counter: 0,
         sm_number_errors_staging_offset: None,
         sm_union_regions: Vec::new(),
@@ -9912,6 +9970,7 @@ fn lower_function_with_waits<'ctx, 'g>(
         sm_scope_depth: 0,
         narrowed_unions: Vec::new(),
         coercion_inner: None,
+        dynamic_sources: HashMap::new(),
         sm_for_loop_counter: 0,
         sm_number_errors_staging_offset: number_errors_staging_offset,
         sm_union_regions: frame_layout
@@ -23518,6 +23577,9 @@ fn bind_discarded_sm_call_result<'ctx>(
 fn lower_expr<'ctx>(cg: &mut Cg<'ctx, '_>, expr: &Expr) -> Result<BasicValueEnum<'ctx>, String> {
     let span = expr.span();
     let key = (span.start, span.end);
+    if let Some(widening) = cg.typed.dynamic_widenings.get(&key).cloned() {
+        return dynamic_dispatch::lower_widened(cg, expr, &widening);
+    }
     let Some(coercion) = cg.coercion_at(key).cloned() else {
         let val = lower_expr_node(cg, expr)?;
         remember_movable_string(cg, expr, val)?;
@@ -25139,10 +25201,9 @@ fn lower_expr_node<'ctx>(
                     let ret_ty = cg.expr_type(expr);
                     cg.wrap_abi_call_result(raw, &ret_ty, "ufcs")
                 }
-                Type::Dynamic { .. } => {
-                    // Dynamic dispatch via vtable — deferred post-P5.
-                    Err("codegen: dynamic dispatch call sites not yet lowered in M4 P4".to_string())
-                }
+                Type::Dynamic { contract } => dynamic_dispatch::lower_dynamic_call(
+                    cg, expr, receiver, recv_val, contract, method, args,
+                ),
                 // v0.3-M8 Phase 4: `ch.close()` — the first NON-suspending conduit method
                 // (typeck keeps it out of `CHANNEL_SUSPENDING_METHODS`, so it never routes
                 // through `emit_conduit_stmt`): a thin call to `ynz_channel_close`, typed
@@ -30491,29 +30552,46 @@ enum ReleaseStep {
     /// A `string`: `ynz_string_release` (a static string is left alone).
     String,
     /// An `array<T>`: each item by `T`'s step, then the header and buffer.
-    Array { elem: Type },
+    Array {
+        elem: Type,
+    },
     /// A `map<K, V>`: each occupied entry's key and value, then the buffers.
-    Map { key: Type, value: Type },
+    Map {
+        key: Type,
+        value: Type,
+    },
     /// A `fixed<string>` or `fixed<Shape>`: each of its `size` cells holds a pointer to an item
     /// the list owns (a string, or a heap cell holding a shape), released by `elem`'s step. (Any
     /// other heap item of a `fixed` list is [`ReleaseStep::Unsupported`]: the copy table refuses
     /// it, so nothing allocates it for a release to free.)
-    Fixed { elem: Type, size: u64 },
+    Fixed {
+        elem: Type,
+        size: u64,
+    },
     /// A shape: each field that owns heap, by the field type's step.
-    Shape { name: String },
+    Shape {
+        name: String,
+    },
     /// A `maybe<T>` envelope `{flag, bits}`: the payload it owns (a string, a shape's heap cell,
     /// a `number`'s cell), and, in the cell flavor, the envelope cell.
-    Maybe { inner: Type },
+    Maybe {
+        inner: Type,
+    },
     /// An ENVELOPE union (`is_envelope_union`): the variant its tag names (a slot, or the
     /// `{tag, data}` view of one a binding owns). Any other union is its one variant's raw pointer,
     /// which `release_step` answers as that variant's step.
-    Union { variants: Vec<Type> },
+    Union {
+        variants: Vec<Type>,
+    },
     /// A `channel<T>`: one counted reference (`ynz_channel_free`).
     Channel,
     /// A background task handle: aborts the task and frees the handle (`ynz_handle_free`).
     Handle,
     /// An errors-capable `{err, ok}` value: the error object, or the payload when it is ok.
-    ErrorsCapable { inner: Type },
+    ErrorsCapable {
+        inner: Type,
+    },
+    Dynamic,
     /// A type with a heap value that cannot be released as written, or none to release. Reaching
     /// one is an internal error naming the type, never a silent skip.
     Unsupported(&'static str),
@@ -30574,10 +30652,7 @@ fn release_step(ty: &Type) -> ReleaseStep {
         Type::ErrorsCapable { inner } => ReleaseStep::ErrorsCapable {
             inner: inner.as_ref().clone(),
         },
-        Type::Dynamic { .. } => ReleaseStep::Unsupported(
-            "a `dynamic` value cannot be released: dynamic dispatch is not lowered yet, so no \
-             such value exists in generated code",
-        ),
+        Type::Dynamic { .. } => ReleaseStep::Dynamic,
         Type::TypeParam { .. } | Type::Generic { .. } => ReleaseStep::Unsupported(
             "a type parameter or an unresolved generic shape has no size to release; release is \
              emitted per instance, after the type is substituted",
@@ -30801,6 +30876,13 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 "internal: cannot release a stored `{}`: a `Fixed` list is stored by value only in a shape field",
                 ynz_typeck::types::type_name(&ty)
             )),
+            ReleaseStep::Dynamic if home == ReleaseHome::Element => Ok(self
+                .release_fn(&ty, true)?
+                .map(|glue| (as_pointer(glue), true))),
+            ReleaseStep::Dynamic => Err(format!(
+                "internal: cannot release a stored `{}`: a `dynamic` value is stored only as an array item",
+                ynz_typeck::types::type_name(&ty)
+            )),
             ReleaseStep::Unsupported(reason) => Err(format!(
                 "internal: cannot release a stored value of type `{}`: {reason}",
                 ynz_typeck::types::type_name(&ty)
@@ -30927,6 +31009,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                     | ReleaseStep::Maybe { .. }
                     | ReleaseStep::Fixed { .. }
                     | ReleaseStep::Union { .. }
+                    | ReleaseStep::Dynamic
             ));
         let local = form == ReleaseForm::Local
             && matches!(step, ReleaseStep::Maybe { .. } | ReleaseStep::Union { .. });
@@ -30988,6 +31071,13 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                     .build_return(None)
                     .map_err(|err| format!("release cell taken return {name}: {err}"))?;
                 self.builder.position_at_end(release_cell);
+            }
+            if step == ReleaseStep::Dynamic {
+                dynamic_dispatch::emit_release_body(self, value, owns_cell)?;
+                self.builder
+                    .build_return(None)
+                    .map_err(|err| format!("release return {name}: {err}"))?;
+                return Ok(());
             }
             self.emit_release_body(release, &step, local, block_contents, value, &name)?;
             if owns_cell {
@@ -31136,7 +31226,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             ReleaseStep::ErrorsCapable { inner } => {
                 self.emit_errors_capable_release(function, value, inner, site)?;
             }
-            ReleaseStep::Nothing | ReleaseStep::Unsupported(_) => {
+            ReleaseStep::Nothing | ReleaseStep::Unsupported(_) | ReleaseStep::Dynamic => {
                 return Err(format!("internal: {site} has no release body"))
             }
         }
@@ -31723,11 +31813,11 @@ fn plain_releases_kind(kind: ynz_typeck::release_plan::ReleaseKind) -> bool {
         | ReleaseKind::Maybe
         | ReleaseKind::Union
         | ReleaseKind::Fixed
+        | ReleaseKind::Dynamic
         | ReleaseKind::ErrorsCapable
         // Whether an instance releases anything is `Cg::releases_in_instance`'s answer.
         | ReleaseKind::TypeParameter => true,
-        // `dynamic` and a map entry never own a local slot.
-        ReleaseKind::Dynamic | ReleaseKind::MapEntry => false,
+        ReleaseKind::MapEntry => false,
     }
 }
 
@@ -32626,6 +32716,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 )
                 // A type parameter's instance: any type that owns heap (`releases_in_instance` already
                 // declined an instance that owns none).
+                | (ReleaseKind::Dynamic, ReleaseStep::Dynamic)
                 | (ReleaseKind::TypeParameter, _)
         );
         if !kind_matches_type {
@@ -35796,8 +35887,8 @@ mod copy_parity_tests {
                 Type::BackgroundHandle { .. } => matches!(step, ReleaseStep::Handle),
                 Type::Union { .. } => matches!(step, ReleaseStep::Union { .. }),
                 Type::ErrorsCapable { .. } => matches!(step, ReleaseStep::ErrorsCapable { .. }),
-                // No such value exists in generated code: loud, never a skip.
-                Type::Dynamic { .. } | Type::TypeParam { .. } | Type::Generic { .. } => {
+                Type::Dynamic { .. } => step == ReleaseStep::Dynamic,
+                Type::TypeParam { .. } | Type::Generic { .. } => {
                     matches!(step, ReleaseStep::Unsupported(_))
                 }
                 // A loop's view of a slot, `nothing`, the error placeholder and a bignum owns no
@@ -35946,12 +36037,11 @@ mod copy_parity_tests {
                 },
                 |step| matches!(step, ReleaseStep::Union { .. }),
             ),
-            // Dynamic dispatch is not lowered, so no such value exists: loud, not a skip.
             ReleaseKind::Dynamic => (
                 Type::Dynamic {
                     contract: "Damageable".to_string(),
                 },
-                |step| matches!(step, ReleaseStep::Unsupported(_)),
+                |step| *step == ReleaseStep::Dynamic,
             ),
             ReleaseKind::Fixed => (
                 Type::BuiltinFixed {
@@ -36017,7 +36107,10 @@ mod copy_parity_tests {
     );
     release_kind_case!(a_maybe_binding_releases_as_a_maybe, ReleaseKind::Maybe);
     release_kind_case!(a_union_binding_releases_as_a_union, ReleaseKind::Union);
-    release_kind_case!(a_dynamic_binding_is_refused_loudly, ReleaseKind::Dynamic);
+    release_kind_case!(
+        a_dynamic_binding_releases_through_its_table,
+        ReleaseKind::Dynamic
+    );
     release_kind_case!(
         a_fixed_binding_releases_as_a_fixed_array,
         ReleaseKind::Fixed
@@ -38509,6 +38602,10 @@ fn store_binding<'ctx>(
                 cg.union_to_owned(val.into_pointer_value(), &variants, name)?
             };
             store(cg, view.into(), ty, slot)
+        }
+        Type::Dynamic { .. } => {
+            let owned = dynamic_dispatch::own_in_frame(cg, val.into_pointer_value(), name)?;
+            store(cg, owned.into(), ty, slot)
         }
         // A string binding owns its bytes: a borrowed string is copied, a movable one is taken.
         Type::String | Type::Sensitive { .. } | Type::Number { .. }

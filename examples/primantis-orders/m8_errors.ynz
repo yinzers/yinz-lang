@@ -241,8 +241,8 @@ function m8UfcsNonReceiverGive() -> Nothing {
 
 // WHY: `dynamic Contract` dispatch, covered BY CONSTRUCTION — `ContractSigDef` carries the
 // contract's declared modifiers, so the dispatch site's `give` position runs the same transfer
-// decision: a field reaches through `bucket` → TransferNeedsCopy. Compile-time-only (codegen
-// refuses every dynamic-dispatch call site today); the eighth probe.
+// decision: a field reaches through `bucket` → TransferNeedsCopy. Compile-time-only (the
+// program is refused before any call through `dynamic` is built); the eighth probe.
 shape Eater {
   swallow(share self, give rows: Array<Int>) -> Nothing
 }

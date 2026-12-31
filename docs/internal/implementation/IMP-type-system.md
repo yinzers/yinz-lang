@@ -142,7 +142,7 @@ shape Item follows Comparable {
 
 // Standalone functions provide the implementations.
 // Compiler verifies these match Comparable's signature when checking `follows`.
-// A file holds one function per name, so Item's `compare` lives in the file that declares Item.
+// A file holds one function per name, so `Item`'s `compare` lives in the file that declares `Item`, and `Comparable` is imported there.
 function compare(share self: Player, share other: Player) -> Int {
   return self.health - other.health
 }
@@ -157,14 +157,21 @@ let players: Array<Player> = [...]
 let best = findMax(players)
 // The compiler generates a specialized findMax for Player; compare() is inlined.
 
-// CASE B — heterogeneous collection → dynamic dispatch (opt-in via `dynamic`)
-let mixedThings: Array<dynamic Comparable> = [player1, item1, player2]
-let maxThing = findMax(mixedThings)
-// No specialized version exists: the array holds different concrete types, so each
-// compare() is a runtime lookup plus an indirect call.
+// CASE B — mixed shapes → dynamic dispatch (opt-in via `dynamic`)
+shape Drawable {
+  draw(share self) -> Nothing
+}
+let widgets: Array<dynamic Drawable> = [button, slider]
+// No specialized version exists: the array holds different shapes, so each
+// draw() is a runtime lookup plus an indirect call.
+
+// CASE C — mixed shapes behind `Comparable` → refused
+let mixedThings: Array<dynamic Comparable> = [player1, item1]
+// COMPILE ERROR: `compare` takes `other: Self`, and with `dynamic` the other value could be a
+// different shape. Write `findMax<T follows Comparable>` and keep each array to one shape.
 ```
 
-**Built today**: the specialized-version codegen for generics. `dynamic Contract` parses and type-checks, but codegen rejects calls through it (`emit.rs:23987-23990`, "dynamic dispatch call sites not yet lowered"), so Case B does not build.
+**Built today**: the specialized-version codegen for generics, and a call through a `dynamic Contract` value for a contract that one shape follows (see "Dynamic dispatch — when and how"). Case B builds with each shape in its own file (see "Two shapes behind one contract" in that section). Case C is the decided behavior (see "Contracts that cannot be called dynamically" below): a contract with `Self` after the first parameter, such as `Comparable`, is never `dynamic`; the generic function is how to work over such a contract.
 
 ### When you need `dynamic`
 
@@ -173,9 +180,9 @@ Only when heterogeneity is the feature:
 - **Plugin architectures**: types loaded from packages at runtime.
 - **Stored callback collections**: arrays of different function-shaped values.
 
-### Teaching surfaces (designed, not built)
+### Teaching surfaces
 
-Per Golden Rule 3 and [`.claude/rules/auto-promotion.md`](../../../.claude/rules/auto-promotion.md), both dispatch cases show what was chosen at the call site, plus a lint when `dynamic` was unnecessary. None of these hints or the lint exist in the compiler yet.
+The hints and the lint below are designed, not built. The compile errors under "Compile errors" are built, word for word (`crates/ynz-typeck/src/dynamic_use.rs`). Per Golden Rule 3 and [`.claude/rules/auto-promotion.md`](../../../.claude/rules/auto-promotion.md), both dispatch cases show what was chosen at the call site, plus a lint when `dynamic` was unnecessary. None of these hints or the lint exist in the compiler yet. Each text below is the same on every surface that shows it (compiler error, IDE hover, lint), and uses plain words ("a version of the function for each shape", "lookup").
 
 #### Static dispatch: neutral muted hint
 
@@ -184,43 +191,44 @@ let best = findMax(players)        // muted: // static dispatch (T = Player)
 ```
 
 Hover tooltip:
-- **WHAT**: a specialized version of `findMax` was generated for `Player`, and `compare()` is inlined into the loop body.
-- **WHAT INSTEAD**: to force dynamic dispatch, wrap the input as `Array<dynamic Comparable>`.
-- **WHY**: the compiler knew the concrete type at this call site, so no runtime lookup is needed.
+- **WHAT**: Yinz made a version of `findMax` just for `Player`, and `compare()` is called directly inside it.
+- **WHAT INSTEAD**: to keep different shapes in one array, give them a contract with no `Self` after the first parameter (for example `draw(share self)`) and declare `Array<dynamic ThatContract>`.
+- **WHY**: Yinz knew which shape this call gets, so there is no lookup at run time.
 
 #### Dynamic dispatch: cautionary muted hint (red-tinted per [`.claude/rules/inference.md`](../../../.claude/rules/inference.md))
 
 ```ynz
-let maxThing = findMax(mixedThings)   // muted (red-tinted): // dynamic dispatch — runtime lookup per compare()
+widget.draw()   // muted (red-tinted): // dynamic dispatch — looks up draw each call
 ```
 
 Hover tooltip:
-- **WHAT**: this call uses a runtime lookup because `mixedThings` is `Array<dynamic Comparable>`, so the concrete type of each element is unknown at compile time.
-- **WHAT INSTEAD**: if all elements have the same concrete type, switch to `Array<Player>` for static dispatch.
-- **WHY**: you wrote `dynamic Comparable` to allow mixed storage, which costs one runtime lookup and indirect call per `compare()`.
+- **WHAT**: this call looks up `draw` while the program runs, because `widget` is a `dynamic Drawable` and the shape behind it can be different each time.
+- **WHAT INSTEAD**: if every value is a `Button`, declare `Array<Button>` and `draw` is called directly.
+- **WHY**: you wrote `dynamic Drawable` so one array can hold buttons and sliders, and that costs one extra lookup for every call to `draw`.
 
 #### Lint when `dynamic` could have been static
 
 ```ynz
-let things: Array<dynamic Comparable> = []   // yellow squiggle from `prefer-static-dispatch-when-monotype`
-things.add(player1)
-things.add(player2)
-// All elements are Player. The dynamic wrapper is unnecessary.
+let things: Array<dynamic Drawable> = []   // yellow squiggle from `prefer-static-dispatch-when-monotype`
+things.add(button1)
+things.add(button2)
+// Every item is a Button. The dynamic form is not needed.
 ```
 
-The lint fires when the compiler proves the `dynamic` collection only ever holds one concrete type. Suggested fix: change to `Array<Player>`.
+The lint fires when the compiler proves the `dynamic` collection only ever holds one shape. Suggested fix: change to `Array<Button>`.
 
-#### Compile errors when a contract is not followed
+#### Compile errors
+
+Mixing shapes in an array of one shape:
 
 ```
-COMPILE ERROR: Item is not a Player.
-  Player and Item are different types — Array<Player> only holds Players.
-
-  To store a mix of Comparable shapes, declare:
-    let things: Array<dynamic Comparable> = []
-
-  This adds runtime dispatch cost per compare() call but allows mixed types.
+COMPILE ERROR: `slider` is a Slider, but `Array<Button>` only holds Buttons.
+  To keep Buttons and Sliders in one array, declare it with the contract both follow:
+    let widgets: Array<dynamic Drawable> = []
+  Each call to `draw` then looks up which shape it has, which costs a little more than a direct call.
 ```
+
+A shape that does not follow the contract:
 
 ```
 COMPILE ERROR: Foo does not follow Comparable.
@@ -238,11 +246,62 @@ COMPILE ERROR: Foo does not follow Comparable.
          // ... return negative, zero, or positive
        }
 
-  Yinz is not object-oriented — contract implementations are standalone
-  functions, not methods inside the shape. See docs/reference/REF-operators.md.
+  A shape in Yinz holds data only; its functions are written separately.
 ```
 
-All diagnostics follow what / what-instead / why and use plain words ("specialized version per type", "runtime lookup").
+A contract with `Self` after the first parameter, written as `dynamic` (decided, permanent: no run-time check exists for it):
+
+```
+COMPILE ERROR: `dynamic Comparable` can't be used, because `compare` takes `other: Self`, and `Self` means "the very same kind of value as the first one".
+  Write a function that works on one kind of value at a time, and keep one kind in each list: `function findMax<T follows Comparable>(share items: Array<T>) -> Maybe<T>`. To keep different kinds in one list, use a contract that never writes `Self` after the first parameter.
+  Values behind `dynamic Comparable` can be different kinds, such as `Item` and `Player`, and `compare` has no way to match a value of one kind with a value of the other. A function written like `findMax` is made again for each kind, so both values are always the same kind.
+```
+
+Refusals that ship in a later version (a scope cut of the first build, not a permanent rule). Each says so in its WHAT INSTEAD:
+
+```
+COMPILE ERROR: A `dynamic Drawable` can't be handed back from a function yet.
+  Hand back the kind itself (for example `-> Button`), or keep the `dynamic Drawable` as something the function receives, a local value, or an item in an `Array`. Handing one back ships in a later version.
+  A `dynamic` value only lives inside the function that created it, so there would be nothing left to hand back once that function ends.
+```
+
+```
+COMPILE ERROR: A `dynamic Drawable` can't be {stored in a field of a shape | stored inside a `Maybe` | used as a `Map` key or value | used as one choice of a union (`A | B`) | sent through a channel | kept in a `Fixed` list} yet.
+  Keep it as something a function receives, a local value, or an item in an `Array`, or store the kind itself (for example `Button`). Using it here ships in a later version.
+  Yinz can only look after a `dynamic` value in those three places so far, so it stops you here instead of risking a crash.
+```
+
+```
+COMPILE ERROR: `dynamic Shutdown` can't be used yet, because `close` is written with `give self`.
+  Change `close` to `share self` or `lend self`, or call `close` on the kind itself. Using `give self` through `dynamic` ships in a later version.
+  `give self` uses the value up, and Yinz can't yet keep track of a `dynamic` value that has been used up, so it stops you here instead of risking a crash.
+```
+
+```
+COMPILE ERROR: A `dynamic Drawable` value can't be stored under another name or in a list yet.
+  Use `shown` where it already is: call a function of `Drawable` on it, or pass it to a function that takes `dynamic Drawable`. To keep it somewhere else, store the kind itself and make the `dynamic Drawable` from it where you need it. Storing one `dynamic` value from another ships in a later version.
+  Storing it again needs a second copy, and a copy can only be made when the kind of value inside is known. A `dynamic` value hides the kind, so Yinz stops here instead of guessing.
+```
+
+```
+COMPILE ERROR: `item` can't be written as `give item: dynamic Drawable` yet.
+  Remove `give` and write `item: dynamic Drawable`, so the caller keeps its value. Giving a `dynamic Drawable` away ships in a later version.
+  Giving a value away means the function frees it, and freeing a value needs its kind, which a `dynamic` value hides when it is handed over like this. Yinz stops here instead of risking a crash.
+```
+
+```
+COMPILE ERROR: {Reading an item by its position | `first`} on an `Array<dynamic Drawable>` isn't available yet.
+  Use `add` to put an item in, `count` to count the items, and a `for` loop to go through them: `for (item in widgets) { ... }`. The other list functions on an `Array<dynamic Drawable>` ship in a later version.
+  These functions would have to copy, move or compare items whose kind is hidden, and Yinz can't do that safely yet, so it stops here instead of risking a crash.
+```
+
+```
+COMPILE ERROR: `draw` is called through a `dynamic Drawable` inside a function that can pause, and Yinz can't yet tell whether that call pauses.
+  Do this work in a function that never pauses (it has no `wait` and no `sleep`), or use the kind itself instead of `dynamic Drawable` here. Using a `dynamic Drawable` in a function that can pause ships in a later version.
+  Which function runs is only known while the program runs, and Yinz has to know before then whether a call can pause. So it stops here instead of risking a crash.
+```
+
+All diagnostics follow what / what-instead / why and use plain words ("a version of the function for each shape", "lookup").
 
 ### Auto-promotion (per [`.claude/rules/auto-promotion.md`](../../../.claude/rules/auto-promotion.md))
 
@@ -250,7 +309,39 @@ Codegen only: when the compiler proves the concrete type at a call site, it emit
 
 ### Dynamic dispatch — when and how
 
-The opt-in is `dynamic Contract` (for example `dynamic Drawable`). It is written `dynamic`, never `dyn` (Golden Rule 5).
+**Status: built** (card #4341). A call through a `dynamic Contract` value at a parameter, a local and an `Array` element builds and runs. Two shapes in two files behind one contract build and run (see "Two shapes behind one contract" below). The opt-in is `dynamic Contract` (for example `dynamic Drawable`). It is written `dynamic`, never `dyn` (Golden Rule 5). Static dispatch stays the default and is unchanged.
+
+**The value.** A `dynamic Contract` value is a pointer to a 16-byte pair `{ data, table }` (`ShapeLlvmTypes::fat_ptr`). `data` is the concrete shape's cell, exactly the pointer a shape value already is. `table` is the constant table of that shape for that contract. In every function signature the value is one `ptr`, like a shape, so `llvm_type_for_ctx` and the imported-function declarations do not change. In an `Array<dynamic C>` the pair is stored inline: a 16-byte element slot, the same by-value rule as `Array<Shape>`.
+
+**The table.** One per (shape, contract) pair that the shape's `follows` names and that passes the contract rules below: a constant `{ release_fields, shape_size, [N x ptr] methods }`. `release_fields` is the shape's field release glue (`void(ptr cell)`: release the fields, not the cell). `shape_size` is the cell's size in bytes, so an owner of the cell can free it. `methods[i]` is the function that implements the contract's i-th signature, in declaration order. The table is a constant external global, defined in the module that DECLARES the shape (where the shape's functions live) and declared by every module that builds a pair. Its symbol is `ynz_dynamic_table<shape:S,dyn:C>@file`, so two modules' same-named shapes stay apart. A missing function is a compile error at `follows` (already checked), and a table entry that finds no function is an internal error, never a null slot. A program with a `follows` pair and no `dynamic` still gets the table constant; no call uses it, and no call through it is generated.
+
+**Two shapes behind one contract.** A function's linker symbol is unique per file (own card #4353), so two files that each define `speak` link. A shape may follow a contract imported from another file (the `follows` validation accepts a contract that is declared here or imported; each file verifies the `follows` declarations of the shapes it declares, never those it only imports), so shapes in different files, each with its own `speak`, follow one contract and dispatch through `dynamic`. Two functions with the same name in one file stay a compile error (overloading by argument type is not built, see above), so each shape of a contract lives in its own file. The qualified symbol is a function's name plus its declaring file, set at one place, so the by-name lookups inside a module do not change; the table entries are those qualified symbols.
+
+**Making a pair (the widening).** A concrete shape is accepted where `dynamic C` is expected when its declaration says `follows C`: at a call argument, at a `let` with a declared `dynamic C` type, and as an `Array<dynamic C>` item (`add`). Typeck records each widening, and codegen builds the pair from the record (`emit/dynamic_dispatch.rs`).
+- A position that only reads (`share`, `lend`, bare): the caller builds the pair in its own frame around the shape's existing pointer. No allocation, no copy, no transfer; the source stays usable.
+- A position that owns (`let`, an array element): the source is handed over, like storing a shape in any container (`IMP-ownership.md`, "Stores are sinks"). A `let` makes an owned copy of the shape in the function's frame; an array item gets its own heap cell. The source name cannot be read afterwards. To keep the source, write `source.copy()`. Whether a use hands over is read from typeck's existing transfer analysis, never re-derived in codegen.
+- A `dynamic` value reaching a store or an array without a widening (`let again = item`) is refused by typeck. Codegen treats it as an internal error.
+
+**Release.** An owning pair releases through its own table: `release_fields(data)`, then, when the pair owns its cell, `ynz_free(data, shape_size)`. A local pair is released at scope end by the same release ladder as any local (`ReleaseStep::Dynamic`); an array item is released by the element glue the array already takes (`stored_release`, inline). A borrowed pair releases nothing. `.copy()` on a `dynamic` value stays refused (`owned_copy.rs`): the concrete type is unknown, and a copy would need a table slot.
+
+**The call.** `d.method(args)`: load `data` and `table`, load `methods[slot]`, call it with `data` as the receiver and the other arguments lowered by the same path as a direct call, with ownership taken from the CONTRACT signature. The callee's LLVM type comes from the contract signature, which the `follows` parity check holds equal to the implementer's (exact types and ownership words). The result goes through the same by-value reception (`wrap_abi_call_result`) as a direct call. Cost: one load of the table pointer, one load of the slot and one indirect call. That is what a careful Rust programmer writes for `&dyn Trait`, so Rule 6 holds; nothing is stored per value except the pair. The plain form `method(d, args)` does not accept a `dynamic` value: the function it names takes the concrete shape, so typeck reports a type mismatch there.
+
+**Where `dynamic` may appear (first build).** A function parameter, a local binding and the element of an `Array`. Every other place is a compile error with WHAT, WHAT INSTEAD and WHY (Rule 2, texts under "Compile errors" above): a return type (the pair would sit in the callee's frame), a shape field, a `Maybe`, a map value, a union variant, a channel item, a `Fixed` list. A `give` parameter of a `dynamic` type, a second name for a `dynamic` value (`let again = item`), reading an array item by position and every `Array<dynamic C>` function other than `add`, `count` and a `for` loop are refused the same way. This is a scope cut of the first build, not a language rule: each error says it ships in a later version. A `background` spawn and a pause (`wait`) with a `dynamic` live stay refused as today (`IMP-concurrency.md`; the fr23 guard in `prepare_bg_arg_for_ctx`), and a call through a `dynamic` value inside a function that can pause is refused.
+
+**Contracts that cannot be called dynamically** (compile error where `dynamic C` is written, WHAT, WHAT INSTEAD, WHY):
+- **`Self` in any parameter after the first, or in the return type** (`compare(share self, share other: Self)`). Decided: refused for good, with no run-time same-type check. With a mix of shapes behind `dynamic`, `other` could be a different shape, and a check would cost every call. The WHAT INSTEAD is the generic form (`function findMax<T follows Comparable>(share items: Array<T>) -> Maybe<T>`), which gets a version per shape, so both sides are the same shape. `Comparable` can never be `dynamic`.
+- A `give self` receiver. Scope cut of the first build; the error says it ships in a later version.
+- A contract method with an `errors` result cannot be written today (the parser refuses `errors` inside a contract), so no refusal exists for it. If contracts gain it, the dispatch call must hand the failure back first.
+
+**Auto-promotion checklist (per `.claude/rules/auto-promotion.md`).**
+- **Stricter or faster form the compiler can prove fits:** a direct call with no table lookup, when one shape alone can reach a call site. It is provable for a local binding or an `Array` that only ever receives one shape within one function, and for a parameter only by whole-program analysis, which runs in release builds only (compile speed).
+- **Codegen promotion: considered omission.** The user wrote `dynamic`, and the rule for explicit syntax says an explicit form that pins the slower choice is respected, not rewritten. Overriding it would also make the compiled call differ from the written type.
+- **Surfaces that apply:** the IDE hint (cautionary muted hint above) and the Tier 3 lint. There is no codegen surface, for the reason above, so the lint is the one place the difference shows. The explicit form is typeable (`Array<Button>`), so the hint offers it.
+- **Lint rule:** `prefer-static-dispatch-when-monotype`; hint and hover texts under "Teaching surfaces" above.
+- **Teaching errors when the proof or the contract fails:** the compile errors above.
+- **Overrides.** Force the static pick: write the concrete shape (`Array<Button>`); existing syntax, nothing added. Force the dynamic pick: `dynamic Contract` already is that. Forcing a static call on a value whose shape is unknown is impossible, and forcing dynamic on a `Self` contract is refused (no run-time check). Both are discoverable through the hint's WHAT INSTEAD. Kernel mode: the pair and table are constants and the release is the shape's own, so `dynamic` adds no runtime dependency. The ABI is not locked before v1.0.
+
+**Not built in the first build:** the hints and lint above; the plain call form on a `dynamic` value; `Maybe<dynamic C>` and the other positions listed above; the scope-cut refusals lifted later.
 
 ### Tradeoff
 

@@ -13,6 +13,7 @@ use crate::{
         fixed_method_return, map_method_is_mutating, map_method_return, maybe_method_return,
         sensitive_method_return, string_method_return,
     },
+    dynamic_use::DynamicPlace,
     effective_ownership::{
         classify_binding_in_stmts, provenance, stmt_rebinds, EffectiveOwnership, Freshness,
         Provenance, ProvenanceCtx,
@@ -36,6 +37,7 @@ use crate::{
 };
 
 mod arc_window;
+mod dynamic_values;
 mod fixed_lengths;
 
 use crate::binding_names::{decl_key, DeclKey};
@@ -1053,6 +1055,12 @@ pub struct TypedModule {
     /// `return`, shape field, built-in method argument); codegen wraps exactly these
     /// expressions, at the one place it lowers an expression, and nowhere else.
     pub union_coercions: std::collections::HashMap<(usize, usize), UnionCoercion>,
+    /// Every expression typeck accepted as a concrete shape where a `dynamic Contract` value is
+    /// expected (call argument, annotated `let`, array literal item, array method argument),
+    /// keyed by the expression's `(span.start, span.end)`. Codegen builds the `{ data, table }`
+    /// pair for exactly these expressions, at the one place it lowers an expression.
+    pub dynamic_widenings:
+        std::collections::HashMap<(usize, usize), crate::dynamic_use::DynamicWidening>,
     /// v0.3-M7 Phase 6: function names ADMITTED to the back-edge poll-yield transform —
     /// state-machine functions whose loops become poll-yield suspension points.
     ///
@@ -1148,6 +1156,7 @@ impl TypedModule {
             background_arg_sole_holder: self.background_arg_sole_holder.clone(),
             stores_handed_over: self.stores_handed_over.clone(),
             union_coercions: self.union_coercions.clone(),
+            dynamic_widenings: self.dynamic_widenings.clone(),
             cross_thread_padded_shapes: self.cross_thread_padded_shapes.clone(),
             back_edge_yield_admitted: self.back_edge_yield_admitted.clone(),
             binding_names: self.binding_names.clone(),
@@ -1341,6 +1350,7 @@ fn check_one_pass(
         loop_row_handovers: Default::default(),
         handover_string_last_read: HashMap::new(),
         union_coercions: HashMap::new(),
+        dynamic_widenings: HashMap::new(),
         next_arc_group: 0,
         conduit_root_spans: HashSet::new(),
         derivable_conduits: HashSet::new(),
@@ -1424,6 +1434,7 @@ fn check_one_pass(
         background_arg_sole_holder: checker.bg_sole_holder,
         stores_handed_over: checker.stores_handed_over,
         union_coercions: checker.union_coercions,
+        dynamic_widenings: checker.dynamic_widenings,
         cross_thread_padded_shapes: checker.padded_shapes,
         back_edge_yield_admitted: checker.back_edge_yield_admitted,
         binding_names,
@@ -1537,6 +1548,7 @@ pub fn check_with_kernel_mode(
         loop_row_handovers: Default::default(),
         handover_string_last_read: HashMap::new(),
         union_coercions: HashMap::new(),
+        dynamic_widenings: HashMap::new(),
         next_arc_group: 0,
         conduit_root_spans: HashSet::new(),
         derivable_conduits: HashSet::new(),
@@ -1608,6 +1620,7 @@ pub fn check_with_kernel_mode(
         background_arg_sole_holder: checker.bg_sole_holder,
         stores_handed_over: checker.stores_handed_over,
         union_coercions: checker.union_coercions,
+        dynamic_widenings: checker.dynamic_widenings,
         cross_thread_padded_shapes: checker.padded_shapes,
         back_edge_yield_admitted: checker.back_edge_yield_admitted,
         binding_names,
@@ -2110,6 +2123,7 @@ struct Checker<'b> {
     handover_string_last_read: HashMap<(usize, usize), (usize, usize)>,
     /// The record `TypedModule::union_coercions` is moved from (`record_union_coercion`).
     union_coercions: HashMap<(usize, usize), UnionCoercion>,
+    dynamic_widenings: HashMap<(usize, usize), crate::dynamic_use::DynamicWidening>,
 
     /// v0.3-M8 Phase 5: the next Auto-Arc group id (minted per admitted group, module-wide).
     next_arc_group: u32,
@@ -2216,7 +2230,7 @@ impl<'b> Checker<'b> {
         // `main` existence and signature are validated in `collect_signatures`.
         // Body checking just iterates all functions with the signature table available.
         // P3b: verify follows contracts after both tables are available.
-        self.check_follows_contracts();
+        self.check_follows_contracts(module);
         for item in &module.items {
             match item {
                 Item::Function(f) => self.check_function(f),
@@ -2244,6 +2258,7 @@ impl<'b> Checker<'b> {
                         s.generics.iter().map(|g| g.name.clone()).collect();
                     for field in &s.fields {
                         self.check_shape_field_type(&s.name, &field.name, &field.ty);
+                        self.check_dynamic_annotation(&field.ty, DynamicPlace::ShapeField);
                         self.collect_referenced_names_in_ast_type(&field.ty, &type_params);
                         // A hidden field with a default had its type checked, map keys
                         // included, by `check_hidden_field_defaults` below.
@@ -2312,8 +2327,20 @@ impl<'b> Checker<'b> {
 
         for param in &f.params {
             self.check_inline_shape_fields(&param.ty);
+            self.check_dynamic_annotation(&param.ty, DynamicPlace::Parameter);
+            if let (Some(OwnershipModifier::Give), AstType::Dynamic { contract, span }) =
+                (&param.ownership, &param.ty)
+            {
+                self.diags
+                    .push(crate::dynamic_use::dynamic_given_parameter_diagnostic(
+                        span,
+                        contract,
+                        &param.name,
+                    ));
+            }
         }
         self.check_inline_shape_fields(&f.return_type);
+        self.check_dynamic_annotation(&f.return_type, DynamicPlace::ReturnType);
         if !f.generics.is_empty() {
             self.check_generic_function_body(f);
             return;
@@ -3933,6 +3960,7 @@ impl<'b> Checker<'b> {
 
         if let Some(annotation) = annotation {
             self.check_inline_shape_fields(annotation);
+            self.check_dynamic_annotation(annotation, DynamicPlace::Local);
         }
         self.fixed_length_site = "on a local variable";
         let annotated_ty = annotation.map(|t| self.ast_type_to_type(t));
@@ -3980,6 +4008,15 @@ impl<'b> Checker<'b> {
 
         let binding_ty = if let Some(ann_ty) = &annotated_ty {
             if value_ty == Type::Error || *ann_ty == Type::Error {
+                Type::Error
+            } else if self.accept_dynamic_widening(value, ann_ty, &value_ty) {
+                ann_ty.clone()
+            } else if self.report_shape_not_dynamic(
+                value.span(),
+                ann_ty,
+                &value_ty,
+                &format!("stored in `{name}`"),
+            ) {
                 Type::Error
             } else if !can_assign(ann_ty, &value_ty) {
                 if is_union_into_its_variant(ann_ty, &value_ty) {
@@ -5862,6 +5899,7 @@ impl<'b> Checker<'b> {
                             &format!("this function must return a `{}`", type_name(ret)),
                         ));
                     } else if !compatible
+                        && !matches!(declared_variant, Type::Dynamic { .. })
                         && !differs_only_in_fixed_length(declared_variant, peel_errors(&val_ty))
                     {
                         self.diags.push(Diagnostic::error(
@@ -6150,6 +6188,16 @@ impl<'b> Checker<'b> {
                 }
                 match &recv_ty {
                     Type::BuiltinArray { elem } | Type::BuiltinFixed { elem, .. } => {
+                        if let Type::Dynamic { contract } = elem.as_ref() {
+                            self.diags
+                                .push(crate::dynamic_use::dynamic_array_use_diagnostic(
+                                    span,
+                                    contract,
+                                    "Reading an item by its position",
+                                    &expr_source_text(receiver),
+                                ));
+                            return Type::Error;
+                        }
                         elem.as_ref().clone()
                     }
                     Type::BuiltinMap { key, val } => {
@@ -6672,6 +6720,15 @@ impl<'b> Checker<'b> {
     /// is a transfer like a give or a send, decided by the ONE `check_transfer`. A value that is
     /// bits is not handed over. Returns true when the value was admitted.
     fn store_value(&mut self, value: &Expr, place: &str, copy_template: &str) -> bool {
+        if let Some(contract) = self.dynamic_contract_of(value) {
+            self.diags
+                .push(crate::dynamic_use::dynamic_store_diagnostic(
+                    value.span(),
+                    &contract,
+                    &expr_source_text(value),
+                ));
+            return false;
+        }
         self.record_string_row_handover(value);
         if self.expr_is_bits(value) {
             return true;
@@ -9330,21 +9387,7 @@ impl<'b> Checker<'b> {
                 );
             }
         } else if actual_ty != Type::Error && !can_assign(expected_ty, &actual_ty) {
-            // Accept a concrete shape as a `dynamic Contract` argument when the
-            // shape's declaration includes `follows Contract`.
-            //
-            // Both shapes and `dynamic` values are plain pointers in the LLVM ABI —
-            // the coerce is a type-level widening only; no runtime fat-pointer packing
-            // is needed at this call site.  Method dispatch through `d` inside the
-            // callee uses the vtable at the call site where the concrete type is known.
-            let is_valid_dyn_coerce = match (expected_ty, &actual_ty) {
-                (Type::Dynamic { contract }, Type::Shape { name: shape_name }) => self
-                    .shape_table
-                    .get(shape_name)
-                    .map(|def| def.follows.contains(contract))
-                    .unwrap_or(false),
-                _ => false,
-            };
+            let is_valid_dyn_coerce = self.accept_dynamic_widening(arg, expected_ty, &actual_ty);
 
             accepted = is_valid_dyn_coerce;
             if !is_valid_dyn_coerce && is_union_into_its_variant(expected_ty, &actual_ty) {
@@ -9448,22 +9491,12 @@ impl<'b> Checker<'b> {
             ) = (expected_ty, &actual_ty)
             {
                 if expected_contract == actual_contract && self.current_fn_suspends {
-                    self.diags.push(Diagnostic::error(
-                        arg.span().clone(),
-                        format!(
-                            "Can't determine whether `{name}` suspends — it's called with a \
-                             `dynamic {expected_contract}` value whose concrete type is unknown at compile time."
-                        ),
-                        format!(
-                            "Use a concrete type instead of `dynamic {expected_contract}`, or restructure \
-                             so the call is statically resolvable from inside a suspending function."
-                        ),
-                        "Dynamic dispatch resolves the callee at runtime — the compiler \
-                         can't determine its suspension status at compile time. \
-                         v0.3-M2 requires static resolution for calls from suspending \
-                         functions; dynamic dispatch support for suspending callees \
-                         ships in a future version.",
-                    ));
+                    self.diags
+                        .push(crate::dynamic_use::dynamic_in_pausing_function_diagnostic(
+                            arg.span(),
+                            expected_contract,
+                            &format!("`{name}` is given a `dynamic {expected_contract}`"),
+                        ));
                 }
             }
 
@@ -10141,6 +10174,20 @@ impl<'b> Checker<'b> {
             ) {
                 return Type::Nothing;
             }
+            if let Type::Dynamic { contract } = &elem {
+                if !matches!(method, "add" | "count") {
+                    self.diags
+                        .push(crate::dynamic_use::dynamic_array_use_diagnostic(
+                            method_span,
+                            contract,
+                            &format!("`{method}`"),
+                            &receiver_expr
+                                .map(expr_source_text)
+                                .unwrap_or_else(|| "the list".to_string()),
+                        ));
+                    return Type::Error;
+                }
+            }
             return if let Some(ret) = array_method_return(method, &elem) {
                 ret
             } else {
@@ -10248,30 +10295,14 @@ impl<'b> Checker<'b> {
                         ));
                         return Type::Error;
                     }
-                    // Can't-infer: dynamic dispatch through a vtable from a suspending caller.
-                    // The concrete callee is unknown at compile time so its suspension status
-                    // cannot be determined. Gate on current_fn_suspends: only callers that
-                    // independently reach a suspension point (intra-unit `sleep`) get the
-                    // error; non-suspending callers treat this as a non-suspending leaf per
-                    // design/no-function-coloring.md:75 (the M2 intentional under-approximation).
                     if self.current_fn_suspends {
-                        self.diags.push(Diagnostic::error(
-                            method_span.clone(),
-                            format!(
-                                "Can't determine whether `{method}` suspends — it's a \
-                                 dynamic-dispatch call through a `dynamic {contract}` vtable."
+                        self.diags.push(
+                            crate::dynamic_use::dynamic_in_pausing_function_diagnostic(
+                                method_span,
+                                contract,
+                                &format!("`{method}` is called through a `dynamic {contract}`"),
                             ),
-                            format!(
-                                "Make the boundary explicit: use a concrete type instead of \
-                                 `dynamic {contract}`, or restructure so the call is statically \
-                                 resolvable from inside a suspending function."
-                            ),
-                            "Dynamic dispatch resolves the callee at runtime — the compiler \
-                             can't determine its suspension status at compile time. \
-                             v0.3-M2 requires static resolution for calls from suspending \
-                             functions; dynamic dispatch support for suspending callees \
-                             ships in a future version.",
-                        ));
+                        );
                     }
                     // v0.3-M8 Phase 4: ownership over the same normalized `[receiver,
                     // args…]` list, using the CONTRACT's declared modifiers — the only static
@@ -11380,13 +11411,21 @@ impl<'b> Checker<'b> {
     /// For each contract sig `method(self, params...) -> Ret` in Y, there must be
     /// a standalone function `method` in `sig_table` whose first param is
     /// `Type::Shape { name: X }` and whose return type matches.
-    fn check_follows_contracts(&mut self) {
+    fn check_follows_contracts(&mut self, module: &Module) {
+        let declared_here: HashSet<&str> = module
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::ShapeDecl(declaration) => Some(declaration.name.as_str()),
+                _ => None,
+            })
+            .collect();
         // Collect (shape_name, follows_list) to avoid borrow conflicts.
         let follows_list: Vec<(String, Vec<String>, Vec<crate::shapes::ContractSigDef>)> = self
             .shape_table
             .shapes
             .iter()
-            .filter(|(_, def)| !def.follows.is_empty())
+            .filter(|(name, def)| !def.follows.is_empty() && declared_here.contains(name.as_str()))
             .map(|(name, def)| (name.clone(), def.follows.clone(), def.contract_sigs.clone()))
             .collect();
 
@@ -12485,7 +12524,14 @@ impl<'b> Checker<'b> {
             }
             if i == 0 && elem_ty == Type::Error {
                 elem_ty = ty.clone();
-            } else if ty != Type::Error && elem_ty != Type::Error && ty != elem_ty {
+                continue;
+            }
+            if self.accept_dynamic_widening(elem, &elem_ty, &ty)
+                || self.report_shape_not_dynamic(elem.span(), &elem_ty, &ty, "put in this array")
+            {
+                continue;
+            }
+            if ty != Type::Error && elem_ty != Type::Error && ty != elem_ty {
                 self.diags.push(Diagnostic::error(
                     elem.span().clone(),
                     format!(

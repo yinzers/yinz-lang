@@ -255,11 +255,16 @@ suspending_call_refusal_high_case! {
 // bug: the can't-infer dynamic-dispatch gate fires for a non-suspending free-fn relay, so typeck rejects a valid program | tier: High
 #[test]
 fn free_fn_non_suspending_relay_no_cant_infer_error() {
-    // The fixture still stops in codegen (dynamic dispatch call sites are not lowered yet), so
-    // the only observable accept/reject signal is that the failure is never the typeck gate.
     let compiled = compile("v0_3_m2_free_fn_non_suspending_relay.ynz");
     assert!(
-        !compiled.diagnostics.contains("Can't determine whether"),
+        compiled.success,
+        "a non-suspending free-fn relay of a `dynamic` value must build; diagnostics:\n{}",
+        compiled.diagnostics
+    );
+    assert!(
+        !compiled
+            .diagnostics
+            .contains("inside a function that can pause"),
         "the can't-infer gate must not fire for a non-suspending free-fn relay; diagnostics:\n{}",
         compiled.diagnostics
     );

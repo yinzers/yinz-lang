@@ -531,7 +531,8 @@ pub fn is_user_call(
         } => {
             let span = receiver.span();
             match expr_types.get(&(span.start, span.end)) {
-                Some(Type::Shape { .. } | Type::Dynamic { .. }) => callable_fns.contains(method),
+                Some(Type::Shape { .. }) => callable_fns.contains(method),
+                Some(Type::Dynamic { .. }) => true,
                 Some(Type::BuiltinArray { .. }) => method == "remove",
                 _ => false,
             }
