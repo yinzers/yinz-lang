@@ -21,6 +21,7 @@ pub struct LintAnalyses<'a> {
     pub references: &'a ReferenceIndex,
     pub referenced_names: &'a HashSet<String>,
     pub contract_methods: &'a HashMap<String, Vec<String>>,
+    pub expr_types: &'a HashMap<(usize, usize), crate::types::Type>,
 }
 
 pub struct LintContext<'a> {

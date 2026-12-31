@@ -1,0 +1,49 @@
+shape Circle {
+  radius: Number
+  label: String
+}
+
+shape Square {
+  side: Number
+  label: String
+}
+
+shape Figure = Circle | Square
+
+function mk(index: Int) -> Figure {
+  if (index % 2 == 0) {
+    let circle: Circle = { radius: 5.0, label: `circle${index}` }
+    return circle
+  }
+  let square: Square = { side: 2.0, label: `square${index}` }
+  return square
+}
+
+function entrypoint() -> Nothing {
+  let fig: Figure = mk(0)
+  if (fig is Circle) {
+    let count = 0
+    while (count < 3) {
+      let swapped: Square = { side: 1.0, label: `loop${count}` }
+      fig = swapped
+      print(fig.label)
+      count = count + 1
+    }
+    if (fig is Square) {
+      print(fig.label)
+    }
+  }
+  let other: Figure = mk(2)
+  if (other is Circle) {
+    for (index in range(0, 3)) {
+      other = mk(index)
+      if (other is Square) {
+        print(other.label)
+      }
+      let swapped: Circle = { radius: 3.0, label: `for${index}` }
+      other = swapped
+      print(other.label)
+    }
+  }
+  print(`end`)
+}

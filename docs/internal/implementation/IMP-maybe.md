@@ -30,6 +30,22 @@ See [`docs/reference/REF-maybe.md`](../../reference/REF-maybe.md) for the user-f
 
 ---
 
+## Three ideas, three words
+
+Each idea about "no value" has exactly one word. None folds into another.
+
+| Idea | The one word | Meaning |
+|---|---|---|
+| A value that might not exist | `Maybe<T>` | The type. "No value" is a normal outcome. |
+| The absent value | `none` | What a `Maybe<T>` holds when nothing is there. |
+| A function that gives nothing back | `Nothing` | `-> Nothing`: the function returns no value at all, so there is nothing to be `none`. |
+
+`Nothing` is not `none`. `-> Maybe<Int>` returns a value that may be `none`; `-> Nothing` returns no value. Absence (`Maybe<T>`) and failure (`errors`) are also two ideas, so they keep two vocabularies: `.exists()`, `.value` and `.or(default)` for a `Maybe`; `.failed()`, `.message` and `.or(default)` for an `errors` result (see [`IMP-errors.md`](IMP-errors.md)).
+
+Text a user reads (docs, diagnostics, hovers) names the type `Maybe<T>` or says "a value that might not exist". It never says "optional" or "nullable".
+
+---
+
 ## `Maybe<T>` is a type-system primitive
 
 `Maybe<T>` is the return type of `.get()` on a `Map<K, V>` and a `String`, so it belongs to the generics engine and not to the narrowing features (unions, `options`, `is Type`). `Map<String, Int>.get(key)` returns `Maybe<Int>`, and a missing key gives `none`, not a runtime panic. A list read (`Array<T>`, `Fixed<T>`) does not give a `Maybe`: it gives the item itself and stops the task on a position that holds no item (Chief's ruling, option B).
@@ -132,6 +148,14 @@ Documented in fixture `crates/ynz-driver/tests/fixtures/m5_cycle_leak.ynz` with 
 `Maybe<T>` is the return type of `.get()` on `Map<K, V>` and `String`, and of `.find()` and similar searches. `.get()`, `.first()` and `.last()` on `Array<T>` and `Fixed<T>` give `T` instead. It is defined inside the compiler and needs no import, like `Array<T>`, `Fixed<T>` and `Map<K, V>`.
 
 `some(value)` constructor: `some(value)` is sugar for "wrap this value as a `Maybe<T>`." Treated like a built-in function but resolved at typeck (no actual runtime call — codegen lowers `some(x)` to the tagged-union construction or pointer-wrap directly).
+
+- **Why it exists**: a list read gives `T`, so a custom iterable over a list needs `some(self.items[self.position])` to return `Maybe<T>`.
+- **Ownership**: the value is handed to the maybe the way `list.add(value)` hands it to a list (`store_value`). A shape, list or map that is a piece of another owner needs `.copy()`; a string is copied by the store seam. The result is `Fresh`, with the payload in the form a returned maybe has (an owned string, list or map; a counted heap cell for a shape or an inline `number`), so a binding, a `return` and a store take it as they take a Yinz function's result (`string_ownership::is_user_call` names `some`).
+- **Payloads**: `Int`, `Float`, `Boolean`, options, `String`, `Number`, shapes, `Array`, `Map`. A `Maybe` is refused with a teaching error (a maybe of a maybe is not a type); ranges, `Fixed`, unions, channels, dynamic contracts and handles are refused by name.
+- **Typing**: an expected `Maybe<T>` (annotation, field) types a literal argument, so `{ word: some({ text: `inner` }) }` works.
+- **Name**: a function the program defines as `some` is the one called; the built-in applies only when none exists.
+- **Registry**: a generic `free_fn` entry (`param_types = ["T"]`, `param_ownership = ["give"]`); the scalar free-fn table skips entries naming `T`, and `check_some_call` is the one dispatch.
+- **Kernel mode and cost**: needs no runtime beyond what a shape or string payload already uses (an `Int` payload needs none); `ynz build --kernel` accepts it. Lowering is one envelope store, O(1) per call, with no new analysis.
 
 ---
 

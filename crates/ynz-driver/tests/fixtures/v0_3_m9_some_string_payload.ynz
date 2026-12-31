@@ -1,0 +1,37 @@
+shape Names {
+  items: Array<String>
+  hidden position: Int = 0
+}
+
+function pickNext(lend self: Names) -> Maybe<String> {
+  if (self.position >= self.items.count()) {
+    return none
+  }
+  let found = some(self.items[self.position])
+  self.position = self.position + 1
+  return found
+}
+
+function wrapGiven(give text: String) -> Maybe<String> {
+  return some(text)
+}
+
+function entrypoint() -> Nothing {
+  let names: Names = { items: [`ann`, `bo`, `cy`] }
+  let first = pickNext(names)
+  print(first.or(`none`))
+  let second = pickNext(names)
+  print(second.or(`none`))
+  let third = pickNext(names)
+  print(third.or(`none`))
+  let fourth = pickNext(names)
+  print(fourth.or(`none`))
+  let given = wrapGiven(`solo`)
+  print(given.or(`none`))
+  let direct = some(`direct`)
+  print(direct.or(`none`))
+  print(some(`temporary`).or(`none`))
+  let local = `local`
+  let moved = some(local)
+  print(moved.or(`none`))
+}

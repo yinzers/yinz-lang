@@ -33,6 +33,7 @@ pub fn lint_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Vec<Di
         references: &references,
         referenced_names: &check.referenced_names,
         contract_methods: &check.contract_methods,
+        expr_types: &check.typed_module.expr_types,
     };
     let ctx = LintContext::new(analyses, source_text.as_str());
     walk_module(&parse.module, builtin_dispatch(), &ctx);

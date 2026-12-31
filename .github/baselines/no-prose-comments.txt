@@ -3,7 +3,7 @@
 47 crates/ynz-ast/src/equality.rs
 367 crates/ynz-ast/src/nodes.rs
 18 crates/ynz-codegen/src/artifact.rs
-7340 crates/ynz-codegen/src/emit.rs
+7337 crates/ynz-codegen/src/emit.rs
 25 crates/ynz-codegen/src/lib.rs
 116 crates/ynz-codegen/src/queries.rs
 227 crates/ynz-codegen/src/runtime_decls.rs
@@ -194,7 +194,7 @@
 36 crates/ynz-parser/src/db.rs
 181 crates/ynz-parser/src/lexer.rs
 25 crates/ynz-parser/src/lib.rs
-528 crates/ynz-parser/src/parser.rs
+527 crates/ynz-parser/src/parser.rs
 25 crates/ynz-parser/src/queries.rs
 125 crates/ynz-parser/src/token.rs
 8 crates/ynz-parser/src/trivia.rs
@@ -247,9 +247,7 @@
 15 crates/ynz-typeck/src/ast_offset.rs
 84 crates/ynz-typeck/src/binding_names.rs
 99 crates/ynz-typeck/src/builtins.rs
-3999 crates/ynz-typeck/src/check.rs
-3999 crates/ynz-typeck/src/check.rs
-3999 crates/ynz-typeck/src/check.rs
+3984 crates/ynz-typeck/src/check.rs
 58 crates/ynz-typeck/src/check/fixed_lengths.rs
 265 crates/ynz-typeck/src/cpu_admission.rs
 584 crates/ynz-typeck/src/effective_ownership.rs
@@ -263,8 +261,6 @@
 337 crates/ynz-typeck/src/independence.rs
 603 crates/ynz-typeck/src/inlay_hint_passes.rs
 74 crates/ynz-typeck/src/intrinsics.rs
-39 crates/ynz-typeck/src/lib.rs
-39 crates/ynz-typeck/src/lib.rs
 39 crates/ynz-typeck/src/lib.rs
 24 crates/ynz-typeck/src/loop_row_handover.rs
 371 crates/ynz-typeck/src/may_block.rs

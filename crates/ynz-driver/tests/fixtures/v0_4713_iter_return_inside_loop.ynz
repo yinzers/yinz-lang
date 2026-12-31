@@ -1,0 +1,33 @@
+shape Word {
+  text: String
+  length: Int
+}
+
+shape Words {
+  items: Array<Word>
+  hidden position: Int = 0
+}
+
+function next(lend self: Words) -> Maybe<Word> {
+  if (self.position >= self.items.count()) {
+    return none
+  }
+  let found = some(self.items[self.position].copy())
+  self.position = self.position + 1
+  return found
+}
+
+function firstLong(words: Words) -> Word {
+  for (word in words) {
+    if (word.length > 3) {
+      return word
+    }
+  }
+  return { text: `none`, length: 0 }
+}
+
+function entrypoint() -> Nothing {
+  let others: Words = { items: [{ text: `x`, length: 1 }, { text: `long`, length: 4 }] }
+  let found = firstLong(others)
+  print(found.text)
+}

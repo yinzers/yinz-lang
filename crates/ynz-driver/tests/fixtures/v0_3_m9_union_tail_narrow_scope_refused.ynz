@@ -1,0 +1,24 @@
+shape Circle {
+  radius: Number
+}
+
+shape Square {
+  side: Number
+}
+
+shape Figure = Circle | Square
+
+function radiusOf(share fig: Figure, share flag: Boolean) -> Number {
+  if (flag) {
+    if (!(fig is Circle)) {
+      return 0.0
+    }
+  }
+  return fig.radius
+}
+
+function entrypoint() -> Nothing {
+  let c: Circle = { radius: 5.0 }
+  let fig: Figure = c
+  print(radiusOf(fig, true))
+}

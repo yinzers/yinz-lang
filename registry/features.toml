@@ -649,6 +649,21 @@ kind = "free_fn"
 param_types = ["Int"]
 return_type = "Nothing"
 since = "v0.3-M2"
+doc = "Pauses this task for that many milliseconds: `sleep(10)` pauses for 10 milliseconds, and 1000 milliseconds make one second. Other tasks keep running while this one pauses."
+
+# --- free_fn: some ---
+# `some(value)` turns a plain value into a `Maybe<T>`: the way to return a value from a `next`
+# function over a list, whose reads give `T`. Resolved in typeck, no runtime call; codegen builds
+# the maybe envelope in place. Generic in `T`, so typeck dispatches it in `check_some_call`, not
+# through the scalar free-fn table (`PrimitiveIntrinsicTable` skips entries whose params name `T`).
+[[primitive_intrinsic]]
+name = "some"
+kind = "free_fn"
+param_types = ["T"]
+param_ownership = ["give"]
+return_type = "Maybe<T>"
+since = "v0.3-M9"
+doc = "Turns a value into a `Maybe`, so a function that returns `Maybe<T>` can hand back a value it just read, or built. `some(value)` gives its value away the way `list.add(value)` does: a text, shape or list that still belongs to something else needs `.copy()`. Giving it a value that is already a `Maybe` is refused."
 
 # --- methods: Int conversions ---
 [[primitive_intrinsic]]
@@ -3193,6 +3208,21 @@ what_instead_template = "Nothing is needed: the program gives the same answer, a
 why_template = "Each time round a loop costs a little time to count and to check whether to go on. The body of `{loop}` makes no calls, it reads items of a list and the loop does not run a small, fixed number of times, so doing two turns of work for each count and check halves that cost. A loop with a call in it gains nothing from this, a loop that runs only a few times is better written out in full, and a loop that only calculates is already sped up in another way."
 since = "v0.3-M9"
 design_doc = "docs/internal/implementation/IMP-control-flow.md"
+
+# v0.4 lint system: an `is` check that cannot be false, because the value is already known to be
+# that type: its declared type is not a union, or an earlier `is` check, `is` arm or assignment showed
+# it. Before this rule the check was a compile error ("not a union type"). The compiler keeps the
+# program as written (the check compiles to `true`); no codegen promotion applies, since removing
+# the check gives the same program.
+[[lint_rule]]
+name = "prefer-no-redundant-is"
+severity = "suggestion"
+description = "An `is` check on a value that is already known to be that type, so the check is always true: suggests dropping the check."
+what_template = "The check `{checked} is {variant}` is always true: `{checked}` is already known to be a `{variant}` here."
+what_instead_template = "Remove the check and use `{checked}` directly: keep the lines inside the `if (...) {{ ... }}` and delete the `if` around them."
+why_template = "`is` tells apart the types a union can hold. `{checked}` is a `{variant}` at this point: it was declared as one, or an earlier check or assignment showed it. So asking again changes nothing and makes a reader look for a case that cannot happen."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-narrowing.md"
 
 [[lint_rule]]
 name = "prefer-fixed-when-immutable"
