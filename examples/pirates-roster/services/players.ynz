@@ -17,10 +17,6 @@ export function announce(player: Pirate) -> String {
   return `Now batting: ${player.name}!`
 }
 
-export function recordHits(player: Pirate, count: Int) -> Pirate {
-  return { name: player.name, careerHits: player.careerHits + count }
-}
-
 // ────── M10 demo exports — import-pattern coverage ──────
 // These types are imported in entrypoint.ynz and used via the eight AST positions
 // that previously triggered spurious "imported but never used" warnings (Bugs 1 + 2.1–2.5).
@@ -36,12 +32,6 @@ export options ScheduleDay {
 /// Contract for shapes that can be announced over PA at PNC Park.
 export shape Announceable {
   announce(share self) -> String
-}
-
-/// Base record for any single-game outcome at PNC Park.
-export shape GameRecord {
-  gameId: Int
-  opponent: String
 }
 
 /// A street-market vendor event in the Strip District (union left arm).
