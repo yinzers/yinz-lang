@@ -424,7 +424,7 @@ case!(
     SHAPE_FROM_PIECE_VIEW,
     "10\n",
     Balance::Strings,
-    "`let picked = tags[i].or(fallback)` shares the owner's strings; releasing `picked` too frees them twice (High)"
+    "`let picked = tags[i % 2]` shares the owner's strings; releasing `picked` too frees them twice (High)"
 );
 
 const SHAPE_FROM_PIECE_COPY: &str = "
@@ -716,7 +716,7 @@ case!(
     JOINED_OWNERS_ESCAPE,
     "60\n",
     Balance::Heap,
-    "`rows[0].or(backup)` joins `backup` to `rows`' class; giving `rows` made the class escape, so `backup` (an owner of its own allocation) leaked per pass (High)"
+    "`rows[0]` joins `backup` to `rows`' class; giving `rows` made the class escape, so `backup` (an owner of its own allocation) leaked per pass (High)"
 );
 
 const JOINED_OWNERS_RETURNED: &str = "
