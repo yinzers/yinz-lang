@@ -105,7 +105,11 @@ fn medium_the_map_keyword_offers_one_action_that_writes_the_shape_everywhere() {
     assert_eq!(rewrites.len(), 1, "exactly one rewrite at the Map keyword");
     assert_eq!(rewrites[0]["title"], "Write a shape instead of a Map");
     assert!(
-        rewrites[0]["edit"]["changes"][URI].as_array().unwrap().len() > 1,
+        rewrites[0]["edit"]["changes"][URI]
+            .as_array()
+            .unwrap()
+            .len()
+            > 1,
         "the rewrite changes the declaration, the annotation, the literal and every use"
     );
     assert_eq!(apply_all_edits(PROMOTABLE_SRC, &rewrites[0]), REWRITTEN_SRC);

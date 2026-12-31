@@ -47,6 +47,7 @@ use ynz_typeck::{
 };
 
 mod int_loop_batching;
+mod static_key_map;
 mod string_append;
 
 use crate::{
@@ -2640,6 +2641,8 @@ struct Cg<'ctx, 'g> {
     ec_borrowed_ok: HashSet<String>,
     string_append_sites: string_append::StringAppendSites,
     string_length_words: HashMap<PointerValue<'ctx>, PointerValue<'ctx>>,
+    static_key_sites: static_key_map::StaticKeyMapSites,
+    static_key_slots: HashMap<String, Vec<PointerValue<'ctx>>>,
 }
 
 impl<'ctx, 'g> Cg<'ctx, 'g> {
@@ -9038,6 +9041,7 @@ fn lower_function<'ctx, 'g>(
         m3d_spike,
     );
     cg.string_append_sites = string_append::StringAppendSites::of_function(f);
+    cg.static_key_sites = static_key_map::StaticKeyMapSites::of_function(f);
     cg.length_subst = lengths;
     cg.instance_lengths = version
         .map(|version| version.lengths.clone())
@@ -9439,6 +9443,8 @@ fn plain_cg<'ctx, 'g>(
         ec_borrowed_ok: HashSet::new(),
         string_append_sites: string_append::StringAppendSites::default(),
         string_length_words: HashMap::new(),
+        static_key_sites: static_key_map::StaticKeyMapSites::default(),
+        static_key_slots: HashMap::new(),
     }
 }
 
@@ -9951,6 +9957,8 @@ fn lower_function_with_waits<'ctx, 'g>(
         ec_borrowed_ok: HashSet::new(),
         string_append_sites: string_append::StringAppendSites::default(),
         string_length_words: HashMap::new(),
+        static_key_sites: static_key_map::StaticKeyMapSites::default(),
+        static_key_slots: HashMap::new(),
     };
 
     // Step 1 — Emit allocas in the entry block (sm_entry). LLVM SSA requires all allocas
@@ -21051,6 +21059,12 @@ fn lower_stmt<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), String> {
 
 fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), String> {
     match stmt {
+        Stmt::IndexAssign { span, .. } if cg.static_key_sites.is_write_site(span) => {
+            static_key_map::lower_write(cg, stmt)?;
+        }
+        Stmt::Expr(Expr::MethodCall { span, .. }) if cg.static_key_sites.is_write_site(span) => {
+            static_key_map::lower_write(cg, stmt)?;
+        }
         Stmt::Expr(expr) => {
             lower_expr(cg, expr)?;
         }
@@ -21065,6 +21079,9 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
             if let Expr::Background(bg_inner, _) = value {
                 let handle_ty = cg.expr_type(value);
                 return lower_let_background_handle(cg, name, bg_inner, handle_ty);
+            }
+            if cg.static_key_sites.is_let_site(span) {
+                return static_key_map::lower_let(cg, value, span);
             }
             let val_ty = cg.expr_type(value);
             cg.local_types.insert(name.clone(), val_ty.clone());
@@ -25133,6 +25150,12 @@ fn lower_expr_node<'ctx>(
                     }
                 }
             }
+        }
+
+        Expr::MethodCall {
+            span: read_span, ..
+        } if cg.static_key_sites.is_read_site(read_span) => {
+            static_key_map::lower_read(cg, read_span)
         }
 
         Expr::MethodCall {
@@ -32584,6 +32607,9 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     ) -> Result<Option<(Type, bool)>, String> {
         use ynz_typeck::release_plan::{Fate, ReleaseKind};
         let name = entry.codegen_name.as_str();
+        if static_key_map::is_promoted_name(self, name) {
+            return Ok(None);
+        }
         let (kind, only_if_live) = match entry.fate {
             Fate::Omitted(_) => return Ok(None),
             Fate::Release(kind) => (kind, false),
