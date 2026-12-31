@@ -505,6 +505,33 @@ Write `Fixed` instead of `Array` in the annotation: `scores: Fixed<Int>`. If you
 
 The rule fires only where the compiler already stores the list as `Fixed<T>`, so it never asks you to give up a list that grows.
 
+**A check that cannot fail.** The rule `prefer-no-redundant-is` fires on `value is Circle` when `value` is already known to be a `Circle`: it was declared as one, or an earlier `is` check or assignment showed it:
+
+```ynz
+shape Circle {
+  radius: Number
+}
+
+shape Square {
+  side: Number
+}
+
+shape Figure = Circle | Square
+
+function entrypoint() -> Nothing {
+  let circle: Circle = { radius: 2.0 }
+  if (circle is Circle) {
+    print(circle.radius)
+  }
+}
+```
+
+```
+The check `circle is Circle` is always true: `circle` is already known to be a `Circle` here.
+```
+
+Delete the `if` and keep the lines inside it. The program runs the same either way. Asking `circle is Square` of a `Circle` is an error, because that check is always false.
+
 **Blocking sleep.** The rule `prefer-yielding-sleep` fires on `sleepBlocking` in programs that have a scheduler:
 
 ```ynz

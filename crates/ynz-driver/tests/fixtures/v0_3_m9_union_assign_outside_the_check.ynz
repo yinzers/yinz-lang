@@ -1,0 +1,31 @@
+shape Circle {
+  radius: Number
+}
+
+shape Square {
+  side: Number
+}
+
+shape Figure = Circle | Square
+
+function entrypoint() -> Nothing {
+  let c: Circle = { radius: 5.0 }
+  let s: Square = { side: 3.0 }
+  let fig: Figure = c
+  let other: Figure = s
+  if (fig is Circle) {
+    print(fig.radius)
+    let inner: Square = { side: 1.0 }
+    let fig: Figure = inner
+    let again: Square = { side: 2.0 }
+    let wrapped: Figure = again
+    fig = wrapped
+    print(`reassigned`)
+    print(`shadow`)
+  }
+  fig = other
+  if (fig is Square) {
+    print(fig.side)
+  }
+  print(`end`)
+}

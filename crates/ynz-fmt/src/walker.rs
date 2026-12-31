@@ -575,6 +575,8 @@ fn emit_postfix_receiver(receiver: &Expr) -> String {
 /// Emit an expression. `min_bp` is the minimum binding power needed to avoid adding
 /// parentheses — pass `0` at the call site. Internal recursive calls pass the parent's
 /// binding power to correctly add parentheses only where semantics require them.
+use ynz_parser::IS_CHECK_BP;
+
 pub fn emit_expr(e: &Expr, min_bp: u8) -> String {
     match e {
         Expr::Ident(n, _) => n.clone(),
@@ -738,7 +740,14 @@ pub fn emit_expr(e: &Expr, min_bp: u8) -> String {
             s
         }
 
-        Expr::Is { expr, ty, .. } => format!("{} is {}", emit_expr(expr, 0), ty.name),
+        Expr::Is { expr, ty, .. } => {
+            let inner = format!("{} is {}", emit_expr(expr, IS_CHECK_BP + 1), ty.name);
+            if IS_CHECK_BP < min_bp {
+                format!("({inner})")
+            } else {
+                inner
+            }
+        }
 
         Expr::Wait(inner, _) if e.is_implicit_wait() => emit_expr(inner, 0),
         Expr::Wait(inner, _) => format!("wait {}", emit_expr(inner, 0)),

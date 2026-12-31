@@ -535,6 +535,37 @@ ast_cases! {
         assert!(found, "expected an Is arm in {:?}", output.module);
     }
 
+    is_check_inside_a_negation_is_an_is_node: wrap("if (!(x is Circle)) { return }") => |output| {
+        match &body_stmts(&output)[0] {
+            Stmt::If { cond: Expr::UnaryOp { operand, .. }, .. } => {
+                assert!(matches!(operand.as_ref(), Expr::Is { .. }), "got {operand:?}");
+            }
+            other => panic!("expected an if on a negation, got {other:?}"),
+        }
+    }
+    is_arm_after_an_expression_arm_body_is_not_an_is_check: wrap("if (value) { is Circle => print(1) is Square => print(2) }") => |output| {
+        match &body_stmts(&output)[0] {
+            Stmt::Match { arms, .. } => assert_eq!(arms.len(), 2),
+            other => panic!("expected a Match with two is arms, got {other:?}"),
+        }
+    }
+    is_check_binds_tighter_than_and: wrap("if (ready && x is Circle) { return }") => |output| {
+        match &body_stmts(&output)[0] {
+            Stmt::If { cond: Expr::BinOp { op: BinOpKind::And, rhs, .. }, .. } => {
+                assert!(matches!(rhs.as_ref(), Expr::Is { .. }), "got {rhs:?}");
+            }
+            other => panic!("expected an if on `&&`, got {other:?}"),
+        }
+    }
+    is_check_on_a_field_scrutinee_is_an_is_node: wrap("if (holder.figure is Circle) { return }") => |output| {
+        match &body_stmts(&output)[0] {
+            Stmt::If { cond: Expr::Is { expr, .. }, .. } => {
+                assert!(matches!(expr.as_ref(), Expr::FieldAccess { .. }), "got {expr:?}");
+            }
+            other => panic!("expected an if on an is check, got {other:?}"),
+        }
+    }
+
     // ── expressions: precedence, associativity, call shapes ──────────────────
     mul_binds_tighter_than_add: wrap("let x = 1 + 2 * 3") => |output| {
         let (op, _, rhs) = first_let_binop(&output);

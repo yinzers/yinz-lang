@@ -1,0 +1,24 @@
+shape Circle {
+  radius: Number
+  label: String
+  area: Number
+  tag: String
+}
+
+shape Square {
+  side: Number
+}
+
+shape Figure = Circle | Square
+
+function entrypoint() -> Nothing {
+  let c: Circle = { radius: 5.0, label: `round`, area: 78.5, tag: `t` }
+  let fig: Figure = c
+  if (fig is Circle) {
+    let inner: Circle = fig
+    print(inner.label)
+    print(inner.radius)
+    print(inner.area)
+    print(inner.tag)
+  }
+}
