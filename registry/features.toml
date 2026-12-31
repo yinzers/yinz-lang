@@ -186,14 +186,14 @@ hover_why = "A `background` task runs concurrently with whatever follows the cal
 # M3 banned
 [[banned_declaration_keyword]]
 name = "match"
-what_instead = "Yinz uses `if (x is Shape)` for type-based branching — no `match` keyword needed."
-why = "Type narrowing handles the cases `match` is typically used for, without a separate keyword."
+what_instead = "To check one type, write `if (x is Shape)`. To pick one of several cases, use a multi-case `if` today; `when (x) { is Shape => ... }` replaces it once `when` ships (docs/internal/implementation/IMP-unions.md, \"Pick-One: `when`\")."
+why = "`if` asks one yes/no question and `when` picks one of several cases, so the two never read alike. Yinz has no `match` keyword because `when` is the plain-English word for this."
 since = "M3"
 
 [[banned_declaration_keyword]]
 name = "switch"
-what_instead = "Yinz uses `if (x is Shape)` for type-based branching — no `switch` keyword needed."
-why = "Type narrowing handles the cases `switch` is typically used for, without a separate keyword."
+what_instead = "To check one type, write `if (x is Shape)`. To pick one of several cases, use a multi-case `if` today; `when (x) { is Shape => ... }` replaces it once `when` ships (docs/internal/implementation/IMP-unions.md, \"Pick-One: `when`\")."
+why = "`if` asks one yes/no question and `when` picks one of several cases, so the two never read alike. Yinz has no `switch` keyword because `when` is the plain-English word for this."
 since = "M3"
 
 # M4 banned OOP declaration keywords
@@ -1024,6 +1024,15 @@ since = "M4"
 # [[deferred_language_feature]] — reserved language features not yet shipped.
 # Required fields: name, substitute, why, ships_in, design_doc, triggers
 # ---------------------------------------------------------------------------
+
+# --- Pick-one block (designed in IMP-unions.md; the lexer does not read it yet) ---
+[[deferred_language_feature]]
+name = "when"
+substitute = "Use a multi-case `if`: `if (figure) { is Circle => ... is Square => ... }`."
+why = "`if` asks one yes/no question, so a list of `is` arms inside it reads as several questions that all run. `when (figure) { is Circle => ... }` picks one of several cases and reads as that. The design is decided; the lexer, parser and diagnostics are not built yet."
+ships_in = "a later version"
+design_doc = "docs/internal/implementation/IMP-unions.md"
+triggers = "Writing `when (value) { ... }` to pick one of several cases; until it ships the lexer reads `when` as an ordinary name."
 
 # --- Sized float variants (ship in v2+ with GPU/embedded targets) ---
 [[deferred_language_feature]]

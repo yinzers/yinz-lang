@@ -48,9 +48,9 @@ if (condition) {
 
 ## Multi-Case `if`
 
-Multi-case matching uses the existing `if` keyword with `=>` arrows inside the block. The compiler distinguishes simple `if` from multi-case `if` by the presence of `=>` inside the block. There is no `switch` or `match` keyword: multi-case `if` has no fall-through and no `break`, and it reads like English with a keyword developers already know.
+**Built today:** multi-case matching uses the existing `if` keyword with `=>` arrows inside the block. The compiler tells it from a simple `if` by the `=>` inside the block. There is no `switch` or `match` keyword: it has no fall-through and no `break`.
 
-**Zero new keywords added**: The compiler distinguishes the two forms based on `=>` inside the block. One keyword, two forms, no ambiguity.
+**Designed, not built:** the pick-one block is `when (value) { … }`, with the same arms. `if` stays a yes/no question. The decision and its reasons are in [`IMP-unions.md`](IMP-unions.md) "Pick-One: `when`".
 
 ---
 
