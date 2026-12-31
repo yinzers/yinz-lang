@@ -1,0 +1,22 @@
+function member(label: String) -> Int {
+  let total = 0
+  let i = 0
+  while (i < 3000000) {
+    total = (total * 31 + i + label.count()) % 1000003
+    i = i + 1
+  }
+  return total
+}
+
+function makeLabel(text: String) -> String {
+  return `${text}x`
+}
+
+function entrypoint() -> Nothing {
+  let first = makeLabel(`alpha`)
+  let second = makeLabel(`omega`)
+  let r0 = member(first)
+  let r1 = member(second)
+  print(r0.toString())
+  print(r1.toString())
+}
