@@ -39,7 +39,7 @@ fn medium_some_of_a_maybe_is_accepted_without_a_teaching_error() {
     assert_refused_with(
         "v0_3_m9_some_refused_maybe.ynz",
         &[
-            "`some` wraps a plain value, but `found` is already a `Maybe<Int>`.",
+            "`some` turns a plain value into a `Maybe`, but `found` is already a `Maybe<Int>`.",
             "Use `found` as it is",
         ],
     );

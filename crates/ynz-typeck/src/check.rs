@@ -8387,8 +8387,8 @@ impl<'b> Checker<'b> {
                     "`some` takes exactly one value, but {} were given.",
                     call.args.len()
                 ),
-                "Write `some(value)` with the one value you want to wrap, e.g. `some(items[0])`.",
-                "`some` wraps one value as a `Maybe`, so there is exactly one value to wrap.",
+                "Write `some(value)` with the one value you want to put inside a `Maybe`, e.g. `some(items[0])`.",
+                "`some` turns one value into a `Maybe`, so there is exactly one value to put inside it.",
             ));
             for arg in &call.args {
                 self.infer_expr(arg, None);
@@ -8405,16 +8405,16 @@ impl<'b> Checker<'b> {
             Type::Maybe { .. } => {
                 self.diags.push(Diagnostic::error(
                     value.span().clone(),
-                    format!("`some` wraps a plain value, but `{}` is already a `{}`.", expr_source_text(value), type_name(&value_ty)),
+                    format!("`some` turns a plain value into a `Maybe`, but `{}` is already a `{}`.", expr_source_text(value), type_name(&value_ty)),
                     format!("Use `{}` as it is. If you want the value inside it, check `.exists()` and read `.value`.", expr_source_text(value)),
-                    "A `Maybe` already says \"a value, or none\". Wrapping it again would make a \"maybe a maybe\", and `.value` would then hand back another `Maybe` to unwrap.",
+                    "A `Maybe` already says \"a value, or none\". Putting it inside another `Maybe` would make a \"maybe a maybe\", and `.value` would then hand back one more `Maybe` to open.",
                 ));
                 return Type::Error;
             }
             Type::Nothing => {
                 self.diags.push(Diagnostic::error(
                     value.span().clone(),
-                    format!("`some` needs a value to wrap, but `{}` has no value (`Nothing`).", expr_source_text(value)),
+                    format!("`some` needs a value to put inside a `Maybe`, but `{}` has no value (`Nothing`).", expr_source_text(value)),
                     "Pass a value, e.g. `some(5)`. For no value, write `none`.",
                     "`Nothing` means the line produces no value, so there is nothing for the `Maybe` to hold.",
                 ));
@@ -8430,8 +8430,8 @@ impl<'b> Checker<'b> {
             | Type::ErrorsCapable { .. } => {
                 self.diags.push(Diagnostic::error(
                     value.span().clone(),
-                    format!("`some` cannot wrap `{}`, a `{}`.", expr_source_text(value), type_name(&value_ty)),
-                    "`some` wraps an `Int`, `Float`, `Boolean`, `String`, `Number`, options value, shape, `Array` or `Map`. Wrap one of those, or return the value without a `Maybe`.",
+                    format!("`some` cannot put `{}`, a `{}`, inside a `Maybe`.", expr_source_text(value), type_name(&value_ty)),
+                    "`some` takes an `Int`, `Float`, `Boolean`, `String`, `Number`, options value, shape, `Array` or `Map`. Pass one of those, or return the value without a `Maybe`.",
                     "A `Maybe` has no safe way to own this kind of value, so the compiler refuses it here instead of building a `Maybe` that would leak the value or free it twice.",
                 ));
                 return Type::Error;

@@ -227,7 +227,7 @@ Output:
 30
 ```
 
-A list gives you the item itself, not a `Maybe`. To loop over a list a shape holds, wrap each item with `some`:
+A list gives you the item itself, not a `Maybe`. To loop over a list a shape holds, turn each item into a `Maybe` with `some`:
 
 ```ynz
 shape Playlist {

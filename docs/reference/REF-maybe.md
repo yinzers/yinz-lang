@@ -88,7 +88,7 @@ false
 
 ---
 
-## some — wrap a value
+## some — turn a value into a Maybe
 
 `some(value)` turns a plain value into a `Maybe`. Use it when a function returns `Maybe<T>` and you have a `T` in hand:
 
@@ -145,26 +145,26 @@ Output:
 Ana
 ```
 
-A value that is already a `Maybe` is not wrapped again:
+A value that is already a `Maybe` does not go inside another `Maybe`:
 
 ```ynz
 function entrypoint() -> Nothing {
   let nickname: Maybe<String> = none
-  let wrapped = some(nickname)
+  let again = some(nickname)
 }
 ```
 
 The compiler stops with:
 
 ```text
-Error: `some` wraps a plain value, but `nickname` is already a `Maybe<String>`.
-   ╭─[ main.ynz:3:22 ]
+Error: `some` turns a plain value into a `Maybe`, but `nickname` is already a `Maybe<String>`.
+   ╭─[ main.ynz:3:20 ]
    │
- 3 │   let wrapped = some(nickname)
-   │                      ────┬───
-   │                          ╰───── Use `nickname` as it is. If you want the value inside it, check `.exists()` and read `.value`.
+ 3 │   let again = some(nickname)
+   │                    ────┬───
+   │                        ╰───── Use `nickname` as it is. If you want the value inside it, check `.exists()` and read `.value`.
    │
-   │ Note: A `Maybe` already says "a value, or none". Wrapping it again would make a "maybe a maybe", and `.value` would then hand back another `Maybe` to unwrap.
+   │ Note: A `Maybe` already says "a value, or none". Putting it inside another `Maybe` would make a "maybe a maybe", and `.value` would then hand back one more `Maybe` to open.
 ───╯
 ```
 
