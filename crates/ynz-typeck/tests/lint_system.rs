@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use ynz_diagnostics::{Diagnostic, DiagnosticKind, Severity};
 use ynz_parser::{CompilerDb, SourceFile};
-use ynz_typeck::{builtin_dispatch, lint_query, severity_for_registry_value, PROJECT_LINT_RULES};
+use ynz_typeck::{builtin_dispatch, lint_query, severity_for_registry_value};
 
 const LEGACY_FIRING_SITE_RULES: [&str; 7] = [
     "large-background-copy",
@@ -117,9 +117,7 @@ fn medium_every_registry_rule_and_every_pass_are_paired() {
     }
     for registry_rule in &registry_rules {
         assert!(
-            pass_rules.contains(registry_rule)
-                || LEGACY_FIRING_SITE_RULES.contains(registry_rule)
-                || PROJECT_LINT_RULES.contains(registry_rule),
+            pass_rules.contains(registry_rule) || LEGACY_FIRING_SITE_RULES.contains(registry_rule),
             "[[lint_rule]] `{registry_rule}` has no pass: add a LintPass for it in lint/passes"
         );
     }
