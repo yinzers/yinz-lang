@@ -424,7 +424,7 @@ case!(
     SHAPE_FROM_PIECE_VIEW,
     "10\n",
     Balance::Strings,
-    "`let picked = tags[i]` shares the owner's strings; releasing `picked` too frees them twice (High)"
+    "`let picked = tags[i % 2]` shares the owner's strings; releasing `picked` too frees them twice (High)"
 );
 
 const SHAPE_FROM_PIECE_COPY: &str = "
