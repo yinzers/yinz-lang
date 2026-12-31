@@ -452,6 +452,38 @@ function entrypoint() -> Nothing {
 
 The compiler warns each time the word appears, then reads it as an ordinary name. Declare data with `shape`, not `type`. A declaration that starts with `type Player { ... }` also fails to parse. See [REF-compiler-errors.md](REF-compiler-errors.md).
 
+**A large value copied into a background task.** The rule `large-background-copy` fires when a `background` call copies a value larger than 64 bytes, because you wrote `.copy()` or because you read the value again after the call:
+
+```ynz
+shape Report {
+  a: Int
+  b: Int
+  c: Int
+  d: Int
+  e: Int
+  f: Int
+  g: Int
+  h: Int
+  i: Int
+}
+
+function summarize(report: Report) -> Nothing {
+  print(`${report.a}`)
+}
+
+function entrypoint() -> Nothing {
+  let report: Report = { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9 }
+  background summarize(report)
+  print(`${report.b}`)
+}
+```
+
+```
+Copying 72 bytes into a background task (the compiler chose to copy because the value is read after this line).
+```
+
+Restructure the code so the value is not read after the `background` call, and the compiler hands it to the task without copying it.
+
 ---
 
 ## Suggestions — informational, the build still succeeds
@@ -513,6 +545,21 @@ Fields of `Counters` are used by different background tasks, but the compiler co
 Keep hot cross-task state in a shape declared in the same file and not exported. The compiler pads that kind of shape automatically.
 
 **Arrays stored as separate per-field arrays.** The rule `array-using-soa-layout` tells you when the compiler stores a large, never-grown `Array` of shape values as one block of memory per field because your loops read at most two fields. There is nothing to change. The program behaves the same either way.
+
+**Money stored as a `Float`.** The rule `avoid-float-for-finance` fires on a `let` or `const` annotated `Float`, set from a decimal literal, whose name holds a money word such as `price`, `cost`, `tax` or `fee`:
+
+```ynz
+function entrypoint() -> Nothing {
+  let price: Float = 19.99
+  print(`${price}`)
+}
+```
+
+```
+`price` holds money as a `Float`, which cannot store most decimal amounts exactly.
+```
+
+Declare it as `let price: Number = 19.99`. A `Number` keeps decimal amounts exact, so prices add up to the cent.
 
 **A function with many parameters.** The rule `long-parameter-list` fires on a function with five or more parameters:
 

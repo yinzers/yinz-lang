@@ -6476,11 +6476,11 @@ impl<'b> Checker<'b> {
                                 let arg_ty = self.infer_expr(receiver, None);
                                 let size = self.estimate_type_size_bytes(&arg_ty);
                                 if size > BACKGROUND_LARGE_COPY_BYTES {
-                                    self.diags.push(Diagnostic::warning(
-                                        arg.span().clone(),
-                                        format!("Copying {} bytes into a background task.", size),
-                                        "If you don't need the value after the spawn, remove the `.copy()` — the compiler will transfer ownership to the task without copying.",
-                                        "Transferring ownership is faster than copying for large values — the compiler does it automatically when the value is not used after the spawn. Use `.copy()` only when you need to keep using the value in the caller after the spawn.",
+                                    self.diags.push(crate::large_background_copy::diagnostic(
+                                        arg.span(),
+                                        size,
+                                        "",
+                                        "If you do not read the value after this line, remove the `.copy()` and the compiler hands the value to the task without copying it.",
                                     ));
                                 }
                             }
@@ -6493,11 +6493,11 @@ impl<'b> Checker<'b> {
                                 let arg_ty = self.infer_expr(arg, None);
                                 let size = self.estimate_type_size_bytes(&arg_ty);
                                 if size > BACKGROUND_LARGE_COPY_BYTES {
-                                    self.diags.push(Diagnostic::warning(
-                                        arg.span().clone(),
-                                        format!("Copying {} bytes into a background task (the compiler chose copy because the value is used after the spawn).", size),
-                                        "If you don't need the value after the spawn, restructure so the value is not read again — the compiler will transfer ownership instead of copying.",
-                                        "When a value is not read after the spawn point, the compiler transfers ownership to the background task without copying. When the value IS read after the spawn, the compiler makes a copy so both the caller and the task have their own independent value.",
+                                    self.diags.push(crate::large_background_copy::diagnostic(
+                                        arg.span(),
+                                        size,
+                                        " (the compiler chose to copy because the value is read after this line)",
+                                        "Restructure the code so the value is not read after this line, and the compiler hands it to the task without copying it.",
                                     ));
                                 }
                             }
