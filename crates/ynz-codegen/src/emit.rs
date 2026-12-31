@@ -3938,22 +3938,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         idx: inkwell::values::IntValue<'ctx>,
         soa: Option<&SoaArrayInfo<'ctx>>,
         source_offset: usize,
-        raise_with: FunctionValue<'ctx>,
-        read_kind: Option<ListReadKind>,
+        failure: PositionFailure<'ctx>,
         site: &str,
     ) -> Result<(), String> {
         let count = match soa {
             Some(info) => self.i64().const_int(info.cap, false),
             None => self.inline_array_count(arr, &format!("{site}_bound"))?,
         };
-        self.raise_unless_position_below_count(
-            idx,
-            count,
-            source_offset,
-            raise_with,
-            read_kind,
-            site,
-        )
+        self.raise_unless_position_below_count(idx, count, source_offset, failure, site)
     }
 
     fn raise_unless_fixed_position_exists(
@@ -3961,8 +3953,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         idx: inkwell::values::IntValue<'ctx>,
         item_count: usize,
         source_offset: usize,
-        raise_with: FunctionValue<'ctx>,
-        read_kind: Option<ListReadKind>,
+        failure: PositionFailure<'ctx>,
         site: &str,
     ) -> Result<(), String> {
         let count = self.i64().const_int(item_count as u64, false);
@@ -3972,14 +3963,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         {
             return Ok(());
         }
-        self.raise_unless_position_below_count(
-            idx,
-            count,
-            source_offset,
-            raise_with,
-            read_kind,
-            site,
-        )
+        self.raise_unless_position_below_count(idx, count, source_offset, failure, site)
     }
 
     fn raise_unless_position_below_count(
@@ -3987,8 +3971,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         idx: inkwell::values::IntValue<'ctx>,
         count: inkwell::values::IntValue<'ctx>,
         source_offset: usize,
-        raise_with: FunctionValue<'ctx>,
-        read_kind: Option<ListReadKind>,
+        failure: PositionFailure<'ctx>,
         site: &str,
     ) -> Result<(), String> {
         let position_exists = self
@@ -4004,7 +3987,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         self.builder.position_at_end(raise_bb);
         let (line, column) = line_and_column(&self.globals.source_text, source_offset);
         let mut raise_arguments: Vec<BasicValueEnum<'ctx>> = Vec::with_capacity(6);
-        if let Some(kind) = read_kind {
+        if let Some(kind) = failure.read_kind {
             raise_arguments.push(self.i64().const_int(kind as u64, false).into());
         }
         raise_arguments.extend::<[BasicValueEnum<'ctx>; 5]>([
@@ -4015,7 +3998,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             self.i32().const_int(column, false).into(),
         ]);
         self.call_that_may_raise(
-            raise_with,
+            failure.raise_with,
             &raise_arguments,
             &Vec::new(),
             &format!("{site}_raise"),
@@ -21384,8 +21367,7 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                     idx_val,
                     soa_info.as_ref(),
                     span.start,
-                    cg.rt.panic_array_write_out_of_range,
-                    None,
+                    PositionFailure::write(cg),
                     "arr_set",
                 )?;
                 Some((idx_val, soa_info))
@@ -21401,9 +21383,12 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                             span.start
                         )
                     })?;
-                    let raise_with = cg.rt.panic_array_write_out_of_range;
                     cg.raise_unless_fixed_position_exists(
-                        idx_val, item_count, span.start, raise_with, None, "fixed_ia",
+                        idx_val,
+                        item_count,
+                        span.start,
+                        PositionFailure::write(cg),
+                        "fixed_ia",
                     )?;
                     Some(idx_val)
                 }
@@ -25119,8 +25104,10 @@ fn lower_expr_node<'ctx>(
                         method,
                         args,
                         soa_info,
-                        takes_out,
-                        expr.span().start,
+                        ArrayCallSite {
+                            takes_out,
+                            call_offset: expr.span().start,
+                        },
                     )
                 }
                 Type::BuiltinFixed { elem, size } => {
@@ -36462,6 +36449,41 @@ mod recorded_generic_instance_tests {
 // ── BuiltinArray method dispatch ─────────────────────────────────────────────
 
 #[derive(Clone, Copy)]
+struct PositionFailure<'ctx> {
+    raise_with: FunctionValue<'ctx>,
+    read_kind: Option<ListReadKind>,
+}
+
+impl<'ctx> PositionFailure<'ctx> {
+    fn write(cg: &Cg<'ctx, '_>) -> Self {
+        Self {
+            raise_with: cg.rt.panic_array_write_out_of_range,
+            read_kind: None,
+        }
+    }
+
+    fn remove(cg: &Cg<'ctx, '_>) -> Self {
+        Self {
+            raise_with: cg.rt.panic_array_remove_out_of_range,
+            read_kind: None,
+        }
+    }
+
+    fn read(cg: &Cg<'ctx, '_>, kind: ListReadKind) -> Self {
+        Self {
+            raise_with: cg.rt.panic_list_read_out_of_range,
+            read_kind: Some(kind),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ArrayCallSite {
+    takes_out: bool,
+    call_offset: usize,
+}
+
+#[derive(Clone, Copy)]
 enum ListReadKind {
     ByPosition = 0,
     First = 1,
@@ -36491,7 +36513,7 @@ fn lower_list_read<'ctx>(
     position: Option<&Expr>,
     call_offset: usize,
 ) -> Result<BasicValueEnum<'ctx>, String> {
-    let raise_with = cg.rt.panic_list_read_out_of_range;
+    let failure = PositionFailure::read(cg, kind);
     let read_site = match kind {
         ListReadKind::ByPosition => "list_read",
         ListReadKind::First => "list_first",
@@ -36522,8 +36544,7 @@ fn lower_list_read<'ctx>(
                 idx,
                 soa.as_ref(),
                 call_offset,
-                raise_with,
-                Some(kind),
+                failure,
                 read_site,
             )?;
             let out = cg.array_elem_out_buffer(elem, read_site)?;
@@ -36557,8 +36578,7 @@ fn lower_list_read<'ctx>(
                 idx,
                 item_count,
                 call_offset,
-                raise_with,
-                Some(kind),
+                failure,
                 read_site,
             )?;
             cg.fixed_cell_value(list, idx, elem, read_site)
@@ -36574,14 +36594,12 @@ fn lower_array_set<'ctx>(
     call_offset: usize,
 ) -> Result<BasicValueEnum<'ctx>, String> {
     let idx = lower_expr(cg, &args[0])?.into_int_value();
-    let raise_with = cg.rt.panic_array_write_out_of_range;
     cg.raise_unless_array_position_exists(
         arr,
         idx,
         soa.as_ref(),
         call_offset,
-        raise_with,
-        None,
+        PositionFailure::write(cg),
         "arr_set_m",
     )?;
     let val = lower_expr(cg, &args[1])?;
@@ -36598,14 +36616,12 @@ fn lower_array_remove<'ctx>(
     call_offset: usize,
 ) -> Result<BasicValueEnum<'ctx>, String> {
     let idx = lower_expr(cg, &args[0])?.into_int_value();
-    let raise_with = cg.rt.panic_array_remove_out_of_range;
     cg.raise_unless_array_position_exists(
         arr,
         idx,
         None,
         call_offset,
-        raise_with,
-        None,
+        PositionFailure::remove(cg),
         "arr_remove",
     )?;
     cg.array_elem_remove(arr, idx, elem, "arr_remove")
@@ -36618,9 +36634,12 @@ fn lower_array_method<'ctx>(
     method: &str,
     args: &[Expr],
     soa: Option<SoaArrayInfo<'ctx>>,
-    takes_out: bool,
-    call_offset: usize,
+    call_site: ArrayCallSite,
 ) -> Result<BasicValueEnum<'ctx>, String> {
+    let ArrayCallSite {
+        takes_out,
+        call_offset,
+    } = call_site;
     match method {
         // `count` reads the header len — honest for SoA too (len == cap, D3).
         "count" => Ok(cg.inline_array_count(arr, "arr_count")?.into()),
@@ -36846,13 +36865,11 @@ fn lower_fixed_method<'ctx>(
             let item_count = size.ok_or_else(|| {
                 format!("internal: write to a Fixed list of unknown length at byte {call_offset}")
             })?;
-            let raise_with = cg.rt.panic_array_write_out_of_range;
             cg.raise_unless_fixed_position_exists(
                 idx,
                 item_count,
                 call_offset,
-                raise_with,
-                None,
+                PositionFailure::write(cg),
                 "fs",
             )?;
             let val = lower_expr(cg, &args[1])?;

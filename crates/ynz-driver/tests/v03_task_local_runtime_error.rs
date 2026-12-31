@@ -225,10 +225,10 @@ const STRING_ARRAY_READ_OUT_OF_RANGE: RuntimeError = RuntimeError {
     name: "string array read out of range",
     raising_expression: "readAt(seed)",
     seed: "9",
-    message_start: "array read out of range (index 9, count 2) at ",
+    message_start: "array read out of range (index 9, count 5) at ",
     helper_functions: "
 function readAt(position: Int) -> Int {
-  let names: Array<String> = [`a`, `b`]
+  let names: Array<String> = [`a`, `b`, `c`, `d`, `e`]
   let picked = names[position]
   return position + picked.byteCount()
 }
@@ -239,7 +239,7 @@ const SHAPE_ARRAY_READ_OUT_OF_RANGE: RuntimeError = RuntimeError {
     name: "shape array read out of range",
     raising_expression: "readAt(seed)",
     seed: "9",
-    message_start: "array read out of range (index 9, count 2) at ",
+    message_start: "array read out of range (index 9, count 5) at ",
     helper_functions: "
 shape Player {
   name: String
@@ -247,7 +247,13 @@ shape Player {
 }
 
 function readAt(position: Int) -> Int {
-  let roster: Array<Player> = [{ name: `a`, health: 1 }, { name: `b`, health: 2 }]
+  let roster: Array<Player> = [
+    { name: `a`, health: 1 },
+    { name: `b`, health: 2 },
+    { name: `c`, health: 3 },
+    { name: `d`, health: 4 },
+    { name: `e`, health: 5 }
+  ]
   let picked = roster.get(position)
   return position + picked.health
 }
