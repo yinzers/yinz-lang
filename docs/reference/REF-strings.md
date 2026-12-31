@@ -181,11 +181,11 @@ When you are not sure the position exists, check it first:
 function entrypoint() -> Nothing {
   let name = `Alice`
   let position = 100
-  if (position < name.count()) {
-    print(name[position])
-  } else {
+  if (position >= name.count()) {
     print(`no such character`)
+    return
   }
+  print(name[position])
 }
 ```
 
