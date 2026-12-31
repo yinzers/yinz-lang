@@ -1,0 +1,45 @@
+shape Word {
+  text: String
+  length: Int
+}
+
+shape Words {
+  items: Array<Word>
+  hidden position: Int = 0
+}
+
+function pickNext(lend self: Words) -> Maybe<Word> {
+  if (self.position >= self.items.count()) {
+    return none
+  }
+  let found = some(self.items[self.position].copy())
+  self.position = self.position + 1
+  return found
+}
+
+function wrapGiven(give word: Word) -> Maybe<Word> {
+  return some(word)
+}
+
+function entrypoint() -> Nothing {
+  let words: Words = { items: [{ text: `hi`, length: 2 }, { text: `there`, length: 5 }] }
+  let first = pickNext(words)
+  if (first.exists()) {
+    print(first.value.text)
+  }
+  let second = pickNext(words)
+  if (second.exists()) {
+    print(second.value.text)
+  }
+  let third = pickNext(words)
+  print(third.exists())
+  let given = wrapGiven({ text: `one`, length: 3 })
+  if (given.exists()) {
+    print(given.value.text)
+  }
+  let local: Word = { text: `local`, length: 5 }
+  let moved = some(local)
+  if (moved.exists()) {
+    print(moved.value.length)
+  }
+}

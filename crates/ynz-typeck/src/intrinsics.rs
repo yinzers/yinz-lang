@@ -104,6 +104,7 @@ fn build_table(since_filter: impl Fn(&str) -> bool) -> PrimitiveIntrinsicTable {
                     print_types.push(ty);
                 }
             }
+            "free_fn" if entry.param_types.contains(&"T") => {}
             "free_fn" => {
                 free_fns.push((
                     entry.name,
