@@ -22173,24 +22173,50 @@ fn lower_stmt_for<'ctx>(
             .map_err(|e| format!("{e}"))?;
 
         cg.builder.position_at_end(body_bb);
-        // Extract the value (field 1) and determine its type by looking at the typeck.
+        let Some(Type::Maybe { inner: item_type }) = sm_callee_return_type(cg, "next") else {
+            return Err(format!(
+                "codegen: `next` for shape `{shape_name}` does not return a `Maybe`"
+            ));
+        };
+        let item_type = cg.resolve_type(&item_type);
+        let envelope_slot = cg.alloca_in_entry_llvm(cg.maybe_type(), "uf_envelope")?;
+        cg.builder
+            .build_store(envelope_slot, maybe_env)
+            .map_err(|e| format!("{e}"))?;
+        let owns_item = matches!(item_type, Type::String | Type::Shape { .. })
+            || cg.is_inline_decimal(&item_type);
+        let item_envelope = if owns_item {
+            cg.maybe_to_owned_taking(envelope_slot, &item_type, "uf_item")?
+        } else {
+            envelope_slot
+        };
+        let item_bits_ptr = cg
+            .builder
+            .build_struct_gep(cg.maybe_type(), item_envelope, 1, "uf_bits_ptr")
+            .map_err(|e| format!("{e}"))?;
         let bits = cg
             .builder
-            .build_extract_value(maybe_env, 1, "uf_bits")
+            .build_load(cg.i64(), item_bits_ptr, "uf_bits")
             .map_err(|e| format!("{e}"))?
             .into_int_value();
-        // The element type is Int (as the most common case in our fixtures).
-        // For P4c we emit the loop var as an Int slot; the compiler already typechecked the type.
-        let var_slot = cg.alloca_in_entry(&Type::Int, var)?;
-        cg.builder
-            .build_store(var_slot, bits)
-            .map_err(|e| format!("{e}"))?;
+        let item = cg.i64_bits_to(bits, &item_type)?;
+        let var_slot = cg.alloca_in_entry(&item_type, var)?;
+        store(cg, item, &item_type, var_slot)?;
         cg.locals.insert(var.to_string(), var_slot);
 
+        let open_copies = cg.open_loop_copies.len();
+        if owns_item {
+            cg.open_loop_copies
+                .push(OpenLoopCopy::Value(item, item_type.clone()));
+        }
         lower_block_stmts(cg, body)?;
+        cg.open_loop_copies.truncate(open_copies);
 
         cg.locals.remove(var);
         if !is_block_terminated(cg) {
+            if owns_item {
+                release_owned_read(cg, item, &item_type, "uf_item")?;
+            }
             cg.loop_stack_restore(&loop_sp)?;
             cg.builder
                 .build_unconditional_branch(cond_bb)
@@ -23704,6 +23730,38 @@ fn remember_movable_string<'ctx>(
     Ok(())
 }
 
+fn lower_some<'ctx>(cg: &mut Cg<'ctx, '_>, wrapped: &Expr) -> Result<BasicValueEnum<'ctx>, String> {
+    let wrapped_ty = cg.resolve_type(&cg.expr_type(wrapped));
+    let value = lower_expr(cg, wrapped)?;
+    let bits = match &wrapped_ty {
+        Type::Shape { name } => {
+            let cell =
+                cg.shape_bytes_to_heap_cell(value.into_pointer_value(), name, "some_shape")?;
+            cg.builder
+                .build_ptr_to_int(cell, cg.i64(), "some_shape_bits")
+                .map_err(|err| format!("some shape bits: {err}"))?
+        }
+        number if cg.is_inline_decimal(number) => {
+            let cell = cg.number_to_heap_cell(value.into_pointer_value(), "some_number")?;
+            cg.builder
+                .build_ptr_to_int(cell, cg.i64(), "some_number_bits")
+                .map_err(|err| format!("some number bits: {err}"))?
+        }
+        Type::BuiltinArray { .. } | Type::BuiltinMap { .. } => {
+            let owned =
+                own_read_for_store(cg, wrapped, value, &wrapped_ty, false, "some_container")?;
+            cg.to_i64_bits(owned.value, &wrapped_ty)?
+        }
+        string if is_string_like(string) => {
+            let owned = own_string_for_store(cg, value, &wrapped_ty, "some_string")?;
+            cg.to_i64_bits(owned, &wrapped_ty)?
+        }
+        _ => cg.to_i64_bits(value, &wrapped_ty)?,
+    };
+    let envelope = cg.build_maybe_envelope(cg.i64().const_int(1, false), bits, "some")?;
+    Ok(envelope.into())
+}
+
 /// True for the types whose value is a string pointer (`string`, `sensitive string`).
 fn is_string_like(ty: &Type) -> bool {
     match ty {
@@ -24859,6 +24917,9 @@ fn lower_expr_node<'ctx>(
                     Ok(val)
                 }
                 // v0.3-M1: sleepBlocking(ms: int) — synchronous blocking sleep; lowers to ynz_thread_sleep_ms.
+                "some" if call.args.len() == 1 && !cg.typed.callable_fns.contains("some") => {
+                    lower_some(cg, &call.args[0])
+                }
                 "sleepBlocking" if call.args.len() == 1 => {
                     let ms = lower_expr(cg, &call.args[0])?.into_int_value();
                     cg.builder

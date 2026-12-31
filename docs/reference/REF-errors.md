@@ -236,6 +236,16 @@ Output:
 
 ---
 
+## A failure is never dropped
+
+A failure must be handled, passed up to your caller, or given a fallback. You cannot call an `errors` function and walk away from its result: a call on a line of its own, or a `let` whose value you never read, throws the failure away, and the compiler refuses that.
+
+The compiler does not refuse it yet. Today a call on a line of its own in a function that is not marked `errors`, and a `let` that is never read, still compile, and the failure is lost. Check the result with `.failed()`, give a call that returns a value a fallback with `.or(...)`, or mark your function `errors` so the failure goes up.
+
+A `Maybe` is different. A lookup that finds nothing is a normal answer, so you may call it and not read the result.
+
+---
+
 ## What you can do with an `errors` result
 
 When you call an `errors` function, the result has these members until you handle the error (or it goes up to your caller):

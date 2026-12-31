@@ -1,0 +1,31 @@
+shape Names {
+  items: Array<String>
+  hidden position: Int = 0
+}
+
+function next(lend self: Names) -> Maybe<String> {
+  if (self.position >= self.items.count()) {
+    return none
+  }
+  let found = some(self.items[self.position].copy())
+  self.position = self.position + 1
+  return found
+}
+
+function firstLong(names: Names) -> String {
+  for (name in names) {
+    if (name.count() > 2) {
+      return name
+    }
+  }
+  return `none`
+}
+
+function entrypoint() -> Nothing {
+  let names: Names = { items: [`ann`, `bo`, `cy`] }
+  for (name in names) {
+    print(name)
+  }
+  let others: Names = { items: [`ab`, `abc`, `de`] }
+  print(firstLong(others))
+}

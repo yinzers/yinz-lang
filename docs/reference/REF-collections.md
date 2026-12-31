@@ -719,8 +719,8 @@ Functions you call on a map:
 
 - `.get(key)` — gives a `Maybe<V>` (might not exist — see [Maybe Types](REF-maybe.md)).
 - `.set(key, value)` — add or update one key.
-- `.has(key)` — does the key exist? Gives a `Boolean`.
-- `.remove(key)` — take one entry out and give you its value as a `Maybe<V>`. Gives nothing when the key is not there.
+- `.has(key)` — does the key exist? Gives a `Boolean`. The name changes to `.contains(key)`, the name `Array` and `String` already use for "is it in here?". `.contains` does not work on a map yet, so write `.has` for now.
+- `.remove(key)` — take one entry out and give you its value as a `Maybe<V>`. Gives `none` when the key is not there.
 - `.count()` — number of entries. Gives an `Int`.
 - `.keys()` — all the keys, as an `Array` in the order they were added.
 - `.values()` — all the values, as an `Array` in the order they were added.
