@@ -1,0 +1,21 @@
+shape Rows {
+  rows: Array<Array<Int>>
+  hidden position: Int = 0
+}
+
+function next(lend self: Rows) -> Maybe<Array<Int>> {
+  if (self.position >= self.rows.count()) {
+    return none
+  }
+  let found = some(self.rows[self.position].copy())
+  self.position = self.position + 1
+  return found
+}
+
+function entrypoint() -> Nothing {
+  let rows: Rows = { rows: [[1, 2], [3, 4, 5]] }
+  for (row in rows) {
+    print(row.count())
+    print(row[0])
+  }
+}

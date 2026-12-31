@@ -22183,8 +22183,10 @@ fn lower_stmt_for<'ctx>(
         cg.builder
             .build_store(envelope_slot, maybe_env)
             .map_err(|e| format!("{e}"))?;
-        let owns_item = matches!(item_type, Type::String | Type::Shape { .. })
-            || cg.is_inline_decimal(&item_type);
+        let owns_item = matches!(
+            item_type,
+            Type::String | Type::Shape { .. } | Type::BuiltinArray { .. } | Type::BuiltinMap { .. }
+        ) || cg.is_inline_decimal(&item_type);
         let item_envelope = if owns_item {
             cg.maybe_to_owned_taking(envelope_slot, &item_type, "uf_item")?
         } else {

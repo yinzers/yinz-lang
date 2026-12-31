@@ -31,3 +31,23 @@ fn medium_loop_over_a_some_list_iterable_of_shapes_leaks_each_item() {
 fn medium_return_of_a_shape_item_from_inside_a_custom_iterable_loop_leaks_or_double_frees() {
     assert_balanced("v0_4713_iter_return_inside_loop.ynz", "long\n");
 }
+
+#[test]
+fn medium_loop_over_a_some_list_iterable_of_arrays_leaks_each_item() {
+    assert_balanced("v0_4771_iter_list_array.ynz", "2\n1\n3\n3\n");
+}
+
+#[test]
+fn medium_loop_over_a_some_list_iterable_of_maps_leaks_each_item() {
+    assert_balanced("v0_4771_iter_list_map.ynz", "2\n1\n");
+}
+
+#[test]
+fn medium_loop_over_a_map_get_iterable_of_arrays_leaks_each_item() {
+    assert_balanced("v0_4771_iter_map_get_array.ynz", "2\n1\n3\n3\n1\n6\n");
+}
+
+#[test]
+fn medium_return_of_an_array_item_from_inside_a_custom_iterable_loop_leaks_or_double_frees() {
+    assert_balanced("v0_4771_iter_return_inside_loop.ynz", "3\n");
+}
