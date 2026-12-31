@@ -5438,18 +5438,28 @@ impl<'b> Checker<'b> {
         };
         let walked_text = expr_source_text(iter);
         let copy_name = walked_copy_name(&walked);
-        self.diags.push(registry_diag(
-            call_span,
-            DiagnosticKind::WalkedCollectionRemovedFromInLoop,
-            &[
-                ("loopVariable", loop_variable),
-                ("walked", walked_text.as_str()),
-                ("walkedKind", walked_kind),
-                ("call", call_text.as_str()),
-                ("removedFrom", removed_from.as_str()),
-                ("copyName", copy_name.as_str()),
-            ],
-        ));
+        let slots = [
+            ("loopVariable", loop_variable),
+            ("walked", walked_text.as_str()),
+            ("walkedKind", walked_kind),
+            ("call", call_text.as_str()),
+            ("removedFrom", removed_from.as_str()),
+            ("copyName", copy_name.as_str()),
+        ];
+        let diagnostic = match iter_ty {
+            Type::BuiltinMap { .. } => registry_diag_template(
+                call_span,
+                DiagnosticKind::WalkedCollectionRemovedFromInLoop,
+                "WalkedCollectionRemovedFromInLoopMap",
+                &slots,
+            ),
+            _ => registry_diag(
+                call_span,
+                DiagnosticKind::WalkedCollectionRemovedFromInLoop,
+                &slots,
+            ),
+        };
+        self.diags.push(diagnostic);
     }
 
     fn removal_from_walked_collection(
