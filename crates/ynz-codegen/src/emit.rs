@@ -4480,7 +4480,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// maybe envelope — and, for a shape payload, the payload bytes — into
     /// per-site variable-owned ENTRY-BLOCK storage. Returns the owned envelope.
     ///
-    /// `array_elem_get_maybe`'s envelope is per-site storage reused across reads,
+    /// A map read's envelope is per-site storage reused across reads,
     /// and for shape elements its bits point at the equally-reused out buffer. An
     /// escaping maybe binding therefore needs BOTH copied: the envelope by value,
     /// and (shape and decimal payloads, guarded on the flag — a `none`'s bits may be 0)
@@ -8358,7 +8358,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// get + `{i64 flag, i64 bits}` maybe-envelope packing — the shared read path
     /// for `m[key]` and `.get()`: out buffer + get_into + bits-from-out, packed by
     /// `build_maybe_envelope` into a per-site ENTRY-BLOCK maybe slot (the same
-    /// reuse/ownership contract as `array_elem_get_maybe`).
+    /// reuse/ownership contract as every maybe read).
     fn map_val_get_maybe(
         &self,
         map: PointerValue<'ctx>,
@@ -38305,7 +38305,7 @@ fn store<'ctx>(
 /// ownership funnel (v0.3-M5 P2 fix-loop).
 ///
 /// Shape and maybe values are POINTERS in codegen, and the array read choke
-/// points (`array_elem_out_buffer` / `array_elem_get_maybe`) hand out pointers
+/// points (`array_elem_out_buffer` / `map_val_get_maybe`) hand out pointers
 /// to per-site entry-block staging that the next read at the same site
 /// overwrites. A binding must therefore take a byte COPY into variable-owned
 /// storage at the binding point — pointer-storing the staging buffer is the
