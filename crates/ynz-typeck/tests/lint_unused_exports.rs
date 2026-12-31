@@ -2,7 +2,7 @@ use std::path::Path;
 
 use ynz_diagnostics::Diagnostic;
 use ynz_parser::{CompilerDb, ProjectFiles, SourceFile};
-use ynz_typeck::{check_query, project_lint_query};
+use ynz_typeck::{check_query, lint_query, project_lint_query};
 
 const ENTRYPOINT_FILE: &str = "entrypoint.ynz";
 const ENTRYPOINT_THAT_CALLS_NOTHING: &str =
@@ -43,6 +43,18 @@ fn project(files: &[(&str, &str)]) -> Project {
 impl Project {
     fn unused_export_warnings(&self) -> Vec<Diagnostic> {
         project_lint_query(&self.db, ProjectFiles::get(&self.db)).to_vec()
+    }
+
+    fn every_lint_warning(&self) -> Vec<String> {
+        let per_file = self
+            .files
+            .iter()
+            .flat_map(|&file| lint_query(&self.db, file).to_vec());
+        self.unused_export_warnings()
+            .into_iter()
+            .chain(per_file)
+            .map(|warning| warning.what)
+            .collect()
     }
 
     fn flagged_names(&self) -> Vec<String> {
@@ -116,27 +128,122 @@ fn medium_a_project_with_no_entrypoint_is_a_library_and_is_never_flagged() {
     assert_eq!(project.flagged_names(), Vec::<String>::new());
 }
 
-#[test]
-fn medium_the_fix_the_warning_gives_builds_and_clears_the_warning() {
-    let library = "export function used() -> Int {\n  return 1\n}\n\nexport function helper() -> Int {\n  return 2\n}\n";
-    let before = project(&[
-        (
-            ENTRYPOINT_FILE,
-            &entrypoint_importing("import { used } from `library`", "  print(`${used()}`)"),
-        ),
-        ("library.ynz", library),
-    ]);
-    assert_eq!(before.flagged_names(), vec!["helper".to_string()]);
-    let fixed_library = library.replacen("export function helper", "function helper", 1);
+fn assert_following_the_advice_builds_and_leaves_no_warning(
+    library: &str,
+    flagged: &str,
+    expected_advice_start: &str,
+    fixed_library: &str,
+) {
+    let entrypoint = entrypoint_importing("import { used } from `library`", "  print(`${used()}`)");
+    let before = project(&[(ENTRYPOINT_FILE, &entrypoint), ("library.ynz", library)]);
+    assert!(before.has_no_errors(), "{:#?}", before.error_messages());
+    let warnings = before.unused_export_warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:#?}");
+    assert!(warnings[0].what.contains(flagged), "{:#?}", warnings[0]);
+    assert!(
+        warnings[0].what_instead.starts_with(expected_advice_start),
+        "{:#?}",
+        warnings[0]
+    );
     let after = project(&[
-        (
-            ENTRYPOINT_FILE,
-            &entrypoint_importing("import { used } from `library`", "  print(`${used()}`)"),
-        ),
-        ("library.ynz", &fixed_library),
+        (ENTRYPOINT_FILE, &entrypoint),
+        ("library.ynz", fixed_library),
     ]);
     assert!(after.has_no_errors(), "{:#?}", after.error_messages());
-    assert_eq!(after.flagged_names(), Vec::<String>::new());
+    assert_eq!(after.every_lint_warning(), Vec::<String>::new());
+}
+
+const LIBRARY_USED_FUNCTION: &str = "export function used() -> Int {\n  return 1\n}\n\n";
+
+#[test]
+fn medium_a_function_its_own_file_calls_is_told_to_remove_export_and_that_builds_clean() {
+    let library = "export function used() -> Int {\n  return helper()\n}\n\nexport function helper() -> Int {\n  return 2\n}\n";
+    assert_following_the_advice_builds_and_leaves_no_warning(
+        library,
+        "`helper`",
+        "Remove the word `export` before `helper`",
+        &library.replacen("export function helper", "function helper", 1),
+    );
+}
+
+#[test]
+fn medium_a_function_nothing_calls_is_told_to_delete_it_because_a_private_one_would_warn_again() {
+    let library =
+        format!("{LIBRARY_USED_FUNCTION}export function helper() -> Int {{\n  return 2\n}}\n");
+    assert_following_the_advice_builds_and_leaves_no_warning(
+        &library,
+        "`helper`",
+        "Delete `helper`",
+        LIBRARY_USED_FUNCTION.trim_end(),
+    );
+}
+
+#[test]
+fn medium_a_shape_its_own_file_uses_is_told_to_remove_export_and_that_builds_clean() {
+    let library = "export shape Point {\n  x: Int\n}\n\nexport function used() -> Int {\n  let point: Point = { x: 3 }\n  return point.x\n}\n";
+    assert_following_the_advice_builds_and_leaves_no_warning(
+        library,
+        "`Point`",
+        "Remove the word `export` before `Point`",
+        &library.replacen("export shape", "shape", 1),
+    );
+}
+
+#[test]
+fn medium_a_shape_nothing_uses_is_told_to_delete_it_because_a_private_one_would_warn_again() {
+    let library = format!("{LIBRARY_USED_FUNCTION}export shape Point {{\n  x: Int\n}}\n");
+    assert_following_the_advice_builds_and_leaves_no_warning(
+        &library,
+        "`Point`",
+        "Delete `Point`",
+        LIBRARY_USED_FUNCTION.trim_end(),
+    );
+}
+
+#[test]
+fn medium_options_its_own_file_uses_are_told_to_remove_export_and_that_builds_clean() {
+    let library = "export options Direction {\n  north\n  south\n}\n\nexport function used() -> Int {\n  let heading: Direction = Direction.north\n  if (heading == Direction.south) {\n    return 2\n  }\n  return 1\n}\n";
+    assert_following_the_advice_builds_and_leaves_no_warning(
+        library,
+        "`Direction`",
+        "Remove the word `export` before `Direction`",
+        &library.replacen("export options", "options", 1),
+    );
+}
+
+#[test]
+fn medium_options_nothing_uses_are_told_to_delete_them_because_private_ones_would_warn_again() {
+    let library =
+        format!("{LIBRARY_USED_FUNCTION}export options Direction {{\n  north\n  south\n}}\n");
+    assert_following_the_advice_builds_and_leaves_no_warning(
+        &library,
+        "`Direction`",
+        "Delete `Direction`",
+        LIBRARY_USED_FUNCTION.trim_end(),
+    );
+}
+
+#[test]
+fn medium_a_constant_nothing_reads_is_told_to_delete_it_because_a_private_constant_does_not_build()
+{
+    let library = format!("export const limit = 3\n\n{LIBRARY_USED_FUNCTION}");
+    assert_following_the_advice_builds_and_leaves_no_warning(
+        &library,
+        "`limit`",
+        "Delete `limit`",
+        LIBRARY_USED_FUNCTION.trim_end(),
+    );
+}
+
+#[test]
+fn medium_a_constant_its_own_file_reads_is_never_flagged_because_export_is_its_only_legal_form() {
+    let library = format!(
+        "export const limit = 3\nexport const doubled: Int = limit + 1\n\n{LIBRARY_USED_FUNCTION}"
+    );
+    let entrypoint = entrypoint_importing("import { used } from `library`", "  print(`${used()}`)");
+    let project = project(&[(ENTRYPOINT_FILE, &entrypoint), ("library.ynz", &library)]);
+    assert!(project.has_no_errors(), "{:#?}", project.error_messages());
+    assert_eq!(project.flagged_names(), vec!["doubled".to_string()]);
 }
 
 #[test]
