@@ -1055,24 +1055,7 @@ impl<'a> ReadTracker<'a> {
     /// The expressions `exprs` are evaluated while `after` (the `let`s read later) and the
     /// `mentioned` lets of these expressions say which readers are live. Disqualify every live
     /// reader that is written, escapes, or whose root may change here, and every one live across
-    /// a `wait` or `background`.
-    pub(crate) fn evaluate_suspension(&mut self, live: &HashSet<DeclKey>) {
-        for candidate in &mut self.candidates {
-            let holder_is_live = candidate
-                .holder()
-                .is_some_and(|holder| live.contains(holder));
-            if candidate.viable && candidate.suspension_breaks() && holder_is_live {
-                candidate.viable = false;
-            }
-        }
-    }
-
-    fn suspends(&self, expr: &Expr) -> bool {
-        crate::check::expr_is_suspension_point(expr, self.expr_types, &|callee| {
-            self.suspension.suspending_fns.contains(callee)
-        }) || children(expr).into_iter().any(|child| self.suspends(child))
-    }
-
+    /// a suspension point.
     pub(crate) fn evaluate(
         &mut self,
         exprs: &[&Expr],
@@ -1103,6 +1086,23 @@ impl<'a> ReadTracker<'a> {
                 self.candidates[index].viable = false;
             }
         }
+    }
+
+    pub(crate) fn evaluate_suspension(&mut self, live: &HashSet<DeclKey>) {
+        for candidate in &mut self.candidates {
+            let holder_is_live = candidate
+                .holder()
+                .is_some_and(|holder| live.contains(holder));
+            if candidate.viable && candidate.suspension_breaks() && holder_is_live {
+                candidate.viable = false;
+            }
+        }
+    }
+
+    fn suspends(&self, expr: &Expr) -> bool {
+        crate::check::expr_is_suspension_point(expr, self.expr_types, &|callee| {
+            self.suspension.suspending_fns.contains(callee)
+        }) || children(expr).into_iter().any(|child| self.suspends(child))
     }
 
     /// A statement writes through `target` (`name.f = …`, `name[i] = …`) while `after` /
