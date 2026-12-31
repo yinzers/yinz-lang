@@ -33,7 +33,7 @@ function producer(wire: Channel<String>) -> Nothing {
 
 function entrypoint() -> Nothing {
   let wire: Channel<String> = Channel<String>(1)
-  background producer(wire)
+  let producerTask = background producer(wire)
   wait sleep(50)
   print(`parent`)
 }

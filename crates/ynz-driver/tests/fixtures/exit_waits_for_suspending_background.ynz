@@ -1,0 +1,11 @@
+function worker() -> Nothing {
+  wait sleep(200)
+  print(`worker: after sleep`)
+  wait sleep(200)
+  print(`worker: done`)
+}
+
+function entrypoint() -> Nothing {
+  background worker()
+  print(`entrypoint: returning`)
+}

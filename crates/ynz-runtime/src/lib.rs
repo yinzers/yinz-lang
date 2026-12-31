@@ -5,6 +5,7 @@ static RUNTIME_SOURCE_STAMP: &str = env!("YNZ_RUNTIME_STAMP_TEXT");
 pub mod arc;
 pub mod channel;
 pub mod handle;
+pub(crate) mod live_tasks;
 pub mod runtime;
 pub(crate) mod scoped_wait;
 pub(crate) mod sync;
