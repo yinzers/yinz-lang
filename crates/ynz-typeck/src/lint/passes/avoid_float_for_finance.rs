@@ -1,10 +1,6 @@
 use std::collections::HashMap;
 
-use crate::lint::{
-    context::LintContext,
-    node::{LintNode, NodeKind},
-    pass::LintPass,
-};
+use crate::lint::{context::LintContext, node::LintNode, pass::node_lint_pass};
 
 const AVOID_FLOAT_FOR_FINANCE: &str = "avoid-float-for-finance";
 
@@ -15,16 +11,10 @@ const MONEY_WORDS: [&str; 17] = [
 
 pub(super) struct AvoidFloatForFinance;
 
-impl LintPass for AvoidFloatForFinance {
-    fn rule(&self) -> &'static str {
-        AVOID_FLOAT_FOR_FINANCE
-    }
+node_lint_pass!(AvoidFloatForFinance, AVOID_FLOAT_FOR_FINANCE, [LetBinding] => visit_node);
 
-    fn interested_in(&self) -> &'static [NodeKind] {
-        &[NodeKind::LetBinding]
-    }
-
-    fn visit(&self, ctx: &LintContext, node: &LintNode) {
+impl AvoidFloatForFinance {
+    fn visit_node(&self, ctx: &LintContext, node: &LintNode) {
         let LintNode::LetBinding(binding) = node else {
             return;
         };
