@@ -61,7 +61,7 @@ Use `const` by default. Reach for `let` only when you need to change the value l
 - **Changing a field**: `player.health = 50` on a `const player` is blocked
 - **Letting a function change it**: you can't pass a `const` value to a function whose signature declares `lend` or `give`, because those words let the function change or take the value, and the compiler won't allow that
 
-```ynz
+```ynz error
 shape Player {
   name: String
   health: Int

@@ -369,7 +369,7 @@ Output:
 
 For `options` and for unions, the compiler checks that you handled every case:
 
-```ynz
+```ynz error
 shape Circle {
   radius: Number
 }
@@ -410,7 +410,7 @@ Error: Non-exhaustive union multi-case — 1 variant is not handled: Square.
 
 For `options`, the error names the options type and the missing cases:
 
-```ynz
+```ynz error
 options Status { active, inactive, banned }
 
 function entrypoint() -> Nothing {

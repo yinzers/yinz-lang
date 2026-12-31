@@ -387,7 +387,7 @@ Need more room? Pass a bigger number: `Channel<Int>(10000)`. There is deliberate
 
 **The value type is fixed when you create the channel.** A `Channel<Int>` carries `Int` values only:
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let wire: Channel<Int> = Channel<Int>()
   wire.send(`three`)
@@ -404,7 +404,7 @@ Send an `Int` value, or create a `Channel<String>` for this data.
 
 **The capacity must be between 1 and 2,305,843,009,213,693,951 (2^61 - 1):**
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let wire: Channel<Int> = Channel<Int>(0)
 }
@@ -483,7 +483,7 @@ The channel is closed — close() was called, so this value cannot be delivered.
 
 `.close()` never pauses your task and cannot fail, so it can sit anywhere in a function. It belongs to the channel, not to a handle. If you started a task with `let scout = background worker(commands)`, you close `commands`, not `scout`. For that reason the handle form needs the channel stored in a named variable:
 
-```ynz
+```ynz error
 function makeWire() -> Channel<Int> {
   let wire: Channel<Int> = Channel<Int>(4)
   return wire
@@ -510,7 +510,7 @@ Bind the channel first (`let commands = makeWire()`), then spawn with `backgroun
 
 An `Int`, a `String`, or a `Number` is copied into the channel — your variable keeps working after the send. An `Array<T>` or a `Map<K, V>` is different: the channel hands the *same* value to whichever task receives it, so `send()` gives it away and the compiler refuses any later use of that variable:
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let wire: Channel<Array<Int>> = Channel<Array<Int>>(4)
   let rows: Array<Int> = [1, 2, 3]
@@ -557,7 +557,7 @@ function entrypoint() -> Nothing {
 
 Because of that, the function you start must take a channel parameter to receive messages:
 
-```ynz
+```ynz error
 function slowCount() -> Int errors {
   sleep(10)
   return 3
@@ -637,7 +637,7 @@ The compiler works out whether to give away or copy each argument, so you don't 
 
 **A function whose parameter is `share` cannot be started with `background`:**
 
-```ynz
+```ynz error
 shape Data {
   size: Int
 }
@@ -693,7 +693,7 @@ The same rule holds when you keep the handle (`let h = background report(...)`):
 
 **A union cannot go to a generic parameter of a `background` function.** A task keeps its own copy of a union argument, and it can make that copy only when the function declares the union type. A generic parameter gives the task no union slot to copy into, so the compiler refuses it:
 
-```ynz
+```ynz error
 shape Circle {
   radius: Int
 }
