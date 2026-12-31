@@ -250,7 +250,7 @@ Every function, a `background` task's included, releases its heap locals at ever
 - No new keyword or marker. `auto-promotion.md` "Overrides": existing syntax already expresses the opt-out for a suspending task, and no real use case needs another.
 
 **Consequences**:
-- A task that never ends keeps the program running, like any endless loop the user wrote. That is not a failure. A handle-less `background` task that is deadlocked (it can never wake) also keeps the program from exiting, with no message; detection is tracked in card #4807. Handles for CPU-bound tasks stay their own registry item (`background-handle-nonsuspending-callee`), so an endless CPU task has no way to be stopped yet.
+- A task that never ends keeps the program running, like any endless loop the user wrote. That is not a failure. A handle-less `background` task that is deadlocked (it can never wake) also keeps the program from exiting, with no message until card #4807 Stage 2 ships; its design is "Stuck Tasks at Exit" below. Handles for CPU-bound tasks stay their own registry item (`background-handle-nonsuspending-callee`), so an endless CPU task has no way to be stopped yet.
 - The 5-second cut-off for fire-and-forget CPU tasks is gone.
 
 **Language Design checks**:
@@ -260,6 +260,81 @@ Every function, a `background` task's included, releases its heap locals at ever
 - **Auto-promotion checklist**: no stricter or faster form for the compiler to prove here. The override direction "stop this task at exit" is the handle; the direction "wait for a handled task" is `handle.receive()`.
 
 **Where the user sees it**: the `unused-variables` fix text for `let h = background f()` says that deleting `let h =` makes the program wait for the task, and the muted routing hint on a handle-less `background` line and the `background` hover say the same.
+
+---
+
+## Stuck Tasks at Exit — Stop With an Error Only When Nothing Can Ever Wake
+
+**Status**: designed in card #4807 Stage 1; the runtime does not do this yet (Stage 2 builds it). Until then the exit wait above hangs with no message on a stuck task.
+
+**Decision**: while `entrypoint` has returned and the program is waiting for fire-and-forget tasks, the runtime stops with a teaching error and exit code 1 if and only if it can prove that no counted task will ever run again. A case it cannot prove keeps waiting. Reason: a wrong stop is worse than a hang (Golden Rule 2 asks for no *silent* failure, and a false stop is a failure with a message that lies).
+
+### (a) The proof
+
+A task can only be woken by something running: another task's channel `send`, `receive` or `close`, a timer, a CPU task finishing, or a handle's task finishing. Nothing outside the program can wake one (the runtime has no input/output sources; channels never close by themselves when a reference is dropped, only by `.close()`). So "no task can ever wake" is the same as "every live task is waiting on a channel, and nothing is running or scheduled to run".
+
+The runtime proves it in four parts, all of which must hold on two scans in a row with no change in between:
+
+1. **Every counted task is parked on a channel.** Each fire-and-forget task from `ynz_rt_spawn` has a small record (`live_tasks.rs`) with a state word: `polling`, `woken`, `parked on channel`, `parked on something else`. The task's poll reports its state when it returns `Pending`: it is `parked on channel` only when every pending result in that poll came from `ynz_channel_send_poll` or `ynz_channel_recv_poll`; a pending sleep, CPU join, handle receive/send, loop-yield (`ynz_rt_preempt_wake`) or anything unrecognised makes it `parked on something else`. A task that is blocked inside its own poll (for example `sleepBlocking`) is `polling`.
+2. **No wake is in flight.** The runtime gives a counted task a waker of its own that forwards to Tokio's. A wake moves the state from `parked` to `woken` (and from `polling` to `woken during poll`, so a poll that wakes itself, as Tokio's cooperative budget does for a channel, never ends as `parked`) before it reaches Tokio. A task that is `woken`, or was woken during its poll, is not parked. The waker is the same object on every poll of a task, so channels' `will_wake` de-duplication still works.
+3. **No uncounted work exists.** A second count holds every live task that is not a fire-and-forget task: handle tasks (`ynz_rt_spawn_handle`, until the future is dropped, so a task being aborted still counts), joinable CPU tasks (`ynz_rt_spawn_blocking_joinable`), and every closure still queued or running in the blocking pool (`PENDING_BLOCKING_TASKS`, which includes the loop-yield wake helpers). It must be zero. The counted CPU tasks from `ynz_rt_spawn_blocking` never park, so one alive blocks the proof by part 1.
+4. **The state did not change during the scan.** Each task record carries a sequence number that every poll start and every wake increments. The scan reads every record twice (parked state and sequence number), then reads the uncounted count again; the proof holds only if both reads agree. A wake or poll that happened in between changes a sequence number, so the proof fails and the waiting continues. This closes the case where task A wakes task B and then parks itself between two reads.
+
+Nothing wakes a parked task without a running actor, and parts 1 to 4 show there was none during the scan, so no counted task can ever run again.
+
+**When the proof runs (no timer, no polling loop)**: the exit waiter in `wait_for_all_then_close` runs it when the wait starts and whenever it is nudged. A counted task that parks, a counted task that finishes, and the uncounted count reaching zero each set a "check needed" flag and notify the waiter only when the flag was clear, and only while the exit wait is blocked (one relaxed load otherwise). The waiter clears the flag before it scans, so a nudge during a scan triggers one more scan.
+
+### (b) Why the proof cannot stop a program that is still legitimately waiting
+
+Every way a program can still make progress makes a part above fail, so the exit wait continues:
+
+| Situation at exit | Part that fails | Result |
+|---|---|---|
+| A server loop, long CPU job or `sleep` timer is running | 1 (task is `polling`, `parked on something else` or a CPU task) | keeps waiting, as the design says |
+| Task A waits on a channel that task B will feed after B's `sleep` | 1 (B is `parked on something else`) | keeps waiting |
+| A send just woke a receiver that has not been polled yet | 2 | keeps waiting |
+| A handle task, joinable CPU task or aborted task is still alive | 3 | keeps waiting (narrow on purpose: see below) |
+| A task is waiting on a handle's `.receive()` | 1 | keeps waiting |
+| A task or a worker changed state while the scan ran | 4 | keeps waiting, then re-checked on the next nudge |
+
+A case where the runtime is unsure keeps waiting: unknown wait kinds count as `parked on something else`, and so does any state the scan could not read.
+
+**Covered**: tasks all parked on channels with nothing else alive: a receiver on a channel nobody sends to or closes; a sender on a full channel nobody receives from; a cycle of tasks each waiting on another's channel.
+
+**Not covered, still a silent hang**: a stuck task together with a sleeping task, a handle task or a running CPU task. Handle tasks could be added later by giving them the same task record; that is a separate card, because handle tasks are not waited for at exit and the proof for them needs their handle's lifetime.
+
+**Assumption stated for Stage 2 tests**: every sender is a Yinz task or the finished `entrypoint`. A Rust thread outside the runtime that holds a channel pointer (a unit test harness) can wake a parked task and is outside the proof. Stage 2 checks that no existing test calls `ynz_rt_shutdown` while such a thread is still to send.
+
+### (c) The error
+
+The wait returns a value, not a process exit: `wait_for_all_then_close` returns `Finished` or `Stuck(report)`, where the report lists each stuck task's name and wait kind. `ynz_rt_shutdown` and `ynz_rt_shutdown_release` print the report, flush standard output as `stop_program` does, and exit with code 1 (the exit code of `ynz_unhandled_error`). The report type is testable without ending the test process, because a test calls the wait directly.
+
+Text (three parts, in the `RUNTIME ERROR` layout of the other runtime errors):
+
+```
+RUNTIME ERROR: the program stopped because 2 background tasks can never continue
+
+  `entrypoint` has finished, and these background tasks are still waiting on a channel that nothing left in the program can use:
+    `worker`  is waiting to receive a value
+    `logger`  is waiting to send a value to a full channel
+
+  Send the value a receiving task waits for, or call `.close()` on the channel before `entrypoint` returns so it receives `none` and ends. Receive from a full channel to unblock a sending task. If a task should not outlive `entrypoint`, keep its handle (`let h = background worker()`): `entrypoint` lets go of its handles when it returns, which stops their tasks.
+
+  Why: the program waits for every background task without a handle to finish, and none of these can finish, so waiting would never end.
+```
+
+- WHAT is the first line plus the list; WHAT INSTEAD is the second paragraph (lines for a kind that is not present are left out); WHY is the last paragraph and names the user's tasks, not a general statement.
+- The task name is the callee's name. The runtime does not know it today: `ynz_rt_spawn` gets no name. Stage 2 adds one trailing argument, a pointer to a static name string the compiler already knows at the spawn site (an ABI change in `ynz-abi`, `runtime_decls.rs` and `emit.rs`, plus the tests that call `ynz_rt_spawn` directly). Without a name the line reads "a background task". Names of channels are not known and are not printed; the wait kind is.
+- No banned jargon (`registry/features.toml` `[[banned_jargon]]`) and no "deadlock", "park", "waker" or "wrap" in the text. The text is registered as a `[[diagnostic_template]]` in Stage 2 so one wording is kept on every surface.
+
+### (d) `--kernel` and cost
+
+- **`--kernel`**: no change and nothing to build. `background`, `wait`, `sleep` and channels are compile errors under `--kernel` today (`IMP-no-runtime-mode.md`), so no counted task and no exit wait exists, and the runtime in this section is not linked. A future custom scheduler keeps the "wait for all tasks" hook that "Language Design checks" above requires; it may return `Stuck` with the same report fields if it can prove the four parts, or only finish and keep waiting if it cannot. That is optional for a scheduler and reports through the user's panic handler, not standard error.
+- **Compile cost**: none for analysis. The only compile change is the static name string and one extra argument at each fire-and-forget spawn site: one read-only string per site and one more argument in the call.
+- **Runtime cost, per fire-and-forget task**: one task record (one allocation) and one registry insert and remove at spawn and finish (one uncontended lock each; the count itself stays one atomic step). **Per poll**: two atomic read-modify-write steps on the task's own record and one forwarding call per wake; none of them touches a shared cache line. **Per channel park**: one relaxed load of the exit-blocked flag. **At exit**: one scan, only when nudged. A handle task or a joinable CPU task pays only its entry in the uncounted count (one atomic step per spawn and per finish).
+- **Rust baseline**: a careful Rust programmer who joins thread handles at the end of `main` gets no such message, so this cost is above that baseline. Golden Rule 6 requires Chief's confirmation for a design that costs more than the baseline; the cost above is the minimum the proof needs (parts 2 and 4 need the per-task records and wakers), and Stage 2 measures it on a spawn-rate and a channel ping-pong program before and after, and reports the numbers.
+
+**Where the user sees it**: the `RUNTIME ERROR` text on standard error and exit code 1. `REF-concurrency.md` (the paragraph ending "A task that never ends keeps the program running") is updated in Stage 2 together with the code, because the behaviour changes only then.
 
 ---
 
