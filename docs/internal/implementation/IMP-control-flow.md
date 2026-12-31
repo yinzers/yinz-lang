@@ -64,7 +64,7 @@ Decided: `default =>` and `_ =>` rejected.
 
 ## Exhaustiveness Enforcement
 
-For `options` types and union types (`type Shape = Circle | Square`), the compiler verifies all cases are handled. Missing a variant is a compile error.
+For `options` types and union types (`shape Shape = Circle or Square`), the compiler verifies all cases are handled. Missing a variant is a compile error.
 
 For value matching (numbers, strings), exhaustiveness is not enforced — the set of possible values is infinite. `else =>` serves as the required catch-all when used.
 
@@ -96,7 +96,7 @@ Decided (Chief, 2026-12-29, option B on card #4345): the compiler asks LLVM to u
 
 The typeck producer decides all six conditions, once. A loop gets the hint when every one holds:
 
-1. Plain loop: a `while`, or a `for` over a growable `Array<Int | Float | Bool | Shape>` named by a variable or over `range(a, b)`, in a function that does not wait. Loops over a `Fixed`, a `Map`, a `String`, an `Array<String>` and the other iterators have their own lowering and decline.
+1. Plain loop: a `while`, or a `for` over a growable `Array<T>` whose `T` is `Int`, `Float`, `Bool` or a shape named by a variable or over `range(a, b)`, in a function that does not wait. Loops over a `Fixed`, a `Map`, a `String`, an `Array<String>` and the other iterators have their own lowering and decline.
 2. Innermost: its body holds no loop.
 3. Call-free: the body holds only `let`, assignment and `if` statements, whose expressions are literals, variables, operators, a field path (`p.x.y`), an item read from a list variable (`values[i]`) and `.count()` of a list or text variable, all of type `Int`, `Float` or `Bool`. Anything else declines. Why a list of what is allowed and not a scan of the emitted code: the lint must read the same decision as codegen, and codegen reads it from the producer, so one decision has one source. `crates/ynz-driver/tests/loop_unroll_hint.rs` checks the list against the emitted IR: no call stays in the body of a marked loop except an LLVM intrinsic and a panic call.
 4. Not batched: the loop is not one that `IntRangeFacts::batched_loop` returns (the `Int` accumulation loops in `IMP-numeric-types.md`). Its vector loop is left alone and its replay loop is cold.
