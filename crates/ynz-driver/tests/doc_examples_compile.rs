@@ -7,9 +7,15 @@ use std::{
 
 use support::parallel_sweep;
 
-const DOCS_FOLDER_CHECKED: &str = "docs/reference";
+const DOCS_FOLDER_CHECKED: &str = "docs";
 
-const MINIMUM_BLOCKS_EXPECTED_IN_REAL_DOCS: usize = 200;
+const DOCS_FOLDER_SKIPPED_AS_INTERNAL: &str = "docs/internal";
+
+const GUIDES_FOLDER: &str = "docs/guides";
+
+const MINIMUM_BLOCKS_EXPECTED_IN_REAL_DOCS: usize = 400;
+
+const MINIMUM_BLOCKS_EXPECTED_IN_GUIDES: usize = 150;
 
 const DECLARATION_KEYWORDS: [&str; 10] = [
     "function", "export", "shape", "base", "options", "union", "contract", "import", "foreign",
@@ -51,14 +57,17 @@ fn repository_root() -> PathBuf {
         .expect("repository root exists")
 }
 
-fn markdown_files_under(folder: &Path) -> Vec<PathBuf> {
+fn markdown_files_under(folder: &Path, skipped_folder: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let entries = std::fs::read_dir(folder)
         .unwrap_or_else(|err| panic!("cannot read docs folder {}: {err}", folder.display()));
     for entry in entries {
         let path = entry.expect("readable docs entry").path();
+        if path == skipped_folder {
+            continue;
+        }
         if path.is_dir() {
-            files.extend(markdown_files_under(&path));
+            files.extend(markdown_files_under(&path, skipped_folder));
         } else if path.extension().is_some_and(|extension| extension == "md") {
             files.push(path);
         }
@@ -219,32 +228,42 @@ fn problems_with(block: &DocBlock, repository_root: &Path) -> Vec<String> {
                     outcome.compiler_output.trim_end()
                 )];
             }
-            let headline = compiler_error_headline(&outcome.compiler_output);
-            match headline {
-                Some(headline) if block.page_text.contains(headline) => Vec::new(),
-                _ => vec![format!(
-                    "{location}: this ```ynz error example fails, but the page never shows the error the compiler gives for it. Show the compiler's headline on the page.\n{}",
+            let page_shows_a_compiler_headline = compiler_headlines(&outcome.compiler_output)
+                .iter()
+                .any(|headline| block.page_text.contains(headline));
+            if page_shows_a_compiler_headline {
+                Vec::new()
+            } else {
+                vec![format!(
+                    "{location}: this ```ynz error example fails, but the page never shows an error or warning the compiler gives for it. Show the compiler's headline on the page.\n{}",
                     outcome.compiler_output.trim_end()
-                )],
+                )]
             }
         }
     }
 }
 
-fn compiler_error_headline(compiler_output: &str) -> Option<&str> {
+fn compiler_headlines(compiler_output: &str) -> Vec<&str> {
     compiler_output
         .lines()
-        .find_map(|line| line.strip_prefix("Error: "))
+        .filter_map(|line| {
+            line.strip_prefix("Error: ")
+                .or_else(|| line.strip_prefix("Warning: "))
+        })
         .map(str::trim_end)
+        .collect()
 }
 
 struct DocsCheck {
     blocks_checked: usize,
+    blocks_checked_in_guides: usize,
     problems: Vec<String>,
 }
 
 fn check_docs_tree(docs_folder: &Path, repository_root: &Path) -> DocsCheck {
-    let blocks: Vec<DocBlock> = markdown_files_under(docs_folder)
+    let skipped_folder = repository_root.join(DOCS_FOLDER_SKIPPED_AS_INTERNAL);
+    let guides_folder = repository_root.join(GUIDES_FOLDER);
+    let blocks: Vec<DocBlock> = markdown_files_under(docs_folder, &skipped_folder)
         .iter()
         .flat_map(|doc_path| ynz_blocks_in(doc_path))
         .collect();
@@ -252,6 +271,10 @@ fn check_docs_tree(docs_folder: &Path, repository_root: &Path) -> DocsCheck {
     problems.sort();
     DocsCheck {
         blocks_checked: blocks.len(),
+        blocks_checked_in_guides: blocks
+            .iter()
+            .filter(|block| block.doc_path.starts_with(&guides_folder))
+            .count(),
         problems,
     }
 }
@@ -274,6 +297,11 @@ fn medium_doc_example_that_stopped_building_is_caught_before_users_copy_it() {
         "found only {} ynz blocks under {}; the block finder is broken",
         check.blocks_checked,
         DOCS_FOLDER_CHECKED
+    );
+    assert!(
+        check.blocks_checked_in_guides >= MINIMUM_BLOCKS_EXPECTED_IN_GUIDES,
+        "found only {} ynz blocks under {GUIDES_FOLDER}; the guides' examples are untagged or skipped",
+        check.blocks_checked_in_guides
     );
     assert!(check.problems.is_empty(), "{}", failure_report(&check));
 }
@@ -314,6 +342,13 @@ let health = 100\n\
 print(missingName)\n\
 ```\n";
     std::fs::write(docs_folder.join("REF-sample.md"), page).expect("write page");
+    let internal_folder = docs_folder.join("internal");
+    std::fs::create_dir_all(&internal_folder).expect("create internal folder");
+    std::fs::write(
+        internal_folder.join("IMP-sketch.md"),
+        "```ynz\nthis is not Yinz\n```\n",
+    )
+    .expect("write internal page");
 
     let check = check_docs_tree(&docs_folder, scratch.path());
     let report = failure_report(&check);
@@ -337,7 +372,7 @@ print(missingName)\n\
         "{report}"
     );
     assert!(
-        report.contains("docs/REF-sample.md:28: this ```ynz error example fails, but the page never shows the error"),
+        report.contains("docs/REF-sample.md:28: this ```ynz error example fails, but the page never shows an error or warning"),
         "{report}"
     );
     assert!(report.contains("Do not mark a block"), "{report}");
