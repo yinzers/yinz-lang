@@ -140,7 +140,7 @@ function entrypoint() -> Nothing {
 
 **A shape named like a built-in type.** A `shape` or union called `Int`, `Float`, `Number`, `Boolean`, `String`, `Range`, `Maybe`, `Array`, `Fixed`, `Map`, `Channel`, `Nothing`, `MapEntry`, `Frame` or `SourceLoc` is an error:
 
-```ynz
+```ynz error
 shape Map {
   name: String
 }

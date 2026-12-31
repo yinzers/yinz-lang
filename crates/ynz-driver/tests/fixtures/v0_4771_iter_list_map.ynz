@@ -1,0 +1,20 @@
+shape Tables {
+  tables: Array<Map<Int, Int>>
+  hidden position: Int = 0
+}
+
+function next(lend self: Tables) -> Maybe<Map<Int, Int>> {
+  if (self.position >= self.tables.count()) {
+    return none
+  }
+  let found = some(self.tables[self.position].copy())
+  self.position = self.position + 1
+  return found
+}
+
+function entrypoint() -> Nothing {
+  let tables: Tables = { tables: [{ 1: 10, 2: 20 }, { 3: 30 }] }
+  for (table in tables) {
+    print(table.count())
+  }
+}

@@ -1,0 +1,26 @@
+shape Word {
+  text: String
+  length: Int
+}
+
+shape Words {
+  items: Array<Word>
+  hidden position: Int = 0
+}
+
+function next(lend self: Words) -> Maybe<Word> {
+  if (self.position >= self.items.count()) {
+    return none
+  }
+  let found = some(self.items[self.position].copy())
+  self.position = self.position + 1
+  return found
+}
+
+function entrypoint() -> Nothing {
+  let words: Words = { items: [{ text: `hi`, length: 2 }, { text: `there`, length: 5 }] }
+  for (word in words) {
+    print(word.text)
+    print(word.length)
+  }
+}

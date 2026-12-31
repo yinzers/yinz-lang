@@ -77,7 +77,7 @@ let serverName = `prod-01`
 
 The compiler explains an ownership mistake in terms of your own code.
 
-```ynz
+```ynz error
 shape Player {
   name: String
   health: Int

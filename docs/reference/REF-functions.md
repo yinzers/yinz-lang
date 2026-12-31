@@ -124,7 +124,7 @@ Output:
 
 Returning a value from a `Nothing` function is a compile error:
 
-```ynz
+```ynz error
 function logMessage(share message: String) -> Nothing {
   return message
 }

@@ -50,7 +50,7 @@ false
 
 `none` is the built-in value for "nothing here." It only works with `Maybe` types:
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let name: String = none
   print(name)
@@ -147,7 +147,7 @@ Ana
 
 A value that is already a `Maybe` does not go inside another `Maybe`:
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let nickname: Maybe<String> = none
   let again = some(nickname)
@@ -167,6 +167,40 @@ Error: `some` turns a plain value into a `Maybe`, but `nickname` is already a `M
    │ Note: A `Maybe` already says "a value, or none". Putting it inside another `Maybe` would make a "maybe a maybe", and `.value` would then hand back one more `Maybe` to open.
 ───╯
 ```
+
+---
+
+## `Maybe`, `none` and `Nothing`
+
+Three words, three different things:
+
+- `Maybe<T>` is a type: a `T` that might not exist.
+- `none` is the value a `Maybe` holds when nothing is there.
+- `Nothing` is what a function says when it gives no value back at all.
+
+```ynz
+function findNickname(share nicknames: Map<String, String>, name: String) -> Maybe<String> {
+  return nicknames.get(name)
+}
+
+function announce(share message: String) -> Nothing {
+  print(message)
+}
+
+function entrypoint() -> Nothing {
+  let nicknames: Map<String, String> = { `Patrick`: `Pat` }
+  let found = findNickname(nicknames, `Ana`)
+  announce(found.or(`no nickname`))
+}
+```
+
+Output:
+
+```text
+no nickname
+```
+
+`findNickname` gives back a `Maybe<String>`, which here holds `none`. `announce` gives back `Nothing`: there is no value to be `none`. A function marked `errors` is a third thing again, a function that can fail (see [Error Handling](REF-errors.md)).
 
 ---
 
@@ -210,7 +244,7 @@ Anonymous
 
 **`.value` without checking — compile error:**
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let nicknames: Map<String, String> = { `Patrick`: `Pat` }
   let nickname = nicknames.get(`Patrick`)

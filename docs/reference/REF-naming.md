@@ -114,7 +114,7 @@ A constant written in capitals (`MAX_ORDERS`) breaks the rule too: write `maxOrd
 
 A shape or union named like a built-in type is a compile error. The reserved names are `Int`, `Float`, `Number`, `Boolean`, `String`, `Range`, `Maybe`, `Array`, `Fixed`, `Map`, `Channel`, `Nothing`, `MapEntry`, `Frame` and `SourceLoc`:
 
-```ynz
+```ynz error
 shape String {
   value: Int
 }

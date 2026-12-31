@@ -1,0 +1,29 @@
+shape Circle {
+  radius: Number
+}
+
+shape Square {
+  side: Number
+}
+
+shape Figure = Circle | Square
+
+function entrypoint() -> Nothing {
+  let c: Circle = { radius: 5.0 }
+  let fig: Figure = c
+  if (fig is Circle) {
+    print(fig.radius)
+  }
+  if (fig is Square) {
+    print(fig.side)
+  }
+  let s: Square = { side: 3.0 }
+  let fig2: Figure = s
+  if (fig2 is Circle) {
+    print(fig2.radius)
+  }
+  if (fig2 is Square) {
+    print(fig2.side)
+  }
+  print(`end`)
+}

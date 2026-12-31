@@ -84,7 +84,7 @@ function entrypoint() -> Nothing {
 
 Missing a choice is a compile error. The compiler tells you exactly which ones are missing. With the `banned` arm removed:
 
-```ynz
+```ynz error
 options Status {
   active,
   inactive,

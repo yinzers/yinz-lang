@@ -2325,6 +2325,12 @@ struct NarrowedUnion<'ctx> {
     narrowed_slot: PointerValue<'ctx>,
 }
 
+struct NarrowedHandle<'ctx> {
+    name: String,
+    outer_slot: PointerValue<'ctx>,
+    narrowed_slot: PointerValue<'ctx>,
+}
+
 struct Cg<'ctx, 'g> {
     ctx: &'ctx Context,
     module: &'g Module<'ctx>,
@@ -5243,7 +5249,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         scrutinee: &Expr,
         envelope: PointerValue<'ctx>,
         site: &str,
-    ) -> Result<Option<(String, PointerValue<'ctx>)>, String> {
+    ) -> Result<Option<NarrowedHandle<'ctx>>, String> {
         let Some(name) = ynz_typeck::check::simple_ident_name(scrutinee) else {
             return Ok(None);
         };
@@ -5263,20 +5269,164 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             outer_slot,
             narrowed_slot,
         });
-        Ok(Some((name.to_string(), outer_slot)))
+        Ok(Some(NarrowedHandle {
+            name: name.to_string(),
+            outer_slot,
+            narrowed_slot,
+        }))
+    }
+
+    fn narrow_locals_to_known(
+        &mut self,
+        cond: &Expr,
+        known: &ynz_typeck::narrow::Known,
+        site: &str,
+    ) -> Result<Vec<NarrowedHandle<'ctx>>, String> {
+        let pairs = known.narrowed_variants(|name| {
+            let scrutinee = ynz_typeck::narrow::scrutinee_of(cond, name)?;
+            ynz_typeck::narrow::UnionView::of(&self.resolve_type(&self.expr_type(scrutinee)))
+        });
+        let mut narrowed = Vec::new();
+        for (name, _variant) in pairs {
+            let Some(scrutinee) = ynz_typeck::narrow::scrutinee_of(cond, &name) else {
+                continue;
+            };
+            let envelope = lower_expr(self, scrutinee)?.into_pointer_value();
+            if let Some(handle) = self.narrow_union_local_to_variant(scrutinee, envelope, site)? {
+                narrowed.push(handle);
+            }
+        }
+        Ok(narrowed)
+    }
+
+    fn narrow_after_if(
+        &mut self,
+        cond: &Expr,
+        body: &ynz_ast::nodes::Block,
+        site: &str,
+    ) -> Result<(), String> {
+        let proved = ynz_typeck::narrow::facts_after_if(cond, body);
+        self.narrow_locals_to_known(cond, &proved, site)?;
+        Ok(())
+    }
+
+    fn restore_narrowed_locals(&mut self, narrowed: Vec<NarrowedHandle<'ctx>>) {
+        for handle in narrowed.into_iter().rev() {
+            self.restore_narrowed_local(Some(handle));
+        }
     }
 
     /// Undo `narrow_union_local_to_variant` at the end of the arm (typeck removes its
     /// overlay at the same point).
-    fn restore_narrowed_local(&mut self, narrowed: Option<(String, PointerValue<'ctx>)>) {
-        if let Some((name, outer_slot)) = narrowed {
-            let closed = self.narrowed_unions.pop();
+    fn restore_narrowed_local(&mut self, narrowed: Option<NarrowedHandle<'ctx>>) {
+        if let Some(handle) = narrowed {
+            let closed_at = self
+                .narrowed_unions
+                .iter()
+                .rposition(|entry| entry.narrowed_slot == handle.narrowed_slot);
             debug_assert!(
-                closed.as_ref().is_some_and(|entry| entry.name == name),
-                "narrowed_unions is out of step with the `is` arm being closed"
+                closed_at.is_some(),
+                "narrowed_unions lost the narrowing being closed"
             );
+            if let Some(position) = closed_at {
+                self.narrowed_unions.truncate(position);
+            }
+            self.locals.insert(handle.name, handle.outer_slot);
+        }
+    }
+
+    fn union_flow_widen_before(
+        &mut self,
+        statement: &ynz_diagnostics::SourceSpan,
+    ) -> Result<(), String> {
+        let key = (statement.start, statement.end);
+        let Some(bindings) = self.typed.union_flow.widened_before.get(&key).cloned() else {
+            return Ok(());
+        };
+        self.return_unions_to_envelope(&bindings)
+    }
+
+    fn union_flow_widen_after(
+        &mut self,
+        statement: &ynz_diagnostics::SourceSpan,
+    ) -> Result<(), String> {
+        let key = (statement.start, statement.end);
+        let Some(bindings) = self.typed.union_flow.widened_after.get(&key).cloned() else {
+            return Ok(());
+        };
+        self.return_unions_to_envelope(&bindings)
+    }
+
+    fn return_unions_to_envelope(
+        &mut self,
+        bindings: &[ynz_typeck::binding_names::DeclKey],
+    ) -> Result<(), String> {
+        for declaration in bindings {
+            let name = self
+                .typed
+                .binding_names
+                .codegen_name(declaration)
+                .ok_or_else(|| {
+                    format!(
+                        "union flow: no codegen name for binding `{}`",
+                        declaration.2
+                    )
+                })?
+                .to_string();
+            let outer_slot = self
+                .live_narrowings()
+                .rev()
+                .find(|entry| entry.name == name)
+                .map(|entry| entry.outer_slot)
+                .ok_or_else(|| {
+                    format!("union flow: `{name}` is recorded as a known variant but has no narrowing here")
+                })?;
             self.locals.insert(name, outer_slot);
         }
+        Ok(())
+    }
+
+    fn union_flow_after_assignment(
+        &mut self,
+        statement: &ynz_diagnostics::SourceSpan,
+        target: &str,
+        target_span: &ynz_diagnostics::SourceSpan,
+        outer_slot: PointerValue<'ctx>,
+    ) -> Result<(), String> {
+        if !self
+            .typed
+            .union_flow
+            .assigned_variant
+            .contains(&(statement.start, statement.end))
+        {
+            return Ok(());
+        }
+        let existing = self
+            .narrowed_unions
+            .iter()
+            .rev()
+            .find(|entry| entry.name == target)
+            .map(|entry| (entry.scrutinee.clone(), entry.narrowed_slot));
+        let Some((scrutinee, narrowed_slot)) = existing else {
+            let scrutinee = Expr::Ident(target.to_string(), target_span.clone());
+            self.locals.insert(target.to_string(), outer_slot);
+            let envelope = lower_expr(self, &scrutinee)?.into_pointer_value();
+            self.narrow_union_local_to_variant(&scrutinee, envelope, "assigned_variant")?;
+            return Ok(());
+        };
+        let envelope =
+            self.lower_narrowed_envelope(target, &scrutinee, outer_slot, narrowed_slot)?;
+        let payload = self.union_payload_ptr(envelope, "assigned_variant")?;
+        self.builder
+            .build_store(narrowed_slot, payload)
+            .map_err(|err| format!("assigned_variant: store payload: {err}"))?;
+        Ok(())
+    }
+
+    fn live_narrowings(&self) -> impl DoubleEndedIterator<Item = &NarrowedUnion<'ctx>> {
+        self.narrowed_unions
+            .iter()
+            .filter(|entry| self.locals.get(&entry.name) == Some(&entry.narrowed_slot))
     }
 
     /// The slot a frame reload writes `name`'s value to: the binding's OUTER slot while an
@@ -5285,8 +5435,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     ///
     /// Time: O(d) for d nested narrowings (the `is`-arm nesting depth)  Space: O(1)
     fn reload_slot(&self, name: &str) -> Option<PointerValue<'ctx>> {
-        self.narrowed_unions
-            .iter()
+        self.live_narrowings()
             .rev()
             .find(|entry| entry.name == name)
             .map(|entry| entry.outer_slot)
@@ -5413,8 +5562,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             return false;
         };
         let Some(entry) = self
-            .narrowed_unions
-            .iter()
+            .live_narrowings()
             .rev()
             .find(|entry| entry.name == name)
         else {
@@ -5668,8 +5816,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             return Ok(None);
         }
         let Some(entry) = self
-            .narrowed_unions
-            .iter()
+            .live_narrowings()
             .rev()
             .find(|entry| entry.name == name)
         else {
@@ -5693,8 +5840,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// Time: O(d) for d nested narrowings  Space: O(d)
     fn renarrow_union_locals(&mut self) -> Result<(), String> {
         let narrowings: Vec<(String, Expr, PointerValue<'ctx>, PointerValue<'ctx>)> = self
-            .narrowed_unions
-            .iter()
+            .live_narrowings()
             .map(|entry| {
                 (
                     entry.name.clone(),
@@ -7771,6 +7917,28 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             .build_load(self.i64(), tag_gep, &format!("{site}_tag"))
             .map_err(|err| format!("union tag load {site}: {err}"))?
             .into_int_value())
+    }
+
+    fn union_tag_is_variant(
+        &self,
+        envelope: PointerValue<'ctx>,
+        variants: &[Type],
+        variant: &str,
+        site: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        let tag = variants
+            .iter()
+            .position(|candidate| matches!(candidate, Type::Shape { name } if name == variant))
+            .ok_or_else(|| format!("{site}: union variant `{variant}` not found"))?;
+        let loaded = self.union_tag_bits(envelope, site)?;
+        self.builder
+            .build_int_compare(
+                inkwell::IntPredicate::EQ,
+                loaded,
+                self.i64().const_int(tag as u64, false),
+                &format!("{site}_is_variant"),
+            )
+            .map_err(|err| format!("union tag compare {site}: {err}"))
     }
 
     /// The variants of `ty` when it is an envelope union (a union with a shape variant), the
@@ -13104,7 +13272,7 @@ fn flush_crossing_local_if_needed<'ctx>(
             continue;
         };
         let slot_idx = cg.sm_crossing_slot_indices[slot_pos];
-        if let Some(&alloca) = cg.locals.get(name) {
+        if let Some(alloca) = cg.reload_slot(name) {
             flush_var_slot_to_frame(cg, name, alloca, frame_ptr, slot_idx)?;
         }
     } // end for name in written_names
@@ -13492,7 +13660,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
         }
 
         // `if (cond) { ...wait/suspending_call... }` — recurse the SM walker into the branch.
-        Stmt::If { cond, body, .. } => {
+        Stmt::If { cond, body, span } => {
             let cond_val = lower_expr(cg, cond)?.into_int_value();
             let then_bb = cg.append_block("sm_if_then");
             let merge_bb = cg.append_block("sm_if_merge");
@@ -13506,6 +13674,8 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
             // This mirrors the same guard in lower_stmt's Stmt::If arm.
             let locals_snapshot = cg.locals.clone();
             cg.sm_scope_depth += 1;
+            let proved = ynz_typeck::narrow::facts_of_condition(cond).when_true;
+            let narrowed = cg.narrow_locals_to_known(cond, &proved, "sm_is_if")?;
             lower_sm_block(
                 cg,
                 body,
@@ -13518,6 +13688,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
                 shape_table,
                 current_state,
             )?;
+            cg.restore_narrowed_locals(narrowed);
             cg.sm_scope_depth -= 1;
             // Restore ALL snapshot entries — same lexical-scoping rationale as lower_stmt's
             // Stmt::If arm. Crossing sm_entry allocas stay active; shadow bindings are unwound.
@@ -13530,6 +13701,8 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
                     .map_err(|e| format!("sm if then->merge: {e}"))?;
             }
             cg.builder.position_at_end(merge_bb);
+            cg.union_flow_widen_after(span)?;
+            cg.narrow_after_if(cond, body, "sm_is_tail")?;
         }
 
         // `return suspendingCallee(args)` from a SM function — inline-poll + store return + Ready.
@@ -13630,6 +13803,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
             cond, body, span, ..
         } => {
             let loop_offset = span.start;
+            cg.union_flow_widen_before(span)?;
             let locals_snapshot = cg.locals.clone();
             cg.sm_scope_depth += 1;
 
@@ -13701,6 +13875,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
 
             cg.builder.position_at_end(while_exit_bb);
             end_arc_loop_hoists(cg, &hoisted)?;
+            cg.union_flow_widen_after(span)?;
         }
 
         // `for (var in iter) { ...wait/suspending_call... }` — frame-backed for-loop.
@@ -13731,6 +13906,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
             span,
             ..
         } => {
+            cg.union_flow_widen_before(span)?;
             let locals_snapshot = cg.locals.clone();
             cg.sm_scope_depth += 1;
             let hoisted = begin_arc_loop_hoists(cg, span)?;
@@ -13758,6 +13934,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
             for (name, &outer_alloca) in &locals_snapshot {
                 cg.locals.insert(name.clone(), outer_alloca);
             }
+            cg.union_flow_widen_after(span)?;
         }
 
         // `match (scrutinee) { pat => { ...wait/suspending_call... } }` — SM match.
@@ -13777,7 +13954,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
             scrutinee,
             arms,
             else_arm,
-            ..
+            span,
         } => {
             let locals_snapshot = cg.locals.clone();
             cg.sm_scope_depth += 1;
@@ -13800,6 +13977,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
             for (name, &outer_alloca) in &locals_snapshot {
                 cg.locals.insert(name.clone(), outer_alloca);
             }
+            cg.union_flow_widen_after(span)?;
         }
 
         _ => {
@@ -14744,43 +14922,12 @@ fn lower_sm_match<'ctx, 'g>(
             }
             MatchPatternKind::Is(type_path) => {
                 if let Type::Union { variants } = &scrutinee_ty {
-                    let tag = variants
-                        .iter()
-                        .position(|v| {
-                            if let Type::Shape { name } = v {
-                                name == &type_path.name
-                            } else {
-                                false
-                            }
-                        })
-                        .ok_or_else(|| {
-                            format!("SM match: union variant `{}` not found", type_path.name)
-                        })? as u64;
-                    let tag_const = cg.i64().const_int(tag, false);
-                    let union_st = cg
-                        .ctx
-                        .struct_type(&[cg.i64().into(), cg.i64().into()], false);
-                    let tag_gep = cg
-                        .builder
-                        .build_struct_gep(
-                            union_st,
-                            scrutinee_val.into_pointer_value(),
-                            0,
-                            "sm_union_tag_gep",
-                        )
-                        .map_err(|e| format!("SM match union tag gep: {e}"))?;
-                    let tag_loaded = cg
-                        .builder
-                        .build_load(cg.i64(), tag_gep, "sm_union_tag")
-                        .map_err(|e| format!("{e}"))?;
-                    cg.builder
-                        .build_int_compare(
-                            inkwell::IntPredicate::EQ,
-                            tag_loaded.into_int_value(),
-                            tag_const,
-                            "sm_union_arm_cmp",
-                        )
-                        .map_err(|e| format!("{e}"))?
+                    cg.union_tag_is_variant(
+                        scrutinee_val.into_pointer_value(),
+                        variants,
+                        &type_path.name,
+                        "sm_union_arm",
+                    )?
                 } else {
                     return Err(format!(
                         "SM match: Is arm on non-union type {:?}",
@@ -21243,9 +21390,9 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
 
         Stmt::Assign {
             target,
+            target_span,
             value,
             span,
-            ..
         } => {
             // An `is` arm re-points a narrowed union binding at its variant payload; an assignment
             // replaces the whole union, so it writes (and releases) the binding's OUTER slot and
@@ -21329,9 +21476,10 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                 let replaced = cg.hold_for_walking_loops(replaced, slot)?;
                 cg.finish_assign_release(&replaced)?;
             }
+            cg.union_flow_after_assignment(span, target, target_span, slot)?;
         }
 
-        Stmt::If { cond, body, .. } => {
+        Stmt::If { cond, body, span } => {
             // Snapshot before entering the if body so we can restore every name on exit.
             // This preserves lexical scoping: crossing-local sm_entry allocas stay active
             // after the block (not replaced by a shadow binding's fresh alloca), and
@@ -21348,13 +21496,15 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                 cg.locals.insert(name.clone(), outer_alloca);
             }
             r?;
+            cg.union_flow_widen_after(span)?;
+            cg.narrow_after_if(cond, body, "is_tail")?;
         }
 
         Stmt::Match {
             scrutinee,
             arms,
             else_arm,
-            ..
+            span,
         } => {
             let locals_snapshot = cg.locals.clone();
             cg.sm_scope_depth += 1;
@@ -21365,9 +21515,11 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                 cg.locals.insert(name.clone(), outer_alloca);
             }
             r?;
+            cg.union_flow_widen_after(span)?;
         }
 
         Stmt::While { cond, body, span } => {
+            cg.union_flow_widen_before(span)?;
             let locals_snapshot = cg.locals.clone();
             cg.sm_scope_depth += 1;
             let hoisted = begin_arc_loop_hoists(cg, span)?;
@@ -21382,6 +21534,7 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                 cg.locals.insert(name.clone(), outer_alloca);
             }
             r?;
+            cg.union_flow_widen_after(span)?;
         }
 
         Stmt::For {
@@ -21392,6 +21545,7 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
             span,
             ..
         } => {
+            cg.union_flow_widen_before(span)?;
             let locals_snapshot = cg.locals.clone();
             cg.sm_scope_depth += 1;
             let hands_rows_over = cg
@@ -21415,6 +21569,7 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                 cg.locals.insert(name.clone(), outer_alloca);
             }
             r?;
+            cg.union_flow_widen_after(span)?;
         }
 
         Stmt::Return { value, span } => {
@@ -21557,7 +21712,10 @@ fn lower_stmt_if<'ctx>(
         .map_err(|e| format!("if branch: {e}"))?;
 
     cg.builder.position_at_end(then_bb);
+    let proved = ynz_typeck::narrow::facts_of_condition(cond).when_true;
+    let narrowed = cg.narrow_locals_to_known(cond, &proved, "is_if")?;
     lower_block_stmts(cg, body)?;
+    cg.restore_narrowed_locals(narrowed);
     if !is_block_terminated(cg) {
         cg.builder
             .build_unconditional_branch(merge_bb)
@@ -21626,45 +21784,12 @@ fn lower_stmt_match<'ctx>(
             // M6: union type-narrowing arm — compare tag in { i64 tag, i64 data } struct
             MatchPatternKind::Is(type_path) => {
                 if let Type::Union { variants } = &scrutinee_ty {
-                    let tag = variants
-                        .iter()
-                        .position(|v| {
-                            if let Type::Shape { name } = v {
-                                name == &type_path.name
-                            } else {
-                                false
-                            }
-                        })
-                        .ok_or_else(|| {
-                            format!("codegen: union variant `{}` not found", type_path.name)
-                        })? as u64;
-                    let tag_const = cg.i64().const_int(tag, false);
-                    // Union layout: { i64 tag, i64 data }. scrutinee_val is ptr-to-struct.
-                    // (It was loaded from the slot by lower_expr, giving us the struct ptr directly.)
-                    let union_st = cg
-                        .ctx
-                        .struct_type(&[cg.i64().into(), cg.i64().into()], false);
-                    let tag_gep = cg
-                        .builder
-                        .build_struct_gep(
-                            union_st,
-                            scrutinee_val.into_pointer_value(),
-                            0,
-                            "union_tag_gep",
-                        )
-                        .map_err(|e| format!("union tag gep: {e}"))?;
-                    let tag_loaded = cg
-                        .builder
-                        .build_load(cg.i64(), tag_gep, "union_tag")
-                        .map_err(|e| format!("{e}"))?;
-                    cg.builder
-                        .build_int_compare(
-                            inkwell::IntPredicate::EQ,
-                            tag_loaded.into_int_value(),
-                            tag_const,
-                            "union_arm_cmp",
-                        )
-                        .map_err(|e| format!("{e}"))?
+                    cg.union_tag_is_variant(
+                        scrutinee_val.into_pointer_value(),
+                        variants,
+                        &type_path.name,
+                        "union_arm",
+                    )?
                 } else {
                     return Err(format!(
                         "codegen: Is arm on non-union type {:?}",
@@ -21679,6 +21804,7 @@ fn lower_stmt_match<'ctx>(
             .map_err(|e| format!("match branch: {e}"))?;
 
         cg.builder.position_at_end(arm_body_bb);
+        let arm_locals = cg.locals.clone();
         // `is Variant =>`: re-point the scrutinee binding at the variant payload for the
         // arm body (typeck's `union_narrowed` overlay covers the same window).
         let narrowed = if matches!(arm.pattern.kind, MatchPatternKind::Is(_)) {
@@ -21692,6 +21818,7 @@ fn lower_stmt_match<'ctx>(
         };
         lower_block_stmts(cg, &arm.body)?;
         cg.restore_narrowed_local(narrowed);
+        cg.locals.extend(arm_locals);
         if !is_block_terminated(cg) {
             cg.builder
                 .build_unconditional_branch(merge_bb)
@@ -21703,7 +21830,9 @@ fn lower_stmt_match<'ctx>(
 
     // Emit else body (current position is final_fallthrough_bb or merge_bb).
     if let Some(else_body) = else_arm {
+        let else_locals = cg.locals.clone();
         lower_block_stmts(cg, else_body)?;
+        cg.locals.extend(else_locals);
         if !is_block_terminated(cg) {
             cg.builder
                 .build_unconditional_branch(merge_bb)
@@ -22128,7 +22257,10 @@ fn lower_stmt_for<'ctx>(
         let shape_name = shape_name.clone();
         let obj_ptr = lower_expr(cg, iter)?;
 
-        let next_fn = cg.module.get_function("next").ok_or_else(|| {
+        let next_symbol = cg
+            .imported_function_symbol("next")
+            .unwrap_or_else(|| "next".to_string());
+        let next_fn = cg.module.get_function(&next_symbol).ok_or_else(|| {
             format!("codegen: shape `{shape_name}` follows Iterable<T> but `next` is not compiled")
         })?;
 
@@ -22173,24 +22305,52 @@ fn lower_stmt_for<'ctx>(
             .map_err(|e| format!("{e}"))?;
 
         cg.builder.position_at_end(body_bb);
-        // Extract the value (field 1) and determine its type by looking at the typeck.
+        let Some(Type::Maybe { inner: item_type }) = sm_callee_return_type(cg, "next") else {
+            return Err(format!(
+                "codegen: `next` for shape `{shape_name}` does not return a `Maybe`"
+            ));
+        };
+        let item_type = cg.resolve_type(&item_type);
+        let envelope_slot = cg.alloca_in_entry_llvm(cg.maybe_type(), "uf_envelope")?;
+        cg.builder
+            .build_store(envelope_slot, maybe_env)
+            .map_err(|e| format!("{e}"))?;
+        let owns_item = matches!(
+            item_type,
+            Type::String | Type::Shape { .. } | Type::BuiltinArray { .. } | Type::BuiltinMap { .. }
+        ) || cg.is_inline_decimal(&item_type);
+        let item_envelope = if owns_item {
+            cg.maybe_to_owned_taking(envelope_slot, &item_type, "uf_item")?
+        } else {
+            envelope_slot
+        };
+        let item_bits_ptr = cg
+            .builder
+            .build_struct_gep(cg.maybe_type(), item_envelope, 1, "uf_bits_ptr")
+            .map_err(|e| format!("{e}"))?;
         let bits = cg
             .builder
-            .build_extract_value(maybe_env, 1, "uf_bits")
+            .build_load(cg.i64(), item_bits_ptr, "uf_bits")
             .map_err(|e| format!("{e}"))?
             .into_int_value();
-        // The element type is Int (as the most common case in our fixtures).
-        // For P4c we emit the loop var as an Int slot; the compiler already typechecked the type.
-        let var_slot = cg.alloca_in_entry(&Type::Int, var)?;
-        cg.builder
-            .build_store(var_slot, bits)
-            .map_err(|e| format!("{e}"))?;
+        let item = cg.i64_bits_to(bits, &item_type)?;
+        let var_slot = cg.alloca_in_entry(&item_type, var)?;
+        store(cg, item, &item_type, var_slot)?;
         cg.locals.insert(var.to_string(), var_slot);
 
+        let open_copies = cg.open_loop_copies.len();
+        if owns_item {
+            cg.open_loop_copies
+                .push(OpenLoopCopy::Value(item, item_type.clone()));
+        }
         lower_block_stmts(cg, body)?;
+        cg.open_loop_copies.truncate(open_copies);
 
         cg.locals.remove(var);
         if !is_block_terminated(cg) {
+            if owns_item {
+                release_owned_read(cg, item, &item_type, "uf_item")?;
+            }
             cg.loop_stack_restore(&loop_sp)?;
             cg.builder
                 .build_unconditional_branch(cond_bb)
@@ -25646,8 +25806,25 @@ fn lower_expr_node<'ctx>(
 
         Expr::Error(_) => Err("codegen: error node".to_string()),
 
-        // M6: `x is Foo` — P4 implements; typeck would have rejected programs with unimplemented forms.
-        Expr::Is { .. } => Err("codegen: Expr::Is not yet lowered (P4 work)".to_string()),
+        Expr::Is {
+            expr: inner, ty, ..
+        } => {
+            let checked_ty = cg.resolve_type(&cg.expr_type(inner));
+            let Type::Union { variants } = checked_ty else {
+                if !ynz_typeck::narrow::check_is_always_true(&checked_ty, &ty.name) {
+                    return Err(format!(
+                        "codegen: `is {}` on a value that is not a union and not a `{}`",
+                        ty.name, ty.name
+                    ));
+                }
+                lower_expr(cg, inner)?;
+                return Ok(cg.ctx.bool_type().const_int(1, false).into());
+            };
+            let envelope = lower_expr(cg, inner)?.into_pointer_value();
+            Ok(cg
+                .union_tag_is_variant(envelope, &variants, &ty.name, "is_check")?
+                .into())
+        }
 
         // M7 P4b: interpolated string codegen.
         //
@@ -28432,7 +28609,16 @@ fn lower_short_circuit<'ctx>(
     .map_err(|e| format!("{e}"))?;
 
     cg.builder.position_at_end(rhs_bb);
-    let rhs = lower_expr(cg, rhs_e)?.into_int_value();
+    let lhs_facts = ynz_typeck::narrow::facts_of_condition(lhs_e);
+    let known_for_rhs = if is_and {
+        lhs_facts.when_true
+    } else {
+        lhs_facts.when_false
+    };
+    let narrowed = cg.narrow_locals_to_known(lhs_e, &known_for_rhs, "is_short_circuit")?;
+    let rhs = lower_expr(cg, rhs_e);
+    cg.restore_narrowed_locals(narrowed);
+    let rhs = rhs?.into_int_value();
     let rhs_bb_end = cg.builder.get_insert_block().ok_or("no rhs end block")?;
     cg.builder
         .build_unconditional_branch(merge_bb)

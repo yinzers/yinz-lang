@@ -7,6 +7,8 @@
 - A call through a `dynamic Contract` value builds and runs, at a parameter, a local and an `Array` item. Before, `ynz build` stopped with "dynamic dispatch call sites not yet lowered". The call is two loads and one indirect call; code that does not write `dynamic` is unchanged. A `dynamic` value is refused with a teaching error in other places (a return type, a shape field, a `Maybe`, a `Map`, a union, a channel), and a contract that writes `Self` after its first parameter can never be `dynamic`. See `docs/reference/REF-dynamic-dispatch.md`.
 - A shape can follow a contract declared in another file (`import { Speaker } from `speaker``, then `shape Cat follows Speaker`). Before, `ynz build` said "`Speaker` is not defined — cannot follow it", and a file that imported both the contract and the shape got a second, false "missing function" error. Two shapes in two files can now follow one contract and share one `dynamic Speaker` list. A call through a `dynamic` value whose function is not defined in the calling file also leaked its result string; it is now freed.
 - Six style suggestions that the editor shows as hints and `ynz build` prints as `SUGGESTION:` lines: `max-function-length` (over 50 lines), `max-nesting-depth` (more than 4 levels of blocks), `single-letter-variables`, `magic-numbers`, `duplicate-code` (two functions in one file that differ only in the names of their values) and `long-parameter-list`. Each message says what to change and why. The limits are fixed until config files arrive in v1.x.
+- A value that is already known to be a `Circle` (declared as one, or shown by an earlier `is` check or assignment) can be checked with `value is Circle`. Before, `ynz build` stopped with "`is Circle` used on `Circle` which is not a union type". The check is always true, so the build prints the suggestion `prefer-no-redundant-is`.
+- After `figure = square` the compiler knows `figure` holds a `Square`, so `figure.side` works and `figure.radius` is an error that marks the assignment. A loop or an `if` that assigns `figure` leaves it a `Circle | Square` again. Storing a plain `Square` into a `Circle | Square` variable is allowed.
 - `ynz build --release` prints warnings but no `SUGGESTION:` lines. The editor and `--json` still show them.
 
 ### Changed (breaking)
@@ -31,6 +33,7 @@
 ### Fixed
 
 - A `sleep(ms)` statement written without `wait` now pauses for `ms` milliseconds, as the concurrency reference says it does. Before, it returned at once and leaked 8 bytes. `wait sleep(ms)` is unchanged.
+- A `for` loop over your own iterable whose `next` returns a `Maybe` of a `String` or a shape now frees each item. Before, the loop treated every item as an `Int`, so a `Map.get` or `some(...)` iterable leaked one string per item.
 
 ## [0.3.4] — 2026-11-19 — M8 Concurrency Completion + M9 Concurrency Foundations
 

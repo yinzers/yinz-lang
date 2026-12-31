@@ -76,7 +76,7 @@ Output:
 
 Every field must be provided. Forgetting one is a compile error:
 
-```ynz
+```ynz error
 shape Player {
   name: String
   health: Int
@@ -203,7 +203,7 @@ A shape can `extends` only one other shape. The fields are reused, but each shap
 
 There is no `override` keyword in Yinz. Two `function` declarations with the same name in the same file are a compile error, even when their first parameters have different types:
 
-```ynz
+```ynz error
 shape Entity {
   name: String
   health: Int
@@ -280,7 +280,7 @@ Ford
 
 Creating the base shape itself is a compile error:
 
-```ynz
+```ynz error
 base shape Vehicle {
   speed: Int
 }
@@ -342,7 +342,7 @@ Output:
 
 Writing `follows` makes the compiler report a missing function where you declare the shape:
 
-```ynz
+```ynz error
 shape Drawable {
   draw(share self) -> Nothing
 }
@@ -472,7 +472,7 @@ export function takeDamage(lend self: Player, amount: Int) -> Nothing {
 
 Code in other files only provides the visible fields when it creates the value:
 
-```ynz
+```ynz excerpt
 // File: entrypoint.ynz
 import { Player, takeDamage } from `player`
 
@@ -493,7 +493,7 @@ Output:
 
 Reading the hidden field from another file is a compile error:
 
-```ynz
+```ynz excerpt
 // File: entrypoint.ynz
 import { Player, takeDamage } from `player`
 
@@ -520,7 +520,7 @@ Error: `bonus` is a hidden field of `Player` and cannot be read here.
 
 Setting a hidden field when you create a value in another file is also an error:
 
-```ynz
+```ynz excerpt
 // File: entrypoint.ynz
 import { Player } from `player`
 
