@@ -50,6 +50,20 @@ function overwriteAt(position: Int) -> Int {
 ",
 };
 
+const ARRAY_REMOVE_OUT_OF_RANGE: RuntimeError = RuntimeError {
+    name: "array remove out of range",
+    raising_expression: "removeAt(seed)",
+    seed: "9",
+    message_start: "array remove out of range (index 9, count 5) at ",
+    helper_functions: "
+function removeAt(position: Int) -> Int {
+  let names: Array<String> = [`a`, `b`, `c`, `d`, `e`]
+  let taken = names.remove(position)
+  return position + taken.byteCount()
+}
+",
+};
+
 const STRING_ARRAY_WRITE_OUT_OF_RANGE: RuntimeError = RuntimeError {
     name: "string array write out of range",
     raising_expression: "overwriteAt(seed)",
@@ -399,13 +413,22 @@ fn assert_program_stops(label: &str, program: &str, error: &RuntimeError) {
     });
 }
 
+fn every_runtime_error() -> impl Iterator<Item = &'static RuntimeError> {
+    [
+        &DIVISION_BY_ZERO,
+        &OVERFLOW,
+        &ARRAY_WRITE_OUT_OF_RANGE,
+        &ARRAY_REMOVE_OUT_OF_RANGE,
+    ]
+    .into_iter()
+    .chain(FIXED_WRITE_ERRORS)
+}
+
 fn task_fails_alone_cases(
     program_for: fn(&RuntimeError) -> String,
     path: &'static str,
 ) -> Vec<Case> {
-    [&DIVISION_BY_ZERO, &OVERFLOW, &ARRAY_WRITE_OUT_OF_RANGE]
-        .into_iter()
-        .chain(FIXED_WRITE_ERRORS)
+    every_runtime_error()
         .map(|error| {
             case(&format!("{path}, {}", error.name), move || {
                 assert_task_fails_alone(error.name, &program_for(error), error);
@@ -415,9 +438,7 @@ fn task_fails_alone_cases(
 }
 
 fn program_stops_cases(program_for: fn(&RuntimeError) -> String, path: &'static str) -> Vec<Case> {
-    [&DIVISION_BY_ZERO, &OVERFLOW, &ARRAY_WRITE_OUT_OF_RANGE]
-        .into_iter()
-        .chain(FIXED_WRITE_ERRORS)
+    every_runtime_error()
         .map(|error| {
             case(&format!("{path}, {}", error.name), move || {
                 assert_program_stops(error.name, &program_for(error), error);
@@ -475,6 +496,13 @@ fn high_runtime_error_in_fire_and_forget_task_kills_whole_program_instead_of_onl
                 SHAPE_ARRAY_WRITE_OUT_OF_RANGE.name,
                 &fire_and_forget_cpu_program(&SHAPE_ARRAY_WRITE_OUT_OF_RANGE),
                 &SHAPE_ARRAY_WRITE_OUT_OF_RANGE,
+            );
+        }),
+        case("cpu task, array remove out of range", || {
+            assert_fire_and_forget_task_fails_alone(
+                ARRAY_REMOVE_OUT_OF_RANGE.name,
+                &fire_and_forget_cpu_program(&ARRAY_REMOVE_OUT_OF_RANGE),
+                &ARRAY_REMOVE_OUT_OF_RANGE,
             );
         }),
         case("cpu task, overflow", || {

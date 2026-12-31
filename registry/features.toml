@@ -2121,7 +2121,7 @@ name = "remove"
 kind = "method_1arg"
 receiver_type = "Map"
 param_types = ["K"]
-return_type = "Nothing"
+return_type = "Maybe<V>"
 since = "M4"
 
 [[primitive_intrinsic]]
@@ -2189,8 +2189,8 @@ since = "M4"
 name = "remove"
 kind = "method_1arg"
 receiver_type = "Array"
-param_types = ["T"]
-return_type = "Nothing"
+param_types = ["Int"]
+return_type = "T"
 since = "M4"
 
 [[primitive_intrinsic]]
@@ -3245,3 +3245,9 @@ kind_name = "WalkedListWrittenInLoop"
 what_template = "The `for` loop over `{walked}` {write}. That frees the {walkedKind} `{loopVariable}` is still being read from."
 what_instead_template = "Copy the {walkedKind} into a local before the loop and walk the copy: `let {copyName} = {walked}.copy()`, then `for ({loopVariable} in {copyName})`. The body can then assign `{released}` freely."
 why_template = "Assigning a place replaces its value and releases the old one. This loop reads `{walked}` straight from the value it started with, so once `{released}` is assigned, the next pass of `{loopVariable}` would read a {walkedKind} that was already released. A copy is a {walkedKind} of its own, so the body can change the original while the loop walks the copy."
+
+[[diagnostic_template]]
+kind_name = "WalkedCollectionRemovedFromInLoop"
+what_template = "The `for` loop over `{walked}` calls `{call}`, which removes an item from `{removedFrom}`. That changes the {walkedKind} the loop is still walking."
+what_instead_template = "Walk a copy and remove from the original: `let {copyName} = {walked}.copy()`, then `for ({loopVariable} in {copyName})`. The body can then call `{call}` freely."
+why_template = "A loop reads how many items the {walkedKind} holds once, before its first pass. Removing an item leaves the {walkedKind} one shorter and moves the items after it up one place, so the loop would skip the item right after each removed one and finally reach places where no item is left. A copy is a {walkedKind} of its own, so the loop visits every item of it while the body removes from the original."

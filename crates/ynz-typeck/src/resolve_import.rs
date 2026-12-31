@@ -504,6 +504,11 @@ fn load_export_table(
             .get(name.as_str())
             .cloned()
             .unwrap_or_default();
+        sig.removed_param_places = check_out
+            .removed_param_places
+            .get(name.as_str())
+            .cloned()
+            .unwrap_or_default();
     }
     export_table
 }
