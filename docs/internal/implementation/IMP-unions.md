@@ -19,7 +19,7 @@ User spec: [`docs/reference/REF-unions.md`](../../reference/REF-unions.md)
 
 ## What a union type is
 
-`shape Shape = Circle | Square | Triangle` declares a type whose values can be any of the listed variants. Each variant is a concrete shape (with its own fields). The `|` operator in type position separates variants — the same syntax as TypeScript union types (Golden Rule 12 — borrow familiar syntax).
+`shape Shape = Circle | Square | Triangle` declares a type whose values can be any of the listed variants. Each variant is a concrete shape (with its own fields). The `|` operator in type position separates variants. Golden Rule 5 sets it: "union types use `|`. Why: `or` is a prose word, while `|` is unambiguous and familiar from TypeScript." Golden Rule 12 allows it because no other form is clearly more obvious: "Invent a new form only when it is clearly more obvious than anything that exists, not merely different."
 
 Union types are the structural complement to `options`: `options` carries only a tag label; unions carry a tag PLUS a typed payload for each variant.
 
@@ -227,9 +227,31 @@ if (anyUser) {
 
 ---
 
+## Pick-One: `when`
+
+**Designed, not built.** Today the same arms sit inside a multi-case `if (figure) { is Circle => … }`. This section is the design the build follows; every `if (x) { is … }` block in this doc reads `when (x) { is … }` once it is built.
+
+`when` picks one of several cases by the value in front of it. `if` stays a yes/no question: `if (figure is Circle)` checks one type (IMP-narrowing) and `when (figure)` picks among all of them.
+
+The form is `when (figure) { is Circle => … is Square => … is Triangle => … }`: one arm per case, each arm one line or a braced block.
+
+**Decided:**
+- **Keyword `when`.** Golden Rule 4: "Every keyword, function and pattern reads clearly to someone who has never programmed." `if` over a list of `is` lines reads as several yes/no questions that all run. Golden Rule 12 picks the word: "Invent a new form only when it is clearly more obvious than anything that exists, not merely different." `when` exists in Kotlin; `choose` would be a new word and is not clearly more obvious. `match` and `switch` stay banned (`registry/features.toml`, `[[banned_declaration_keyword]]`).
+- **Arms are unchanged: `is Circle =>`.** Golden Rule 4 against Golden Rule 13: "the lower number wins", so `is` stays. The arrow follows whatever card #4739 decides for `=>`.
+- **One form for unions, `options` and plain values.** Arms `active =>` and `200 =>` and the default arm `else =>` are as today. `else =>` stays valid only inside a `when`. `default =>` and `_ =>` stay rejected.
+- **Parentheses stay**, as in `if (`, `while (` and `for (`.
+- **Each arm narrows the scrutinee** the way `if (figure is Circle)` does (IMP-narrowing), from the same flow analysis.
+- **Exhaustiveness is unchanged:** a `when` over a union or an `options` value must cover every case or end in `else =>` (next section). Golden Rule 2: "Every check that can run at compile time does." A chain of `if (figure is …)` lines cannot keep this check when its arms do not return, so it is not the pick-one form.
+- **A full-cover `when` needs no trailing `return`.** A `when` counts as returning on every path when it covers every case, or has `else =>`, and every arm returns. Golden Rule 8: "Compiler does the hard work." Once the compiler has proved every case is covered, a `return` after the block is code that never runs. `return_paths.rs` counts a block as returning only when it has `else =>` today.
+- **`when` is a reserved word.** The registry holds it as a `[[deferred_language_feature]]` until the lexer reads it; it moves to `[[keyword]]` in the build, which also bumps the pinned keyword count in `crates/ynz-parser/tests/keyword_sync.rs`.
+
+**Runtime and kernel mode:** none needed; `when` lowers to what the multi-case `if` lowers to (a jump table), so it works under `--kernel`. **Compile cost:** one keyword token and the parser path the multi-case `if` already has; typeck and codegen are unchanged, and the return-path walk is the same structural pass per function (incremental, in every build). **Performance baseline:** no change to emitted code, so the Rust `match` comparison holds as before; the build proves it with an unchanged IR snapshot.
+
+---
+
 ## Exhaustiveness Enforcement
 
-A multi-case `if` over a union scrutinee MUST cover every declared variant, or include an `else =>` catch-all. Missing variants are named individually:
+A `when` over a union scrutinee (a multi-case `if` until `when` is built) MUST cover every declared variant, or include an `else =>` catch-all. Missing variants are named individually:
 
 ```
 COMPILE ERROR: Non-exhaustive union multi-case — Shape has 3 variants; only 2 are handled.
@@ -274,6 +296,6 @@ Symmetric with single-variant `options` rejection.
 - [`docs/internal/implementation/IMP-narrowing.md`](IMP-narrowing.md) — flow-sensitive `is` narrowing (how the compiler tracks which variant is proven inside a block)
 - [`docs/internal/implementation/IMP-maybe.md`](IMP-maybe.md) — `Maybe<T>` lowering (the `T | none` special case; unions reuse M5's maybe encoding for that form)
 - [`docs/internal/implementation/IMP-control-flow.md`](IMP-control-flow.md) — multi-case `if` exhaustiveness; jump-table lowering
-- [`docs/reference/REF-golden-rules.md`](../../reference/REF-golden-rules.md) Rule 12 — borrow familiar syntax (`|` from TypeScript)
+- [`docs/reference/REF-golden-rules.md`](../../reference/REF-golden-rules.md) Rules 4, 5 and 12 — why `|` joins the types and `when` picks one of them
 - `crates/ynz-typeck/src/unions_table.rs` — UnionLayoutTable cache (M6 implementation)
 - `crates/ynz-codegen/src/unions.rs` — union codegen helpers (M6 implementation)
