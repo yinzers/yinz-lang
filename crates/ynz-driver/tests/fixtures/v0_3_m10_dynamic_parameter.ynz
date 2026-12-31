@@ -1,0 +1,47 @@
+shape Speaker {
+  speak(share self) -> Int
+  label(share self, prefix: String) -> String
+  weight(share self) -> Float
+  heavy(share self) -> Boolean
+  rename(lend self, give fresh: String) -> Nothing
+}
+
+shape Cat follows Speaker {
+  lives: Int
+  name: String
+}
+
+function speak(share self: Cat) -> Int {
+  return self.lives
+}
+
+function label(share self: Cat, prefix: String) -> String {
+  return `${prefix}${self.name}`
+}
+
+function weight(share self: Cat) -> Float {
+  return 2.5
+}
+
+function heavy(share self: Cat) -> Boolean {
+  return self.lives > 5
+}
+
+function rename(lend self: Cat, give fresh: String) -> Nothing {
+  self.name = fresh
+}
+
+function describe(lend speaker: dynamic Speaker) -> Nothing {
+  print(`${speaker.speak()}`)
+  print(speaker.label(`cat:`))
+  print(`${speaker.weight()}`)
+  print(`${speaker.heavy()}`)
+  speaker.rename(`renamed`)
+  print(speaker.label(`now:`))
+}
+
+function entrypoint() -> Nothing {
+  let cat: Cat = { lives: 9, name: `tom` }
+  describe(cat)
+  print(cat.name)
+}

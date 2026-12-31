@@ -110,6 +110,12 @@ Sanguillen: done
 v0.3-M3a — suspending number errors (exact decimal128):
 ticket price: 24.50
 
+v0.3-M10 — dynamic contract (one list, two kinds of announcement):
+PA: Stargell goes deep, 440 feet!
+2 announcements queued
+PA: Stargell goes deep, 440 feet!
+PA: Cheese Chester wins the pierogi race from lane 3!
+
 v0.3-M3a Phase 2 — while-loop suspension (3 roster checks, ~15ms total):
 crew ready: 3
 

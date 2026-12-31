@@ -16,10 +16,10 @@
 // is impossible. They reject via the existing may-block unresolvable-edge path
 // (NOT via the deleted universal-reject guard).
 //
-// (a) Dynamic dispatch through a `dynamic Contract` vtable
-//     The callee is resolved at runtime — the compiler cannot read its
-//     FrameLayout at compile time. Rejects with a WHAT/WHAT-INSTEAD/WHY
-//     diagnostic naming the vtable and the vtable call site.
+// (a) A call through a `dynamic Contract` value inside a function that can pause
+//     The function that runs is chosen while the program runs, so the compiler cannot
+//     read its frame layout. Rejects with a WHAT/WHAT-INSTEAD/WHY diagnostic naming
+//     the call and the `dynamic` value.
 //     Single-file — demonstrable directly below.
 //
 // (b) FFI cross-module suspending calls
@@ -33,28 +33,27 @@
 // do NOT produce SIGILL (exit 132). The compiler is safe — it refuses to emit
 // a mis-sized frame rather than crash at runtime.
 
-// ── (a) DynamicDispatch: cross-module suspension through a vtable ─────────────
+// ── (a) DynamicDispatch: a call through a `dynamic` value while pausing ─────────
 //
 // WHY: DynamicDispatch — calling a method on a `dynamic Contract` value from
-// inside a suspending function is rejected. The callee is dispatched at runtime
-// through a vtable; the compiler cannot determine at compile time whether the
-// concrete callee suspends, so it cannot compute a FrameLayout for sub-frame
-// embedding. The unresolvable-edge reject fires with a WHAT/WHAT-INSTEAD/WHY
-// diagnostic naming the vtable type and the call site.
+// inside a function that can pause is rejected. The callee is chosen while the
+// program runs, so the compiler cannot tell whether it pauses and cannot compute a
+// frame layout for it. The unresolvable-edge reject fires with a
+// WHAT/WHAT-INSTEAD/WHY diagnostic naming the call and the `dynamic` value.
 //
 // The diagnostic emitted (WHAT / WHAT-INSTEAD / WHY):
 //
-//   WHAT: Can't determine whether `doWork` suspends — it's a dynamic-dispatch
-//         call through a `dynamic Worker` vtable.
+//   WHAT: `doWork` is called through a `dynamic Worker` inside a function that
+//         can pause, and Yinz can't yet tell whether that call pauses.
 //
-//   WHAT INSTEAD: Make the boundary explicit: use a concrete type instead of
-//                 `dynamic Worker`, or restructure so the call is statically
-//                 resolvable from inside a suspending function.
+//   WHAT INSTEAD: Do this work in a function that never pauses (it has no `wait`
+//                 and no `sleep`), or use the kind itself instead of
+//                 `dynamic Worker` here. Using a `dynamic Worker` in a function
+//                 that can pause ships in a later version.
 //
-//   WHY: Dynamic dispatch resolves the callee at runtime — the compiler can't
-//        determine its suspension status at compile time. v0.3-M2 requires
-//        static resolution for calls from suspending functions; dynamic dispatch
-//        support for suspending callees ships in a future version.
+//   WHY: Which function runs is only known while the program runs, and Yinz has
+//        to know before then whether a call can pause. So it stops here instead
+//        of risking a crash.
 //
 // To see this diagnostic, run the single-file fixture that exercises it:
 //   ynz build crates/ynz-driver/tests/fixtures/v0_3_m2_cant_infer_dynamic_dispatch.ynz
@@ -70,10 +69,11 @@
 //   }
 //
 // Multi-module dynamic-dispatch rejects behave identically: if an imported module
-// exposes a function that takes `dynamic Contract` and calls a vtable method while
-// suspending, the same reject fires at the module-boundary call site. The reject
-// is not cross-module-specific — it fires wherever a vtable call appears inside a
-// suspending context, regardless of which module defines the function.
+// exposes a function that takes `dynamic Contract` and calls a method through it while
+// pausing, the same reject fires at the module-boundary call site. The reject
+// is not cross-module-specific — it fires wherever a call through a `dynamic`
+// value appears inside a function that can pause, regardless of which module
+// defines the function.
 
 // ── (b) FFI cross-module suspending calls (not yet reachable) ────────────────
 //

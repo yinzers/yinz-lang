@@ -37,6 +37,29 @@ pub struct ContractSigDef {
     /// receiver is bare (the parser folds a bare `self` and "no self" into the same value).
     pub receiver: Option<ynz_ast::nodes::ReceiverKind>,
     pub ret_ty: Type,
+    pub self_use: Option<SelfUse>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SelfUse {
+    Parameter { name: String },
+    ReturnValue,
+}
+
+pub fn ast_type_mentions_self(ty: &AstType) -> bool {
+    match ty {
+        AstType::SelfType { .. } => true,
+        AstType::Generic { args, .. } => args.iter().any(ast_type_mentions_self),
+        AstType::Maybe { inner, .. } | AstType::ErrorCapable { inner, .. } => {
+            ast_type_mentions_self(inner)
+        }
+        AstType::Sensitive(inner) => ast_type_mentions_self(inner),
+        AstType::Union { variants, .. } => variants.iter().any(ast_type_mentions_self),
+        AstType::AnonShape { fields, .. } => {
+            fields.iter().any(|field| ast_type_mentions_self(&field.ty))
+        }
+        _ => false,
+    }
 }
 
 /// A resolved shape declaration.
@@ -465,11 +488,11 @@ pub fn collect_shapes(
 
         // Validate follows contracts exist.
         let follows: Vec<String> = s.follows.iter().map(|(contract, contract_span)| {
-            if !all_names.contains(contract) {
+            if !all_names.contains(contract) && !imported_shapes.contains_key(contract) {
                 diags.push(Diagnostic::error(
                     contract_span.clone(),
                     format!("`{contract}` is not defined — cannot follow it."),
-                    format!("Declare `shape {contract} {{ ... }}` with bare method signatures in this file."),
+                    format!("Declare `shape {contract} {{ ... }}` with bare method signatures in this file, or import it: `import {{ {contract} }} from `file``."),
                     "`follows` names a contract shape — a shape whose body contains only bare method signature declarations.",
                 ));
             }
@@ -580,6 +603,16 @@ pub fn collect_shapes(
                     param_ownerships: sig.params.iter().map(|p| p.ownership.clone()).collect(),
                     receiver: sig.receiver.clone(),
                     ret_ty,
+                    self_use: sig
+                        .params
+                        .iter()
+                        .find(|param| ast_type_mentions_self(&param.ty))
+                        .map(|param| SelfUse::Parameter {
+                            name: param.name.clone(),
+                        })
+                        .or_else(|| {
+                            ast_type_mentions_self(&sig.return_type).then_some(SelfUse::ReturnValue)
+                        }),
                 }
             })
             .collect();

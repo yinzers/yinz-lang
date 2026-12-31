@@ -34,6 +34,23 @@ import { fetchScoutGrade, rankRoster } from `services/scouting`
 // schedule context that exercises the pattern without calling cross-file functions.
 import { ScheduleDay, Announceable, StripeDistrictEvent, SouthSideEvent } from `services/players`
 import { StatCategory } from `utils/math_extra`
+import { HomeRun } from `services/homerun`
+import { PierogiRace } from `services/pierogirace`
+
+// Calls through `dynamic` run in a function that never pauses: two shapes from two files
+// follow the imported Announceable contract and share one list.
+function announceTheGame() -> Nothing {
+  let slugger: HomeRun = { batter: `Stargell`, distanceFeet: 440 }
+  let race: PierogiRace = { winner: `Cheese Chester`, lane: 3 }
+  runAnnouncement(slugger)
+  let announcements: Array<dynamic Announceable> = []
+  announcements.add(slugger)
+  announcements.add(race)
+  print(`${announcements.count()} announcements queued`)
+  for (item in announcements) {
+    runAnnouncement(item)
+  }
+}
 
 function entrypoint() -> Nothing {
   // ────── M1: hello-world end-to-end ──────
@@ -596,6 +613,10 @@ function m3m2_demo() -> Nothing {
   const price = priceResult.or(0.0)
   const priceStr = price.toString()
   print(`ticket price: ${priceStr}`)
+
+  print(``)
+  print(`v0.3-M10 — dynamic contract (one list, two kinds of announcement):`)
+  announceTheGame()
 }
 
 // ====== v0.2-M5 LSP features ======
@@ -712,7 +733,8 @@ shape RiverEvent = SouthSideEvent | LocalVenueEvent
 // Announceable is imported and used as `dynamic Announceable` in a parameter
 // type. This exercises the AstType::Dynamic branch fixed in check.rs.
 function runAnnouncement(a: dynamic Announceable) -> Nothing {
-  print(`announcing`)
+  const line = a.announce()
+  print(`PA: ${line}`)
 }
 
 // Pattern 5 — shape field-type annotation (Bug 2.3).
