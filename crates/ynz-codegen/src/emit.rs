@@ -1946,6 +1946,11 @@ fn declare_function<'ctx>(
         // A declared `share` that reaches `Writes` is already a typeck compile error
         // (transitive share violation), so declared modifiers never contradict the
         // effective answer in a program that reaches codegen.
+        if matches!(&param.ty, ynz_ast::nodes::Type::Named(n, _) if n == "String")
+            && std::env::var("YNZ_SPIKE_STRING_ATTRS").is_ok_and(|mode| mode == "none")
+        {
+            continue;
+        }
         match effective_ownership.ownership_of(&f.name, i) {
             ynz_typeck::EffectiveOwnership::Reads => {
                 fn_val.add_attribute(
@@ -2424,6 +2429,7 @@ struct Cg<'ctx, 'g> {
     unwind_pads: HashMap<UnwindPadKey, BasicBlock<'ctx>>,
     unwinds_enabled: bool,
     unwind_items: std::cell::RefCell<Option<Vec<UnwindRelease<'ctx>>>>,
+    crossing_string_copy: std::cell::Cell<u8>,
     unwind_helpers: std::cell::Cell<usize>,
     unwind_reload: Option<(Vec<String>, &'g FunctionDecl)>,
     unwind_group: Option<UnwindGroup<'ctx>>,
@@ -4847,14 +4853,116 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         string: BasicValueEnum<'ctx>,
         name: &str,
     ) -> Result<PointerValue<'ctx>, String> {
-        Ok(self
+        let mut base = string.into_pointer_value();
+        if std::env::var("YNZ_SPIKE_LAUNDER").is_ok() {
+            let asm_ty = self.ptr().fn_type(&[self.ptr().into()], false);
+            let asm = self.ctx.create_inline_asm(
+                asm_ty,
+                String::new(),
+                "=r,0".to_string(),
+                false,
+                false,
+                None,
+                false,
+            );
+            base = self
+                .builder
+                .build_indirect_call(asm_ty, asm, &[base.into()], &format!("{name}_launder"))
+                .map_err(|err| format!("{name} launder: {err}"))?
+                .try_as_basic_value()
+                .basic()
+                .ok_or("launder: void")?
+                .into_pointer_value();
+        }
+        let call_runtime = |this: &Self| -> Result<PointerValue<'ctx>, String> {
+            Ok(this
+                .builder
+                .build_call(this.rt.ynz_string_clone, &[base.into()], name)
+                .map_err(|err| format!("{name} string clone: {err}"))?
+                .try_as_basic_value()
+                .basic()
+                .ok_or_else(|| format!("{name} string clone: returned void"))?
+                .into_pointer_value())
+        };
+        if std::env::var("YNZ_SPIKE_INLINE_CLONE").is_err() {
+            return call_runtime(self);
+        }
+        let i64_ty = self.i64();
+        let fast = self
+            .ctx
+            .append_basic_block(self.current_fn, &format!("{name}_fast"));
+        let slow = self
+            .ctx
+            .append_basic_block(self.current_fn, &format!("{name}_slow"));
+        let probe = self
+            .ctx
+            .append_basic_block(self.current_fn, &format!("{name}_probe"));
+        let done = self
+            .ctx
+            .append_basic_block(self.current_fn, &format!("{name}_done"));
+        let is_null = self
             .builder
-            .build_call(self.rt.ynz_string_clone, &[string.into()], name)
-            .map_err(|err| format!("{name} string clone: {err}"))?
-            .try_as_basic_value()
-            .basic()
-            .ok_or_else(|| format!("{name} string clone: returned void"))?
-            .into_pointer_value())
+            .build_is_null(base, &format!("{name}_null"))
+            .map_err(|err| format!("{name} null: {err}"))?;
+        self.builder
+            .build_conditional_branch(is_null, slow, probe)
+            .map_err(|err| format!("{name} br: {err}"))?;
+        self.builder.position_at_end(probe);
+        let count_ptr = unsafe {
+            self.builder
+                .build_gep(
+                    self.ctx.i8_type(),
+                    base,
+                    &[i64_ty.const_int(-16i64 as u64, true)],
+                    &format!("{name}_count_ptr"),
+                )
+                .map_err(|err| format!("{name} gep: {err}"))?
+        };
+        let word = self
+            .builder
+            .build_load(i64_ty, count_ptr, &format!("{name}_count"))
+            .map_err(|err| format!("{name} load: {err}"))?
+            .into_int_value();
+        let below = self
+            .builder
+            .build_int_sub(word, i64_ty.const_int(1, false), "")
+            .map_err(|err| format!("{name} sub: {err}"))?;
+        let unshared_heap = self
+            .builder
+            .build_int_compare(
+                inkwell::IntPredicate::ULT,
+                below,
+                i64_ty.const_int(0xFFFF_FFFF, false),
+                &format!("{name}_unshared"),
+            )
+            .map_err(|err| format!("{name} cmp: {err}"))?;
+        self.builder
+            .build_conditional_branch(unshared_heap, fast, slow)
+            .map_err(|err| format!("{name} br2: {err}"))?;
+        self.builder.position_at_end(fast);
+        let bumped = self
+            .builder
+            .build_int_add(word, i64_ty.const_int(1, false), "")
+            .map_err(|err| format!("{name} add: {err}"))?;
+        self.builder
+            .build_store(count_ptr, bumped)
+            .map_err(|err| format!("{name} store: {err}"))?;
+        self.builder
+            .build_unconditional_branch(done)
+            .map_err(|err| format!("{name} br3: {err}"))?;
+        self.builder.position_at_end(slow);
+        let slow_result = call_runtime(self)?;
+        let slow_end = self.builder.get_insert_block().ok_or("no block")?;
+        self.builder
+            .build_unconditional_branch(done)
+            .map_err(|err| format!("{name} br4: {err}"))?;
+        self.builder.position_at_end(done);
+        let result = self
+            .builder
+            .build_phi(self.ptr(), &format!("{name}_result"))
+            .map_err(|err| format!("{name} phi: {err}"))?;
+        result.add_incoming(&[(&base, fast), (&slow_result, slow_end)]);
+        Ok(result.as_basic_value().into_pointer_value())
     }
 
     /// The ONE flag-guarded maybe-PAYLOAD ownership copy (extracted from
@@ -6294,6 +6402,45 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     ///
     /// Time: O(f) to emit for f fields; O(n) at run time for the n values the shape owns
     /// Space: O(1) here
+    fn freeze_shape_string_fields(
+        &self,
+        shape_ptr: PointerValue<'ctx>,
+        shape_name: &str,
+    ) -> Result<(), String> {
+        let struct_ty = self.shape_types.get(shape_name).ok_or_else(|| {
+            format!("freeze_shape_string_fields: LLVM type for `{shape_name}` missing")
+        })?;
+        let shape_def = self
+            .shape_table
+            .layout_shape(shape_name)
+            .ok_or_else(|| {
+                format!("freeze_shape_string_fields: shape `{shape_name}` not in table")
+            })?
+            .clone();
+        for (field_index, field) in shape_def.fields.iter().enumerate() {
+            let field_ty = self.stored_form_type(&field.ty);
+            let freeze_fn = match &field_ty {
+                Type::String => self.rt.ynz_string_freeze,
+                Type::BuiltinArray { elem } if matches!(**elem, Type::String) => {
+                    self.rt.ynz_array_string_freeze
+                }
+                _ => continue,
+            };
+            let field_slot = self
+                .builder
+                .build_struct_gep(struct_ty, shape_ptr, field_index as u32, "freeze_field")
+                .map_err(|err| format!("freeze_shape_string_fields gep: {err}"))?;
+            let original = self
+                .builder
+                .build_load(self.ptr(), field_slot, "freeze_field_value")
+                .map_err(|err| format!("freeze_shape_string_fields load: {err}"))?;
+            self.builder
+                .build_call(freeze_fn, &[original.into()], "")
+                .map_err(|err| format!("freeze_shape_string_fields call: {err}"))?;
+        }
+        Ok(())
+    }
+
     fn deepen_shape_fields(
         &self,
         shape_ptr: PointerValue<'ctx>,
@@ -9416,6 +9563,7 @@ fn plain_cg<'ctx, 'g>(
         unwind_statements: Vec::new(),
         unwind_pads: HashMap::new(),
         unwind_items: std::cell::RefCell::new(None),
+        crossing_string_copy: std::cell::Cell::new(0),
         unwind_helpers: std::cell::Cell::new(0),
         unwind_reload: None,
         unwind_group: None,
@@ -9919,6 +10067,7 @@ fn lower_function_with_waits<'ctx, 'g>(
         unwind_statements: Vec::new(),
         unwind_pads: HashMap::new(),
         unwind_items: std::cell::RefCell::new(None),
+        crossing_string_copy: std::cell::Cell::new(0),
         unwind_helpers: std::cell::Cell::new(0),
         unwind_reload: Some((param_names.clone(), f)),
         unwind_group: None,
@@ -17217,9 +17366,23 @@ fn emit_cpu_member_spawn<'ctx, 'g>(
             .build_store(word_slot, *word)
             .map_err(|e| format!("{name_prefix} ctx store {idx}: {e}"))?;
     }
-    let scoped = param_types
-        .iter()
-        .any(|param_ty| cpu_arg_class(param_ty) == Some(CpuArgClass::Borrowed));
+    let mut scoped: u32 = 0;
+    for (position, param_ty) in param_types.iter().enumerate() {
+        if cpu_arg_class(param_ty) != Some(CpuArgClass::Borrowed) {
+            continue;
+        }
+        scoped |= 1;
+        let kind: u32 = match param_ty {
+            Type::String => 1,
+            Type::BuiltinArray { elem } if matches!(**elem, Type::String) => 2,
+            _ => 0,
+        };
+        assert!(
+            position < 15,
+            "spike: a CPU member borrows at most 15 words"
+        );
+        scoped |= kind << (1 + 2 * position);
+    }
 
     let release_fn = build_cpu_result_release(cg, trampoline_fn, callee)?;
     let release_arg = match release_fn {
@@ -26214,7 +26377,10 @@ fn prepare_bg_arg_for_ctx<'ctx>(
         }
     }
 
-    let copied = emit_owned_copy(cg, Some(arg), val, &resolved, CopyMode::SpawnArg, "bg_arg")?;
+    cg.crossing_string_copy.set(1);
+    let copied = emit_owned_copy(cg, Some(arg), val, &resolved, CopyMode::SpawnArg, "bg_arg");
+    cg.crossing_string_copy.set(0);
+    let copied = copied?;
     // The spawn consumed the binding (its slot was nulled at the read) but the task got a copy
     // of its own: nobody holds the original, so it is released here, once the copy exists.
     if matches!(
@@ -26676,7 +26842,12 @@ fn mint_arc_block<'ctx>(
                 .build_store(block, struct_val)
                 .map_err(|e| format!("auto-arc: store to block: {e}"))?;
             if moved_binding.is_none() {
-                cg.deepen_shape_fields(block, name)?;
+                cg.crossing_string_copy.set(2);
+                let deepened = cg.deepen_shape_fields(block, name);
+                cg.crossing_string_copy.set(0);
+                deepened?;
+            } else {
+                cg.freeze_shape_string_fields(block, name)?;
             }
         }
         _ if moved_binding.is_some() => {
@@ -26692,8 +26863,11 @@ fn mint_arc_block<'ctx>(
             }
         }
         _ => {
-            let (fresh, _) =
-                emit_owned_copy(cg, receiver, val, &resolved, CopyMode::SpawnArg, "arc_mint")?;
+            cg.crossing_string_copy.set(2);
+            let minted =
+                emit_owned_copy(cg, receiver, val, &resolved, CopyMode::SpawnArg, "arc_mint");
+            cg.crossing_string_copy.set(0);
+            let (fresh, _) = minted?;
             let fresh = fresh.into_pointer_value();
             cg.builder
                 .build_memcpy(block, 8, fresh, 8, size_val)
@@ -29907,8 +30081,26 @@ fn emit_owned_copy<'ctx>(
         // released by its owner: the spawn ladder's release glue, a store's container, or the
         // scope-exit pass.
         OwnedCopy::StringClone => {
-            let mut cloned = cg.string_clone_call(val, &format!("{site}_str"))?;
-            if matches!(mode, CopyMode::SpawnArg) {
+            let mut cloned = match cg.crossing_string_copy.get() {
+                0 => cg.string_clone_call(val, &format!("{site}_str"))?,
+                kind => cg
+                    .builder
+                    .build_call(
+                        if kind == 1 {
+                            cg.rt.ynz_string_deep_copy
+                        } else {
+                            cg.rt.ynz_string_deep_copy_frozen
+                        },
+                        &[val.into()],
+                        &format!("{site}_str_deep"),
+                    )
+                    .map_err(|err| format!("{site} deep string copy: {err}"))?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or("deep string copy: void")?
+                    .into_pointer_value(),
+            };
+            if matches!(mode, CopyMode::SpawnArg) && cg.crossing_string_copy.get() == 0 {
                 cloned = cg
                     .builder
                     .build_call(

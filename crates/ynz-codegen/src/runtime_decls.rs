@@ -199,6 +199,10 @@ pub struct RuntimeDecls<'ctx> {
     // borrowed string. ABI: (ptr) → ptr
     pub ynz_string_clone: FunctionValue<'ctx>,
     pub ynz_string_mark_shared: FunctionValue<'ctx>,
+    pub ynz_string_deep_copy: FunctionValue<'ctx>,
+    pub ynz_string_freeze: FunctionValue<'ctx>,
+    pub ynz_array_string_freeze: FunctionValue<'ctx>,
+    pub ynz_string_deep_copy_frozen: FunctionValue<'ctx>,
 
     // C3b: give a just-cloned map strings of its own (keys and/or values).
     // ABI: (map: ptr, clone_keys: i32, clone_values: i32) → void
@@ -808,6 +812,26 @@ impl<'ctx> RuntimeDecls<'ctx> {
             ynz_string_mark_shared: declare_fn(
                 module,
                 "ynz_string_mark_shared",
+                ptr.fn_type(&[ptr.into()], false),
+            ),
+            ynz_string_freeze: declare_fn(
+                module,
+                "ynz_string_freeze",
+                ctx.void_type().fn_type(&[ptr.into()], false),
+            ),
+            ynz_array_string_freeze: declare_fn(
+                module,
+                "ynz_array_string_freeze",
+                ctx.void_type().fn_type(&[ptr.into()], false),
+            ),
+            ynz_string_deep_copy: declare_fn(
+                module,
+                "ynz_string_deep_copy",
+                ptr.fn_type(&[ptr.into()], false),
+            ),
+            ynz_string_deep_copy_frozen: declare_fn(
+                module,
+                "ynz_string_deep_copy_frozen",
                 ptr.fn_type(&[ptr.into()], false),
             ),
             ynz_array_release: declare_fn(

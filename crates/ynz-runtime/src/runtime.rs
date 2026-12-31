@@ -1922,8 +1922,12 @@ pub unsafe extern "C" fn ynz_rt_spawn_blocking_joinable(
     let finish_signal = child_finish_gate
         .clone()
         .map(crate::scoped_wait::FinishSignal);
+    let scoped_child = ScopedChild {
+        _borrows: unsafe { FrozenBorrows::freeze(ctx_ptr, scoped) },
+        _finish_signal: finish_signal,
+    };
     let join_handle = handle.spawn_blocking(move || {
-        let _finish_signal = finish_signal;
+        let _scoped_child = scoped_child;
         // Drop `_pending` FIRST — see the identical rationale in `ynz_rt_spawn_blocking`,
         // above. This is exactly the mechanism the recursion-chain spike-cancellation
         // fixture exercises: a chain child's two `burn()` calls are joinable spawn_blocking
@@ -2140,4 +2144,59 @@ pub unsafe extern "C" fn ynz_rt_join_handle_free(handle_ptr: *mut u8) {
     // Reconstruct and drop the Box — detaches the blocking task.
     // SAFETY: handle_ptr is valid and exclusively owned (caller guarantee).
     drop(Box::from_raw(handle_ptr as *mut CpuJoinHandle));
+}
+
+const BORROW_KIND_STRING: i32 = 1;
+const BORROW_KIND_STRING_ARRAY: i32 = 2;
+
+struct FrozenBorrows {
+    borrowed: Vec<(i32, *const u8)>,
+}
+
+unsafe impl Send for FrozenBorrows {}
+
+impl FrozenBorrows {
+    unsafe fn freeze(ctx_ptr: *mut u8, scoped: i32) -> FrozenBorrows {
+        let mut borrowed = Vec::new();
+        let mut kinds = scoped >> 1;
+        let mut word_index = 0;
+        while kinds != 0 {
+            let kind = kinds & 3;
+            if kind != 0 {
+                let word = *(ctx_ptr as *const *const u8).add(word_index);
+                match kind {
+                    BORROW_KIND_STRING => crate::ynz_string_freeze(word),
+                    BORROW_KIND_STRING_ARRAY => {
+                        crate::ynz_array_string_freeze(word as *const crate::YnzArray)
+                    }
+                    _ => {}
+                }
+                borrowed.push((kind, word));
+            }
+            kinds >>= 2;
+            word_index += 1;
+        }
+        FrozenBorrows { borrowed }
+    }
+}
+
+impl Drop for FrozenBorrows {
+    fn drop(&mut self) {
+        for (kind, word) in self.borrowed.drain(..) {
+            unsafe {
+                match kind {
+                    BORROW_KIND_STRING => crate::ynz_string_unfreeze(word),
+                    BORROW_KIND_STRING_ARRAY => {
+                        crate::ynz_array_string_unfreeze(word as *const crate::YnzArray)
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+struct ScopedChild {
+    _borrows: FrozenBorrows,
+    _finish_signal: Option<crate::scoped_wait::FinishSignal>,
 }

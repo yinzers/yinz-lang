@@ -15,6 +15,8 @@ pub(crate) mod worker_stack;
 /// `RUSTFLAGS='--cfg loom' cargo test`; see `sync.rs` for the swap and the boundary.
 #[cfg(all(test, loom))]
 mod loom_tests;
+#[cfg(test)]
+mod spike_borrow_bench;
 pub use arc::{ynz_arc_clone, ynz_arc_free, ynz_arc_new};
 pub use channel::{
     ynz_channel_create, ynz_channel_free, ynz_channel_recv_poll, ynz_channel_send_poll, YnzChannel,
@@ -948,8 +950,8 @@ pub unsafe extern "C" fn ynz_string_release(string: *const u8) {
     if word == ynz_abi::STATIC_STRING_HEADER {
         return;
     }
-    if word & STRING_SHARED_FLAG != 0 {
-        if reference_count.fetch_sub(1, Ordering::Release) & !STRING_SHARED_FLAG != 1 {
+    if word >= STRING_FROZEN_UNIT {
+        if reference_count.fetch_sub(1, Ordering::Release) & STRING_COUNT_MASK != 1 {
             return;
         }
         std::sync::atomic::fence(Ordering::Acquire);
@@ -994,15 +996,63 @@ pub unsafe extern "C" fn ynz_string_clone(string: *const u8) -> *const u8 {
     if word == ynz_abi::STATIC_STRING_HEADER {
         return string;
     }
-    if word & STRING_SHARED_FLAG != 0 {
-        reference_count.fetch_add(1, Ordering::Relaxed);
-    } else {
-        reference_count.store(word + 1, Ordering::Relaxed);
+    if word >= STRING_FROZEN_UNIT {
+        return unsafe { clone_frozen_string(string, reference_count) };
     }
+    reference_count.store(word + 1, Ordering::Relaxed);
     string
 }
 
-const STRING_SHARED_FLAG: u64 = 1 << 63;
+#[cold]
+#[inline(never)]
+unsafe fn clone_frozen_string(string: *const u8, reference_count: &AtomicU64) -> *const u8 {
+    if frozen_clone_shares_by_atomic_count() {
+        reference_count.fetch_add(1, Ordering::Relaxed);
+        return string;
+    }
+    let bytes = std::ffi::CStr::from_ptr(string as *const i8).to_bytes();
+    heap_string_with_count(bytes, string_code_point_count(string))
+}
+
+const STRING_FROZEN_UNIT: u64 = 1 << 32;
+const STRING_COUNT_MASK: u64 = STRING_FROZEN_UNIT - 1;
+
+fn frozen_clone_shares_by_atomic_count() -> bool {
+    static SHARES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SHARES.get_or_init(|| std::env::var("YNZ_FROZEN_MODE").is_ok_and(|mode| mode == "atomic"))
+}
+
+/// # Safety
+/// `string` must be null or a valid string pointer.
+#[no_mangle]
+pub unsafe extern "C" fn ynz_string_freeze(string: *const u8) {
+    if string.is_null() {
+        return;
+    }
+    let reference_count = &*string
+        .sub(ynz_abi::STRING_CAPACITY_BACK_OFFSET as usize)
+        .cast::<AtomicU64>();
+    if reference_count.load(Ordering::Relaxed) == ynz_abi::STATIC_STRING_HEADER {
+        return;
+    }
+    reference_count.fetch_add(STRING_FROZEN_UNIT, Ordering::Release);
+}
+
+/// # Safety
+/// `string` must be null or a string pointer previously passed to `ynz_string_freeze`.
+#[no_mangle]
+pub unsafe extern "C" fn ynz_string_unfreeze(string: *const u8) {
+    if string.is_null() {
+        return;
+    }
+    let reference_count = &*string
+        .sub(ynz_abi::STRING_CAPACITY_BACK_OFFSET as usize)
+        .cast::<AtomicU64>();
+    if reference_count.load(Ordering::Relaxed) == ynz_abi::STATIC_STRING_HEADER {
+        return;
+    }
+    reference_count.fetch_sub(STRING_FROZEN_UNIT, Ordering::Release);
+}
 
 /// # Safety
 /// `string` must be null or a valid string pointer.
@@ -1015,7 +1065,7 @@ pub unsafe extern "C" fn ynz_string_mark_shared(string: *const u8) -> *const u8 
         .sub(ynz_abi::STRING_CAPACITY_BACK_OFFSET as usize)
         .cast::<AtomicU64>();
     let word = reference_count.load(Ordering::Relaxed);
-    if word <= 1 {
+    if word & STRING_COUNT_MASK <= 1 {
         return string;
     }
     let bytes = std::ffi::CStr::from_ptr(string as *const i8).to_bytes();
@@ -6699,4 +6749,54 @@ mod release_entry_points {
 
         assert_eq!(outcome, Ok([7u8; 16]));
     }
+}
+
+/// # Safety
+/// `array` must be null or a live array whose items are string pointers.
+#[no_mangle]
+pub unsafe extern "C" fn ynz_array_string_freeze(array: *const YnzArray) {
+    if array.is_null() {
+        return;
+    }
+    for index in 0..(*array).len as usize {
+        ynz_string_freeze(*((*array).data.add(index * 8) as *const *const u8));
+    }
+}
+
+/// # Safety
+/// `array` must be null or a live array whose items are string pointers, frozen by
+/// `ynz_array_string_freeze` and unchanged since.
+#[no_mangle]
+pub unsafe extern "C" fn ynz_array_string_unfreeze(array: *const YnzArray) {
+    if array.is_null() {
+        return;
+    }
+    for index in 0..(*array).len as usize {
+        ynz_string_unfreeze(*((*array).data.add(index * 8) as *const *const u8));
+    }
+}
+
+/// # Safety
+/// `string` must be null or a valid string pointer.
+#[no_mangle]
+pub unsafe extern "C" fn ynz_string_deep_copy(string: *const u8) -> *const u8 {
+    if string.is_null()
+        || *string
+            .sub(ynz_abi::STRING_CAPACITY_BACK_OFFSET as usize)
+            .cast::<u64>()
+            == ynz_abi::STATIC_STRING_HEADER
+    {
+        return string;
+    }
+    let bytes = std::ffi::CStr::from_ptr(string as *const i8).to_bytes();
+    heap_string_with_count(bytes, string_code_point_count(string))
+}
+
+/// # Safety
+/// `string` must be null or a valid string pointer.
+#[no_mangle]
+pub unsafe extern "C" fn ynz_string_deep_copy_frozen(string: *const u8) -> *const u8 {
+    let fresh = ynz_string_deep_copy(string);
+    ynz_string_freeze(fresh);
+    fresh
 }
