@@ -14,10 +14,6 @@ struct SanctionedGap {
 
 const SANCTIONED_GAPS: &[SanctionedGap] = &[
     SanctionedGap {
-        receiver: "Array",
-        method: "remove",
-    },
-    SanctionedGap {
         receiver: "Map",
         method: "keys",
     },
@@ -28,10 +24,6 @@ const SANCTIONED_GAPS: &[SanctionedGap] = &[
     SanctionedGap {
         receiver: "Map",
         method: "entries",
-    },
-    SanctionedGap {
-        receiver: "Map",
-        method: "remove",
     },
 ];
 

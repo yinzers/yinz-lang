@@ -2121,7 +2121,7 @@ name = "remove"
 kind = "method_1arg"
 receiver_type = "Map"
 param_types = ["K"]
-return_type = "Nothing"
+return_type = "Maybe<V>"
 since = "M4"
 
 [[primitive_intrinsic]]
@@ -2189,8 +2189,8 @@ since = "M4"
 name = "remove"
 kind = "method_1arg"
 receiver_type = "Array"
-param_types = ["T"]
-return_type = "Nothing"
+param_types = ["Int"]
+return_type = "T"
 since = "M4"
 
 [[primitive_intrinsic]]
@@ -3299,3 +3299,9 @@ what_instead_template = "Write `Number<{suggested}>`, or any whole number from 1
 why_template = "A `Number<N>` value takes memory in proportion to N, and every calculation on it gets slower as N grows. Stopping N at 4096 keeps each value to about 1.7 KB and each calculation fast, and 4096 digits is far more than everyday math, money or physics needs."
 since = "v0.4"
 design_doc = "docs/internal/implementation/IMP-numeric-types.md"
+
+[[diagnostic_template]]
+kind_name = "WalkedCollectionRemovedFromInLoop"
+what_template = "The `for` loop over `{walked}` calls `{call}`, which removes an item from `{removedFrom}`. That changes the {walkedKind} the loop is still walking."
+what_instead_template = "Walk a copy and remove from the original: `let {copyName} = {walked}.copy()`, then `for ({loopVariable} in {copyName})`. The body can then call `{call}` freely."
+why_template = "A loop reads how many items the {walkedKind} holds once, before its first pass. Removing an item leaves the {walkedKind} one shorter and moves the items after it up one place, so the loop would skip the item right after each removed one and finally reach places where no item is left. A copy is a {walkedKind} of its own, so the loop visits every item of it while the body removes from the original."

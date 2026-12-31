@@ -20,7 +20,7 @@ function entrypoint() -> Nothing {
   fs.set(`zero`, big)
   let fixedGot = fs.get(`zero`)
   let xs: Array<Big> = [big]
-  xs.remove(tiny)
+  xs.remove(`first`)
   let m: Map<String, Big> = {}
   let mapHas = m.has(7)
   m.remove(8)
