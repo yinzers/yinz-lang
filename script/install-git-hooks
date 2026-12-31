@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Points this clone's git hooks at script/git-hooks, so every push runs script/pre-push-checks.
+# Run once per clone: script/install-git-hooks
+set -euo pipefail
+repo_root="$(git rev-parse --show-toplevel)"
+cd "${repo_root}"
+git config core.hooksPath script/git-hooks
+echo "git hooks installed: pushes now run script/pre-push-checks (core.hooksPath = script/git-hooks)"
