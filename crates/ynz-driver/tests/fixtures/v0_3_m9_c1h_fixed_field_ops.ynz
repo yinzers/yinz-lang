@@ -31,16 +31,16 @@ function entrypoint() -> Nothing {
   print(copyOfList.count())
   let other: Fixed<Int> = [7, 8, 9]
   bag.items = other
-  print(bag.items[0].or(-1))
-  print(bag.items[2].or(-1))
+  print(bag.items[0])
+  print(bag.items[2])
   bag.items.set(1, 100)
-  print(bag.items[1].or(-1))
+  print(bag.items[1])
   let names: Fixed<String> = [`p`, `q`]
   bag.names = names
-  print(bag.names[1].or(`?`))
+  print(bag.names[1])
   let twin = bag.copy()
   twin.items.set(0, -5)
-  print(bag.items[0].or(-1))
-  print(twin.items[0].or(-1))
-  print(twin.names[0].or(`?`))
+  print(bag.items[0])
+  print(twin.items[0])
+  print(twin.names[0])
 }

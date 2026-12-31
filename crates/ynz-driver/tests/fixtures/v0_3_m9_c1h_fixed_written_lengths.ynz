@@ -31,7 +31,7 @@ function entrypoint() -> Nothing {
   print(sumOfFour(four))
   let names = twoNames()
   print(names.count())
-  print(names[1].or(`?`))
+  print(names[1])
   print(exportedThree().count())
   let emptyList: Fixed<Int> = []
   print(countOfNone(emptyList))

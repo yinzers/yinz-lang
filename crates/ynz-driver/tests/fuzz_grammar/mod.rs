@@ -599,11 +599,9 @@ impl Builder {
                 self.ints.push(v);
             }
             _ => {
-                // In-range by construction; `.or(-1)` is still required because indexing
-                // yields `maybe<int>`.
                 let i = self.rng.below(len);
                 let v = self.fresh("v");
-                self.push(format!("let {v} = {name}[{i}].or(-1)"));
+                self.push(format!("let {v} = {name}[{i}]"));
                 self.ints.push(v);
             }
         }

@@ -6,8 +6,9 @@
 // a helper one of them leaves unused is not dead code.
 #![allow(dead_code)]
 
+use ynz_ast::nodes::{FunctionDecl, Item};
 use ynz_diagnostics::{Diagnostic, Severity};
-use ynz_parser::{CompilerDb, SourceFile};
+use ynz_parser::{parse_query, CompilerDb, SourceFile};
 use ynz_typeck::{check_query, CheckOutput};
 
 /// A callee that takes ownership of its argument (`give`), for programs that give a binding away.
@@ -15,12 +16,16 @@ pub const EAT: &str = "function eat(give rows: Array<Int>) -> Nothing {
   print(rows.count().toString())
 }\n";
 
-pub fn run(source: &str) -> CheckOutput {
+pub fn check_as_written(program: &str) -> CheckOutput {
     let db = CompilerDb::default();
+    let source_file = SourceFile::new(&db, "test.ynz".to_string(), program.to_string());
+    (*check_query(&db, source_file)).clone()
+}
+
+pub fn run(source: &str) -> CheckOutput {
     // Every program needs an `entrypoint`; the cases under test are the other functions.
     let program = format!("{source}\nfunction entrypoint() -> Nothing {{\n}}\n");
-    let source_file = SourceFile::new(&db, "test.ynz".to_string(), program.clone());
-    let output = (*check_query(&db, source_file)).clone();
+    let output = check_as_written(&program);
     // Every program checked here must leave a whole transfer record (a hole is a checker bug).
     assert_eq!(
         output.typed_module.transfers.internal_errors(),
@@ -43,6 +48,27 @@ pub fn errors(output: &CheckOutput) -> Vec<String> {
         .into_iter()
         .map(|diagnostic| format!("{diagnostic:?}"))
         .collect()
+}
+
+pub fn checked_clean(program: &str) -> CheckOutput {
+    let output = check_as_written(program);
+    let found = errors(&output);
+    assert!(found.is_empty(), "must check clean: {found:#?}\n{program}");
+    output
+}
+
+pub fn parsed_function(program: &str, name: &str) -> FunctionDecl {
+    let db = CompilerDb::default();
+    let source_file = SourceFile::new(&db, "test.ynz".to_string(), program.to_string());
+    parse_query(&db, source_file)
+        .module
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Function(function) if function.name == name => Some(function.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the program defines `{name}`"))
 }
 
 pub fn assert_accepted(source: &str) {

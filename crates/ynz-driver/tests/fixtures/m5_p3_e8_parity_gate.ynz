@@ -40,11 +40,8 @@ function entrypoint() -> Nothing {
   let total: Int = 0
   let i: Int = 0
   while (i < 40) {
-    let m = parts.get(0)
-    if (m.exists()) {
-      let p: Part = m.value
-      total = total + p.qty
-    }
+    let p: Part = parts.get(0)
+    total = total + p.qty
     i = i + 1
   }
   print(total)

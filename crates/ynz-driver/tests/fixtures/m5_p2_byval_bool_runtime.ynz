@@ -9,18 +9,17 @@ function entrypoint() -> Nothing {
   let flags: Array<Boolean> = [t1, f1, t2]
   flags.add(f2)
   print(flags.count())
-  print(flags[0].or(false))
-  print(flags[3].or(true))
-  print(flags[9].or(true))
-  print(flags.get(1).or(true))
-  print(flags.first().or(false))
-  print(flags.last().or(true))
+  print(flags[0])
+  print(flags[3])
+  print(flags.get(1))
+  print(flags.first())
+  print(flags.last())
   let target: Boolean = n < 1
   print(flags.contains(target))
   let setVal: Boolean = n > 6
   flags.set(1, setVal)
-  print(flags[1].or(false))
+  print(flags[1])
   let setVal2: Boolean = n < 5
   flags[2] = setVal2
-  print(flags[2].or(true))
+  print(flags[2])
 }

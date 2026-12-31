@@ -33,6 +33,7 @@ use ynz_ast::nodes::{
 use ynz_numerics; // parse(s: &str) -> Option<u128>
 use ynz_typeck::generics::Substitution;
 use ynz_typeck::independence::{cpu_arg_class, CpuArgClass};
+use ynz_typeck::int_loop_batching::BatchedLoop;
 use ynz_typeck::CpuHosts;
 use ynz_typeck::{
     build_effective_suspend_set, crossing_local_names_with_cpu_spike,
@@ -45,9 +46,12 @@ use ynz_typeck::{
     TypedModule,
 };
 
+mod int_loop_batching;
+
 use crate::{
     artifact::{sha256, CompiledArtifact},
     function_symbols, io_group_slots,
+    loop_unroll_hint::ask_for_two_turns_per_pass,
     runtime_decls::RuntimeDecls,
     shape_types::{emit_shape_types, ShapeLlvmTypes, UnionLayout, UNION_NONE_TAG},
     state_machine,
@@ -3384,29 +3388,6 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         self.i64_bits_to(bits, elem_ty)
     }
 
-    /// The i64 a `{flag, bits}` maybe envelope carries for cell `index`: the cell's address for a
-    /// decimal, the cell's bits otherwise.
-    fn fixed_cell_envelope_bits(
-        &self,
-        cells: PointerValue<'ctx>,
-        index: inkwell::values::IntValue<'ctx>,
-        elem_ty: &Type,
-        site: &str,
-    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
-        let cell = self.fixed_cell_ptr(cells, index, elem_ty, site)?;
-        if self.is_inline_decimal(elem_ty) {
-            return self
-                .builder
-                .build_ptr_to_int(cell, self.i64(), &format!("{site}_addr"))
-                .map_err(|err| format!("{site} fixed cell address: {err}"));
-        }
-        Ok(self
-            .builder
-            .build_load(self.i64(), cell, &format!("{site}_bits"))
-            .map_err(|err| format!("{site} fixed cell load: {err}"))?
-            .into_int_value())
-    }
-
     /// Write the decimal at `value` into cell `index` of a `fixed<number>` block: the 16 bytes
     /// are copied, so the source slot may be reused by the next statement.
     fn fixed_cell_store_decimal(
@@ -3583,47 +3564,20 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         }
     }
 
-    /// Gather the FULL element at `idx` from the field segments into `out`
-    /// (the same shape-struct out buffer the AoS get path fills). Returns the
-    /// i64 has-flag with EXACT `ynz_array_get` OOB parity: flag 0 + `out`
-    /// zeroed (memset) on miss. The HIT path also memset-zeroes `out` before
-    /// the per-field stores so inter-field/tail struct padding bytes are
-    /// deterministically zero (a fresh-buffer byte image, never stale stack
-    /// garbage a raw-byte consumer — memcmp, byte-hash — could observe).
-    /// Bounds: `idx u< cap` — two's-complement
-    /// equivalent of the runtime's `idx < 0 || idx >= len` check (len == cap).
-    fn soa_gather_into(
+    fn soa_gather_hit_fields(
         &self,
         info: &SoaArrayInfo<'ctx>,
-        arr: PointerValue<'ctx>,
+        data: PointerValue<'ctx>,
         idx: inkwell::values::IntValue<'ctx>,
         out: PointerValue<'ctx>,
         site: &str,
-    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+    ) -> Result<(), String> {
         let struct_ty = self.shape_types.get(&info.shape_name).ok_or_else(|| {
             format!(
                 "soa gather: LLVM type for shape `{}` missing",
                 info.shape_name
             )
         })?;
-        let data = self.soa_data_ptr(arr, site)?;
-        let cap_c = self.i64().const_int(info.cap, false);
-        let in_bounds = self
-            .builder
-            .build_int_compare(IntPredicate::ULT, idx, cap_c, &format!("{site}_soa_ib"))
-            .map_err(|e| format!("soa gather cmp: {e}"))?;
-        let flag = self
-            .builder
-            .build_int_z_extend(in_bounds, self.i64(), &format!("{site}_soa_flag"))
-            .map_err(|e| format!("soa gather flag: {e}"))?;
-        let hit_bb = self.append_block(&format!("{site}_soa_hit"));
-        let oob_bb = self.append_block(&format!("{site}_soa_oob"));
-        let cont_bb = self.append_block(&format!("{site}_soa_cont"));
-        self.builder
-            .build_conditional_branch(in_bounds, hit_bb, oob_bb)
-            .map_err(|e| format!("soa gather br: {e}"))?;
-
-        self.builder.position_at_end(hit_bb);
         self.builder
             .build_memset(
                 out,
@@ -3646,6 +3600,58 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 .build_store(dst, v)
                 .map_err(|e| format!("soa gather store: {e}"))?;
         }
+        Ok(())
+    }
+
+    fn soa_gather_loop_element_into(
+        &self,
+        info: &SoaArrayInfo<'ctx>,
+        arr: PointerValue<'ctx>,
+        idx: inkwell::values::IntValue<'ctx>,
+        out: PointerValue<'ctx>,
+        site: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        let data = self.soa_data_ptr(arr, site)?;
+        self.soa_gather_hit_fields(info, data, idx, out, site)?;
+        Ok(self.i64().const_int(1, false))
+    }
+
+    /// Gather the FULL element at `idx` from the field segments into `out`
+    /// (the same shape-struct out buffer the AoS get path fills). Returns the
+    /// i64 has-flag with EXACT `ynz_array_get` OOB parity: flag 0 + `out`
+    /// zeroed (memset) on miss. The HIT path also memset-zeroes `out` before
+    /// the per-field stores so inter-field/tail struct padding bytes are
+    /// deterministically zero (a fresh-buffer byte image, never stale stack
+    /// garbage a raw-byte consumer — memcmp, byte-hash — could observe).
+    /// Bounds: `idx u< cap` — two's-complement
+    /// equivalent of the runtime's `idx < 0 || idx >= len` check (len == cap).
+    fn soa_gather_into(
+        &self,
+        info: &SoaArrayInfo<'ctx>,
+        arr: PointerValue<'ctx>,
+        idx: inkwell::values::IntValue<'ctx>,
+        out: PointerValue<'ctx>,
+        site: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        let data = self.soa_data_ptr(arr, site)?;
+        let cap_c = self.i64().const_int(info.cap, false);
+        let in_bounds = self
+            .builder
+            .build_int_compare(IntPredicate::ULT, idx, cap_c, &format!("{site}_soa_ib"))
+            .map_err(|e| format!("soa gather cmp: {e}"))?;
+        let flag = self
+            .builder
+            .build_int_z_extend(in_bounds, self.i64(), &format!("{site}_soa_flag"))
+            .map_err(|e| format!("soa gather flag: {e}"))?;
+        let hit_bb = self.append_block(&format!("{site}_soa_hit"));
+        let oob_bb = self.append_block(&format!("{site}_soa_oob"));
+        let cont_bb = self.append_block(&format!("{site}_soa_cont"));
+        self.builder
+            .build_conditional_branch(in_bounds, hit_bb, oob_bb)
+            .map_err(|e| format!("soa gather br: {e}"))?;
+
+        self.builder.position_at_end(hit_bb);
+        self.soa_gather_hit_fields(info, data, idx, out, site)?;
         self.builder
             .build_unconditional_branch(cont_bb)
             .map_err(|e| format!("{e}"))?;
@@ -3984,13 +3990,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         idx: inkwell::values::IntValue<'ctx>,
         soa: Option<&SoaArrayInfo<'ctx>>,
         source_offset: usize,
+        failure: PositionFailure<'ctx>,
         site: &str,
     ) -> Result<(), String> {
         let count = match soa {
             Some(info) => self.i64().const_int(info.cap, false),
             None => self.inline_array_count(arr, &format!("{site}_bound"))?,
         };
-        self.raise_unless_position_below_count(idx, count, source_offset, site)
+        self.raise_unless_position_below_count(idx, count, source_offset, failure, site)
     }
 
     fn raise_unless_fixed_position_exists(
@@ -3998,6 +4005,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         idx: inkwell::values::IntValue<'ctx>,
         item_count: usize,
         source_offset: usize,
+        failure: PositionFailure<'ctx>,
         site: &str,
     ) -> Result<(), String> {
         let count = self.i64().const_int(item_count as u64, false);
@@ -4007,7 +4015,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         {
             return Ok(());
         }
-        self.raise_unless_position_below_count(idx, count, source_offset, site)
+        self.raise_unless_position_below_count(idx, count, source_offset, failure, site)
     }
 
     fn raise_unless_position_below_count(
@@ -4015,6 +4023,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         idx: inkwell::values::IntValue<'ctx>,
         count: inkwell::values::IntValue<'ctx>,
         source_offset: usize,
+        failure: PositionFailure<'ctx>,
         site: &str,
     ) -> Result<(), String> {
         let position_exists = self
@@ -4029,15 +4038,19 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
 
         self.builder.position_at_end(raise_bb);
         let (line, column) = line_and_column(&self.globals.source_text, source_offset);
-        let raise_arguments: [BasicValueEnum<'ctx>; 5] = [
+        let mut raise_arguments: Vec<BasicValueEnum<'ctx>> = Vec::with_capacity(6);
+        if let Some(kind) = failure.read_kind {
+            raise_arguments.push(self.i64().const_int(kind as u64, false).into());
+        }
+        raise_arguments.extend::<[BasicValueEnum<'ctx>; 5]>([
             idx.into(),
             count.into(),
             self.globals.source_file.as_pointer_value().into(),
             self.i32().const_int(line, false).into(),
             self.i32().const_int(column, false).into(),
-        ];
+        ]);
         self.call_that_may_raise(
-            self.rt.panic_array_write_out_of_range,
+            failure.raise_with,
             &raise_arguments,
             &Vec::new(),
             &format!("{site}_raise"),
@@ -4230,6 +4243,21 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         self.inline_array_get(arr, idx, out, elem_ty, elem_size, site)
     }
 
+    fn loop_elem_get_into(
+        &self,
+        arr: PointerValue<'ctx>,
+        idx: inkwell::values::IntValue<'ctx>,
+        out: PointerValue<'ctx>,
+        elem_ty: &Type,
+        site: &str,
+        soa: Option<&SoaArrayInfo<'ctx>>,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        if let Some(info) = soa {
+            return self.soa_gather_loop_element_into(info, arr, idx, out, site);
+        }
+        self.array_elem_get_into(arr, idx, out, elem_ty, site, None)
+    }
+
     fn inline_array_count(
         &self,
         arr: PointerValue<'ctx>,
@@ -4381,27 +4409,23 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         self.bits_from_out(out, is_pointer_kind, &pointer_name, &format!("{site}_bits"))
     }
 
-    /// get + `{i64 flag, i64 bits}` maybe-envelope packing — the shared read path
-    /// for `arr[i]`, `.get()`, `.first()`, `.last()`. Preserves the pre-M5 envelope
-    /// shape every maybe consumer relies on (flag in slot 0, bits in slot 1; OOB
-    /// yields bits 0 for non-shape cells because the runtime zeroes the out buffer).
-    ///
-    /// The envelope alloca is per-site ENTRY-BLOCK storage reused across reads,
-    /// and for shape elements its bits point at the equally-reused out buffer —
-    /// the same get-side ownership contract as `array_elem_out_buffer` applies:
-    /// escaping bindings copy at the binding point (`store_binding`).
-    fn array_elem_get_maybe(
+    fn array_elem_remove(
         &self,
         arr: PointerValue<'ctx>,
         idx: inkwell::values::IntValue<'ctx>,
         elem_ty: &Type,
         site: &str,
-        soa: Option<&SoaArrayInfo<'ctx>>,
-    ) -> Result<PointerValue<'ctx>, String> {
+    ) -> Result<BasicValueEnum<'ctx>, String> {
         let out = self.array_elem_out_buffer(elem_ty, site)?;
-        let flag = self.array_elem_get_into(arr, idx, out, elem_ty, site, soa)?;
+        self.builder
+            .build_call(
+                self.rt.ynz_array_remove,
+                &[arr.into(), idx.into(), out.into()],
+                "",
+            )
+            .map_err(|err| format!("{site}: {err}"))?;
         let bits = self.array_elem_bits_from_out(out, elem_ty, site)?;
-        self.build_maybe_envelope(flag, bits, site)
+        self.i64_bits_to(bits, elem_ty)
     }
 
     /// The ONE shape byte-size lookup for the get-side ownership copies below —
@@ -4500,7 +4524,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// maybe envelope — and, for a shape payload, the payload bytes — into
     /// per-site variable-owned ENTRY-BLOCK storage. Returns the owned envelope.
     ///
-    /// `array_elem_get_maybe`'s envelope is per-site storage reused across reads,
+    /// A map read's envelope is per-site storage reused across reads,
     /// and for shape elements its bits point at the equally-reused out buffer. An
     /// escaping maybe binding therefore needs BOTH copied: the envelope by value,
     /// and (shape and decimal payloads, guarded on the flag — a `none`'s bits may be 0)
@@ -8378,7 +8402,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
     /// get + `{i64 flag, i64 bits}` maybe-envelope packing — the shared read path
     /// for `m[key]` and `.get()`: out buffer + get_into + bits-from-out, packed by
     /// `build_maybe_envelope` into a per-site ENTRY-BLOCK maybe slot (the same
-    /// reuse/ownership contract as `array_elem_get_maybe`).
+    /// reuse/ownership contract as every maybe read).
     fn map_val_get_maybe(
         &self,
         map: PointerValue<'ctx>,
@@ -8391,6 +8415,69 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         let flag = self.map_val_get_into(map, key, kind, out, site)?;
         let bits = self.array_elem_bits_from_out(out, val_ty, site)?;
         self.build_maybe_envelope(flag, bits, site)
+    }
+
+    fn map_val_remove_into(
+        &self,
+        map: PointerValue<'ctx>,
+        key: inkwell::values::BasicMetadataValueEnum<'ctx>,
+        kind: MapKeyKind,
+        out: PointerValue<'ctx>,
+        site: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        match kind {
+            MapKeyKind::String => {
+                let key_glue = self
+                    .rt
+                    .ynz_string_release
+                    .as_global_value()
+                    .as_pointer_value();
+                self.call_int(
+                    self.rt.ynz_map_remove_str,
+                    &[map.into(), key, out.into(), key_glue.into()],
+                    site,
+                )
+            }
+            MapKeyKind::Number => self.call_int(
+                self.rt.ynz_map_remove_decimal,
+                &[map.into(), key, out.into()],
+                site,
+            ),
+            MapKeyKind::Int => {
+                self.call_int(self.rt.ynz_map_remove, &[map.into(), key, out.into()], site)
+            }
+        }
+    }
+
+    fn map_val_remove_maybe(
+        &self,
+        map: PointerValue<'ctx>,
+        key: inkwell::values::BasicMetadataValueEnum<'ctx>,
+        kind: MapKeyKind,
+        val_ty: &Type,
+        site: &str,
+    ) -> Result<PointerValue<'ctx>, String> {
+        let out = self.array_elem_out_buffer(val_ty, site)?;
+        let flag = self.map_val_remove_into(map, key, kind, out, site)?;
+        let bits = self.array_elem_bits_from_out(out, val_ty, site)?;
+        let held_bits = if matches!(self.resolve_type(val_ty), Type::Shape { .. })
+            || self.is_inline_decimal(val_ty)
+        {
+            self.maybe_payload_stable_bits(
+                flag,
+                bits,
+                val_ty,
+                site,
+                PayloadCopy {
+                    heap: true,
+                    moved: true,
+                    take: false,
+                },
+            )?
+        } else {
+            bits
+        };
+        self.build_maybe_envelope(flag, held_bits, site)
     }
 
     /// Read the entry at insertion-order `pos` (the ONLY ynz_map_iter_get /
@@ -14112,7 +14199,7 @@ fn lower_sm_for<'ctx, 'g>(
             let dest_ptr = cg.embed_dest(var, var_slot)?;
             // SoA shape-embed: the gather honors the SAME out-pointer contract —
             // element bytes land DIRECTLY in the frame region.
-            let _flag = cg.array_elem_get_into(
+            let _flag = cg.loop_elem_get_into(
                 arr_cur,
                 idx_cur,
                 dest_ptr,
@@ -14130,7 +14217,7 @@ fn lower_sm_for<'ctx, 'g>(
             }
         } else {
             let out = cg.array_elem_out_buffer(&elem, "sm_a_get")?;
-            let _flag = cg.array_elem_get_into(
+            let _flag = cg.loop_elem_get_into(
                 arr_cur,
                 idx_cur,
                 out,
@@ -14574,7 +14661,11 @@ fn lower_sm_for<'ctx, 'g>(
     // via the WaitInsideLoop guard before this point. Fall back to non-SM lowering
     // (which will panic if it hits a wait, surfacing the bug cleanly).
     // Typeck hands no loop of a suspending function its rows over (`loop_hands_rows_over`).
-    lower_stmt_for(cg, var, iter, body, false)
+    let options = LoopOptions {
+        hands_rows_over: false,
+        unroll_by_two: false,
+    };
+    lower_stmt_for(cg, var, iter, body, options, None)
 }
 
 /// Emit state-machine codegen for a multi-case `if` (`Stmt::Match`) with a `wait`
@@ -21280,7 +21371,8 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
             let locals_snapshot = cg.locals.clone();
             cg.sm_scope_depth += 1;
             let hoisted = begin_arc_loop_hoists(cg, span)?;
-            let r = lower_stmt_while(cg, cond, body);
+            let unroll_by_two = cg.int_ranges.unrolled_loop(span).is_some();
+            let r = lower_stmt_while(cg, cond, body, unroll_by_two);
             if r.is_ok() {
                 end_arc_loop_hoists(cg, &hoisted)?;
             }
@@ -21307,7 +21399,13 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                 .loop_row_handovers
                 .is_handover_loop(var_span.start, var_span.end);
             let hoisted = begin_arc_loop_hoists(cg, span)?;
-            let r = lower_stmt_for(cg, var, iter, body, hands_rows_over);
+            let batched = cg.int_ranges.batched_loop(span).cloned();
+            let unroll_by_two = cg.int_ranges.unrolled_loop(span).is_some();
+            let options = LoopOptions {
+                hands_rows_over,
+                unroll_by_two,
+            };
+            let r = lower_stmt_for(cg, var, iter, body, options, batched);
             if r.is_ok() {
                 end_arc_loop_hoists(cg, &hoisted)?;
             }
@@ -21343,6 +21441,7 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                     idx_val,
                     soa_info.as_ref(),
                     span.start,
+                    PositionFailure::write(cg),
                     "arr_set",
                 )?;
                 Some((idx_val, soa_info))
@@ -21359,7 +21458,11 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                         )
                     })?;
                     cg.raise_unless_fixed_position_exists(
-                        idx_val, item_count, span.start, "fixed_ia",
+                        idx_val,
+                        item_count,
+                        span.start,
+                        PositionFailure::write(cg),
+                        "fixed_ia",
                     )?;
                     Some(idx_val)
                 }
@@ -21707,10 +21810,35 @@ fn match_cmp<'ctx>(
     }
 }
 
+#[derive(Clone, Copy)]
+struct LoopOptions {
+    hands_rows_over: bool,
+    unroll_by_two: bool,
+}
+
+const LOOP_WITHOUT_BACK_EDGE: &str =
+    "codegen: a loop marked to run two turns per pass has no back edge to mark";
+
+fn branch_back_to_loop_header<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    header_bb: BasicBlock<'ctx>,
+    unroll_by_two: bool,
+) -> Result<(), String> {
+    let back_edge = cg
+        .builder
+        .build_unconditional_branch(header_bb)
+        .map_err(|e| format!("{e}"))?;
+    if unroll_by_two {
+        ask_for_two_turns_per_pass(cg.ctx, back_edge)?;
+    }
+    Ok(())
+}
+
 fn lower_stmt_while<'ctx>(
     cg: &mut Cg<'ctx, '_>,
     cond: &Expr,
     body: &ynz_ast::nodes::Block,
+    unroll_by_two: bool,
 ) -> Result<(), String> {
     let header_bb = cg.append_block("while_header");
     let body_bb = cg.append_block("while_body");
@@ -21736,12 +21864,146 @@ fn lower_stmt_while<'ctx>(
     lower_block_stmts(cg, body)?;
     if !is_block_terminated(cg) {
         cg.loop_stack_restore(&loop_sp)?;
-        cg.builder
-            .build_unconditional_branch(header_bb)
-            .map_err(|e| format!("{e}"))?;
+        branch_back_to_loop_header(cg, header_bb, unroll_by_two)?;
+    } else if unroll_by_two {
+        return Err(LOOP_WITHOUT_BACK_EDGE.to_string());
     }
 
     cg.builder.position_at_end(exit_bb);
+    cg.loop_stack_end(&loop_sp)?;
+    Ok(())
+}
+
+fn lower_array_for<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    var: &str,
+    iter: &Expr,
+    body: &ynz_ast::nodes::Block,
+    options: LoopOptions,
+    iter_ty: &Type,
+    batched_body: Option<&int_loop_batching::BatchedBody<'ctx>>,
+) -> Result<(), String> {
+    let Type::BuiltinArray { elem } = iter_ty else {
+        return Err(
+            "codegen: lower_array_for was given a loop that does not walk an array".to_string(),
+        );
+    };
+    let elem = elem.as_ref().clone();
+    // v0.3-M5 P5: SoA receiver → gather at the same choke point. `.count`
+    // stays the honest header read (len == cap, D3), so only the element
+    // read below changes.
+    let soa_info = cg.soa_expr_info(iter);
+    // A struct-of-arrays list has no row cell to take: the candidate walk declines a list
+    // whose loop hands a row over (`soa.rs` `ScanState::whole_value_use`), so a loop over one
+    // that typeck recorded only reads its rows, and walks them as an ordinary loop. A read
+    // recorded as a hand-over of such a loop fails loudly in `take_handover_row`.
+    let hands_rows_over = options.hands_rows_over && soa_info.is_none();
+    let arr_ptr = lower_expr(cg, iter)?.into_pointer_value();
+    let cnt = cg.inline_array_count(arr_ptr, "for_cnt")?;
+
+    let i_slot = cg.alloca_in_entry_llvm(cg.i64(), "for_i")?;
+    cg.builder
+        .build_store(i_slot, cg.i64().const_zero())
+        .map_err(|e| format!("{e}"))?;
+
+    let cond_bb = cg.append_block("for_cond");
+    let body_bb = cg.append_block("for_body");
+    let after_bb = cg.append_block("for_after");
+
+    // R2 / ledger row 439: release each iteration's allocas (see loop_stack_save).
+    let loop_sp = cg.loop_stack_save()?;
+    let held_before = cg.loop_held.len();
+    cg.begin_loop_held(iter, body, arr_ptr, iter_ty)?;
+    cg.builder
+        .build_unconditional_branch(cond_bb)
+        .map_err(|e| format!("{e}"))?;
+
+    cg.builder.position_at_end(cond_bb);
+    emit_loop_preempt(cg)?;
+    let i = cg
+        .builder
+        .build_load(cg.i64(), i_slot, "i")
+        .map_err(|e| format!("{e}"))?
+        .into_int_value();
+    let cmp = cg
+        .builder
+        .build_int_compare(IntPredicate::SLT, i, cnt, "for_lt")
+        .map_err(|e| format!("{e}"))?;
+    cg.builder
+        .build_conditional_branch(cmp, body_bb, after_bb)
+        .map_err(|e| format!("{e}"))?;
+
+    cg.builder.position_at_end(body_bb);
+    // Element read via the by-value choke point. The out buffer is a per-site
+    // ENTRY-BLOCK alloca REUSED across iterations: for shape elements the loop
+    // var ALIASES that buffer, so its bytes are valid for exactly one
+    // iteration (mutating the loop var still never writes back into the
+    // array). Escape safety is owned by the binding funnel, not by this loop:
+    // any `let`/assignment that carries the element out of the iteration
+    // copies its bytes into variable-owned storage (store_binding — the
+    // get-side ownership contract on array_elem_out_buffer; tripwire
+    // fixtures m5_p2_byval_*escape*). Non-shape elements are loaded by value
+    // from the buffer, so the reuse is invisible to them.
+    let out = cg.array_elem_out_buffer(&elem, "for_get")?;
+    let _flag = cg.loop_elem_get_into(arr_ptr, i, out, &elem, "for_get_call", soa_info.as_ref())?;
+    let elem_val = cg.array_elem_from_out(out, &elem, "for_get")?;
+    // The loop variable points at the element when nothing in the body writes the iterated
+    // place (typeck's `non_owned_reads`); otherwise it owns a copy, released after its
+    // iteration.
+    let owned_elem = if hands_rows_over {
+        handed_over_row(elem_val)
+    } else {
+        own_loop_element(cg, iter, elem_val, &elem, "for_elem")?
+    };
+    let elem_val = owned_elem.value;
+
+    let var_slot = cg.alloca_in_entry(&elem, var)?;
+    store(cg, elem_val, &elem, var_slot)?;
+    cg.locals.insert(var.to_string(), var_slot);
+    let outer_row = hands_rows_over.then(|| {
+        cg.handover_rows.insert(
+            var.to_string(),
+            HandoverCell::ArrayItem {
+                list: arr_ptr,
+                index: i,
+            },
+        )
+    });
+
+    let open_copies = cg.open_loop_copies.len();
+    cg.open_loop_copy(&owned_elem, &elem);
+    match batched_body {
+        Some(batched_body) => {
+            int_loop_batching::lower_batched_statements(cg, body, batched_body)?;
+            if !is_block_terminated(cg) {
+                cg.release_at_block_end(body)?;
+            }
+        }
+        None => lower_block_stmts(cg, body)?,
+    }
+    cg.open_loop_copies.truncate(open_copies);
+
+    if !is_block_terminated(cg) {
+        if owned_elem.copied {
+            release_owned_read(cg, owned_elem.release_value(), &elem, "for_elem")?;
+        }
+        let next_i = cg
+            .builder
+            .build_int_add(i, cg.i64().const_int(1, false), "next_i")
+            .map_err(|e| format!("{e}"))?;
+        cg.builder
+            .build_store(i_slot, next_i)
+            .map_err(|e| format!("{e}"))?;
+        cg.loop_stack_restore(&loop_sp)?;
+        branch_back_to_loop_header(cg, cond_bb, options.unroll_by_two)?;
+    } else if options.unroll_by_two {
+        return Err(LOOP_WITHOUT_BACK_EDGE.to_string());
+    }
+
+    cg.locals.remove(var);
+    end_handover_row(cg, var, outer_row);
+    cg.builder.position_at_end(after_bb);
+    cg.end_loop_held(held_before)?;
     cg.loop_stack_end(&loop_sp)?;
     Ok(())
 }
@@ -21755,9 +22017,23 @@ fn lower_stmt_for<'ctx>(
     var: &str,
     iter: &Expr,
     body: &ynz_ast::nodes::Block,
-    hands_rows_over: bool,
+    options: LoopOptions,
+    batched: Option<BatchedLoop>,
 ) -> Result<(), String> {
+    let hands_rows_over = options.hands_rows_over;
     let iter_ty = cg.expr_type(iter);
+    if options.unroll_by_two
+        && (batched.is_some() || !matches!(iter_ty, Type::BuiltinArray { .. } | Type::Range { .. }))
+    {
+        return Err(format!(
+            "codegen: the loop over `{var}` is marked to run two turns per pass, but it is not a plain array or range loop"
+        ));
+    }
+    if batched.is_some() && !matches!(iter_ty, Type::BuiltinArray { .. }) {
+        return Err(format!(
+            "codegen: the loop over `{var}` is marked as one checked once after the loop, but it does not walk an array"
+        ));
+    }
 
     // M7 P4c: string iteration — `for (c in s)` where s: string.
     // Index-based: count code points, then loop 0..count calling ynz_string_codepoint_at.
@@ -21927,118 +22203,19 @@ fn lower_stmt_for<'ctx>(
     }
 
     // Array iteration: `for (x in arr)` where arr: array<T>.
-    if let Type::BuiltinArray { elem } = &iter_ty {
-        let elem = elem.as_ref().clone();
-        // v0.3-M5 P5: SoA receiver → gather at the same choke point. `.count`
-        // stays the honest header read (len == cap, D3), so only the element
-        // read below changes.
-        let soa_info = cg.soa_expr_info(iter);
-        // A struct-of-arrays list has no row cell to take: the candidate walk declines a list
-        // whose loop hands a row over (`soa.rs` `ScanState::whole_value_use`), so a loop over one
-        // that typeck recorded only reads its rows, and walks them as an ordinary loop. A read
-        // recorded as a hand-over of such a loop fails loudly in `take_handover_row`.
-        let hands_rows_over = hands_rows_over && soa_info.is_none();
-        let arr_ptr = lower_expr(cg, iter)?.into_pointer_value();
-        let cnt = cg.inline_array_count(arr_ptr, "for_cnt")?;
-
-        let i_slot = cg.alloca_in_entry_llvm(cg.i64(), "for_i")?;
-        cg.builder
-            .build_store(i_slot, cg.i64().const_zero())
-            .map_err(|e| format!("{e}"))?;
-
-        let cond_bb = cg.append_block("for_cond");
-        let body_bb = cg.append_block("for_body");
-        let after_bb = cg.append_block("for_after");
-
-        // R2 / ledger row 439: release each iteration's allocas (see loop_stack_save).
-        let loop_sp = cg.loop_stack_save()?;
-        let held_before = cg.loop_held.len();
-        cg.begin_loop_held(iter, body, arr_ptr, &iter_ty)?;
-        cg.builder
-            .build_unconditional_branch(cond_bb)
-            .map_err(|e| format!("{e}"))?;
-
-        cg.builder.position_at_end(cond_bb);
-        emit_loop_preempt(cg)?;
-        let i = cg
-            .builder
-            .build_load(cg.i64(), i_slot, "i")
-            .map_err(|e| format!("{e}"))?
-            .into_int_value();
-        let cmp = cg
-            .builder
-            .build_int_compare(IntPredicate::SLT, i, cnt, "for_lt")
-            .map_err(|e| format!("{e}"))?;
-        cg.builder
-            .build_conditional_branch(cmp, body_bb, after_bb)
-            .map_err(|e| format!("{e}"))?;
-
-        cg.builder.position_at_end(body_bb);
-        // Element read via the by-value choke point. The out buffer is a per-site
-        // ENTRY-BLOCK alloca REUSED across iterations: for shape elements the loop
-        // var ALIASES that buffer, so its bytes are valid for exactly one
-        // iteration (mutating the loop var still never writes back into the
-        // array). Escape safety is owned by the binding funnel, not by this loop:
-        // any `let`/assignment that carries the element out of the iteration
-        // copies its bytes into variable-owned storage (store_binding — the
-        // get-side ownership contract on array_elem_out_buffer; tripwire
-        // fixtures m5_p2_byval_*escape*). Non-shape elements are loaded by value
-        // from the buffer, so the reuse is invisible to them.
-        let out = cg.array_elem_out_buffer(&elem, "for_get")?;
-        let _flag =
-            cg.array_elem_get_into(arr_ptr, i, out, &elem, "for_get_call", soa_info.as_ref())?;
-        let elem_val = cg.array_elem_from_out(out, &elem, "for_get")?;
-        // The loop variable points at the element when nothing in the body writes the iterated
-        // place (typeck's `non_owned_reads`); otherwise it owns a copy, released after its
-        // iteration.
-        let owned_elem = if hands_rows_over {
-            handed_over_row(elem_val)
-        } else {
-            own_loop_element(cg, iter, elem_val, &elem, "for_elem")?
-        };
-        let elem_val = owned_elem.value;
-
-        let var_slot = cg.alloca_in_entry(&elem, var)?;
-        store(cg, elem_val, &elem, var_slot)?;
-        cg.locals.insert(var.to_string(), var_slot);
-        let outer_row = hands_rows_over.then(|| {
-            cg.handover_rows.insert(
-                var.to_string(),
-                HandoverCell::ArrayItem {
-                    list: arr_ptr,
-                    index: i,
-                },
-            )
-        });
-
-        let open_copies = cg.open_loop_copies.len();
-        cg.open_loop_copy(&owned_elem, &elem);
-        lower_block_stmts(cg, body)?;
-        cg.open_loop_copies.truncate(open_copies);
-
-        if !is_block_terminated(cg) {
-            if owned_elem.copied {
-                release_owned_read(cg, owned_elem.release_value(), &elem, "for_elem")?;
-            }
-            let next_i = cg
-                .builder
-                .build_int_add(i, cg.i64().const_int(1, false), "next_i")
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_store(i_slot, next_i)
-                .map_err(|e| format!("{e}"))?;
-            cg.loop_stack_restore(&loop_sp)?;
-            cg.builder
-                .build_unconditional_branch(cond_bb)
-                .map_err(|e| format!("{e}"))?;
+    if matches!(iter_ty, Type::BuiltinArray { .. }) {
+        if let Some(batched) = batched {
+            return int_loop_batching::lower_batched_for(
+                cg,
+                var,
+                iter,
+                body,
+                options.hands_rows_over,
+                &iter_ty,
+                &batched,
+            );
         }
-
-        cg.locals.remove(var);
-        end_handover_row(cg, var, outer_row);
-        cg.builder.position_at_end(after_bb);
-        cg.end_loop_held(held_before)?;
-        cg.loop_stack_end(&loop_sp)?;
-        return Ok(());
+        return lower_array_for(cg, var, iter, body, options, &iter_ty, None);
     }
 
     // Fixed array iteration: `for (x in arr)` where arr: fixed<T>.
@@ -22355,9 +22532,9 @@ fn lower_stmt_for<'ctx>(
             .build_store(counter_slot, ctr_next)
             .map_err(|e| format!("{e}"))?;
         cg.loop_stack_restore(&loop_sp)?;
-        cg.builder
-            .build_unconditional_branch(header_bb)
-            .map_err(|e| format!("{e}"))?;
+        branch_back_to_loop_header(cg, header_bb, options.unroll_by_two)?;
+    } else if options.unroll_by_two {
+        return Err(LOOP_WITHOUT_BACK_EDGE.to_string());
     }
 
     cg.builder.position_at_end(exit_bb);
@@ -22836,7 +23013,7 @@ fn lower_stmt_return<'ctx>(
                             // A `maybe` a Yinz function returned or a string `get` built owns its payload:
                             // the return passes it on, as the plain return does, instead of orphaning it.
                             let takes_a_fresh_payload =
-                                cg.is_user_call(expr) || is_fresh_maybe_string_call(cg, expr);
+                                cg.is_user_call(expr) || is_fresh_maybe_call(cg, expr);
                             let stable_bits = cg.maybe_payload_stable_bits(
                                 flag,
                                 bits,
@@ -23170,7 +23347,7 @@ fn lower_stmt_return<'ctx>(
                     // nothing else holds it: the return passes that payload on instead of copying
                     // it and orphaning the first.
                     let takes_a_fresh_payload =
-                        cg.is_user_call(expr) || is_fresh_maybe_string_call(cg, expr);
+                        cg.is_user_call(expr) || is_fresh_maybe_call(cg, expr);
                     let stable_bits = if minted {
                         cg.free_minted_maybe_cell(env_ptr, "ret_maybe")?;
                         bits
@@ -23453,7 +23630,7 @@ fn remember_fresh_payload_maybe<'ctx>(
     val: BasicValueEnum<'ctx>,
 ) {
     if val.is_pointer_value()
-        && (cg.is_user_call(expr) || is_fresh_maybe_string_call(cg, expr))
+        && (cg.is_user_call(expr) || is_fresh_maybe_call(cg, expr))
         && matches!(
             cg.resolve_type(&cg.expr_type(expr)),
             Type::Maybe { ref inner } if matches!(
@@ -23904,12 +24081,12 @@ fn release_owned_read<'ctx>(
     Ok(())
 }
 
-/// True when `expr` is `string.get(i)` or `string.graphemeAt(i)`: a `maybe<string>` whose string is a
-/// fresh allocation (`ynz_typeck::builtins::builtin_method_returns_fresh_maybe_string`), which a
+/// True when `expr` is `string.get(i)`, `string.graphemeAt(i)` or `map.remove(key)`: a `maybe` whose
+/// payload nobody else holds (`ynz_typeck::builtins::builtin_method_returns_fresh_maybe`), which a
 /// binding takes the way it takes a `maybe` a Yinz function returned.
-fn is_fresh_maybe_string_call(cg: &Cg<'_, '_>, expr: &Expr) -> bool {
+fn is_fresh_maybe_call(cg: &Cg<'_, '_>, expr: &Expr) -> bool {
     matches!(expr, Expr::MethodCall { receiver, method, .. }
-        if ynz_typeck::builtins::builtin_method_returns_fresh_maybe_string(&cg.expr_type(receiver), method))
+        if ynz_typeck::builtins::builtin_method_returns_fresh_maybe(&cg.expr_type(receiver), method))
 }
 
 /// Store the value of `expr` into the binding slot `slot` of `name`: an array or map goes through
@@ -23977,6 +24154,7 @@ fn store_binding_of_read_into<'ctx>(
                     .minted_maybe_copies
                     .contains(&(envelope.as_value_ref() as usize))
                 || cg.is_user_call(expr)
+                || is_fresh_maybe_call(cg, expr)
                 || cg.moves_element_out(expr);
             let owned = cg.maybe_to_owned(envelope, &inner, name)?;
             if !moved {
@@ -23994,7 +24172,7 @@ fn store_binding_of_read_into<'ctx>(
             matches!(inner, Type::String | Type::Shape { .. }) || cg.is_inline_decimal(&inner);
         if owns_payload
             && val.is_pointer_value()
-            && (cg.is_user_call(expr) || is_fresh_maybe_string_call(cg, expr))
+            && (cg.is_user_call(expr) || is_fresh_maybe_call(cg, expr))
         {
             let owned = cg.maybe_to_owned_taking(val.into_pointer_value(), &inner, name)?;
             return store(cg, owned.into(), ty, slot);
@@ -25051,6 +25229,15 @@ fn lower_expr_node<'ctx>(
                     // dispatch point — threaded into every method lowering.
                     let soa_info = cg.soa_expr_info(receiver);
                     let takes_out = cg.moves_element_out(expr);
+                    if method == "remove" {
+                        return lower_array_remove(
+                            cg,
+                            recv_val.into_pointer_value(),
+                            &elem,
+                            args,
+                            expr.span().start,
+                        );
+                    }
                     if method == "set" {
                         return lower_array_set(
                             cg,
@@ -25067,7 +25254,10 @@ fn lower_expr_node<'ctx>(
                         method,
                         args,
                         soa_info,
-                        takes_out,
+                        ArrayCallSite {
+                            takes_out,
+                            call_offset: expr.span().start,
+                        },
                     )
                 }
                 Type::BuiltinFixed { elem, size } => {
@@ -25149,7 +25339,7 @@ fn lower_expr_node<'ctx>(
                         let arg_val = lower_expr(cg, &args[0])?;
                         lower_method_call_1arg(cg, recv_val, &recv_ty, method, arg_val)
                     } else {
-                        lower_method_call(cg, recv_val, &recv_ty, method)
+                        lower_method_call(cg, recv_val, &recv_ty, method, expr.span().start)
                     }
                 }
             }
@@ -25358,110 +25548,34 @@ fn lower_expr_node<'ctx>(
                 return Ok(maybe_slot.into());
             }
 
-            let idx_val = lower_expr(cg, index)?;
-            let idx = idx_val.into_int_value();
-
             match &recv_ty {
                 Type::BuiltinArray { elem } => {
-                    // v0.3-M5 P5: SoA receiver → gather at the same choke point.
-                    let soa_info = cg.soa_expr_info(receiver);
-                    let maybe_slot = cg.array_elem_get_maybe(
+                    let soa = cg.soa_expr_info(receiver);
+                    let takes_element_out = cg.moves_element_out(expr);
+                    lower_list_read(
+                        cg,
                         recv_val.into_pointer_value(),
-                        idx,
                         elem,
-                        "arr_get",
-                        soa_info.as_ref(),
-                    )?;
-                    if cg.moves_element_out(expr) {
-                        cg.take_element_out(
-                            maybe_slot,
-                            HandoverCell::ArrayItem {
-                                list: recv_val.into_pointer_value(),
-                                index: idx,
-                            },
-                            "arr_get",
-                        )?;
-                    }
-                    Ok(maybe_slot.into())
+                        ListReceiver::Array {
+                            soa,
+                            takes_element_out,
+                        },
+                        ListReadKind::ByPosition,
+                        Some(index),
+                        expr.span().start,
+                    )
                 }
-                Type::BuiltinFixed { elem, size } => {
-                    let fixed_elem_ty = elem.as_ref().clone();
-                    let item_count = size.known().unwrap_or(0) as u64;
-                    let maybe_slot = cg
-                        .builder
-                        .build_alloca(cg.maybe_type(), "fixed_get")
-                        .map_err(|e| format!("{e}"))?;
-
-                    let in_bounds = if item_count > 0 {
-                        let idx_ext = cg
-                            .builder
-                            .build_int_z_extend_or_bit_cast(idx, cg.i64(), "ie")
-                            .map_err(|e| format!("{e}"))?;
-                        cg.builder
-                            .build_int_compare(
-                                IntPredicate::ULT,
-                                idx_ext,
-                                cg.i64().const_int(item_count, false),
-                                "in_bounds",
-                            )
-                            .map_err(|e| format!("{e}"))?
-                    } else {
-                        cg.bool().const_int(0, false)
-                    };
-
-                    let ok_bb = cg.append_block("fixed_ok");
-                    let oob_bb = cg.append_block("fixed_oob");
-                    let merge_bb = cg.append_block("fixed_merge");
-                    cg.builder
-                        .build_conditional_branch(in_bounds, ok_bb, oob_bb)
-                        .map_err(|e| format!("{e}"))?;
-
-                    // ok: load element and write maybe_some
-                    cg.builder.position_at_end(ok_bb);
-                    let arr_ptr = recv_val.into_pointer_value();
-                    let elem_bits =
-                        cg.fixed_cell_envelope_bits(arr_ptr, idx, &fixed_elem_ty, "fixed_elem_ok")?;
-                    let has_ok = cg
-                        .builder
-                        .build_struct_gep(cg.maybe_type(), maybe_slot, 0, "has_ok")
-                        .map_err(|e| format!("{e}"))?;
-                    cg.builder
-                        .build_store(has_ok, cg.i64().const_int(1, false))
-                        .map_err(|e| format!("{e}"))?;
-                    let val_ok = cg
-                        .builder
-                        .build_struct_gep(cg.maybe_type(), maybe_slot, 1, "val_ok")
-                        .map_err(|e| format!("{e}"))?;
-                    cg.builder
-                        .build_store(val_ok, elem_bits)
-                        .map_err(|e| format!("{e}"))?;
-                    cg.builder
-                        .build_unconditional_branch(merge_bb)
-                        .map_err(|e| format!("{e}"))?;
-
-                    // oob: write maybe_none
-                    cg.builder.position_at_end(oob_bb);
-                    let has_oob = cg
-                        .builder
-                        .build_struct_gep(cg.maybe_type(), maybe_slot, 0, "has_oob")
-                        .map_err(|e| format!("{e}"))?;
-                    cg.builder
-                        .build_store(has_oob, cg.i64().const_zero())
-                        .map_err(|e| format!("{e}"))?;
-                    let val_oob = cg
-                        .builder
-                        .build_struct_gep(cg.maybe_type(), maybe_slot, 1, "val_oob")
-                        .map_err(|e| format!("{e}"))?;
-                    cg.builder
-                        .build_store(val_oob, cg.i64().const_zero())
-                        .map_err(|e| format!("{e}"))?;
-                    cg.builder
-                        .build_unconditional_branch(merge_bb)
-                        .map_err(|e| format!("{e}"))?;
-
-                    cg.builder.position_at_end(merge_bb);
-                    Ok(maybe_slot.into())
-                }
+                Type::BuiltinFixed { elem, size } => lower_list_read(
+                    cg,
+                    recv_val.into_pointer_value(),
+                    elem,
+                    ListReceiver::Fixed {
+                        known_length: size.known(),
+                    },
+                    ListReadKind::ByPosition,
+                    Some(index),
+                    expr.span().start,
+                ),
                 _ => Err(format!("IndexAccess on unsupported type: {:?}", recv_ty)),
             }
         }
@@ -30135,6 +30249,53 @@ fn emit_fixed_item_cells_copy<'ctx>(
     )
 }
 
+fn copy_what_a_map_cell_owns<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    cell: PointerValue<'ctx>,
+    cell_ty: &Type,
+    site: &str,
+) -> Result<(), String> {
+    let cell_ty = cg.resolve_type(cell_ty);
+    if !cg.field_needs_deepen(&cell_ty) {
+        return Ok(());
+    }
+    let i64_ty = cg.i64();
+    if let Some(variants) = cg.envelope_union_variants(&cell_ty) {
+        let deepen = cg.union_deepen_fn(&variants)?;
+        cg.builder
+            .build_call(deepen, &[cell.into()], "")
+            .map_err(|err| format!("{site} map cell union: {err}"))?;
+    } else if let Type::Shape { name } = &cell_ty {
+        cg.deepen_shape_fields(cell, name)?;
+    } else {
+        let bits = cg
+            .builder
+            .build_load(i64_ty, cell, &format!("{site}_bits"))
+            .map_err(|err| format!("{site} map cell bits: {err}"))?
+            .into_int_value();
+        let original = cg
+            .builder
+            .build_int_to_ptr(bits, cg.ptr(), &format!("{site}_item"))
+            .map_err(|err| format!("{site} map cell inttoptr: {err}"))?;
+        let (copied, _) = emit_owned_copy(
+            cg,
+            None,
+            original.into(),
+            &cell_ty,
+            CopyMode::Body,
+            &format!("{site}_item"),
+        )?;
+        let copied_bits = cg
+            .builder
+            .build_ptr_to_int(copied.into_pointer_value(), i64_ty, &format!("{site}_new"))
+            .map_err(|err| format!("{site} map cell ptrtoint: {err}"))?;
+        cg.builder
+            .build_store(cell, copied_bits)
+            .map_err(|err| format!("{site} map cell store: {err}"))?;
+    }
+    Ok(())
+}
+
 /// Give every entry of an already-cloned map a copy of the heap its value owns, when the value is
 /// not a plain string (strings are copied by `ynz_map_clone_strings`): a counted loop over the
 /// insertion order that reads the entry, copies the value (`deepen_shape_fields` for a shape,
@@ -30166,43 +30327,7 @@ fn emit_map_values_deep_copy<'ctx>(
             value_buffer,
             &format!("{site}_values_get"),
         )?;
-        if let Some(variants) = cg.envelope_union_variants(&value_ty) {
-            let deepen = cg.union_deepen_fn(&variants)?;
-            cg.builder
-                .build_call(deepen, &[value_buffer.into()], "")
-                .map_err(|err| format!("{site} map values union: {err}"))?;
-        } else if let Type::Shape { name } = &value_ty {
-            cg.deepen_shape_fields(value_buffer, name)?;
-        } else {
-            let bits = cg
-                .builder
-                .build_load(i64_ty, value_buffer, &format!("{site}_values_bits"))
-                .map_err(|err| format!("{site} map values bits: {err}"))?
-                .into_int_value();
-            let original = cg
-                .builder
-                .build_int_to_ptr(bits, cg.ptr(), &format!("{site}_values_item"))
-                .map_err(|err| format!("{site} map values inttoptr: {err}"))?;
-            let (copied, _) = emit_owned_copy(
-                cg,
-                None,
-                original.into(),
-                &value_ty,
-                CopyMode::Body,
-                &format!("{site}_values_item"),
-            )?;
-            let copied_bits = cg
-                .builder
-                .build_ptr_to_int(
-                    copied.into_pointer_value(),
-                    i64_ty,
-                    &format!("{site}_values_new"),
-                )
-                .map_err(|err| format!("{site} map values ptrtoint: {err}"))?;
-            cg.builder
-                .build_store(value_buffer, copied_bits)
-                .map_err(|err| format!("{site} map values store: {err}"))?;
-        }
+        copy_what_a_map_cell_owns(cg, value_buffer, &value_ty, &format!("{site}_values"))?;
         let null = cg.ptr().const_null();
         let zero = cg.i32().const_zero();
         match key_kind {
@@ -32477,10 +32602,10 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
 
     fn moves_element_out(&self, expr: &Expr) -> bool {
         let span = expr.span();
-        let holds_a_container = matches!(
-            self.resolve_type(&self.expr_type(expr)),
-            Type::Maybe { inner } if is_container_type(&self.resolve_type(&inner))
-        );
+        let holds_a_container = match self.resolve_type(&self.expr_type(expr)) {
+            Type::Maybe { inner } => is_container_type(&self.resolve_type(&inner)),
+            element => is_container_type(&element),
+        };
         holds_a_container
             && self
                 .typed
@@ -36505,6 +36630,144 @@ mod recorded_generic_instance_tests {
 
 // ── BuiltinArray method dispatch ─────────────────────────────────────────────
 
+#[derive(Clone, Copy)]
+struct PositionFailure<'ctx> {
+    raise_with: FunctionValue<'ctx>,
+    read_kind: Option<ListReadKind>,
+}
+
+impl<'ctx> PositionFailure<'ctx> {
+    fn write(cg: &Cg<'ctx, '_>) -> Self {
+        Self {
+            raise_with: cg.rt.panic_array_write_out_of_range,
+            read_kind: None,
+        }
+    }
+
+    fn remove(cg: &Cg<'ctx, '_>) -> Self {
+        Self {
+            raise_with: cg.rt.panic_array_remove_out_of_range,
+            read_kind: None,
+        }
+    }
+
+    fn read(cg: &Cg<'ctx, '_>, kind: ListReadKind) -> Self {
+        Self {
+            raise_with: cg.rt.panic_list_read_out_of_range,
+            read_kind: Some(kind),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ArrayCallSite {
+    takes_out: bool,
+    call_offset: usize,
+}
+
+#[derive(Clone, Copy)]
+enum ListReadKind {
+    ByPosition = 0,
+    First = 1,
+    Last = 2,
+}
+
+enum ListReceiver<'ctx> {
+    Array {
+        soa: Option<SoaArrayInfo<'ctx>>,
+        takes_element_out: bool,
+    },
+    Fixed {
+        known_length: Option<usize>,
+    },
+}
+
+/// The one lowering of a list read (`list[i]`, `.get(i)`, `.first()`, `.last()`) on an `Array`
+/// or a `Fixed`: the position is checked (no check when it is a constant inside a `Fixed`), a
+/// missing position stops the task through `ynz_panic_list_read_out_of_range`, and the result is
+/// the element itself.
+fn lower_list_read<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    list: PointerValue<'ctx>,
+    elem: &Type,
+    receiver: ListReceiver<'ctx>,
+    kind: ListReadKind,
+    position: Option<&Expr>,
+    call_offset: usize,
+) -> Result<BasicValueEnum<'ctx>, String> {
+    let failure = PositionFailure::read(cg, kind);
+    let read_site = match kind {
+        ListReadKind::ByPosition => "list_read",
+        ListReadKind::First => "list_first",
+        ListReadKind::Last => "list_last",
+    };
+    match receiver {
+        ListReceiver::Array {
+            soa,
+            takes_element_out,
+        } => {
+            let idx = match (kind, position) {
+                (ListReadKind::ByPosition, Some(position)) => {
+                    lower_expr(cg, position)?.into_int_value()
+                }
+                (ListReadKind::First, _) => cg.i64().const_zero(),
+                (ListReadKind::Last, _) => {
+                    let count = cg.inline_array_count(list, "list_last_count")?;
+                    cg.builder
+                        .build_int_sub(count, cg.i64().const_int(1, false), "list_last_idx")
+                        .map_err(|err| format!("list last index: {err}"))?
+                }
+                (ListReadKind::ByPosition, None) => {
+                    return Err("internal: a list read by position has no position".to_string())
+                }
+            };
+            cg.raise_unless_array_position_exists(
+                list,
+                idx,
+                soa.as_ref(),
+                call_offset,
+                failure,
+                read_site,
+            )?;
+            let out = cg.array_elem_out_buffer(elem, read_site)?;
+            cg.array_elem_get_into(list, idx, out, elem, read_site, soa.as_ref())?;
+            if takes_element_out {
+                cg.blank_handover_cell(HandoverCell::ArrayItem { list, index: idx })?;
+            }
+            let item = cg.array_elem_from_out(out, elem, read_site)?;
+            if takes_element_out && item.is_pointer_value() {
+                cg.moved_cell_values.insert(item.as_value_ref() as usize);
+            }
+            Ok(item)
+        }
+        ListReceiver::Fixed { known_length } => {
+            let item_count = known_length.ok_or_else(|| {
+                format!("internal: read from a Fixed list of unknown length at byte {call_offset}")
+            })?;
+            let idx = match (kind, position) {
+                (ListReadKind::ByPosition, Some(position)) => {
+                    lower_expr(cg, position)?.into_int_value()
+                }
+                (ListReadKind::First, _) => cg.i64().const_zero(),
+                (ListReadKind::Last, _) => cg
+                    .i64()
+                    .const_int((item_count as u64).wrapping_sub(1), false),
+                (ListReadKind::ByPosition, None) => {
+                    return Err("internal: a list read by position has no position".to_string())
+                }
+            };
+            cg.raise_unless_fixed_position_exists(
+                idx,
+                item_count,
+                call_offset,
+                failure,
+                read_site,
+            )?;
+            cg.fixed_cell_value(list, idx, elem, read_site)
+        }
+    }
+}
+
 fn lower_array_set<'ctx>(
     cg: &mut Cg<'ctx, '_>,
     arr: PointerValue<'ctx>,
@@ -36513,11 +36776,37 @@ fn lower_array_set<'ctx>(
     call_offset: usize,
 ) -> Result<BasicValueEnum<'ctx>, String> {
     let idx = lower_expr(cg, &args[0])?.into_int_value();
-    cg.raise_unless_array_position_exists(arr, idx, soa.as_ref(), call_offset, "arr_set_m")?;
+    cg.raise_unless_array_position_exists(
+        arr,
+        idx,
+        soa.as_ref(),
+        call_offset,
+        PositionFailure::write(cg),
+        "arr_set_m",
+    )?;
     let val = lower_expr(cg, &args[1])?;
     let elem_ty = cg.expr_type(&args[1]);
     cg.array_elem_set(arr, idx, val, &elem_ty, "arr_set_m", soa.as_ref())?;
     Ok(cg.i64().const_zero().into())
+}
+
+fn lower_array_remove<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    arr: PointerValue<'ctx>,
+    elem: &Type,
+    args: &[Expr],
+    call_offset: usize,
+) -> Result<BasicValueEnum<'ctx>, String> {
+    let idx = lower_expr(cg, &args[0])?.into_int_value();
+    cg.raise_unless_array_position_exists(
+        arr,
+        idx,
+        None,
+        call_offset,
+        PositionFailure::remove(cg),
+        "arr_remove",
+    )?;
+    cg.array_elem_remove(arr, idx, elem, "arr_remove")
 }
 
 fn lower_array_method<'ctx>(
@@ -36527,8 +36816,12 @@ fn lower_array_method<'ctx>(
     method: &str,
     args: &[Expr],
     soa: Option<SoaArrayInfo<'ctx>>,
-    takes_out: bool,
+    call_site: ArrayCallSite,
 ) -> Result<BasicValueEnum<'ctx>, String> {
+    let ArrayCallSite {
+        takes_out,
+        call_offset,
+    } = call_site;
     match method {
         // `count` reads the header len — honest for SoA too (len == cap, D3).
         "count" => Ok(cg.inline_array_count(arr, "arr_count")?.into()),
@@ -36538,54 +36831,24 @@ fn lower_array_method<'ctx>(
             cg.array_elem_push(arr, val, &elem_ty, "arr_add", soa.as_ref())?;
             Ok(cg.i64().const_zero().into())
         }
-        "get" => {
-            let idx = lower_expr(cg, &args[0])?.into_int_value();
-            let out = cg.array_elem_get_maybe(arr, idx, elem, "arr_get_m", soa.as_ref())?;
-            if takes_out {
-                cg.take_element_out(
-                    out,
-                    HandoverCell::ArrayItem {
-                        list: arr,
-                        index: idx,
-                    },
-                    "arr_get_m",
-                )?;
-            }
-            Ok(out.into())
-        }
-        "first" => {
-            let idx = cg.i64().const_zero();
-            let out = cg.array_elem_get_maybe(arr, idx, elem, "arr_first", soa.as_ref())?;
-            if takes_out {
-                cg.take_element_out(
-                    out,
-                    HandoverCell::ArrayItem {
-                        list: arr,
-                        index: idx,
-                    },
-                    "arr_first",
-                )?;
-            }
-            Ok(out.into())
-        }
-        "last" => {
-            let cnt = cg.inline_array_count(arr, "cnt")?;
-            let idx = cg
-                .builder
-                .build_int_sub(cnt, cg.i64().const_int(1, false), "last_idx")
-                .map_err(|e| format!("{e}"))?;
-            let out = cg.array_elem_get_maybe(arr, idx, elem, "arr_last", soa.as_ref())?;
-            if takes_out {
-                cg.take_element_out(
-                    out,
-                    HandoverCell::ArrayItem {
-                        list: arr,
-                        index: idx,
-                    },
-                    "arr_last",
-                )?;
-            }
-            Ok(out.into())
+        "get" | "first" | "last" => {
+            let kind = match method {
+                "get" => ListReadKind::ByPosition,
+                "first" => ListReadKind::First,
+                _ => ListReadKind::Last,
+            };
+            lower_list_read(
+                cg,
+                arr,
+                elem,
+                ListReceiver::Array {
+                    soa,
+                    takes_element_out: takes_out,
+                },
+                kind,
+                args.first(),
+                call_offset,
+            )
         }
         "contains" => {
             // Linear scan: bool result.
@@ -36764,90 +37027,33 @@ fn lower_fixed_method<'ctx>(
             Ok(cg.i64().const_int(n, false).into())
         }
         "get" | "first" | "last" => {
-            let n = size.unwrap_or(0) as u64;
-            let idx = if method == "first" {
-                cg.i64().const_zero()
-            } else if method == "last" && n > 0 {
-                cg.i64().const_int(n - 1, false)
-            } else {
-                lower_expr(cg, &args[0])?.into_int_value()
+            let kind = match method {
+                "get" => ListReadKind::ByPosition,
+                "first" => ListReadKind::First,
+                _ => ListReadKind::Last,
             };
-            let maybe_slot = cg
-                .builder
-                .build_alloca(cg.maybe_type(), "fg")
-                .map_err(|e| format!("{e}"))?;
-            let in_bounds = if n > 0 {
-                let idx_ext = cg
-                    .builder
-                    .build_int_z_extend_or_bit_cast(idx, cg.i64(), "ie")
-                    .map_err(|e| format!("{e}"))?;
-                cg.builder
-                    .build_int_compare(
-                        IntPredicate::ULT,
-                        idx_ext,
-                        cg.i64().const_int(n, false),
-                        "ib",
-                    )
-                    .map_err(|e| format!("{e}"))?
-            } else {
-                cg.bool().const_int(0, false)
-            };
-            let ok_bb = cg.append_block("fg_ok");
-            let oob_bb = cg.append_block("fg_oob");
-            let merge_bb = cg.append_block("fg_merge");
-            cg.builder
-                .build_conditional_branch(in_bounds, ok_bb, oob_bb)
-                .map_err(|e| format!("{e}"))?;
-
-            cg.builder.position_at_end(ok_bb);
-            let bits = cg.fixed_cell_envelope_bits(arr, idx, elem, "fg_elem")?;
-            let has0 = cg
-                .builder
-                .build_struct_gep(cg.maybe_type(), maybe_slot, 0, "has_ok")
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_store(has0, cg.i64().const_int(1, false))
-                .map_err(|e| format!("{e}"))?;
-            let val0 = cg
-                .builder
-                .build_struct_gep(cg.maybe_type(), maybe_slot, 1, "val_ok")
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_store(val0, bits)
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_unconditional_branch(merge_bb)
-                .map_err(|e| format!("{e}"))?;
-
-            cg.builder.position_at_end(oob_bb);
-            let has1 = cg
-                .builder
-                .build_struct_gep(cg.maybe_type(), maybe_slot, 0, "has_oob")
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_store(has1, cg.i64().const_zero())
-                .map_err(|e| format!("{e}"))?;
-            let val1 = cg
-                .builder
-                .build_struct_gep(cg.maybe_type(), maybe_slot, 1, "val_oob")
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_store(val1, cg.i64().const_zero())
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_unconditional_branch(merge_bb)
-                .map_err(|e| format!("{e}"))?;
-
-            cg.builder.position_at_end(merge_bb);
-            let _ = elem;
-            Ok(maybe_slot.into())
+            lower_list_read(
+                cg,
+                arr,
+                elem,
+                ListReceiver::Fixed { known_length: size },
+                kind,
+                args.first(),
+                call_offset,
+            )
         }
         "set" => {
             let idx = lower_expr(cg, &args[0])?.into_int_value();
             let item_count = size.ok_or_else(|| {
                 format!("internal: write to a Fixed list of unknown length at byte {call_offset}")
             })?;
-            cg.raise_unless_fixed_position_exists(idx, item_count, call_offset, "fs")?;
+            cg.raise_unless_fixed_position_exists(
+                idx,
+                item_count,
+                call_offset,
+                PositionFailure::write(cg),
+                "fs",
+            )?;
             let val = lower_expr(cg, &args[1])?;
             let vty = cg.expr_type(&args[1]);
             if cg.is_inline_decimal(&vty) {
@@ -37404,8 +37610,66 @@ fn lower_map_method<'ctx>(
             cg.map_val_set(map, key_operand, key_kind, val_val, val_ty, "ms")?;
             Ok(cg.i64().const_zero().into())
         }
+        "remove" => {
+            let key_val = lower_expr(cg, &args[0])?;
+            let key_expr_ty = cg.expr_type(&args[0]);
+            let key_operand = cg.map_key_operand(key_val, &key_expr_ty, key_kind)?;
+            let removed = cg.map_val_remove_maybe(map, key_operand, key_kind, val_ty, "mrm")?;
+            Ok(removed.into())
+        }
+        "keys" => lower_map_keys_or_values(cg, map, key_ty, val_ty, MapItems::Keys),
+        "values" => lower_map_keys_or_values(cg, map, key_ty, val_ty, MapItems::Values),
         other => Err(format!("map method `{other}` not yet lowered in P4b")),
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MapItems {
+    Keys,
+    Values,
+}
+
+fn lower_map_keys_or_values<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    map: PointerValue<'ctx>,
+    key_ty: &Type,
+    val_ty: &Type,
+    items: MapItems,
+) -> Result<BasicValueEnum<'ctx>, String> {
+    let cg: &Cg<'ctx, '_> = cg;
+    let key_kind = cg.map_key_kind(key_ty)?;
+    let (item_ty, site) = match items {
+        MapItems::Keys => (key_ty, "map_keys"),
+        MapItems::Values => (val_ty, "map_values"),
+    };
+    let array = cg.array_new(item_ty, &format!("{site}_array"))?;
+    let count = cg.map_count_val(map, &format!("{site}_count"))?;
+    let key_slot = cg.map_key_out_buffer(key_ty, &format!("{site}_key"))?;
+    let value_buffer = cg.array_elem_out_buffer(val_ty, &format!("{site}_value"))?;
+    let item_cell = match items {
+        MapItems::Keys => key_slot,
+        MapItems::Values => value_buffer,
+    };
+    cg.emit_counted_loop(count, site, |position| {
+        cg.map_iter_get_into(
+            map,
+            position,
+            key_kind,
+            key_slot,
+            value_buffer,
+            &format!("{site}_get"),
+        )?;
+        copy_what_a_map_cell_owns(cg, item_cell, item_ty, site)?;
+        cg.builder
+            .build_call(
+                cg.rt.ynz_array_push,
+                &[array.into(), item_cell.into()],
+                &format!("{site}_push"),
+            )
+            .map_err(|err| format!("{site} push: {err}"))?;
+        Ok(())
+    })?;
+    Ok(array.into())
 }
 
 // ── M6: options + fallible-conversion codegen helpers ────────────────────────
@@ -38165,6 +38429,7 @@ fn lower_method_call<'ctx>(
     recv: BasicValueEnum<'ctx>,
     recv_ty: &Type,
     method: &str,
+    call_offset: usize,
 ) -> Result<BasicValueEnum<'ctx>, String> {
     match (recv_ty, method) {
         (Type::Int, "toNumber") => {
@@ -38190,9 +38455,20 @@ fn lower_method_call<'ctx>(
                 .builder
                 .build_alloca(cg.i128(), "f2n")
                 .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_call(cg.rt.decimal_from_float, &[recv.into(), out.into()], "")
-                .map_err(|e| format!("{e}"))?;
+            let (line, column) = line_and_column(&cg.globals.source_text, call_offset);
+            let arguments: [BasicValueEnum<'ctx>; 5] = [
+                recv,
+                out.into(),
+                cg.globals.source_file.as_pointer_value().into(),
+                cg.i32().const_int(line, false).into(),
+                cg.i32().const_int(column, false).into(),
+            ];
+            cg.call_that_may_raise(
+                cg.rt.decimal_from_float,
+                &arguments,
+                &Vec::new(),
+                "float_to_number",
+            )?;
             Ok(out.into())
         }
         (Type::Float, "toString") => to_c_string(cg, recv, &Type::Float).map(|p| p.into()),
@@ -38290,7 +38566,7 @@ fn store<'ctx>(
 /// ownership funnel (v0.3-M5 P2 fix-loop).
 ///
 /// Shape and maybe values are POINTERS in codegen, and the array read choke
-/// points (`array_elem_out_buffer` / `array_elem_get_maybe`) hand out pointers
+/// points (`array_elem_out_buffer` / `map_val_get_maybe`) hand out pointers
 /// to per-site entry-block staging that the next read at the same site
 /// overwrites. A binding must therefore take a byte COPY into variable-owned
 /// storage at the binding point — pointer-storing the staging buffer is the
@@ -39282,7 +39558,7 @@ mod errors_capable_release_tests {
         static OUTCOME: RefCell<Option<Result<bool, String>>> = const { RefCell::new(None) };
     }
 
-    const PROGRAM: &str = "shape Tag {\n  name: String\n  id: Int\n}\nfunction entrypoint() -> Nothing {\n  print(`x`)\n}\n";
+    const PROGRAM: &str = "export shape Tag {\n  name: String\n  id: Int\n}\nfunction entrypoint() -> Nothing {\n  print(`x`)\n}\n";
 
     fn probe(cg: &Cg<'_, '_>) {
         let payload = PAYLOAD

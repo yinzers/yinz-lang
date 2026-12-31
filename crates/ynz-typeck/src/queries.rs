@@ -1,7 +1,7 @@
 use std::{collections::HashSet, sync::Arc};
 
-use ynz_ast::nodes::{ImportDecl, ImportKind, Item, Module};
-use ynz_diagnostics::{Diagnostic, DiagnosticBucket, DiagnosticKind};
+use ynz_ast::nodes::{ImportDecl, Item, Module};
+use ynz_diagnostics::{Diagnostic, DiagnosticBucket};
 use ynz_parser::{parse_query, SourceFile, SourceFileRegistry};
 
 use crate::{
@@ -58,12 +58,14 @@ pub struct CheckOutput {
     /// the export table).
     pub does_real_work_set: std::collections::HashSet<String>,
     /// The places each local function writes through each parameter
-    /// (`walked_place::analyze_written_param_places`), by function name and parameter position.
+    /// (`walked_place::analyze_param_places`), by function name and parameter position.
     ///
     /// Computed once here, before the bodies are checked: the loop check reads it through
     /// `FunctionSig::written_param_places`, and the export table copies it onto the exported
     /// signatures so an importer's loop sees the same answer.
     pub written_param_places:
+        std::collections::HashMap<String, Vec<Vec<crate::walked_place::WrittenPlace>>>,
+    pub removed_param_places:
         std::collections::HashMap<String, Vec<Vec<crate::walked_place::WrittenPlace>>>,
     /// The transitive effective-ownership fixpoint (v0.3-M7 Phase 2, FRAGO 002).
     ///
@@ -74,6 +76,8 @@ pub struct CheckOutput {
     /// codegen emitted a FALSE `readonly` the optimizer exploited into a silent
     /// miscompile (RED fixture `v0_3_m7_p1_bare_param_mutation.ynz`).
     pub effective_ownership: crate::effective_ownership::EffectiveOwnershipReport,
+    pub referenced_names: std::collections::HashSet<String>,
+    pub contract_methods: std::collections::HashMap<String, Vec<String>>,
 }
 
 /// Cycle-initial placeholder returned by salsa when `module_signatures_query` is the
@@ -294,7 +298,10 @@ fn check_query_cycle_initial(
         suspends_set: std::collections::HashSet::new(),
         does_real_work_set: std::collections::HashSet::new(),
         written_param_places: std::collections::HashMap::new(),
+        removed_param_places: std::collections::HashMap::new(),
         effective_ownership: crate::effective_ownership::EffectiveOwnershipReport::empty(),
+        referenced_names: Default::default(),
+        contract_methods: Default::default(),
     })
 }
 
@@ -411,11 +418,23 @@ pub fn check_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Check
 
     // The places each local function writes through its parameters: read by the loop check
     // (`Checker::check_walked_list_kept`) when a loop passes the list it walks to a callee.
-    let written_param_places =
-        crate::walked_place::analyze_written_param_places(&parse.module, &sig_output.imported_fns);
+    use crate::walked_place::{analyze_param_places, ParamEffect};
+    let written_param_places = analyze_param_places(
+        &parse.module,
+        &sig_output.imported_fns,
+        ParamEffect::Assigns,
+    );
+    let removed_param_places = analyze_param_places(
+        &parse.module,
+        &sig_output.imported_fns,
+        ParamEffect::Removes,
+    );
     for (name, sig) in merged_sig_table.fns.iter_mut() {
         if let Some(places) = written_param_places.get(name.as_str()) {
             sig.written_param_places = places.clone();
+        }
+        if let Some(places) = removed_param_places.get(name.as_str()) {
+            sig.removed_param_places = places.clone();
         }
     }
 
@@ -524,6 +543,12 @@ pub fn check_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Check
     let mut generic_fn_table = sig_output.generic_fn_table.clone();
     for (name, generic_sig) in generic_fn_table.fns.iter_mut() {
         generic_sig.suspends = may_block_result.suspends.contains(name.as_str());
+        if let Some(places) = written_param_places.get(name.as_str()) {
+            generic_sig.written_param_places = places.clone();
+        }
+        if let Some(places) = removed_param_places.get(name.as_str()) {
+            generic_sig.removed_param_places = places.clone();
+        }
     }
 
     let (typed, mono_table, check_diags, referenced_names) = check(
@@ -541,37 +566,6 @@ pub fn check_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Check
     );
     for d in check_diags.into_iter() {
         all_diags.push(d);
-    }
-
-    // Emit UnusedImport warnings for named imports whose local name was never
-    // resolved during the check pass. Namespace imports (`import ns from "..."`)
-    // are excluded — their dotted references (`ns.Shape`) require separate tracking
-    // that is not yet implemented.
-    for item in &parse.module.items {
-        let Item::ImportDecl(decl) = item else {
-            continue;
-        };
-        let ImportKind::Named(import_items) = &decl.kind else {
-            continue;
-        };
-        for import_item in import_items {
-            if !referenced_names.contains(&import_item.local_name) {
-                all_diags.push(
-                    Diagnostic::warning(
-                        import_item.local_name_span.clone(),
-                        format!("`{}` is imported but never used.", import_item.local_name),
-                        format!(
-                            "Remove `{}` from the import list, or use it somewhere in this file.",
-                            import_item.local_name
-                        ),
-                        "Unused imports add noise — every import signals to readers that this file depends on that symbol.",
-                    )
-                    .with_kind(DiagnosticKind::UnusedImport {
-                        name: import_item.local_name.clone(),
-                    }),
-                );
-            }
-        }
     }
 
     // Part 2 — reject `share` params written TRANSITIVELY through a callee (full
@@ -669,7 +663,10 @@ pub fn check_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Check
         suspends_set,
         does_real_work_set: does_real_work_result,
         written_param_places,
+        removed_param_places,
         effective_ownership: effective_ownership_report,
+        referenced_names,
+        contract_methods: sig_output.shape_table.contract_methods(),
     })
 }
 
@@ -931,7 +928,15 @@ pub fn int_range_query(
     if check_out.diagnostics.has_errors() {
         return Arc::new(crate::int_ranges::IntRangeFacts::default());
     }
-    Arc::new(crate::int_ranges::analyze_module(&check_out.typed_module))
+    let layout = layout_decisions_query(db, source);
+    let promotion = cpu_promotion_query(db, source);
+    Arc::new(crate::int_ranges::analyze_module(
+        &check_out.typed_module,
+        &crate::int_ranges::ModuleContext {
+            layout: &layout,
+            pausing_functions: &promotion.pausing,
+        },
+    ))
 }
 
 pub fn soa_layout_lints(

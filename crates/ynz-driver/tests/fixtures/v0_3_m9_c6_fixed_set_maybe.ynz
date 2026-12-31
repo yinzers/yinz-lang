@@ -3,7 +3,7 @@
 // Expected output: the list's size.
 
 function entrypoint() -> Nothing {
-  let labels: Array<String> = [`a-${1}`, `b-${2}`]
+  let labels: Map<Int, String> = { 0: `a-${1}`, 1: `b-${2}` }
   let first: Maybe<String> = labels.get(0)
   let second: Maybe<String> = labels.get(1)
   let value: Fixed<Maybe<String> > = [first, second]

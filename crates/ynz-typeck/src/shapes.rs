@@ -129,6 +129,21 @@ impl ShapeTable {
         self.shapes.get(name)
     }
 
+    pub fn contract_methods(&self) -> HashMap<String, Vec<String>> {
+        self.shapes
+            .iter()
+            .filter(|(_, definition)| !definition.contract_sigs.is_empty())
+            .map(|(name, definition)| {
+                let method_names = definition
+                    .contract_sigs
+                    .iter()
+                    .map(|signature| signature.name.clone())
+                    .collect();
+                (name.clone(), method_names)
+            })
+            .collect()
+    }
+
     pub fn contains(&self, name: &str) -> bool {
         self.shapes.contains_key(name)
     }

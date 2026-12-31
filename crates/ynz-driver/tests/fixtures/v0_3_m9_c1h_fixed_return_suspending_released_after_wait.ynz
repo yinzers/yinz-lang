@@ -12,6 +12,6 @@ function pick() -> Fixed<String> {
 
 function entrypoint() -> Nothing {
   let rows = pick()
-  print(rows[0].or(`?`))
+  print(rows[0])
   wait sleep(1)
 }

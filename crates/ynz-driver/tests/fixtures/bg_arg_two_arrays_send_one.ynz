@@ -7,7 +7,7 @@
 function producer(wire: Channel<Array<Int>>, give rows: Array<Int>, scratch: Array<Int>) -> Nothing {
   wire.send(rows)
   print(scratch.count().toString())
-  let s0 = scratch[0].or(-1)
+  let s0 = scratch[0]
   print(s0.toString())
 }
 
@@ -22,7 +22,7 @@ function entrypoint() -> Nothing {
   if (delivered.exists()) {
     let got = delivered.value
     print(got.count().toString())
-    let first = got[0].or(-1)
+    let first = got[0]
     print(first.toString())
   }
 }

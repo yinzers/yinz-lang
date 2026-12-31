@@ -15,11 +15,11 @@ function entrypoint() -> Nothing {
   let qa: Int = seed * 1
   let qb: Int = seed * 2
   let qc: Int = seed * 3
-  let parts: Array<Part> = [
-    { qty: qa, price: qa * 10 },
-    { qty: qb, price: qb * 10 },
-    { qty: qc, price: qc * 10 }
-  ]
+  let parts: Map<Int, Part> = {
+    0: { qty: qa, price: qa * 10 },
+    1: { qty: qb, price: qb * 10 },
+    2: { qty: qc, price: qc * 10 }
+  }
   let empty: Maybe<Part> = parts[9]
   let cells: Fixed<Maybe<Part> > = [empty.copy(), empty.copy()]
   let i: Int = 0
@@ -33,20 +33,14 @@ function entrypoint() -> Nothing {
     }
     i = i + 1
   }
-  let e0 = cells[0]
-  if (e0.exists()) {
-    let g0: Maybe<Part> = e0.value
-    if (g0.exists()) {
-      print(g0.value.qty)
-      print(g0.value.price)
-    }
+  let g0: Maybe<Part> = cells[0]
+  if (g0.exists()) {
+    print(g0.value.qty)
+    print(g0.value.price)
   }
-  let e1 = cells[1]
-  if (e1.exists()) {
-    let g1: Maybe<Part> = e1.value
-    if (g1.exists()) {
-      print(g1.value.qty)
-      print(g1.value.price)
-    }
+  let g1: Maybe<Part> = cells[1]
+  if (g1.exists()) {
+    print(g1.value.qty)
+    print(g1.value.price)
   }
 }

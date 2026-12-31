@@ -447,7 +447,7 @@ function run() -> Nothing {
 inlay_hint_case!(
     a_bare_return_of_an_element_of_a_dying_local_gets_a_taken_out_hint,
     "\
-function firstRow() -> Maybe<Array<Int>> {
+function firstRow() -> Array<Int> {
   let rows: Array<Array<Int>> = [[1, 2, 3]]
   return rows.get(0)
 }
@@ -462,7 +462,7 @@ function firstRow() -> Maybe<Array<Int>> {
 inlay_hint_case!(
     a_let_then_return_of_an_element_gets_a_taken_out_hint,
     "\
-function firstRow() -> Maybe<Array<Int>> {
+function firstRow() -> Array<Int> {
   let rows: Array<Array<Int>> = [[1, 2, 3]]
   let picked = rows.get(0)
   return picked
@@ -476,12 +476,11 @@ function firstRow() -> Maybe<Array<Int>> {
 );
 
 inlay_hint_case!(
-    an_or_default_return_of_an_element_of_a_dying_local_gets_a_taken_out_hint,
+    a_return_of_an_element_of_a_dying_local_by_bracket_gets_a_taken_out_hint,
     "\
 function firstRow() -> Array<Int> {
   let rows: Array<Array<Int>> = [[1, 2, 3]]
-  let fallback: Array<Int> = []
-  return rows[0].or(fallback)
+  return rows[0]
 }
 ",
     full_range(),
@@ -513,7 +512,7 @@ function pick() -> Maybe<Array<Int>> {
 inlay_hint_case!(
     a_piece_of_a_share_parameter_gets_no_taken_out_hint,
     "\
-function pick(share rows: Array<Array<Int>>) -> Maybe<Array<Int>> {
+function pick(share rows: Array<Array<Int>>) -> Array<Int> {
   return rows.get(0)
 }
 ",
@@ -528,7 +527,7 @@ function pick(share rows: Array<Array<Int>>) -> Maybe<Array<Int>> {
 inlay_hint_case!(
     a_piece_of_a_const_gets_no_taken_out_hint,
     "\
-function pick() -> Maybe<Array<Int>> {
+function pick() -> Array<Int> {
   const rows: Array<Array<Int>> = [[1, 2, 3]]
   return rows.get(0)
 }

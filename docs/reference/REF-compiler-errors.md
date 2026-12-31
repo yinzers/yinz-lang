@@ -176,9 +176,9 @@ Functions, modules and variables keep lowercase names, and they may match a type
 
 **A good compile error** names the user's own variable, gives code that can be copied, and explains the reason for this code. For a duplicate import:
 
-- **WHAT:** `` Import name `Player` is already bound by a previous import. ``
-- **WHAT TO DO INSTEAD:** ``` Use a different local name: `import { Player as otherName } from `...`` ```
-- **WHY:** Each imported name must be unique in the local scope.
+- **WHAT:** `` `Player` is imported twice in this file, so a use of `Player` could mean one import or the other. ``
+- **WHAT TO DO INSTEAD:** ``` Give the second import another name: `import { Player as Player2 } from `external/legacy`` ```
+- **WHY:** A name in one file can stand for only one imported thing, so a second name makes each use say which import it comes from.
 
 **A good runtime error** says where it happened and how to fix it:
 

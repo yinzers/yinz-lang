@@ -1,7 +1,14 @@
-use std::{cell::Cell, cell::RefCell, collections::HashMap, collections::HashSet};
+use std::{
+    any::{Any, TypeId},
+    cell::Cell,
+    cell::RefCell,
+    collections::HashMap,
+    collections::HashSet,
+};
 
-use ynz_diagnostics::{Diagnostic, SourceSpan};
+use ynz_diagnostics::{Diagnostic, DiagnosticKind, SourceSpan};
 
+use super::references::ReferenceIndex;
 use crate::{
     effective_ownership::EffectiveOwnershipReport, int_ranges::IntRangeFacts, soa::LayoutDecisions,
 };
@@ -11,6 +18,9 @@ pub struct LintAnalyses<'a> {
     pub suspends_set: &'a HashSet<String>,
     pub layout: &'a LayoutDecisions,
     pub int_ranges: &'a IntRangeFacts,
+    pub references: &'a ReferenceIndex,
+    pub referenced_names: &'a HashSet<String>,
+    pub contract_methods: &'a HashMap<String, Vec<String>>,
 }
 
 pub struct LintContext<'a> {
@@ -19,6 +29,7 @@ pub struct LintContext<'a> {
     reported: RefCell<Vec<Diagnostic>>,
     current_function: Cell<Option<&'a str>>,
     block_depth: Cell<u32>,
+    file_state: RefCell<HashMap<TypeId, Box<dyn Any>>>,
 }
 
 impl<'a> LintContext<'a> {
@@ -29,6 +40,7 @@ impl<'a> LintContext<'a> {
             reported: RefCell::new(Vec::new()),
             current_function: Cell::new(None),
             block_depth: Cell::new(0),
+            file_state: RefCell::new(HashMap::new()),
         }
     }
 
@@ -52,8 +64,32 @@ impl<'a> LintContext<'a> {
         self.block_depth.get()
     }
 
+    pub fn with_file_state<State: Default + 'static, Output>(
+        &self,
+        use_state: impl FnOnce(&mut State) -> Output,
+    ) -> Output {
+        let mut all_states = self.file_state.borrow_mut();
+        let state = all_states
+            .entry(TypeId::of::<State>())
+            .or_insert_with(|| Box::new(State::default()))
+            .downcast_mut::<State>()
+            .expect("file state is stored under the TypeId of its own type");
+        use_state(state)
+    }
+
     pub fn report(&self, rule: &str, span: &SourceSpan, vars: &HashMap<&str, &str>) {
         let diagnostic = super::report::rule_diagnostic(rule, span, vars);
+        self.reported.borrow_mut().push(diagnostic);
+    }
+
+    pub fn report_as(
+        &self,
+        rule: &str,
+        span: &SourceSpan,
+        vars: &HashMap<&str, &str>,
+        kind: DiagnosticKind,
+    ) {
+        let diagnostic = super::report::rule_diagnostic(rule, span, vars).with_kind(kind);
         self.reported.borrow_mut().push(diagnostic);
     }
 

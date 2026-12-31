@@ -25,11 +25,9 @@ function entrypoint() -> Nothing {
   let i: Int = 0
   while (i < parts.count()) {
     let m = parts.get(i)
-    if (m.exists()) {
-      let p: Part = m.value
-      if (p.qty == 1) {
-        found = p.copy()
-      }
+    let p: Part = m.copy()
+    if (p.qty == 1) {
+      found = p.copy()
     }
     i = i + 1
   }

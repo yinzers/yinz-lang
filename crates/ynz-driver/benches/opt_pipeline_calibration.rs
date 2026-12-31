@@ -186,9 +186,9 @@ fn typed_members_source(member_body: &str, reps: i64) -> String {
     )
 }
 
-const TYPED_MEMBER_READS_IN_LOOP: &str = "  let acc = 0\n  let i = 0\n  while (i < reps) {\n    acc = acc + values[i % 8].or(0) * (i % 7 + 1) + label.count()\n    i = i + 1\n  }\n  return acc\n";
+const TYPED_MEMBER_READS_IN_LOOP: &str = "  let acc = 0\n  let i = 0\n  while (i < reps) {\n    acc = acc + values[i % 8] * (i % 7 + 1) + label.count()\n    i = i + 1\n  }\n  return acc\n";
 
-const TYPED_MEMBER_READS_HOISTED: &str = "  let first = values[0].or(0)\n  let last = values[7].or(0)\n  let width = label.count()\n  let acc = 0\n  let i = 0\n  while (i < reps) {\n    acc = acc + (first + i % 7) * last + width\n    i = i + 1\n  }\n  return acc\n";
+const TYPED_MEMBER_READS_HOISTED: &str = "  let first = values[0]\n  let last = values[7]\n  let width = label.count()\n  let acc = 0\n  let i = 0\n  while (i < reps) {\n    acc = acc + (first + i % 7) * last + width\n    i = i + 1\n  }\n  return acc\n";
 
 /// Compile one workload source under one forced pipeline tier (harness-only
 /// YNZ_OPT_FORCE override); returns the binary path. Spawn-and-assert plumbing

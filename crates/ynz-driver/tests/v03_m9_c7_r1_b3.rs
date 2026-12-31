@@ -261,13 +261,13 @@ function entrypoint() -> Nothing {
 
 const ERRORS_MAYBE: &str = "
 function pick(n: Int) -> Maybe<Int> errors {
-  let items: Array<Int> = [4, 5]
+  let items: Map<Int, Int> = {0: 4, 1: 5}
   let got = items.get(n)
   return got
 }
 
 function pickWord(n: Int) -> Maybe<String> errors {
-  let words: Array<String> = [`a`, `b`]
+  let words: Map<Int, String> = {0: `a`, 1: `b`}
   let got = words.get(n)
   return got
 }

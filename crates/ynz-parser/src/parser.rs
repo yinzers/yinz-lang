@@ -27,6 +27,7 @@ use ynz_diagnostics::builtin_type_names::{
 };
 use ynz_diagnostics::{Diagnostic, DiagnosticBucket, SourceSpan};
 
+use crate::out_of_precision_literal::out_of_precision_literal_error;
 use crate::token::{Spanned, Token};
 use crate::type_positions::{ConstantReadReceiver, TypePositions};
 
@@ -1263,6 +1264,17 @@ impl<'a> Parser<'a> {
                         let p = n as u32;
                         self.advance();
                         p
+                    }
+                    Token::IntLit(written_precision) => {
+                        self.diags.push(out_of_precision_literal_error(
+                            self.current_span(),
+                            written_precision,
+                        ));
+                        while !matches!(self.peek(), Token::Gt | Token::RBrace | Token::Eof) {
+                            self.advance();
+                        }
+                        let _ = self.expect(&Token::Gt);
+                        return Type::Error;
                     }
                     _ => {
                         self.diags.push(Diagnostic::error(

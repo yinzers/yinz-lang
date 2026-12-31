@@ -36,7 +36,8 @@ function entrypoint() -> Nothing {
   nums.add(5)
   print(nums.count())
   nums[0] = 5
-  let got = nums.get(0)
+  let table: Map<Int, Int> = {0: 5}
+  let got = table.get(0)
   print(got.or(9))
   print(nums.contains(5))
   let o: Order = { total: 5.0, count: 5 }

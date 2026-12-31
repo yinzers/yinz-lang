@@ -3048,8 +3048,8 @@ fn duplicate_import_hint_suggests_backtick_path() {
     let (_stdout, stderr, code) = ynz_run_stdout(&project_root);
     assert_ne!(code, 0, "duplicate import must fail to build");
     assert!(
-        stderr.contains("Use a different local name: `import { Player as otherName } from `...``"),
-        "hint must suggest a backtick path; got:\n{stderr}"
+        stderr.contains("`import { Player as Player2 } from `legacy``"),
+        "hint must suggest a renamed import with its path; got:\n{stderr}"
     );
 }
 
@@ -8780,14 +8780,14 @@ by_value_element_table_high_case! {
     // pointer ABI; must stay byte-identical across the cut).
     let (stdout, stderr, code) = ynz_run_stdout(&fixture("m5_p2_byval_int_literal.ynz"));
     assert_eq!(code, 0, "must compile and run; stderr:\n{stderr}");
-    assert_eq!(stdout, "4\n10\n40\n-1\n20\n10\n40\ntrue\nfalse\n25\n35\n");
+    assert_eq!(stdout, "4\n10\n40\n20\n10\n40\ntrue\nfalse\n25\n35\n");
     }
     // case: a runtime-built `array<Int>` read back by value returns a wrong element
     m5_p2_byval_int_runtime => {
     // WHY: int × runtime-computed elements — behavior-preservation cell.
     let (stdout, stderr, code) = ynz_run_stdout(&fixture("m5_p2_byval_int_runtime.ynz"));
     assert_eq!(code, 0, "must compile and run; stderr:\n{stderr}");
-    assert_eq!(stdout, "4\n10\n40\n-1\n20\n10\n40\ntrue\nfalse\n25\n35\n");
+    assert_eq!(stdout, "4\n10\n40\n20\n10\n40\ntrue\nfalse\n25\n35\n");
     }
     // case: an `array<Float>` literal read back by value loses the f64 bits
     m5_p2_byval_float_literal => {
@@ -8796,14 +8796,14 @@ by_value_element_table_high_case! {
     // spike-notes/s1_verdict.md). Behavior-preservation cell.
     let (stdout, stderr, code) = ynz_run_stdout(&fixture("m5_p2_byval_float_literal.ynz"));
     assert_eq!(code, 0, "must compile and run; stderr:\n{stderr}");
-    assert_eq!(stdout, "4\n10\n40\n-1\n20\n10\n40\ntrue\nfalse\n25\n35\n");
+    assert_eq!(stdout, "4\n10\n40\n20\n10\n40\ntrue\nfalse\n25\n35\n");
     }
     // case: a runtime-built `array<Float>` read back by value loses the f64 bits
     m5_p2_byval_float_runtime => {
     // WHY: float × runtime-computed elements — behavior-preservation cell.
     let (stdout, stderr, code) = ynz_run_stdout(&fixture("m5_p2_byval_float_runtime.ynz"));
     assert_eq!(code, 0, "must compile and run; stderr:\n{stderr}");
-    assert_eq!(stdout, "4\n10\n40\n-5\n20\n10\n40\ntrue\nfalse\n25\n35\n");
+    assert_eq!(stdout, "4\n10\n40\n20\n10\n40\ntrue\nfalse\n25\n35\n");
     }
     // case: a runtime-built `array<Boolean>` read back by value truncates i1 wrongly
     m5_p2_byval_bool_runtime => {
@@ -8813,7 +8813,7 @@ by_value_element_table_high_case! {
     assert_eq!(code, 0, "must compile and run; stderr:\n{stderr}");
     assert_eq!(
         stdout,
-        "4\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\n"
+        "4\ntrue\nfalse\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\n"
     );
     }
     // case: an `array<Boolean>` read back by value truncates i1 wrongly
@@ -8826,7 +8826,7 @@ by_value_element_table_high_case! {
     assert_eq!(code, 0, "must compile and run; stderr:\n{stderr}");
     assert_eq!(
         stdout,
-        "4\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\n"
+        "4\ntrue\nfalse\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\n"
     );
     }
     // case: an `array<String>` literal read back by value aliases or loses a string
@@ -8839,7 +8839,7 @@ by_value_element_table_high_case! {
     assert_eq!(code, 0, "must compile and run; stderr:\n{stderr}");
     assert_eq!(
         stdout,
-        "4\nalpha\ndelta\nnone\nbeta\nalpha\ndelta\ntrue\nfalse\nepsilon\nzeta\n"
+        "4\nalpha\ndelta\nbeta\nalpha\ndelta\ntrue\nfalse\nepsilon\nzeta\n"
     );
     }
     // case: a runtime-built `array<String>` read back by value aliases or loses a string
@@ -8851,7 +8851,7 @@ by_value_element_table_high_case! {
     assert_eq!(code, 0, "must compile and run; stderr:\n{stderr}");
     assert_eq!(
         stdout,
-        "4\nalpha-x\ndelta-x\nnone\nbeta-x\nalpha-x\ndelta-x\ntrue\nfalse\nepsilon-x\nzeta-x\n"
+        "4\nalpha-x\ndelta-x\nbeta-x\nalpha-x\ndelta-x\ntrue\nfalse\nepsilon-x\nzeta-x\n"
     );
     }
     // case: an `array<Shape>` literal read back by value returns wrong fields
@@ -8862,7 +8862,7 @@ by_value_element_table_high_case! {
     // Every other op in the fixture already behaves correctly today.
     let (stdout, stderr, code) = ynz_run_stdout(&fixture("m5_p2_byval_shape_literal.ynz"));
     assert_eq!(code, 0, "must compile and run; stderr:\n{stderr}");
-    assert_eq!(stdout, "4\n1\n40\nfalse\n2\n1\n4\ntrue\nfalse\n5\n60\n16\n");
+    assert_eq!(stdout, "4\n1\n40\n2\n1\n4\ntrue\nfalse\n5\n60\n16\n");
     }
     // case: a runtime-built `array<Shape>` read back by value returns wrong fields
     m5_p2_byval_shape_runtime => {
@@ -8872,7 +8872,7 @@ by_value_element_table_high_case! {
     // contains) like the literal variant.
     let (stdout, stderr, code) = ynz_run_stdout(&fixture("m5_p2_byval_shape_runtime.ynz"));
     assert_eq!(code, 0, "must compile and run; stderr:\n{stderr}");
-    assert_eq!(stdout, "4\n1\n40\nfalse\n2\n1\n4\ntrue\nfalse\n5\n60\n16\n");
+    assert_eq!(stdout, "4\n1\n40\n2\n1\n4\ntrue\nfalse\n5\n60\n16\n");
     }
     // case: a spike mixing by-value array ops returns wrong sums
     m5_p2_byval_s1_spike => {

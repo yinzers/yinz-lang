@@ -58,9 +58,7 @@ function entrypoint() -> Nothing {
   let index = 0
   while (index < things.count()) {
     let got = things.get(index)
-    if (got.exists()) {
-      total = total + weigh(got.value)
-    }
+    total = total + weigh(got)
     index = index + 1
   }
   print(total)

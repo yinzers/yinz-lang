@@ -17,7 +17,8 @@ export function fetchScoutGrade(playerName: String, atBats: Int) -> String {
   // Simulate an async network fetch for the scouting report.
   wait sleep(20)
   let grade: String = `B`
-  if (atBats > 350) {
+  const topGradeAtBats = 350
+  if (atBats > topGradeAtBats) {
     grade = `A`
   }
   let summary = `${playerName}: ${grade}`
@@ -31,10 +32,8 @@ export function rankRoster(names: Array<String>, atBats: Array<Int>) -> Int {
   let aGrades: Int = 0
   let i: Int = 0
   while (i < names.count()) {
-    let foundName = names[i]
-    let name = foundName.or(`unknown`)
-    let foundAtBats = atBats[i]
-    let ab = foundAtBats.or(0)
+    let name = names[i]
+    let ab = atBats[i]
     let grade = wait fetchScoutGrade(name, ab)
     if (grade.endsWith(`A`)) {
       aGrades = aGrades + 1

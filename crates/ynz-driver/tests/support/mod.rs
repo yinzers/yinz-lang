@@ -115,6 +115,29 @@ pub struct RunOutput {
     pub exit_code: i32,
 }
 
+pub fn without_temporary_directory(stderr: &str) -> String {
+    stderr
+        .split_inclusive(char::is_whitespace)
+        .map(|word| match word.find("program.ynz") {
+            Some(position) => word[position..].to_string(),
+            None => word.to_string(),
+        })
+        .collect()
+}
+
+pub fn assert_same_run(label: &str, pruned: &RunOutput, kept: &RunOutput) {
+    assert_eq!(pruned.stdout, kept.stdout, "{label}: stdout differs");
+    assert_eq!(
+        without_temporary_directory(&pruned.stderr),
+        without_temporary_directory(&kept.stderr),
+        "{label}: stderr differs"
+    );
+    assert_eq!(
+        pruned.exit_code, kept.exit_code,
+        "{label}: exit code differs"
+    );
+}
+
 /// The `YNZ_ALLOC_COUNTER_OUTPUT` file of a finished run.
 #[derive(Debug)]
 pub struct Counters {

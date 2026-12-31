@@ -10,7 +10,7 @@
 //! Three answers live here and nowhere else (`.claude/rules/authoritative-derivation.md`):
 //! * what a place is made of (`PlaceStep`, `place_steps`, `walked_place_steps`);
 //! * whether one write frees the walked list (`write_frees_walked_list`);
-//! * which parameter places a function writes (`analyze_written_param_places`): computed once per
+//! * which parameter places a function writes (`analyze_param_places`): computed once per
 //!   module before the bodies are checked, carried on `FunctionSig::written_param_places` across
 //!   modules, and read by the loop check for a call that passes the walked root to a callee.
 //!
@@ -211,6 +211,13 @@ pub fn write_frees_walked_list(
             .iter()
             .any(|step| matches!(step, PlaceStep::Element(_)));
     !held
+}
+
+pub fn removal_shortens_walked_collection(
+    removed_from: &[PlaceStep<'_>],
+    walked: &[PlaceStep<'_>],
+) -> bool {
+    write_frees_walked_list(removed_from, walked, false)
 }
 
 /// The first assignment in `body` (at any nesting depth) that frees the list the loop at `walked`
@@ -414,19 +421,27 @@ pub fn places_written_by_call<'a>(
         .collect()
 }
 
-/// The places each function of `module` writes through each of its parameters: for `function
-/// reset(lend holder: Holder) { holder.rows = ... }`, `[[[Field("rows")]]]`. A function that
-/// passes a parameter to a callee that writes it writes it too, so the answer is a fixpoint over
-/// the module's call graph: it starts empty and grows until a round adds nothing. Recursive and
-/// mutually recursive functions need no special case; the cut at `MAX_WRITTEN_PLACE_STEPS` keeps
-/// the set finite. A callee from another module is read from `imported` (its summary was computed
-/// when its own module was checked).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParamEffect {
+    Assigns,
+    Removes,
+}
+
+fn is_builtin_removal(site: &CallSite<'_>) -> bool {
+    site.callee == "remove" && site.arguments.len() == 2
+}
+
+/// The places each function of `module` has `effect` on through each of its parameters, as a
+/// fixpoint over the module's call graph: a function that passes a parameter to a callee that has
+/// the effect on it has it too. The cut at `MAX_WRITTEN_PLACE_STEPS` keeps the set finite. A
+/// callee from another module is read from `imported`; a generic function is read from its body.
 ///
-/// Time: O(R * F * N) where R = rounds, F = functions, N = AST nodes per body
-/// Space: O(F * P * S) for P parameters and S written places per parameter.
-pub fn analyze_written_param_places(
+/// Time: O(R * F * N) where R = rounds, F = functions, N = AST nodes per body, once per effect
+/// Space: O(F * P * S) for P parameters and S places per parameter.
+pub fn analyze_param_places(
     module: &Module,
     imported: &HashMap<String, FunctionSig>,
+    effect: ParamEffect,
 ) -> HashMap<String, Vec<Vec<WrittenPlace>>> {
     // A name defined twice is reported as a duplicate definition elsewhere; its summary is the
     // first definition's. Two bodies under one name would replace each other's summary on every
@@ -455,7 +470,7 @@ pub fn analyze_written_param_places(
     loop {
         let mut changed = false;
         for function in &functions {
-            let fresh = summarize_function(function, &summaries, imported, &functions);
+            let fresh = summarize_function(function, &summaries, imported, &functions, effect);
             if summaries.get(&function.name) != Some(&fresh) {
                 summaries.insert(function.name.clone(), fresh);
                 changed = true;
@@ -483,6 +498,7 @@ fn summarize_function(
     summaries: &HashMap<String, Vec<BTreeSet<WrittenPlace>>>,
     imported: &HashMap<String, FunctionSig>,
     functions: &[&FunctionDecl],
+    effect: ParamEffect,
 ) -> Vec<BTreeSet<WrittenPlace>> {
     let mut written: Vec<BTreeSet<WrittenPlace>> = vec![BTreeSet::new(); function.params.len()];
     // `let view = holder.inner` is not an alias a write can travel through: a read that is
@@ -512,11 +528,19 @@ fn summarize_function(
 
     let mut stack: Vec<&Stmt> = function.body.stmts.iter().collect();
     while let Some(stmt) = stack.pop() {
-        if let Some(steps) = written_place(stmt) {
-            record(&steps, &mut written);
+        if effect == ParamEffect::Assigns {
+            if let Some(steps) = written_place(stmt) {
+                record(&steps, &mut written);
+            }
         }
         visit_calls_in_stmt_shallow(stmt, &mut |site| {
-            let Some(callee_writes) = callee_summary(site.callee, summaries, imported) else {
+            if effect == ParamEffect::Removes && is_builtin_removal(&site) {
+                if let Some(steps) = place_steps(site.arguments[0]) {
+                    record(&steps, &mut written);
+                }
+            }
+            let Some(callee_writes) = callee_summary(site.callee, summaries, imported, effect)
+            else {
                 return;
             };
             let Some(ownerships) = callee_ownerships(site.callee, imported, functions) else {
@@ -549,6 +573,7 @@ fn callee_summary(
     name: &str,
     summaries: &HashMap<String, Vec<BTreeSet<WrittenPlace>>>,
     imported: &HashMap<String, FunctionSig>,
+    effect: ParamEffect,
 ) -> Option<Vec<Vec<WrittenPlace>>> {
     if let Some(local) = summaries.get(name) {
         return Some(
@@ -558,9 +583,10 @@ fn callee_summary(
                 .collect(),
         );
     }
-    imported
-        .get(name)
-        .map(|sig| sig.written_param_places.clone())
+    imported.get(name).map(|sig| match effect {
+        ParamEffect::Assigns => sig.written_param_places.clone(),
+        ParamEffect::Removes => sig.removed_param_places.clone(),
+    })
 }
 
 fn callee_ownerships(
@@ -723,14 +749,14 @@ mod tests {
     // thread is left spinning until the test process exits.
     const FIXPOINT_LIVENESS_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
 
-    fn summaries(source: &str) -> HashMap<String, Vec<Vec<WrittenPlace>>> {
+    fn summaries(source: &str, effect: ParamEffect) -> HashMap<String, Vec<Vec<WrittenPlace>>> {
         let source = source.to_string();
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let db = CompilerDb::default();
             let file = SourceFile::new(&db, "walked.ynz".to_string(), source);
             let parsed = parse_query(&db, file);
-            let written = analyze_written_param_places(&parsed.module, &HashMap::new());
+            let written = analyze_param_places(&parsed.module, &HashMap::new(), effect);
             let _ = sender.send(written);
         });
         receiver
@@ -749,7 +775,7 @@ mod tests {
             // bug: the written-places summary misses a write a function makes through a parameter (use after free in a loop), or never settles | tier: High
             #[test]
             fn $test_name() {
-                let $written = summaries($source);
+                let $written = summaries($source, ParamEffect::Assigns);
                 $assertion
             }
         };
@@ -872,4 +898,43 @@ mod tests {
             );
         }
     );
+
+    const REMOVING_FUNCTIONS: &str = "shape Holder { rows: Array<Array<Int>> }\n\
+         function direct(lend holder: Holder) -> Nothing { holder.rows.remove(0) }\n\
+         function forwarded(lend held: Holder) -> Nothing { direct(held) }\n\
+         function generic<T>(lend items: Array<T>) -> Nothing { items.remove(0) }\n\
+         function reader(share holder: Holder) -> Int { return holder.rows.count() }\n\
+         function assigns(lend holder: Holder) -> Nothing { holder.rows = [[1]] }\n";
+
+    #[test]
+    fn high_a_removal_through_a_parameter_is_missed_so_a_loop_skips_items_silently() {
+        let removed = summaries(REMOVING_FUNCTIONS, ParamEffect::Removes);
+        assert_eq!(removed["direct"], vec![vec![vec![field("rows")]]]);
+    }
+
+    #[test]
+    fn high_a_removal_made_by_a_callee_is_not_attributed_to_the_callers_parameter() {
+        let removed = summaries(REMOVING_FUNCTIONS, ParamEffect::Removes);
+        assert_eq!(removed["forwarded"], vec![vec![vec![field("rows")]]]);
+    }
+
+    #[test]
+    fn high_a_removal_from_a_generic_functions_parameter_is_missed() {
+        let removed = summaries(REMOVING_FUNCTIONS, ParamEffect::Removes);
+        assert_eq!(removed["generic"], vec![vec![Vec::<WrittenStep>::new()]]);
+    }
+
+    #[test]
+    fn high_a_function_that_only_reads_or_assigns_is_summarised_as_removing() {
+        let removed = summaries(REMOVING_FUNCTIONS, ParamEffect::Removes);
+        assert_eq!(removed["reader"], vec![Vec::<WrittenPlace>::new()]);
+        assert_eq!(removed["assigns"], vec![Vec::<WrittenPlace>::new()]);
+    }
+
+    #[test]
+    fn high_a_function_that_only_removes_is_summarised_as_assigning() {
+        let assigned = summaries(REMOVING_FUNCTIONS, ParamEffect::Assigns);
+        assert_eq!(assigned["direct"], vec![Vec::<WrittenPlace>::new()]);
+        assert_eq!(assigned["forwarded"], vec![Vec::<WrittenPlace>::new()]);
+    }
 }

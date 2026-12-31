@@ -2,7 +2,7 @@ function member(values: Array<Int>, label: String, reps: Int) -> Int {
   let acc = 0
   let i = 0
   while (i < reps) {
-    acc = acc + values[i % 8].or(0) * (i % 7 + 1) + label.count()
+    acc = acc + values[i % 8] * (i % 7 + 1) + label.count()
     i = i + 1
   }
   return acc

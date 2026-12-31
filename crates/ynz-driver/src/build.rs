@@ -17,20 +17,21 @@ use crate::{
 
 const PRINT_SUGGESTIONS_IN_BUILD_OUTPUT: bool = true;
 
-fn printed_in_build_output(diagnostic: &ynz_diagnostics::Diagnostic) -> bool {
+fn printed_in_build_output(diagnostic: &ynz_diagnostics::Diagnostic, release: bool) -> bool {
     match diagnostic.severity {
         ynz_diagnostics::Severity::Error => false,
         ynz_diagnostics::Severity::Warning => true,
-        ynz_diagnostics::Severity::Suggestion => PRINT_SUGGESTIONS_IN_BUILD_OUTPUT,
+        ynz_diagnostics::Severity::Suggestion => PRINT_SUGGESTIONS_IN_BUILD_OUTPUT && !release,
     }
 }
 
 fn render_warnings(
     diags: &DiagnosticBucket,
     sources: &std::collections::HashMap<String, String>,
+    release: bool,
 ) -> String {
     let mut bucket = DiagnosticBucket::new();
-    for d in diags.iter().filter(|d| printed_in_build_output(d)) {
+    for d in diags.iter().filter(|d| printed_in_build_output(d, release)) {
         bucket.push(d.clone());
     }
     if bucket.is_empty() {
@@ -368,7 +369,7 @@ fn build_project(root: &Path, output_dir: Option<&Path>, mode: BuildModeFlags) -
 
     match result {
         Ok(()) => {
-            let stderr_output = render_warnings(&diags, &all_source_texts);
+            let stderr_output = render_warnings(&diags, &all_source_texts, mode.release);
             let ir_text = if ir_sections.is_empty() {
                 None
             } else {
@@ -668,7 +669,7 @@ fn build_single_file(
             let sources = std::fs::read_to_string(source_path)
                 .map(|text| std::collections::HashMap::from([(file_name.clone(), text)]))
                 .unwrap_or_default();
-            let stderr_output = render_warnings(&codegen_out.diagnostics, &sources);
+            let stderr_output = render_warnings(&codegen_out.diagnostics, &sources, mode.release);
             let ir_text = {
                 let ir = &codegen_out.artifact.ir_text;
                 if ir.is_empty() {

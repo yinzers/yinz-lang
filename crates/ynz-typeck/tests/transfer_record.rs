@@ -728,21 +728,21 @@ function relay(lend container: Array<Array<Int>>, give numbers: Array<Int>) -> N
 const FIRST_BAG: &str = "shape Bag {
   items: Array<Int>
 }
-function firstBag<T>(share bags: Array<T>, share fallback: T) -> T {
-  return bags[0].or(fallback)
+function firstBag<T>(share bags: Map<Int, T>, share fallback: T) -> T {
+  return bags.get(0).or(fallback)
 }
 ";
 
 const MAYBE_CHANNEL_LIBRARY: &str =
-    "export function firstChan(share chans: Array<Channel<Int>>) -> Maybe<Channel<Int>> {
-  return chans.first()
+    "export function firstChan(share chans: Map<Int, Channel<Int>>) -> Maybe<Channel<Int>> {
+  return chans.get(0)
 }\n";
 
 const MAYBE_CHANNEL_MAIN: &str = "import { firstChan } from `lib`
 function underTest(condition: Boolean) -> Nothing {
   let held: Maybe<Channel<Int>> = none
   if (condition) {
-    let local: Array<Channel<Int>> = [Channel<Int>()]
+    let local: Map<Int, Channel<Int>> = {0: Channel<Int>()}
     held = firstChan(local)
   }
 }
@@ -777,15 +777,15 @@ function entrypoint() -> Nothing {
 ";
 
 const UNTRACEABLE_MAYBE_LIBRARY: &str =
-    "export function firstRow(share rows: Array<Array<Int>>) -> Maybe<Array<Int>> {
-  return rows.first()
+    "export function firstRow(share rows: Map<Int, Array<Int>>) -> Maybe<Array<Int>> {
+  return rows.get(0)
 }\n";
 
 const UNTRACEABLE_MAYBE_MAIN: &str = "import { firstRow } from `lib`
 function underTest(condition: Boolean) -> Int {
   let held: Maybe<Array<Int>> = none
   if (condition) {
-    let local: Array<Array<Int>> = [[1]]
+    let local: Map<Int, Array<Int>> = {0: [1]}
     held = firstRow(local)
   }
   return 1
@@ -904,7 +904,7 @@ record_cases! {
     storing_bits_hands_nothing_over: run("function underTest() -> Int {
   let numbers: Array<Int> = [1, 2, 3]
   let container: Array<Int> = []
-  container.add(numbers[0].or(0))
+  container.add(numbers[0])
   container.add(numbers.count())
   return container.count() + numbers.count()
 }"), "underTest", |transfers| {
@@ -1052,28 +1052,19 @@ function underTest() -> Int {
     an_imported_functions_result_is_owned_by_the_binding_that_holds_it: run_with_library(IMPORTED_RESULT_LIBRARY, IMPORTED_RESULT_MAIN), "underTest", |transfers| {
         assert_eq!(founder_name(&transfers, "result"), "result");
     }, "(High) an imported function's result of a type copied at `return` is an owned value, as a local function's is: the binding that holds it founds its own class and releases it (it was `NoOwner`, a leak)";
-    a_builtin_or_result_is_a_copy_that_joins_nothing: run("function pick(cache: Array<Array<Int>>) -> Array<Int> {
+    a_builtin_or_result_is_a_copy_that_joins_nothing: run("function pick(cache: Map<Int, Array<Int>>) -> Array<Int> {
   let fallback: Array<Int> = [1]
-  let found: Array<Int> = cache.first().or(fallback)
+  let found: Array<Int> = cache.get(0).or(fallback)
   return found
 }"), "pick", |transfers| {
         assert!(!transfers.same_class("found", "fallback"), "{transfers:#?}");
         assert!(transfers
             .class_of("found")
             .is_some_and(|class| class.members[0].copy_owner));
-    }, "(High) a builtin method's result can be an ARGUMENT: `cache.first().or(fallback)` returns `fallback` when the cache is empty; returned, typeck judges it a copy, so `found` owns a value of its own and joins nothing";
-    a_builtin_concat_result_holds_the_elements_of_both_arguments: run("function both() -> Array<Array<Int>> {
-  let left: Array<Array<Int>> = [[1]]
-  let right: Array<Array<Int>> = [[2]]
-  let joined: Array<Array<Int>> = left.concat(right)
-  return joined
-}"), "both", |transfers| {
-        assert!(transfers.same_class("left", "right"), "{transfers:#?}");
-        assert_eq!(escapes_of(&transfers, "right"), vec![Escape::Returned]);
-    }, "(High) `left.concat(right)` holds the elements of both arguments: returned, `right` must escape with it";
+    }, "(High) a builtin method's result can be an ARGUMENT: `cache.get(0).or(fallback)` returns `fallback` when the cache is empty; returned, typeck judges it a copy, so `found` owns a value of its own and joins nothing";
     a_field_of_a_call_result_is_a_piece_of_the_calls_arguments: run(&format!(
         "{FIRST_BAG}function underTest() -> Int {{
-  let bags: Array<Bag> = [{{ items: [1] }}]
+  let bags: Map<Int, Bag> = {{ 0: {{ items: [1] }} }}
   let empty: Bag = {{ items: [] }}
   let piece: Array<Int> = firstBag(bags, empty).items
   return piece.count()
@@ -1084,7 +1075,7 @@ function underTest() -> Int {
     }, "(High) `firstBag(bags, empty).items` is a piece of `bags` (the callee returns one of its elements), but the field access rooted only in NAME chains and recorded no root, so `piece` was released while `bags` still held it; the read copies the field, so `piece` owns a value of its own";
     storing_a_field_of_a_generic_call_result_keeps_it_apart_from_the_arguments: run(&format!(
         "{FIRST_BAG}function underTest() -> Array<Array<Int>> {{
-  let bags: Array<Bag> = [{{ items: [1] }}]
+  let bags: Map<Int, Bag> = {{ 0: {{ items: [1] }} }}
   let empty: Bag = {{ items: [] }}
   let container: Array<Array<Int>> = []
   let piece: Array<Int> = firstBag(bags, empty).items
@@ -1096,7 +1087,7 @@ function underTest() -> Int {
     }, "(High) a generic callee's `return` copies a heap-typed result, so storing `firstBag(bags, empty).items` is accepted and `bags` and `container` hold different arrays (it was refused as a piece of `bags`, which also left the result unreleased: a leak per call)";
     a_store_into_a_piece_of_a_call_result_hands_the_value_over: run(&format!(
         "{FIRST_BAG}function underTest() -> Nothing {{
-  let bags: Array<Bag> = [{{ items: [1] }}]
+  let bags: Map<Int, Bag> = {{ 0: {{ items: [1] }} }}
   let empty: Bag = {{ items: [] }}
   let numbers: Array<Int> = [5]
   firstBag(bags, empty).items = numbers
@@ -1108,17 +1099,17 @@ function underTest() -> Int {
         );
     }, "(High) a store whose PLACE is a call result (`firstBag(bags, empty).items = numbers`) hands `numbers` over to the place, whatever the place is; it was recorded as a store into a temporary";
     a_loop_cell_joins_everything_the_iterated_value_reaches: run("function underTest() -> Int {
-  let rows: Array<Array<Int>> = [[1]]
+  let rows: Map<Int, Array<Array<Int>>> = {0: [[1]]}
   let extra: Array<Array<Int>> = [[2]]
   let total: Int = 0
-  for (row in rows.concat(extra)) {
-    total = total + row.count()
+  for (cell in rows.get(0).or(extra)) {
+    total = total + cell.count()
   }
   return total
 }"), "underTest", |transfers| {
         assert!(transfers.same_class("rows", "extra"), "{transfers:#?}");
-        assert!(transfers.same_class("rows", "row"), "{transfers:#?}");
-    }, "(High) `for (row in rows.concat(extra))` joined the loop cell to nothing (the iterated expression is a method call, not a name), so `row` was free to outlive `rows` and `extra`";
+        assert!(transfers.same_class("rows", "cell"), "{transfers:#?}");
+    }, "(High) `for (cell in rows.get(0).or(extra))` joined the loop cell to nothing (the iterated expression is a method call, not a name), so `cell` was free to outlive `rows` and `extra`";
     a_given_then_revived_binding_keeps_its_given_escape: run(&format!(
         "{EAT}function underTest(condition: Boolean) -> Int {{
   let numbers: Array<Int> = [1, 2, 3]

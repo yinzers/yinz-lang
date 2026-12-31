@@ -17,6 +17,6 @@ function entrypoint() -> Nothing {
   twin.rows.set(0, 99)
   print(bucket.rows.count())
   print(twin.rows.count())
-  print(twin.rows[0].or(-1))
-  print(bucket.rows[0].or(-1))
+  print(twin.rows[0])
+  print(bucket.rows[0])
 }

@@ -55,7 +55,7 @@ The table and the traps below follow this list, in this order:
 | Failures | `throw std::runtime_error("...")`<br>`try { } catch (const std::runtime_error&) { }` | `function load() -> String errors { }`<br>`content.failed()`, `content.or(...)` |
 | Choosing between kinds of values | `std::variant<Circle, Square>`<br>`std::visit(visitor, shape)` | `shape Shape = Circle \| Square`<br>`if (shape) { is Circle => ... }` |
 | Named value sets | `enum class Status { Active, Banned };` | `options Status { active, banned }` |
-| Collections and reading by position | `std::vector<int>`, `std::array<int, 3>`, `std::map<std::string, int>`<br>`scores[5]` is undefined behavior; `scores.at(5)` throws | `Array<Int>`, `Fixed<Int>`, `Map<String, Int>`<br>`scores[5]` is a `Maybe<Int>` |
+| Collections and reading by position | `std::vector<int>`, `std::array<int, 3>`, `std::map<std::string, int>`<br>`scores[5]` is undefined behavior; `scores.at(5)` throws | `Array<Int>`, `Fixed<Int>`, `Map<String, Int>`<br>`scores[5]` stops the task with an error<br>`hitLeaders[key]` is a `Maybe<Int>` |
 | Numbers | `int`, `long long`, `unsigned`, `double`<br>signed overflow is undefined behavior | `Int`, `Number`, `Float`<br>overflow stops the program |
 | Operators | `&&`, `\|\|`, `!`, `==`<br>`score++`, `score += 5` | `&&`, `\|\|`, `!`, `==`<br>`score = score + 5` |
 | Branching | `if { } else if { } else { }`<br>`switch (code) { case 200: ... break; default: ... }` | early `return`<br>`if (code) { 200 => ... else => ... }` |
@@ -554,7 +554,7 @@ enum Status {
 
 Writing `enum class Status { Active, Banned };` gives the same `enum` warning and the `class` warning from the Data structures trap.
 
-### Collections and reading by position: reading never gives undefined behavior
+### Collections and reading by position: a position past the end stops the task, never undefined behavior
 
 Every Yinz type starts with a capital letter, built-in collections included:
 
@@ -564,7 +564,7 @@ Every Yinz type starts with a capital letter, built-in collections included:
 | `std::array<int, 3>`, size fixed, on the stack | `Fixed<Int>`, size set at creation |
 | `std::map<std::string, int>` | `Map<String, Int>` |
 
-In C++, `scores[5]` on a vector with three items is undefined behavior: it might crash, or it might read garbage and carry on. `scores.at(5)` throws instead. A map is worse: `hitLeaders["stargell"]` for a key that is not there adds the key with the value `0`, so reading changes the map. In Yinz, reading by position or by key gives a `Maybe`, so the plain `[ ]` is already the safe form, and reading never changes the collection.
+In C++, `scores[5]` on a vector with three items is undefined behavior: it might crash, or it might read garbage and carry on. `scores.at(5)` throws instead. A map is worse: `hitLeaders["stargell"]` for a key that is not there adds the key with the value `0`, so reading changes the map. In Yinz, reading a list by position gives the item itself, and a position the list does not hold stops the task with an error that names the position and the list length, so it never reads garbage. Reading a map by key gives a `Maybe`, and reading never changes the collection.
 
 C++:
 
@@ -592,8 +592,10 @@ Yinz:
 
 ```
 let scores: Array<Int> = [70, 85, 92]
-let foundScore = scores[5]
-let score = foundScore.or(0)
+let score = 0
+if (scores.count() > 5) {
+  score = scores[5]
+}
 print(score)    // 0
 
 let hitLeaders: Map<String, Int> = { `clemente`: 3000, `wagner`: 3420 }
@@ -609,7 +611,7 @@ The everyday functions have new names, and they are called with a dot:
 | `scores.size()` | `scores.count()` |
 | `scores.push_back(88)` | `scores.add(88)` |
 | `std::ranges::find(scores, 88) != scores.end()` | `scores.contains(88)` |
-| `scores.back()`, undefined behavior when empty | `scores.last()`, a `Maybe` |
+| `scores.back()`, undefined behavior when empty | `scores.last()`, which stops the task with an error when the list is empty |
 
 C++'s collection names are not valid. `std::vector<Int>` gives only general errors, so remember the rule: write `Array<Int>`. A C++ method name gives an error that names the Yinz type:
 
@@ -970,7 +972,7 @@ Two imports cannot use the same name. Yinz stops you and asks you to rename one:
 ```
 import { Player } from `models/game`
 import { Player } from `external/legacy`
-// COMPILE ERROR: Import name `Player` is already bound by a previous import.
+// COMPILE ERROR: `Player` is imported twice in this file, so a use of `Player` could mean one import or the other.
 // Use a different local name: `import { Player as otherName } from `...``
 ```
 

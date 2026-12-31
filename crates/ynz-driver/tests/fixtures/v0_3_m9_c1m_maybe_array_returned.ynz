@@ -5,7 +5,7 @@
 // (`v0_3_m9_c1m_maybe_array_moved_out.ynz`).
 // Expected output: `true`.
 
-function firstRow() -> Maybe<Array<Int>> {
+function firstRow() -> Array<Int> {
   let row: Array<Int> = [1, 2, 3]
   let rows: Array<Array<Int>> = [row]
   return rows.get(0).copy()
@@ -13,5 +13,5 @@ function firstRow() -> Maybe<Array<Int>> {
 
 function entrypoint() -> Nothing {
   let built = firstRow()
-  print(built.exists())
+  print(built.count() == 3)
 }

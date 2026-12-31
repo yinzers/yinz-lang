@@ -40,9 +40,7 @@ function entrypoint() -> Nothing {
   let i = 0
   while (i < things.count()) {
     let got = things.get(i)
-    if (got.exists()) {
-      print(describe(got.value))
-    }
+    print(describe(got))
     i = i + 1
   }
   print(`end`)

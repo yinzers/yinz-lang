@@ -9,7 +9,7 @@ function entrypoint() -> Nothing {
   let holder: Holder = { rows: [[1], [2], [3]] }
   let total = 0
   for (row in holder.rows) {
-    total = total + row[0].or(0) + countRows(holder)
+    total = total + row[0] + countRows(holder)
   }
   print(total)
 }

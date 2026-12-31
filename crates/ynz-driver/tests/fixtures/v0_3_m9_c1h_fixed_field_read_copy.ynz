@@ -7,19 +7,19 @@ shape Bag {
 }
 
 function bump(lend bag: Bag) -> Nothing {
-  bag.items.set(0, bag.items[0].or(0) + 10)
+  bag.items.set(0, bag.items[0] + 10)
 }
 
 function entrypoint() -> Nothing {
   let bag: Bag = { items: [1, 2, 3], names: [`a`.toUpperCase(), `b`.toUpperCase()] }
   let alias = bag.items
   alias.set(0, 99)
-  print(bag.items[0].or(-1))
-  print(alias[0].or(-1))
+  print(bag.items[0])
+  print(alias[0])
   let aliasNames = bag.names
-  print(aliasNames[1].or(`?`))
+  print(aliasNames[1])
   bump(bag)
-  print(bag.items[0].or(-1))
+  print(bag.items[0])
   let total: Int = 0
   for (n in bag.items) {
     total = total + n

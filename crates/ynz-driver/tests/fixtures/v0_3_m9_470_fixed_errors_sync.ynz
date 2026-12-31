@@ -11,5 +11,5 @@ function entrypoint() -> Nothing {
   let fallback: Fixed<Int> = [1, 2, 3]
   let got = build(1).or(fallback)
   print(got.count())
-  print(got[2].or(-1))
+  print(got[2])
 }

@@ -150,10 +150,11 @@ codegen only reads the record:
 - (b) the root of the place is not assigned, written through a field or index, or passed to a
   position that may write or consume it, anywhere in the view's live range; a parameter the function
   only reads (`share`) satisfies (b) for the whole body;
-- (c) the view never crosses a suspension: typeck refuses a written `wait` or `background` in the
-  live range, and codegen refuses a binding in the crossing set (`sm_crossing_names`, `emit.rs:2469-2473`, the set that
-  sizes the frame, which counts a call that suspends without a written `wait`). A state-machine
-  function whose binding does not cross views like any other.
+- (c) the view never crosses a suspension: typeck refuses a suspension point in the live range (a
+  `wait`, a `background`, a call that suspends, a channel `send` or `receive`, a CPU pair's join, a
+  loop's back-edge yield; `check::expr_is_suspension_point`), and codegen refuses a binding in the
+  crossing set (`sm_crossing_names`) as a second guard. A state-machine function whose binding does
+  not cross views like any other.
 
 Every other binding keeps the deep copy, as Rust needs `.clone()` where it refuses the borrow. The
 forms that are views:

@@ -8,7 +8,7 @@ function entrypoint() -> Nothing {
   let a: Int = seed * 5
   let b: Int = seed * 6
   let c: Int = seed * 7
-  let nums: Array<Int> = [a, b, c]
+  let nums: Map<Int, Int> = { 0: a, 1: b, 2: c }
   let saved = nums.get(0)
   let i: Int = 0
   while (i < nums.count()) {

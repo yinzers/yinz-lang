@@ -20,5 +20,5 @@ function entrypoint() -> Nothing {
   let a: Fixed<Int> = [1, 2, 3]
   let b = a.copy()
   b.set(0, 99)
-  print(a[0].or(-1).toString())
+  print(a[0].toString())
 }

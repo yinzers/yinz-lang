@@ -253,8 +253,9 @@ fn assert_received_maybe_balanced(
         "{shape}
 function pick() -> {return_type} {{
   wait sleep(5)
-  let items: Array<String> = [`s${{1}}`]
-  let parts: Array<Part> = [{{ name: `p${{1}}`, qty: 3 }}]
+  let items: Map<Int, String> = {{0: `s${{1}}`}}
+  let parts: Map<Int, Part> = {{0: {{ name: `p${{1}}`, qty: 3 }}}}
+  let numbers: Map<Int, Int> = {{0: 1}}
   return {returned}
 }}
 
@@ -362,9 +363,9 @@ const ERRORS_UNION: ErrorsInner = ErrorsInner {
 const ERRORS_MAYBE_UNION: ErrorsInner = ErrorsInner {
     name: "maybe_union",
     producer: "function produce(n: Int) -> Maybe<Thing> errors {
-  let things: Array<Thing> = []
+  let things: Map<Int, Thing> = {}
   let big: Big = { label: `l${n}`, count: n }
-  things.add(big)
+  things.set(0, big)
   let found = things.get(0)
   return found
 }",
@@ -505,7 +506,7 @@ function eat({give}held: Maybe<{element_type}>) -> Nothing {{
 }}
 
 function pick() -> Maybe<{element_type}> {{
-  let source: Array<{element_type}> = [{element_value}]
+  let source: Map<Int, {element_type}> = {{0: {element_value}}}
   return source.get(0)
 }}
 
@@ -611,7 +612,7 @@ fn resume_function_maybe_program(element_type: &str, element_value: &str, body: 
 }}
 
 function pick() -> Maybe<{element_type}> {{
-  let source: Array<{element_type}> = [{element_value}]
+  let source: Map<Int, {element_type}> = {{0: {element_value}}}
   return source.get(0)
 }}
 
@@ -664,7 +665,7 @@ fn suspending_launcher_program(
 }}
 
 function pick() -> Maybe<{element_type}> {{
-  let source: Array<{element_type}> = [{element_value}]
+  let source: Map<Int, {element_type}> = {{0: {element_value}}}
   return source.get(0)
 }}
 
@@ -699,7 +700,7 @@ fn parameter_maybe_program(modifier: &str, body: &str, entry: &str) -> String {
 }}
 
 function pick() -> Maybe<Big> {{
-  let source: Array<Big> = [{{ label: `kept`.toUpperCase(), count: 3 }}]
+  let source: Map<Int, Big> = {{0: {{ label: `kept`.toUpperCase(), count: 3 }}}}
   return source.get(0)
 }}
 
@@ -739,7 +740,7 @@ fn copied_maybe_program(element_type: &str, element_value: &str, read: &str) -> 
 }}
 
 function pick() -> Maybe<{element_type}> {{
-  let source: Array<{element_type}> = [{element_value}]
+  let source: Map<Int, {element_type}> = {{0: {element_value}}}
   return source.get(0)
 }}
 
@@ -875,10 +876,10 @@ s5_spawn_high_case! {
         assert_received_maybe_balanced(3, "Maybe<Part> errors", "parts.get(0)", "print(m.value.name)", "p1\n");
     }
     a_maybe_received_from_a_handle_is_owned_by_its_binding_int => {
-        assert_received_maybe_balanced(4, "Maybe<Int>", "[1].get(0)", "print(m.value.toString())", "1\n");
+        assert_received_maybe_balanced(4, "Maybe<Int>", "numbers.get(0)", "print(m.value.toString())", "1\n");
     }
     a_maybe_received_from_a_handle_is_owned_by_its_binding_int_errors => {
-        assert_received_maybe_balanced(5, "Maybe<Int> errors", "[1].get(0)", "print(m.value.toString())", "1\n");
+        assert_received_maybe_balanced(5, "Maybe<Int> errors", "numbers.get(0)", "print(m.value.toString())", "1\n");
     }
     // case: A `number` received from a handle sits in the handle's own buffer: the binding frees nothing of it, and the program still balances (no double free of the buffer).
     a_number_received_from_a_handle_is_not_freed_by_its_binding => {
@@ -978,21 +979,21 @@ function entrypoint() -> Nothing {
 }
 
 function burn<T>(share value: T) -> Nothing {
-  let items: Array<T> = []
+  let items: Map<Int, T> = {}
   value.copy()
-  items.get(0).or(value.copy())
+  items.get(0)
   print(1)
 }
 
 function entrypoint() -> Nothing {
   let n = 4
-  let names: Array<String> = [`a ${n}`]
+  let names: Map<Int, String> = {0: `a ${n}`}
   let found: Maybe<String> = names.get(0)
   burn(found)
-  let numbers: Array<Int> = [n]
+  let numbers: Map<Int, Int> = {0: n}
   let number: Maybe<Int> = numbers.get(0)
   burn(number)
-  let rows: Array<Row> = [{ name: `b ${n}` }]
+  let rows: Map<Int, Row> = {0: { name: `b ${n}` }}
   let row: Maybe<Row> = rows.get(0)
   burn(row)
   print(2)

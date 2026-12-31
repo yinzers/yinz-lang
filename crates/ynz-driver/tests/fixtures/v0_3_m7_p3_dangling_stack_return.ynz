@@ -24,7 +24,7 @@ function next(lend self: InningClock) -> Maybe<Int> {
   if (self.current >= self.startOuts) {
     return none
   }
-  let outs: Fixed<Int> = [3, 2, 1]
+  let outs: Map<Int, Int> = { 0: 3, 1: 2, 2: 1 }
   let result = outs.get(self.current)
   self.current = self.current + 1
   return result

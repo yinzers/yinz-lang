@@ -17,11 +17,11 @@ function entrypoint() -> Nothing {
   let qa: Int = seed * 1
   let qb: Int = seed * 2
   let qc: Int = seed * 3
-  let parts: Array<Part> = [
-    { qty: qa, price: qa * 10 },
-    { qty: qb, price: qb * 10 },
-    { qty: qc, price: qc * 10 }
-  ]
+  let parts: Map<Int, Part> = {
+    0: { qty: qa, price: qa * 10 },
+    1: { qty: qb, price: qb * 10 },
+    2: { qty: qc, price: qc * 10 }
+  }
   let empty: Maybe<Part> = parts[9]
   let holder: Holder = { found: empty.copy() }
   let i: Int = 0

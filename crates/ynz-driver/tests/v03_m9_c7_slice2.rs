@@ -155,7 +155,7 @@ function fill(flag: Boolean) -> Int {
   if (flag) {
     grid[0] = item
   }
-  return grid[0].or([]).count()
+  return grid[0].count()
 }
 
 function entrypoint() -> Nothing {
@@ -411,7 +411,7 @@ function entrypoint() -> Nothing {
   let total: Int = 0
   while (i < 10) {
     let fallback: Tag = makeTag(`z`)
-    let picked: Tag = tags[i % 2].or(fallback)
+    let picked: Tag = tags[i % 2]
     total = total + picked.name.count()
     i = i + 1
   }
@@ -424,7 +424,7 @@ case!(
     SHAPE_FROM_PIECE_VIEW,
     "10\n",
     Balance::Strings,
-    "`let picked = tags[i].or(fallback)` shares the owner's strings; releasing `picked` too frees them twice (High)"
+    "`let picked = tags[i % 2]` shares the owner's strings; releasing `picked` too frees them twice (High)"
 );
 
 const SHAPE_FROM_PIECE_COPY: &str = "
@@ -443,7 +443,7 @@ function entrypoint() -> Nothing {
   let i: Int = 0
   let total: Int = 0
   while (i < 10) {
-    let picked: Tag = tags[0].or(makeTag(`z`))
+    let picked: Tag = tags[0]
     tags[0] = makeTag(`c`)
     total = total + picked.name.count()
     i = i + 1
@@ -602,7 +602,7 @@ function or(share first: Array<Int>, share second: Array<Int>) -> Array<Int> {
 }
 
 function entrypoint() -> Nothing {
-  let rows: Array<Array<Int>> = [[1, 2]]
+  let rows: Map<Int, Array<Int>> = {0: [1, 2]}
   let found = rows.get(0)
   let backup: Array<Int> = [7]
   let picked = found.or(backup)
@@ -702,7 +702,7 @@ function entrypoint() -> Nothing {
   while (i < 20) {
     let rows: Array<Array<Int>> = [[1, 2]]
     let backup: Array<Int> = [7]
-    let picked: Array<Int> = rows[0].or(backup)
+    let picked: Array<Int> = rows[0]
     let seen: Int = picked.count()
     total = total + eat(rows) + seen
     i = i + 1
@@ -716,13 +716,13 @@ case!(
     JOINED_OWNERS_ESCAPE,
     "60\n",
     Balance::Heap,
-    "`rows[0].or(backup)` joins `backup` to `rows`' class; giving `rows` made the class escape, so `backup` (an owner of its own allocation) leaked per pass (High)"
+    "`rows[0]` joins `backup` to `rows`' class; giving `rows` made the class escape, so `backup` (an owner of its own allocation) leaked per pass (High)"
 );
 
 const JOINED_OWNERS_RETURNED: &str = "
 function choose(share rows: Array<Array<Int>>) -> Array<Int> {
   let backup: Array<Int> = [7]
-  let picked: Array<Int> = rows[0].or(backup)
+  let picked: Array<Int> = rows[0]
   return picked
 }
 
@@ -760,7 +760,7 @@ function pickSecond<T>(share first: T, share second: T) -> T {
 }
 
 function viaGet<T>(share all: Array<T>, share fallback: T) -> T {
-  return all.get(0).or(fallback)
+  return all.get(0)
 }
 
 function entrypoint() -> Nothing {
@@ -777,8 +777,8 @@ function entrypoint() -> Nothing {
   print(rows2.count())
   print(b.label)
   print(b.items.count())
-  print(all[0].or(a).label)
-  print(all[0].or(a).items.count())
+  print(all[0].label)
+  print(all[0].items.count())
 }
 ";
 

@@ -11,7 +11,7 @@ use super::node::{
     LetBindingNode, LintNode, MapLiteralNode, MatchArmNode, MatchNode, MethodCallNode,
     NumberLiteralNode, OptionsDefNode, ParameterNode, ParameterOwnership, PostfixOpNode,
     ReExportNode, ReturnNode, ShapeDefNode, ShapeLiteralNode, SpanOnlyNode, StringLiteralNode,
-    UnaryOpNode, WhileNode, WrappedCallNode,
+    TypeRef, UnaryOpNode, WhileNode, WrappedCallNode,
 };
 
 pub(super) fn from_item(item: &Item) -> LintNode<'_> {
@@ -50,6 +50,7 @@ fn function_def(function: &FunctionDecl) -> FunctionDefNode<'_> {
         parameters: function.params.iter().map(parameter).collect(),
         can_fail: function.errors_capable,
         is_exported: function.is_exported,
+        declaration: function,
         body: BlockRef(&function.body),
         span: &function.span,
     }
@@ -106,12 +107,17 @@ fn import_node(import: &ImportDecl) -> ImportNode<'_> {
                 })
                 .collect(),
             namespace_name: None,
+            namespace_name_span: None,
             span: &import.span,
         },
-        ImportKind::Namespace { local_name, .. } => ImportNode {
+        ImportKind::Namespace {
+            local_name,
+            local_name_span,
+        } => ImportNode {
             source: &import.source,
             names: Vec::new(),
             namespace_name: Some(local_name),
+            namespace_name_span: Some(local_name_span),
             span: &import.span,
         },
     }
@@ -163,6 +169,7 @@ pub(super) fn from_stmt(stmt: &Stmt) -> LintNode<'_> {
             name_span,
             is_const: *is_const,
             has_type_annotation: ty.is_some(),
+            type_annotation: ty.as_ref().map(TypeRef),
             value: ExprRef(value),
             span,
         }),

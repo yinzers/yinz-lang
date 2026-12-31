@@ -155,9 +155,9 @@ borrow_read_cost_medium_case! {
     // case: a plain-call `share` argument copied although no argument of the call writes its list
     shape_list_element_argument_without_writes_copies_nothing, "v0_3_m9_c6_cost_call_arg_shape_no_write.ynz", "2\n", 6, None;
     // case: a `let` of a `Maybe<Array>` and of its `.or` copying the payload array although the list is never written
-    let_of_a_maybe_array_element_without_writes_copies_no_payload, "v0_3_m9_c6_cost_maybe_array_let_no_write.ynz", "3\n", 6, None;
+    let_of_a_maybe_array_element_without_writes_copies_no_payload, "v0_3_m9_c6_cost_maybe_array_let_no_write.ynz", "3\n", 9, None;
     // case: a `let` of a `Maybe<Map>` and of its `.or` copying the payload map although the list is never written
-    let_of_a_maybe_map_element_without_writes_copies_no_payload, "v0_3_m9_c6_cost_maybe_map_let_no_write.ynz", "1\n", 12, None;
+    let_of_a_maybe_map_element_without_writes_copies_no_payload, "v0_3_m9_c6_cost_maybe_map_let_no_write.ynz", "1\n", 15, None;
     // case: an argument staged into a suspending callee's frame copied although nothing writes its place
     suspending_call_argument_without_writes_is_staged_without_a_copy, "v0_3_m9_c6_cost_suspending_call_no_write.ynz", "2\n", 7, None;
 }

@@ -1135,7 +1135,7 @@ plan_cases! {
         assert!(fate_of(&list, "moved").releases());
         assert_eq!(c1f_agreement(&output), Vec::<String>::new());
     }, "Bug: a binding a store moves (`heap_moves`) is also released at its scope exit (a double free of its boxes): the store owns it, so the moved binding is omitted and the new binding releases.";
-    a_name_declared_twice_in_a_function_feeds_no_release_read_to_the_guards: "function twice(flag: Boolean) -> Nothing {\n  let numbers = [1]\n  if (flag) {\n    let reading: Maybe<Int> = numbers.get(0)\n    print(`${reading.or(0)}`)\n  }\n  if (flag) {\n    let reading = [1, 2]\n    wait sleep(1)\n  }\n}\n", |output| {
+    a_name_declared_twice_in_a_function_feeds_no_release_read_to_the_guards: "function twice(flag: Boolean) -> Nothing {\n  let numbers = [1]\n  if (flag) {\n    let reading: Int = numbers.get(0)\n    print(`${reading}`)\n  }\n  if (flag) {\n    let reading = [1, 2]\n    wait sleep(1)\n  }\n}\n", |output| {
         assert_eq!(
             crossing_names(&output, "twice", Names::User),
             vec!["numbers".to_string()],
@@ -1202,7 +1202,7 @@ plan_cases! {
     two_field_reads_in_a_row_are_views_and_the_root_stays_the_owner: view_probe("  let leaf: Leaf = { label: `a` }\n  let mid: Mid = { leaf: leaf, tag: 1 }\n  let top: Top = { mid: mid, count: 2 }\n  let viewed = top.mid\n  let deeper = top.mid.leaf\n  print(deeper.label)\n  print(`${viewed.tag}`)\n"), |output| {
         assert_views_and_roots(&output, &["deeper", "viewed"], &["top"]);
     }, "Bug: a view that C1f records only for a one-step field read is listed as an owner when it reads through a chain of fields, an element or a map lookup (a double free of what the root still owns), or the view, not the root, founds the class: two field reads in a row.";
-    an_element_read_of_an_array_is_a_view: view_probe("  let first: Leaf = { label: `a` }\n  let leaves: Array<Leaf> = [first]\n  let picked = leaves[0]\n  print(`${picked.exists()}`)\n"), |output| {
+    an_element_read_of_an_array_is_a_view: view_probe("  let first: Leaf = { label: `a` }\n  let leaves: Array<Leaf> = [first]\n  let picked = leaves[0]\n  print(picked.label)\n"), |output| {
         assert_views_and_roots(&output, &["picked"], &["leaves"]);
     }, "Bug: a view that C1f records only for a one-step field read is listed as an owner when it reads through a chain of fields, an element or a map lookup (a double free of what the root still owns), or the view, not the root, founds the class: an element read of an array.";
     a_lookup_in_a_map_is_a_view: view_probe("  let leaf: Leaf = { label: `a` }\n  let table: Map<String, Leaf> = { `k`: leaf }\n  let found = table[`k`]\n  print(`${found.exists()}`)\n"), |output| {

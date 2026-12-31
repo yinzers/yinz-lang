@@ -26,15 +26,15 @@ function describe(share thing: Thing) -> String {
   return `none`
 }
 
-function fetch(share things: Array<Thing>, index: Int) -> Maybe<Thing> errors {
+function fetch(share things: Map<Int, Thing>, index: Int) -> Maybe<Thing> errors {
   let found = things.get(index)
   return found
 }
 
 function entrypoint() -> Nothing {
-  let things: Array<Thing> = []
+  let things: Map<Int, Thing> = {}
   let big: Big = { label: `kept`, count: 1 }
-  things.add(big)
+  things.set(0, big)
   let picked = fetch(things, 0)
   let value = picked.or(none)
   if (value.exists()) {

@@ -42,9 +42,14 @@ mod fixed_lengths;
 
 use crate::binding_names::{decl_key, DeclKey};
 use crate::fixed_length::{close_instances, length_parameters, FixedCalls, FixedInstances};
+use crate::out_of_bounds_literal::out_of_bounds_literal_error;
 use crate::release_plan::{
     heap_class_of, slot_held_type, EdgeKind, HeapClass, Moved, RawEntry, ReleaseReads, TypeTables,
 };
+use crate::unbuilt_collection_methods::{
+    unbuilt_collection_method, unbuilt_collection_method_diagnostic,
+};
+use crate::walked_place::ParamEffect;
 
 /// One give made while a loop body was being checked: where it happened, why the entries it
 /// reached are gone, and which entries those are. At the loop's end each is checked against the
@@ -586,6 +591,23 @@ fn literal_text(literal: &Expr, part_texts: &[String]) -> String {
 /// Source-shaped text for an expression in a diagnostic slot (`bucket.rows`, `matrix[0]`,
 /// `pick(bucket)`, `[a]`, …). Typeck has no source buffer, so this renders from the AST;
 /// it only needs to be recognizable, never byte-exact.
+struct CalleeParameters<'s> {
+    ownerships: &'s [Option<OwnershipModifier>],
+    places: &'s [Vec<crate::walked_place::WrittenPlace>],
+}
+
+fn walked_copy_name(walked: &[crate::walked_place::PlaceStep<'_>]) -> String {
+    use crate::walked_place::PlaceStep;
+    let named_by = match walked.last() {
+        Some(PlaceStep::Field(name) | PlaceStep::Root(name)) => Some(*name),
+        _ => match walked.first() {
+            Some(PlaceStep::Root(name)) => Some(*name),
+            _ => None,
+        },
+    };
+    named_by.map_or_else(|| "walkedCopy".to_string(), |name| format!("{name}Copy"))
+}
+
 fn expr_source_text(expr: &Expr) -> String {
     match expr {
         Expr::Ident(n, _) => n.clone(),
@@ -723,6 +745,7 @@ fn record_string_moves_of(
     binding_names: &crate::binding_names::BindingNames,
     local_fns: &HashSet<String>,
     imported_fns: &HashSet<String>,
+    suspension: crate::non_owned_reads::SuspensionFacts<'_>,
     ownership: &crate::effective_ownership::EffectiveOwnershipReport,
 ) -> (
     crate::string_ownership::StringMoves,
@@ -735,8 +758,38 @@ fn record_string_moves_of(
         binding_names,
         &callable,
         imported_fns,
+        suspension,
         ownership,
     )
+}
+
+fn cpu_supported_callees_if_spiking(
+    module: &Module,
+    sig_table: &SignatureTable,
+    ownership: &crate::effective_ownership::EffectiveOwnershipReport,
+    spiking_is_off: bool,
+) -> HashSet<String> {
+    if spiking_is_off {
+        HashSet::new()
+    } else {
+        crate::independence::cpu_supported_callees(module, sig_table, ownership)
+    }
+}
+
+fn suspending_fn_names(
+    sig_table: &SignatureTable,
+    generic_fn_table: &GenericFnTable,
+    may_pause_after_promotion: &HashSet<String>,
+) -> HashSet<String> {
+    let plain = sig_table.fns.iter();
+    let generic = generic_fn_table.fns.iter();
+    plain
+        .map(|(name, sig)| (name, sig.suspends))
+        .chain(generic.map(|(name, sig)| (name, sig.suspends)))
+        .filter(|(_, suspends)| *suspends)
+        .map(|(name, _)| name.clone())
+        .chain(may_pause_after_promotion.iter().cloned())
+        .collect()
 }
 
 /// The record of the temporaries of `module` (`crate::temporaries`), for the finished check.
@@ -1247,6 +1300,7 @@ fn check_one_pass(
         imported_fn_names,
         local_fn_names: local_fn_names(module),
         expr_types: HashMap::new(),
+        list_read_bindings: HashSet::new(),
         diags,
         scope: Scope::new(),
         current_fn_name: String::new(),
@@ -1276,6 +1330,7 @@ fn check_one_pass(
         inside_background: false,
         current_fn_suspends: false,
         current_fn_reassigned_names: HashSet::new(),
+        promoted_array_lengths: HashMap::new(),
         may_pause_after_promotion: crate::cpu_hosts::may_pause_after_promotion(
             module,
             sig_table,
@@ -1319,6 +1374,20 @@ fn check_one_pass(
         &binding_names,
         &checker.local_fn_names,
         checker.imported_fn_names,
+        crate::non_owned_reads::SuspensionFacts {
+            suspending_fns: &suspending_fn_names(
+                checker.sig_table,
+                checker.generic_fn_table,
+                &checker.may_pause_after_promotion,
+            ),
+            cpu_supported_callees: &cpu_supported_callees_if_spiking(
+                module,
+                checker.sig_table,
+                checker.ownership,
+                checker.kernel_mode || checker.no_auto_parallel,
+            ),
+            back_edge_yield_fns: &checker.back_edge_yield_admitted,
+        },
         checker.ownership,
     );
     let transfers = checker.transfers.finish(&binding_names, &non_owned_reads);
@@ -1432,6 +1501,7 @@ pub fn check_with_kernel_mode(
         imported_fn_names: &no_imports,
         local_fn_names: local_fn_names(module),
         expr_types: HashMap::new(),
+        list_read_bindings: HashSet::new(),
         diags,
         scope: Scope::new(),
         current_fn_name: String::new(),
@@ -1461,6 +1531,7 @@ pub fn check_with_kernel_mode(
         inside_background: false,
         current_fn_suspends: false,
         current_fn_reassigned_names: HashSet::new(),
+        promoted_array_lengths: HashMap::new(),
         may_pause_after_promotion: HashSet::new(),
         bg_inferred: HashMap::new(),
         arc_loop_hoists: HashMap::new(),
@@ -1499,6 +1570,20 @@ pub fn check_with_kernel_mode(
         &binding_names,
         &checker.local_fn_names,
         checker.imported_fn_names,
+        crate::non_owned_reads::SuspensionFacts {
+            suspending_fns: &suspending_fn_names(
+                checker.sig_table,
+                checker.generic_fn_table,
+                &checker.may_pause_after_promotion,
+            ),
+            cpu_supported_callees: &cpu_supported_callees_if_spiking(
+                module,
+                checker.sig_table,
+                checker.ownership,
+                checker.kernel_mode || checker.no_auto_parallel,
+            ),
+            back_edge_yield_fns: &checker.back_edge_yield_admitted,
+        },
         checker.ownership,
     );
     let transfers = checker.transfers.finish(&binding_names, &non_owned_reads);
@@ -1889,6 +1974,7 @@ struct Checker<'b> {
     // These accumulate results across the entire module; they are NOT reset
     // between functions.
     expr_types: HashMap<(usize, usize), Type>,
+    list_read_bindings: HashSet<(usize, usize)>,
     diags: DiagnosticBucket,
     /// Accumulated monomorphization entries for all generic call sites in this module.
     mono_table: MonomorphizationTable,
@@ -1997,6 +2083,7 @@ struct Checker<'b> {
     /// ships in M3).
     current_fn_suspends: bool,
     current_fn_reassigned_names: HashSet<String>,
+    promoted_array_lengths: HashMap<(usize, usize), usize>,
     /// The functions that may be state machines although they do not suspend: CPU-promotion
     /// candidates and their callers (`queries::may_pause_after_promotion`).
     may_pause_after_promotion: HashSet<String>,
@@ -2282,6 +2369,16 @@ impl<'b> Checker<'b> {
 
         self.current_fn_reassigned_names.clear();
         collect_reassigned_names(&f.body.stmts, &mut self.current_fn_reassigned_names);
+        let promoted_lets = crate::array_promotion::promoted_array_lets(&f.body);
+        self.promoted_array_lengths = promoted_lets
+            .into_iter()
+            .map(|promoted| {
+                (
+                    (promoted.name_span.start, promoted.name_span.end),
+                    promoted.length,
+                )
+            })
+            .collect();
 
         self.scope.push();
 
@@ -2896,6 +2993,7 @@ impl<'b> Checker<'b> {
     /// Generic bodies are checked with TypeParam types in scope. No return-path
     /// analysis at P3a — the generic signature is trusted; codegen verifies per-instantiation.
     fn check_generic_function_body(&mut self, f: &FunctionDecl) {
+        self.promoted_array_lengths.clear();
         self.binding_names.begin_function(&f.span);
         self.transfers.begin_function(&f.name);
         self.release.begin_function(&f.name, &f.body.span);
@@ -3791,6 +3889,26 @@ impl<'b> Checker<'b> {
         }
     }
 
+    fn promote_array_annotation(
+        &self,
+        name_span: &SourceSpan,
+        annotated_ty: Option<Type>,
+    ) -> Option<Type> {
+        let Some(length) = self
+            .promoted_array_lengths
+            .get(&(name_span.start, name_span.end))
+        else {
+            return annotated_ty;
+        };
+        match annotated_ty {
+            Some(Type::BuiltinArray { elem }) => Some(Type::BuiltinFixed {
+                elem,
+                size: crate::types::FixedLength::Known(*length),
+            }),
+            other => other,
+        }
+    }
+
     fn check_let(
         &mut self,
         is_const: bool,
@@ -3840,6 +3958,7 @@ impl<'b> Checker<'b> {
         }
         self.fixed_length_site = "on a local variable";
         let annotated_ty = annotation.map(|t| self.ast_type_to_type(t));
+        let annotated_ty = self.promote_array_annotation(name_span, annotated_ty);
         self.fixed_length_site = "here";
         let value_ty = self.infer_expr(value, annotated_ty.as_ref());
 
@@ -3961,6 +4080,10 @@ impl<'b> Checker<'b> {
         };
         let declaration = decl_key(name_span, name);
         let value_span = Some((value.span().start, value.span().end));
+        if self.is_list_position_read(value) {
+            self.list_read_bindings
+                .insert((name_span.start, name_span.end));
+        }
         self.declare_binding_of(
             name.to_string(),
             ScopeEntry {
@@ -5317,6 +5440,7 @@ impl<'b> Checker<'b> {
         self.check_stmts(&body.stmts);
         // After the body, so the receiver types of its method calls are known.
         self.check_walked_list_kept(var, iter, &iter_ty, body);
+        self.check_walked_collection_not_removed_from(var, iter, &iter_ty, body);
         self.end_loop_body(loop_mark, None, body);
         self.end_branch_arm(body);
         self.scope.pop();
@@ -5356,9 +5480,13 @@ impl<'b> Checker<'b> {
                 (span.clone(), format!("assigns `{released}`"), released)
             },
         );
-        let Some((span, write, released)) =
-            direct_write.or_else(|| self.call_freeing_walked_list(body, &walked))
-        else {
+        let call_write = || {
+            let (span, call_text, released) =
+                self.call_changing_walked_collection(body, &walked, ParamEffect::Assigns)?;
+            let write = format!("calls `{call_text}`, which assigns `{released}`");
+            Some((span, write, released))
+        };
+        let Some((span, write, released)) = direct_write.or_else(call_write) else {
             return;
         };
         let walked_text = expr_source_text(iter);
@@ -5367,14 +5495,7 @@ impl<'b> Checker<'b> {
             Type::String => "string",
             _ => "list",
         };
-        let copy_name = match walked.last() {
-            Some(crate::walked_place::PlaceStep::Field(name))
-            | Some(crate::walked_place::PlaceStep::Root(name)) => format!("{name}Copy"),
-            _ => match walked.first() {
-                Some(crate::walked_place::PlaceStep::Root(name)) => format!("{name}Copy"),
-                _ => "walkedCopy".to_string(),
-            },
-        };
+        let copy_name = walked_copy_name(&walked);
         self.diags.push(registry_diag(
             span,
             DiagnosticKind::WalkedListWrittenInLoop,
@@ -5389,13 +5510,54 @@ impl<'b> Checker<'b> {
         ));
     }
 
-    /// The first call in `body` that passes the walked root, or a prefix of the walked place, to a
-    /// parameter whose function writes the walked place or a prefix of it: where the call is, how
-    /// the diagnostic words it, and the place it writes. A callee the call form cannot name (a
-    /// generic one, a method of another receiver type) is not a user function here and is skipped.
-    ///
-    /// O(size of the body * path length * written places) time.
-    fn call_freeing_walked_list(
+    fn check_walked_collection_not_removed_from(
+        &mut self,
+        loop_variable: &str,
+        iter: &Expr,
+        iter_ty: &Type,
+        body: &Block,
+    ) {
+        let walked_kind = match iter_ty {
+            Type::BuiltinArray { .. } => "list",
+            Type::BuiltinMap { .. } => "map",
+            _ => return,
+        };
+        let Some(walked) = crate::walked_place::walked_place_steps(iter) else {
+            return;
+        };
+        let Some((call_span, call_text, removed_from)) = self
+            .removal_from_walked_collection(body, &walked)
+            .or_else(|| self.call_changing_walked_collection(body, &walked, ParamEffect::Removes))
+        else {
+            return;
+        };
+        let walked_text = expr_source_text(iter);
+        let copy_name = walked_copy_name(&walked);
+        let slots = [
+            ("loopVariable", loop_variable),
+            ("walked", walked_text.as_str()),
+            ("walkedKind", walked_kind),
+            ("call", call_text.as_str()),
+            ("removedFrom", removed_from.as_str()),
+            ("copyName", copy_name.as_str()),
+        ];
+        let diagnostic = match iter_ty {
+            Type::BuiltinMap { .. } => registry_diag_template(
+                call_span,
+                DiagnosticKind::WalkedCollectionRemovedFromInLoop,
+                "WalkedCollectionRemovedFromInLoopMap",
+                &slots,
+            ),
+            _ => registry_diag(
+                call_span,
+                DiagnosticKind::WalkedCollectionRemovedFromInLoop,
+                &slots,
+            ),
+        };
+        self.diags.push(diagnostic);
+    }
+
+    fn removal_from_walked_collection(
         &self,
         body: &Block,
         walked: &[crate::walked_place::PlaceStep<'_>],
@@ -5403,41 +5565,137 @@ impl<'b> Checker<'b> {
         let mut found = None;
         for stmt in &body.stmts {
             crate::walked_place::visit_calls_in_stmt(stmt, &mut |site| {
+                if found.is_some() || !site.is_method_form || site.callee != "remove" {
+                    return;
+                }
+                let receiver = site.arguments[0];
+                let receiver_span = receiver.span();
+                let on_a_collection = matches!(
+                    self.expr_types
+                        .get(&(receiver_span.start, receiver_span.end)),
+                    Some(Type::BuiltinArray { .. } | Type::BuiltinMap { .. })
+                );
+                let Some(removed) = crate::walked_place::place_steps(receiver) else {
+                    return;
+                };
+                if on_a_collection
+                    && crate::walked_place::removal_shortens_walked_collection(&removed, walked)
+                {
+                    found = Some((
+                        site.call.span().clone(),
+                        expr_source_text(site.call),
+                        crate::walked_place::place_text(&removed),
+                    ));
+                }
+            });
+            if found.is_some() {
+                break;
+            }
+        }
+        found
+    }
+
+    fn callee_effects_on_parameters(
+        &self,
+        callee: &str,
+        argument_count: usize,
+        method_receiver_type: Option<&Type>,
+        effect: ParamEffect,
+    ) -> Option<CalleeParameters<'_>> {
+        if let Some(sig) = self.sig_table.fns.get(callee) {
+            let receiver_fits = method_receiver_type.map_or(true, |ty| ty == &sig.params[0].1);
+            if sig.params.len() != argument_count || !receiver_fits {
+                return None;
+            }
+            let places = match effect {
+                ParamEffect::Assigns => &sig.written_param_places,
+                ParamEffect::Removes => &sig.removed_param_places,
+            };
+            return Some(CalleeParameters {
+                ownerships: &sig.param_ownerships,
+                places,
+            });
+        }
+        let generic = self.generic_fn_table.fns.get(callee)?;
+        let receiver_fits = method_receiver_type.map_or(true, |ty| {
+            crate::generics::parameter_type_accepts(&generic.params[0].1, ty)
+        });
+        if generic.params.len() != argument_count || !receiver_fits {
+            return None;
+        }
+        let places = match effect {
+            ParamEffect::Assigns => &generic.written_param_places,
+            ParamEffect::Removes => &generic.removed_param_places,
+        };
+        Some(CalleeParameters {
+            ownerships: &generic.param_ownerships,
+            places,
+        })
+    }
+
+    /// The first call in `body` that passes the walked root, or a prefix of the walked place, to a
+    /// parameter whose function (a generic one too) has `effect` on the walked place or a prefix
+    /// of it: where the call is, how it reads in a diagnostic, and the place it changes.
+    ///
+    /// O(size of the body * path length * places) time.
+    fn call_changing_walked_collection(
+        &self,
+        body: &Block,
+        walked: &[crate::walked_place::PlaceStep<'_>],
+        effect: ParamEffect,
+    ) -> Option<(SourceSpan, String, String)> {
+        let mut found = None;
+        for stmt in &body.stmts {
+            crate::walked_place::visit_calls_in_stmt(stmt, &mut |site| {
                 if found.is_some() {
                     return;
                 }
-                let Some(sig) = self.sig_table.fns.get(site.callee) else {
+                let receiver_type = if site.is_method_form {
+                    let receiver_span = site.arguments[0].span();
+                    let Some(receiver_type) = self
+                        .expr_types
+                        .get(&(receiver_span.start, receiver_span.end))
+                    else {
+                        return;
+                    };
+                    Some(receiver_type)
+                } else {
+                    None
+                };
+                let Some(callee) = self.callee_effects_on_parameters(
+                    site.callee,
+                    site.arguments.len(),
+                    receiver_type,
+                    effect,
+                ) else {
                     return;
                 };
-                if sig.params.len() != site.arguments.len() {
-                    return;
-                }
-                if site.is_method_form {
-                    let receiver_span = site.arguments[0].span();
-                    let receiver_ty = self
-                        .expr_types
-                        .get(&(receiver_span.start, receiver_span.end));
-                    if receiver_ty != Some(&sig.params[0].1) {
-                        return;
-                    }
-                }
                 for (position, argument) in site.arguments.iter().enumerate() {
-                    let Some(through_parameter) = sig.written_param_places.get(position) else {
+                    let Some(through_parameter) = callee.places.get(position) else {
                         continue;
                     };
-                    let written_places = crate::walked_place::places_written_by_call(
+                    let changed_places = crate::walked_place::places_written_by_call(
                         argument,
-                        sig.param_ownerships.get(position).and_then(Option::as_ref),
+                        callee.ownerships.get(position).and_then(Option::as_ref),
                         through_parameter,
                     );
-                    for written in written_places {
-                        if crate::walked_place::write_frees_walked_list(&written, walked, false) {
-                            let released = crate::walked_place::place_text(&written);
-                            let write = format!(
-                                "calls `{}`, which assigns `{released}`",
-                                expr_source_text(site.call)
-                            );
-                            found = Some((site.call.span().clone(), write, released));
+                    for changed in changed_places {
+                        let hits_walked = match effect {
+                            ParamEffect::Assigns => crate::walked_place::write_frees_walked_list(
+                                &changed, walked, false,
+                            ),
+                            ParamEffect::Removes => {
+                                crate::walked_place::removal_shortens_walked_collection(
+                                    &changed, walked,
+                                )
+                            }
+                        };
+                        if hits_walked {
+                            found = Some((
+                                site.call.span().clone(),
+                                expr_source_text(site.call),
+                                crate::walked_place::place_text(&changed),
+                            ));
                             return;
                         }
                     }
@@ -5909,6 +6167,9 @@ impl<'b> Checker<'b> {
             } => {
                 let recv_ty = self.infer_expr(receiver, None);
                 let _idx_ty = self.infer_expr(index, Some(&Type::Int));
+                if let Some(diagnostic) = out_of_bounds_literal_error(&recv_ty, index) {
+                    self.diags.push(diagnostic);
+                }
                 match &recv_ty {
                     Type::BuiltinArray { elem } | Type::BuiltinFixed { elem, .. } => {
                         if let Type::Dynamic { contract } = elem.as_ref() {
@@ -5921,9 +6182,7 @@ impl<'b> Checker<'b> {
                                 ));
                             return Type::Error;
                         }
-                        Type::Maybe {
-                            inner: elem.clone(),
-                        }
+                        elem.as_ref().clone()
                     }
                     Type::BuiltinMap { key, val } => {
                         // Int literal as a `number` bracket key (`names[5]` on a
@@ -6317,11 +6576,11 @@ impl<'b> Checker<'b> {
                                 let arg_ty = self.infer_expr(receiver, None);
                                 let size = self.estimate_type_size_bytes(&arg_ty);
                                 if size > BACKGROUND_LARGE_COPY_BYTES {
-                                    self.diags.push(Diagnostic::warning(
-                                        arg.span().clone(),
-                                        format!("Copying {} bytes into a background task.", size),
-                                        "If you don't need the value after the spawn, remove the `.copy()` — the compiler will transfer ownership to the task without copying.",
-                                        "Transferring ownership is faster than copying for large values — the compiler does it automatically when the value is not used after the spawn. Use `.copy()` only when you need to keep using the value in the caller after the spawn.",
+                                    self.diags.push(crate::large_background_copy::diagnostic(
+                                        arg.span(),
+                                        size,
+                                        "",
+                                        "If you do not read the value after this line, remove the `.copy()` and the compiler hands the value to the task without copying it.",
                                     ));
                                 }
                             }
@@ -6334,11 +6593,11 @@ impl<'b> Checker<'b> {
                                 let arg_ty = self.infer_expr(arg, None);
                                 let size = self.estimate_type_size_bytes(&arg_ty);
                                 if size > BACKGROUND_LARGE_COPY_BYTES {
-                                    self.diags.push(Diagnostic::warning(
-                                        arg.span().clone(),
-                                        format!("Copying {} bytes into a background task (the compiler chose copy because the value is used after the spawn).", size),
-                                        "If you don't need the value after the spawn, restructure so the value is not read again — the compiler will transfer ownership instead of copying.",
-                                        "When a value is not read after the spawn point, the compiler transfers ownership to the background task without copying. When the value IS read after the spawn, the compiler makes a copy so both the caller and the task have their own independent value.",
+                                    self.diags.push(crate::large_background_copy::diagnostic(
+                                        arg.span(),
+                                        size,
+                                        " (the compiler chose to copy because the value is read after this line)",
+                                        "Restructure the code so the value is not read after this line, and the compiler hands it to the task without copying it.",
                                     ));
                                 }
                             }
@@ -6732,20 +6991,67 @@ impl<'b> Checker<'b> {
 
     fn returns_a_container_maybe(&self, value: &Expr) -> bool {
         let span = value.span();
-        matches!(
-            self.expr_types.get(&(span.start, span.end)),
-            Some(Type::Maybe { inner })
-                if crate::owned_copy::maybe_payload(inner)
+        match self.expr_types.get(&(span.start, span.end)) {
+            Some(Type::Maybe { inner }) => {
+                crate::owned_copy::maybe_payload(inner)
                     == crate::owned_copy::MaybePayload::Container
-        )
+            }
+            Some(element) => {
+                crate::owned_copy::maybe_payload(element)
+                    == crate::owned_copy::MaybePayload::Container
+                    && (self.reads_one_list_element(value) || self.is_list_read_binding(value))
+            }
+            None => false,
+        }
+    }
+
+    fn reads_one_list_element(&self, value: &Expr) -> bool {
+        let type_of = |expr: &Expr| {
+            let span = expr.span();
+            self.expr_types.get(&(span.start, span.end)).cloned()
+        };
+        crate::returned_containers::element_taken_from(value, &type_of).is_some()
+    }
+
+    fn is_list_read_binding(&self, value: &Expr) -> bool {
+        let Expr::Ident(name, _) = value else {
+            return false;
+        };
+        self.scope.lookup(name).is_some_and(|entry| {
+            self.list_read_bindings
+                .contains(&(entry.defined_at.start, entry.defined_at.end))
+        })
+    }
+
+    fn is_list_position_read(&self, value: &Expr) -> bool {
+        if matches!(value, Expr::Ident(..)) {
+            return self.is_list_read_binding(value);
+        }
+        let type_of = |expr: &Expr| {
+            let span = expr.span();
+            self.expr_types.get(&(span.start, span.end)).cloned()
+        };
+        crate::returned_containers::reads_one_list_position(value, &type_of)
+    }
+
+    fn push_list_read_gives_item(&mut self, span: SourceSpan, used: &str) {
+        self.diags.push(Diagnostic::error(
+            span,
+            format!(
+                "`.{used}` has nothing to check here: reading a list position gives the item itself."
+            ),
+            "Drop it and use the item directly. To read a position that may not exist, check it first: `if (position < items.count()) { ... }`.",
+            "A list read gives the item itself and stops the task when the position is past the end, so there is never a missing item to check for or to replace.",
+        ));
     }
 
     fn returns_a_maybe_of_type_parameter(&self, value: &Expr) -> bool {
         let span = value.span();
-        matches!(
-            self.expr_types.get(&(span.start, span.end)),
-            Some(Type::Maybe { inner }) if matches!(inner.as_ref(), Type::TypeParam { .. })
-        )
+        match self.expr_types.get(&(span.start, span.end)) {
+            Some(Type::Maybe { inner }) => matches!(inner.as_ref(), Type::TypeParam { .. }),
+            Some(Type::TypeParam { .. }) => self.reads_one_list_element(value),
+            _ => false,
+        }
     }
 
     fn holder_after_return(&self, name: &str) -> crate::returned_containers::HolderAfterReturn {
@@ -9686,6 +9992,16 @@ impl<'b> Checker<'b> {
             return Type::Error;
         }
 
+        if let Some(list_read) = receiver_expr {
+            if matches!(method, "or" | "exists")
+                && !matches!(receiver_ty, Type::Maybe { .. })
+                && self.is_list_position_read(list_read)
+            {
+                self.push_list_read_gives_item(method_span.clone(), method);
+                return Type::Error;
+            }
+        }
+
         // M6: reject `.toInt()` on bool — no silent 0/1 coercion.
         if *receiver_ty == Type::Bool && method == "toInt" {
             self.diags.push(Diagnostic::error(
@@ -9701,6 +10017,15 @@ impl<'b> Checker<'b> {
         // Primitive intrinsic methods (M2/M3 — toString, toFloat, etc.)
         if let Some(ret_ty) = self.intrinsics.lookup_method(receiver_ty, method) {
             return ret_ty;
+        }
+
+        if let Some(entry) = unbuilt_collection_method(receiver_ty, method) {
+            self.diags.push(unbuilt_collection_method_diagnostic(
+                method_span,
+                receiver_ty,
+                entry,
+            ));
+            return Type::Error;
         }
 
         // Every typed argument of a built-in method against its parameter, with the plain call
@@ -11280,6 +11605,10 @@ impl<'b> Checker<'b> {
             Type::Dynamic { contract } => contract.clone(),
             Type::Error => return Type::Error,
             other => {
+                if field == "value" && self.is_list_position_read(receiver) {
+                    self.push_list_read_gives_item(field_span.clone(), field);
+                    return Type::Error;
+                }
                 self.diags.push(Diagnostic::error(
                     field_span.clone(),
                     format!("`{}` values do not have fields.", type_name(other)),
@@ -12214,6 +12543,9 @@ impl<'b> Checker<'b> {
 
         let recv_ty = self.infer_expr(receiver, None);
         let _idx_ty = self.infer_expr(index, Some(&Type::Int));
+        if let Some(diagnostic) = out_of_bounds_literal_error(&recv_ty, index) {
+            self.diags.push(diagnostic);
+        }
         match &recv_ty {
             Type::BuiltinArray { elem } => {
                 let expected = elem.as_ref().clone();
@@ -13423,21 +13755,10 @@ fn block_contains_inferred_suspension(
     expr_types: &HashMap<(usize, usize), Type>,
 ) -> bool {
     block.stmts.iter().any(|stmt| match stmt {
-        Stmt::Expr(Expr::Call(c)) => is_suspending_call(c, suspending),
-        Stmt::Let {
-            value: Expr::Call(c),
-            ..
-        } => is_suspending_call(c, suspending),
-        // `return suspendingCall()` suspends before the return's scope-exit release runs, so a
-        // branch holding one suspends: the crossing scan must enter it to see that release read.
+        _ if stmt_root_suspends(stmt, suspending, expr_types) => true,
         Stmt::Return {
-            value: Some(Expr::Call(c)),
-            ..
-        } => is_suspending_call(c, suspending),
-        // v0.3-M4: a suspending conduit-method statement (`ch.send(v)` / `let x = ch.receive()`).
-        Stmt::Expr(e) | Stmt::Let { value: e, .. } if expr_is_conduit_suspend(e, expr_types) => {
-            true
-        }
+            value: Some(value), ..
+        } => return_value_suspends(value, suspending, expr_types),
         // Recurse into nested `if` bodies — a branch inside a branch can suspend.
         Stmt::If { body, .. } => {
             block_contains_wait(body)
@@ -13785,40 +14106,15 @@ fn has_top_level_let_before_suspension(
     for stmt in stmts {
         match stmt {
             // A suspension point before any top-level `let target` → the target is inner-only.
-            Stmt::Expr(Expr::Wait(_, _)) => return false,
-            Stmt::Expr(Expr::Call(c)) if is_suspending_call(c, suspending) => return false,
-            // v0.3-M4: a bare conduit-method suspension (`ch.send(v)` / `ch.receive()`).
-            Stmt::Expr(e) if expr_is_conduit_suspend(e, expr_types) => return false,
-            // v0.3-M4: a conduit-suspend result binding — target's own producing suspension
-            // makes it a top-level crossing candidate; a different binding's is a suspension.
-            Stmt::Let { name, value, .. } if expr_is_conduit_suspend(value, expr_types) => {
+            Stmt::Expr(e) if expr_suspends_the_task(e, expr_types, &|n| suspending.contains(n)) => {
+                return false;
+            }
+            // A result binding crosses by its OWN suspension, so it is a top-level crossing
+            // candidate; a different binding's suspension is a suspension point.
+            Stmt::Let { name, value, .. }
+                if expr_suspends_the_task(value, expr_types, &|n| suspending.contains(n)) =>
+            {
                 return name == target;
-            }
-            Stmt::Let {
-                name,
-                value: Expr::Wait(_, _),
-                ..
-            } if name == target => {
-                // The target itself is a result-binding of a wait — it crosses by its OWN
-                // wait, so it's a top-level crossing candidate.
-                return true;
-            }
-            Stmt::Let {
-                name,
-                value: Expr::Wait(_, _),
-                ..
-            } => {
-                // A DIFFERENT result-binding wait — counts as a suspension point.
-                let _ = name;
-                return false;
-            }
-            Stmt::Let {
-                name,
-                value: Expr::Call(c),
-                ..
-            } if is_suspending_call(c, suspending) && name != target => {
-                // A different result-binding via suspending call — suspension point.
-                return false;
             }
             // An `if` body containing a wait is a suspension point for the outer sequence.
             Stmt::If { body, .. }
@@ -13994,18 +14290,7 @@ fn first_top_level_suspension_idx(
 ) -> Option<usize> {
     for (i, stmt) in stmts.iter().enumerate() {
         match stmt {
-            Stmt::Expr(Expr::Wait(_, _)) => return Some(i),
-            Stmt::Expr(Expr::Call(c)) if is_suspending_call(c, suspending) => return Some(i),
-            // v0.3-M4: conduit-method suspension statements (`ch.send(v)` / `let x = ch.receive()`).
-            s if stmt_is_conduit_suspend(s, expr_types) => return Some(i),
-            Stmt::Let {
-                value: Expr::Wait(_, _),
-                ..
-            } => return Some(i),
-            Stmt::Let {
-                value: Expr::Call(c),
-                ..
-            } if is_suspending_call(c, suspending) => return Some(i),
+            _ if stmt_root_suspends(stmt, suspending, expr_types) => return Some(i),
             Stmt::If { body, .. }
                 if block_contains_wait(body)
                     || block_contains_inferred_suspension(body, suspending, expr_types) =>
@@ -15927,7 +16212,7 @@ fn stmt_is_cpu_spike_member(
 /// crossing and treat the two member binds as result-bindings (safe across their own join).
 ///
 /// Time: O(n) where n = stmts length  Space: O(1).
-fn cpu_spike_pair_first_index(
+pub(crate) fn cpu_spike_pair_first_index(
     stmts: &[Stmt],
     suspending: &std::collections::HashSet<&str>,
     cpu_supported: &std::collections::HashSet<&str>,
@@ -16122,26 +16407,14 @@ fn collect_crossings_in_stmts(
             // `declared_since_suspension` flush differently, and this is the ONE place
             // that classification is derived.
             let stmt_suspension: Option<SuspensionSite> = match stmt {
-                Stmt::Expr(Expr::Wait(_, _)) => Some(SuspensionSite::AtRoot),
-                Stmt::Expr(Expr::Call(c)) if is_suspending_call(c, suspending) => {
+                _ if stmt_root_suspends(stmt, suspending, expr_types) => {
                     Some(SuspensionSite::AtRoot)
                 }
-                // v0.3-M4: conduit-method suspension statements.
-                s if stmt_is_conduit_suspend(s, expr_types) => Some(SuspensionSite::AtRoot),
-                Stmt::Let {
-                    value: Expr::Wait(_, _),
-                    ..
-                } => Some(SuspensionSite::AtRoot),
-                Stmt::Let {
-                    value: Expr::Call(c),
-                    ..
-                } if is_suspending_call(c, suspending) => Some(SuspensionSite::AtRoot),
-                // `return suspendingCall()` suspends inside the return statement; the scope-exit
-                // release at that return reads the open locals after the suspension.
                 Stmt::Return {
-                    value: Some(Expr::Call(c)),
-                    ..
-                } if is_suspending_call(c, suspending) => Some(SuspensionSite::AtRoot),
+                    value: Some(value), ..
+                } if return_value_suspends(value, suspending, expr_types) => {
+                    Some(SuspensionSite::AtRoot)
+                }
                 Stmt::If { body, .. }
                     if block_suspends_m3d(
                         body,
@@ -16406,65 +16679,21 @@ fn collect_crossings_in_stmts(
             }
         } else {
             match stmt {
-                // Explicit bare top-level wait — all currently-declared locals cross.
-                Stmt::Expr(Expr::Wait(_, _)) => {
+                Stmt::Expr(e)
+                    if expr_suspends_the_task(e, expr_types, &|n| suspending.contains(n)) =>
+                {
                     past_wait = true;
                 }
-                // Inferred-suspension bare call (no `wait` keyword) at statement position.
-                // Under M2 inference this lowers to the same state-machine step as an
-                // explicit `wait`, so locals declared before it must not be read after.
-                Stmt::Expr(Expr::Call(c)) if is_suspending_call(c, suspending) => {
-                    past_wait = true;
-                }
-                // `return suspendingCall()`: the return's own release reads the locals after the suspension.
                 Stmt::Return {
-                    value: Some(Expr::Call(c)),
-                    ..
-                } if is_suspending_call(c, suspending) => {
+                    value: Some(value), ..
+                } if return_value_suspends(value, suspending, expr_types) => {
                     past_wait = true;
                 }
-                // v0.3-M4: bare conduit-method suspension (`ch.send(v)` / `ch.receive()`).
-                Stmt::Expr(e) if expr_is_conduit_suspend(e, expr_types) => {
-                    past_wait = true;
-                }
-                // v0.3-M4: conduit-suspend result binding (`let x = ch.receive()`) — safe
-                // across its OWN producing suspension; a crossing candidate for later ones.
-                Stmt::Let { name, value, .. } if expr_is_conduit_suspend(value, expr_types) => {
-                    past_wait = true;
-                    if !declared.contains(name)
-                        && !param_names.contains(&name.as_str())
-                        && !declared_since_suspension.contains(name)
-                    {
-                        declared_since_suspension.push(name.clone());
-                    }
-                }
-                // `let name = wait expr` — name is safe across its OWN producing suspension
-                // (the state machine writes it to the frame, resumes with it available), but
-                // is a crossing candidate for every LATER suspension. Defer tracking to
-                // `declared_since_suspension`; it flushes into `declared` when the next
-                // suspension is encountered, making it catchable only then.
-                Stmt::Let {
-                    name,
-                    value: Expr::Wait(_, _),
-                    ..
-                } => {
-                    past_wait = true;
-                    if !declared.contains(name)
-                        && !param_names.contains(&name.as_str())
-                        && !declared_since_suspension.contains(name)
-                    {
-                        declared_since_suspension.push(name.clone());
-                    }
-                }
-                // `let name = suspending_call()` — same semantics as the explicit-wait form.
-                // Safe across its OWN producing suspension; a crossing candidate only for
-                // subsequent suspensions. Defer into `declared_since_suspension` for the same
-                // reason as the `wait` arm above.
-                Stmt::Let {
-                    name,
-                    value: Expr::Call(c),
-                    ..
-                } if is_suspending_call(c, suspending) => {
+                // A result binding is safe across its OWN producing suspension and a crossing
+                // candidate for later ones: it waits in `declared_since_suspension`.
+                Stmt::Let { name, value, .. }
+                    if expr_suspends_the_task(value, expr_types, &|n| suspending.contains(n)) =>
+                {
                     past_wait = true;
                     if !declared.contains(name)
                         && !param_names.contains(&name.as_str())
@@ -17371,10 +17600,62 @@ fn is_suspending_call(
     c: &ynz_ast::nodes::CallExpr,
     suspending: &std::collections::HashSet<&str>,
 ) -> bool {
-    if let Some(name) = call_name(c) {
-        return suspending.contains(name.as_str()) || is_base_suspension_intrinsic(name.as_str());
+    call_suspends(c, &|name| suspending.contains(name))
+}
+
+fn call_suspends(c: &ynz_ast::nodes::CallExpr, callee_suspends: &dyn Fn(&str) -> bool) -> bool {
+    match call_name(c) {
+        Some(name) => callee_suspends(name.as_str()) || is_base_suspension_intrinsic(name.as_str()),
+        None => false,
     }
-    false
+}
+
+pub(crate) fn expr_suspends_the_task(
+    expr: &Expr,
+    expr_types: &HashMap<(usize, usize), Type>,
+    callee_suspends: &dyn Fn(&str) -> bool,
+) -> bool {
+    match expr {
+        Expr::Wait(..) => true,
+        Expr::Call(call) => call_suspends(call, callee_suspends),
+        other => {
+            expr_is_conduit_suspend(other, expr_types)
+                || expr_is_ufcs_suspending_call(other, expr_types, callee_suspends)
+        }
+    }
+}
+
+pub(crate) fn expr_is_suspension_point(
+    expr: &Expr,
+    expr_types: &HashMap<(usize, usize), Type>,
+    callee_suspends: &dyn Fn(&str) -> bool,
+) -> bool {
+    matches!(expr, Expr::Background(..))
+        || expr_suspends_the_task(expr, expr_types, callee_suspends)
+}
+
+fn stmt_root_suspends(
+    stmt: &Stmt,
+    suspending: &std::collections::HashSet<&str>,
+    expr_types: &HashMap<(usize, usize), Type>,
+) -> bool {
+    match stmt {
+        Stmt::Expr(expr) | Stmt::Let { value: expr, .. } => {
+            expr_suspends_the_task(expr, expr_types, &|name| suspending.contains(name))
+        }
+        _ => false,
+    }
+}
+
+fn return_value_suspends(
+    value: &Expr,
+    suspending: &std::collections::HashSet<&str>,
+    expr_types: &HashMap<(usize, usize), Type>,
+) -> bool {
+    match value {
+        Expr::Call(call) => is_suspending_call(call, suspending),
+        other => expr_is_ufcs_suspending_call(other, expr_types, &|name| suspending.contains(name)),
+    }
 }
 
 /// Extract the function name from a `CallExpr`'s callee, if it's a bare `Ident`.
@@ -17505,7 +17786,8 @@ fn suggest_conversion(lhs: &Type, rhs: &Type) -> String {
         (Type::Number { .. }, Type::Float) | (Type::Float, Type::Number { .. }) => {
             "Converting between `Number` and `Float` can lose precision either way. \
              Use `.toFloat()` to convert `Number` → `Float` (loses decimal precision), \
-             or `.toNumber()` to convert `Float` → `Number` (may lose binary precision)."
+             or `.toNumber()` to convert `Float` → `Number` (keeps the digits the `Float` prints, \
+             rounding it already has included)."
                 .to_string()
         }
         _ => "Check that both sides have the same type.".to_string(),

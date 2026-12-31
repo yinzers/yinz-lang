@@ -15,5 +15,5 @@ function entrypoint() -> Nothing {
   let fallback: Array<Int> = []
   let pickedArray = got.or(fallback)
   print(pickedArray.count())
-  print(pickedArray[0].or(-1))
+  print(pickedArray[0])
 }

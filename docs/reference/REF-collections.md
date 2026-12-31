@@ -4,7 +4,7 @@ description: "Three ways to hold multiple values."
 tags:
   - "yinz-compiler"
 created_at: "2026-05-12"
-updated_at: "2026-11-20"
+updated_at: "2026-12-29"
 status: "active"
 author: "patrick"
 metadata:
@@ -215,7 +215,7 @@ function entrypoint() -> Nothing {
   let rgb: Fixed<Int> = [255, 128, 0]
   rgb[1] = 200            // OK — size unchanged
   rgb.set(1, 100)         // same thing, longer form
-  print(rgb[1].or(0))
+  print(rgb[1])
 }
 ```
 
@@ -255,9 +255,9 @@ Output:
 
 ---
 
-## Safe access — brackets are shorthand for .get()
+## Reading by position — brackets are shorthand for .get()
 
-Reading by index uses brackets, which is shorthand for `.get()`. Both forms return `Maybe<T>` — never a bare value, so an index that is too big can't crash your program:
+Reading by position uses brackets, which is shorthand for `.get()`. On an `Array<T>` or a `Fixed<T>`, both forms give you the item itself, and both stop your task when the position holds no item:
 
 ```ynz
 shape Player {
@@ -268,49 +268,65 @@ shape Player {
 function entrypoint() -> Nothing {
   let roster: Array<Player> = [{ name: `Alice`, health: 100 }]
 
-  let thirdPlayer = roster[3]          // shorthand for roster.get(3)
-  let samePlayer = roster.get(3)       // same thing, longer form
-  // both return: Maybe<Player>
+  let firstPlayer = roster[0]          // shorthand for roster.get(0)
+  let samePlayer = roster.get(0)       // same thing, longer form
+  print(firstPlayer.name)
+  print(samePlayer.health)
+}
+```
 
-  if (thirdPlayer.exists()) {
-    print(thirdPlayer.value.name)
+Output:
+
+```text
+Alice
+100
+```
+
+A position the list does not hold (past the end, or below 0) stops your task. The message names the position, how many items the list holds, and the line of the read:
+
+```ynz
+function entrypoint() -> Nothing {
+  let scores: Array<Int> = [10, 20, 30]
+  print(scores[5])
+}
+```
+
+```text
+RUNTIME ERROR: array read out of range (index 5, count 3) at main.ynz:3:9
+
+  Check that the item exists before reading it:
+    if (position < items.count()) { let item = items[position] }
+
+  Why: Reading by position gives you the item itself, so there has to be an item at that position. Position 5 has no item, because the array holds 3 items (positions 0 to 2). Yinz stops here instead of inventing a value.
+```
+
+When you are not sure the position exists, check it first:
+
+```ynz
+function entrypoint() -> Nothing {
+  let scores: Array<Int> = [10, 20, 30]
+  let position = 5
+  if (position < scores.count()) {
+    print(scores[position])
+  } else {
+    print(0)
   }
-  print(samePlayer.exists())
 }
 ```
 
 Output:
 
 ```text
-false
+0
 ```
 
-Or give it a default, so you get a plain `Player` back:
+`.first()` and `.last()` work the same way: they give the item itself, and they stop your task when the list is empty. Check `.count()` first when a list may be empty.
 
-```ynz
-shape Player {
-  name: String
-  health: Int
-}
-
-function entrypoint() -> Nothing {
-  let roster: Array<Player> = [{ name: `Alice`, health: 100 }]
-  let defaultPlayer: Player = { name: `Guest`, health: 1 }
-  let foundPlayer = roster.get(5)                 // a maybe: the Player, or nothing
-  let player = foundPlayer.or(defaultPlayer)      // always a Player
-  print(player.name)
-}
-```
-
-Output:
-
-```text
-Guest
-```
-
-The same rule applies to all collections — `Array<T>`, `Fixed<T>`, `Map<K, V>`, and `String`. Every access that might not exist returns `Maybe`. An index past the end never crashes a read.
+A `Map<K, V>` and a `String` read differently, because a missing key or a short word is an ordinary answer, not a mistake. `.get(key)` on a map gives a `Maybe<V>`, and `.get(position)` on a `String` gives a `Maybe<String>`. Both give `none` when there is nothing to give. See [Maybe Types](REF-maybe.md).
 
 **Brackets and `.get()` both work:** brackets are the everyday shorthand. `.get()` is the long form — use it when you want the code to say exactly what it does.
+
+Inside a `background` task, only that task stops (see "When the task fails" in the concurrency reference).
 
 ---
 
@@ -331,7 +347,7 @@ function entrypoint() -> Nothing {
   roster[0] = { name: `Dana`, health: 70 }      // shorthand for roster.set(0, ...)
   scores[`alice`] = 75                          // shorthand for scores.set(`alice`, 75)
 
-  print(roster[0].or({ name: `none`, health: 0 }).name)
+  print(roster[0].name)
   print(scores[`alice`].or(0))
 }
 ```
@@ -414,7 +430,7 @@ function entrypoint() -> Nothing {
   let start: Position = { x: 1.0, y: 2.0 }
   path.add(start.copy())
   start.x = 99.0
-  print(path[0].or({ x: 0.0, y: 0.0 }).x)    // the element inside path still has x == 1.0
+  print(path[0].x)    // the element inside path still has x == 1.0
 }
 ```
 
@@ -437,7 +453,7 @@ shape Position {
 function entrypoint() -> Nothing {
   let path: Array<Position> = [{ x: 1.0, y: 2.0 }]
   path[0] = { x: 99.0, y: 2.0 }
-  print(path[0].or({ x: 0.0, y: 0.0 }).x)
+  print(path[0].x)
 }
 ```
 
@@ -453,10 +469,10 @@ Output:
 
 Write these after the collection, like `roster.count()`:
 
-- `.get(index)` — item at position. Gives a `Maybe<T>`: safe, it is `none` if the position is out of bounds.
+- `.get(index)` — item at position. Gives the item itself, and stops your task if the position holds no item.
 - `.set(index, value)` — replace the item at that position.
-- `.first()` — first item. Gives a `Maybe<T>`.
-- `.last()` — last item. Gives a `Maybe<T>`.
+- `.first()` — first item. Gives the item itself, and stops your task if the list is empty.
+- `.last()` — last item. Gives the item itself, and stops your task if the list is empty.
 - `.count()` — number of items. Gives an `Int`.
 - `.contains(value)` — is this value in the collection? Gives a `Boolean`. Works on `Array<T>`.
 
@@ -542,9 +558,128 @@ true
 
 ## Functions you call with a dot — array only
 
-This one changes the array itself, so it only works on a list that can change size:
+These change the array itself, so they only work on a list that can change size:
 
 - `.add(item)` — add an item at the end.
+- `.remove(index)` — take the item at that position out of the array and give it to you. The items after it move up one place.
+
+### Taking an item out — `.remove(index)`
+
+`.remove(index)` gives you the item itself, not a `Maybe<T>`, and the array no longer holds it:
+
+```ynz
+function entrypoint() -> Nothing {
+  let names: Array<String> = [`Alice`, `Bob`, `Carol`]
+  let removed = names.remove(1)
+  print(removed)
+  print(names.count())
+  print(names.get(1))
+}
+```
+
+Output:
+
+```text
+Bob
+2
+Carol
+```
+
+The position must exist. A position past the end, or below 0, stops your task with an error that names the position and how many items the array holds. Check `.count()` first when you are not sure.
+
+A `for` loop cannot remove from the array it is walking. The loop counts how many items the array holds once, before it starts. Removing an item leaves the array one shorter and moves the items after it up one place, so the loop would skip the item after each removed one and finally reach places where no item is left. The compiler refuses it, both when the `.remove` is written in the loop and when a function the loop calls does the removing, even through other functions or a generic function.
+
+To remove while you walk, walk a copy and remove from the original:
+
+```ynz
+function entrypoint() -> Nothing {
+  let names: Array<String> = [`Alice`, `Bob`, `Carol`]
+  let namesCopy = names.copy()
+  for (name in namesCopy) {
+    if (name == `Bob`) {
+      names.remove(1)
+    }
+  }
+  print(names.count())
+}
+```
+
+Output:
+
+```text
+2
+```
+
+Here is what the refusal looks like, when the removing happens inside a function:
+
+```ynz
+function dropFirst(lend names: Array<String>) -> Nothing {
+  names.remove(0)
+}
+
+function entrypoint() -> Nothing {
+  let names: Array<String> = [`Alice`, `Bob`, `Carol`]
+  for (name in names) {
+    dropFirst(names)
+  }
+}
+```
+
+The error starts with:
+
+```text
+Error: The `for` loop over `names` calls `dropFirst(names)`, which removes an item from `names`. That changes the list the loop is still walking.
+```
+
+It then shows the walk-a-copy fix above and says why.
+
+Adding to the array inside the loop is allowed. The loop visits the items the array held when it started, and the new items are not visited.
+
+---
+
+## Methods that are not built yet
+
+Yinz plans more collection methods than it can run today. If you write one, the compiler stops with a "not built yet" error that shows what to write instead:
+
+```ynz error
+function entrypoint() -> Nothing {
+  let scores: Array<Int> = [30, 10, 20]
+  let topTwo = scores.limit(2)
+  print(topTwo.count())
+}
+```
+
+The compiler stops with:
+
+```text
+Error: `limit` is not built yet on `Array<Int>`.
+   ╭─[ main.ynz:3:23 ]
+   │
+ 3 │   let topTwo = scores.limit(2)
+   │                       ──┬──
+   │                         ╰──── Loop over the items and add to a new `Array` only while it holds fewer than the number you want. For example:
+let scores: Array<Int> = [30, 10, 20]
+let topScores: Array<Int> = []
+for (score in scores) {
+  if (topScores.count() < 2) {
+    topScores.add(score)
+  }
+}
+print(topScores.count())
+   │
+   │ Note: Yinz plans `limit` for `Array<Int>`, but the working version has not been written yet, so a program that used it could never be turned into something you can run. Stopping here tells you now, before more of your code depends on it. It ships in a later version.
+───╯
+```
+
+The methods you can use today:
+
+| Type | Built |
+|---|---|
+| `Array<T>` | `count`, `add`, `get`, `first`, `last`, `set`, `contains`, `copy` |
+| `Fixed<T>` | `count`, `get`, `first`, `last`, `set`, `copy` |
+| `Map<K, V>` | `count`, `has`, `get`, `set` |
+
+These are not built yet: on `Array<T>`, `removeFirst`, `removeLast`, `clear`, `sort`, `sortFast`, `sortStrict`, `filter`, `unique`, `limit`, `map`, `concat`, `append`, `prepend` and `find`; on `Fixed<T>`, `contains`, `sort`, `sortFast`, `sortStrict`, `filter`, `unique`, `limit`, `find`, `concat`, `append` and `prepend`; on `Map<K, V>`, `clear` and `find`. For a map, `.get(key)` does what `.find(key)` would.
 
 ---
 
@@ -577,7 +712,63 @@ Functions you call on a map:
 - `.get(key)` — gives a `Maybe<V>` (might not exist — see [Maybe Types](REF-maybe.md)).
 - `.set(key, value)` — add or update one key.
 - `.has(key)` — does the key exist? Gives a `Boolean`.
+- `.remove(key)` — take one entry out and give you its value as a `Maybe<V>`. Gives nothing when the key is not there.
 - `.count()` — number of entries. Gives an `Int`.
+- `.keys()` — all the keys, as an `Array` in the order they were added.
+- `.values()` — all the values, as an `Array` in the order they were added.
+
+### Listing the keys or the values — `.keys()` and `.values()`
+
+`.keys()` gives you an `Array` of the keys and `.values()` gives you an `Array` of the values. Both follow the order the entries were added in. The array is a copy: changing the map afterwards does not change it.
+
+```ynz
+function entrypoint() -> Nothing {
+  let scores: Map<String, Int> = { `alice`: 90, `bob`: 70 }
+  let names = scores.keys()
+  let points = scores.values()
+  scores.remove(`alice`)
+  print(names.count())
+  print(names.get(0))
+  print(points.get(1))
+}
+```
+
+Output:
+
+```text
+2
+alice
+70
+```
+
+To visit each key and its value together, use a `for` loop over the map: `for (entry in scores)` gives `entry.key` and `entry.value`. A `.entries()` function is planned and is not built yet.
+
+### Taking an entry out — `.remove(key)`
+
+`.remove(key)` deletes the entry and gives you its value. A key that is not in the map is not an error: you get nothing back and the map stays as it was.
+
+```ynz
+function entrypoint() -> Nothing {
+  let scores: Map<String, Int> = { `alice`: 50, `bob`: 70 }
+  let removed = scores.remove(`bob`)
+  let missing = scores.remove(`zed`)
+  print(removed.or(0))
+  print(missing.exists())
+  print(scores.count())
+}
+```
+
+Output:
+
+```text
+70
+false
+1
+```
+
+The entries that are left keep the order they were added in.
+
+A `for` loop cannot remove from the map it is walking: the loop takes the entries in the order they were added, so removing one makes it skip the entry added right after it. The compiler refuses a `.remove` written in the loop and one made by a function the loop calls. The fix is the same: walk a copy with `.copy()` and remove from the original.
 
 **Brackets work on maps too:**
 
@@ -686,7 +877,7 @@ One rule decides whether to use `.` or `[]`:
 |--------|--------------|
 | `player.fieldName` | Reads a field of a shape. The name is fixed when you write the code. |
 | `player.functionName()` | Calls a function on a shape or collection |
-| `roster[index]` | Reads by position → `Maybe<T>` (shorthand for `.get(index)`) |
+| `roster[index]` | Reads by position → `T`, the item itself (shorthand for `.get(index)`) |
 | `` scores[`key`] `` | Reads by key → `Maybe<V>` (shorthand for `.get(key)`) |
 | `word[index]` | Reads one character of a string → `Maybe<String>` (shorthand for `.get(index)`) |
 

@@ -5,5 +5,5 @@ function clobber(lend items: Array<String>) -> String {
 }
 function entrypoint() -> Nothing {
   let items: Array<String> = [`a-${1}`]
-  print(`${items[0].or(`none`)}-${clobber(items)}`)
+  print(`${items[0]}-${clobber(items)}`)
 }

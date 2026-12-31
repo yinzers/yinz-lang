@@ -1,5 +1,7 @@
-use ynz_ast::nodes::{Block, Expr, Stmt};
+use ynz_ast::nodes::{Block, Expr, FunctionDecl, Stmt, Type};
 use ynz_diagnostics::SourceSpan;
+
+use crate::array_promotion::{promoted_array_lets_of_function, PromotedArrayLet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NodeKind {
@@ -100,6 +102,15 @@ impl<'a> ExprRef<'a> {
 }
 
 #[derive(Clone, Copy)]
+pub struct TypeRef<'a>(pub(super) &'a Type);
+
+impl TypeRef<'_> {
+    pub fn is_float(self) -> bool {
+        matches!(self.0, Type::Float)
+    }
+}
+
+#[derive(Clone, Copy)]
 pub struct BlockRef<'a>(pub(super) &'a Block);
 
 impl<'a> BlockRef<'a> {
@@ -132,6 +143,7 @@ pub struct ParameterNode<'a> {
 }
 
 pub struct FunctionDefNode<'a> {
+    pub(super) declaration: &'a FunctionDecl,
     pub name: &'a str,
     pub name_span: &'a SourceSpan,
     pub parameters: Vec<ParameterNode<'a>>,
@@ -139,6 +151,12 @@ pub struct FunctionDefNode<'a> {
     pub is_exported: bool,
     pub body: BlockRef<'a>,
     pub span: &'a SourceSpan,
+}
+
+impl FunctionDefNode<'_> {
+    pub fn promoted_array_lets(&self) -> Vec<PromotedArrayLet> {
+        promoted_array_lets_of_function(self.declaration)
+    }
 }
 
 pub struct FieldNode<'a> {
@@ -175,6 +193,7 @@ pub struct ImportNode<'a> {
     pub source: &'a str,
     pub names: Vec<ImportedName<'a>>,
     pub namespace_name: Option<&'a str>,
+    pub namespace_name_span: Option<&'a SourceSpan>,
     pub span: &'a SourceSpan,
 }
 
@@ -202,6 +221,7 @@ pub struct LetBindingNode<'a> {
     pub name_span: &'a SourceSpan,
     pub is_const: bool,
     pub has_type_annotation: bool,
+    pub type_annotation: Option<TypeRef<'a>>,
     pub value: ExprRef<'a>,
     pub span: &'a SourceSpan,
 }

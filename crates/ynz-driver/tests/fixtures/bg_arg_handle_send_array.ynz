@@ -11,7 +11,7 @@ function sink(inbox: Channel<Array<Int>>, report: Channel<Int>) -> Int {
   if (delivered.exists()) {
     let got = delivered.value
     count = got.count()
-    first = got[0].or(-1)
+    first = got[0]
   }
   report.send(count * 100 + first)
   return count
