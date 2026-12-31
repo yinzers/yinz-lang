@@ -22,6 +22,8 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub mod typed_member_cases;
@@ -1459,4 +1461,58 @@ pub fn assert_host_spawns_and_prints_like_no_auto_parallel(
 pub fn fixture_source(fixture_name: &str) -> String {
     std::fs::read_to_string(fixture_path(fixture_name))
         .unwrap_or_else(|err| panic!("read fixture {fixture_name}: {err}"))
+}
+
+/// Run `f` over every corpus entry across all available cores, concatenating the
+/// per-entry findings.
+///
+/// WHY parallel: each corpus entry is fully independent. `f` spawns `ynz run` as a child
+/// process, compares the captured strings, and returns findings — nothing is shared and
+/// nothing is ordered. Concurrent invocations cannot collide on disk either: `ynz run`
+/// builds into its OWN per-invocation temp directory (random name, mode 0o700 — see the
+/// contract on `crates/ynz-driver/src/run.rs::run`).
+///
+/// WHY it matters: run serially, this sweep was the single most expensive thing in the
+/// workspace — 2291s of a 3108s full-suite run (74% of total wall clock) from just two
+/// tests, holding one core of sixteen while every other test binary queued behind it.
+///
+/// WHY an atomic cursor instead of pre-chunked ranges: per-fixture cost varies by more
+/// than an order of magnitude (a two-line program vs. a suspension-heavy state machine),
+/// so fixed chunks would strand cores waiting on whichever chunk drew the slow tail.
+/// Workers claim the next index as they free up.
+pub fn parallel_sweep<Item, Finding, F>(corpus: &[Item], f: F) -> Vec<Finding>
+where
+    Item: Sync,
+    Finding: Ord + Send,
+    F: Fn(&Item) -> Vec<Finding> + Sync,
+{
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(corpus.len().max(1));
+    let cursor = AtomicUsize::new(0);
+    let collected = Mutex::new(Vec::new());
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let idx = cursor.fetch_add(1, Ordering::Relaxed);
+                let Some(path) = corpus.get(idx) else { break };
+                let mut found = f(path);
+                if !found.is_empty() {
+                    collected
+                        .lock()
+                        .expect("findings mutex poisoned")
+                        .append(&mut found);
+                }
+            });
+        }
+    });
+
+    let mut out = collected.into_inner().expect("findings mutex poisoned");
+    // Completion order is nondeterministic; sort so a failing run reports the same text
+    // every time. (A determinism harness with nondeterministic failure output would be a
+    // poor joke at the next reader's expense.)
+    out.sort();
+    out
 }
