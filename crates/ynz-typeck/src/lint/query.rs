@@ -31,7 +31,7 @@ pub fn lint_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Vec<Di
     let analyses = LintAnalyses {
         effective_ownership: &check.effective_ownership,
         suspends_set: &check.suspends_set,
-        state_machine_functions: &promotion.pausing,
+        functions_pausing_with_auto_parallel: promotion.hosts.pausing_when_auto_parallel_is_on(),
         layout: &layout,
         int_ranges: &int_ranges,
         references: &references,

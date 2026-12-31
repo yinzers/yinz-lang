@@ -1,7 +1,8 @@
 mod promotion_lint_support;
 
 use promotion_lint_support::{
-    assert_only_suggestions, entrypoint_with, lints_of_error_free_source,
+    assert_lint_count_is_the_same_in_every_parallel_mode, assert_only_suggestions, entrypoint_with,
+    lints_of_error_free_source,
 };
 use ynz_diagnostics::Diagnostic;
 
@@ -103,4 +104,10 @@ fn medium_the_rule_is_registered_as_a_suggestion_with_its_design_doc() {
         entry.design_doc,
         "docs/internal/implementation/IMP-strings.md"
     );
+}
+
+#[test]
+fn medium_a_function_that_hosts_a_cpu_group_gets_the_same_answer_in_every_parallel_mode() {
+    let source = "function spin(n: Int) -> Int {\n  let acc = 0\n  let i = 0\n  while (i < 11) {\n    acc = acc + i + n\n    i = i + 1\n  }\n  return acc\n}\n\nfunction host() -> Nothing {\n  let text = ``\n  for (index in range(0, 4)) {\n    text = `${text}a`\n  }\n  let first = spin(3)\n  let second = spin(6)\n  let third = spin(9)\n  print(text)\n  print(first.toString())\n  print(second.toString())\n  print(third.toString())\n}\n\nfunction entrypoint() -> Nothing {\n  host()\n}\n";
+    assert_lint_count_is_the_same_in_every_parallel_mode("string_appended.ynz", source, RULE);
 }

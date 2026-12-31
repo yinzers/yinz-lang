@@ -18,7 +18,7 @@ impl FunctionLintPass for PreferShapeWhenStaticKeys {
     fn visit_function(&self, ctx: &LintContext, function: &FunctionDefNode) {
         if ctx
             .analyses()
-            .state_machine_functions
+            .functions_pausing_with_auto_parallel
             .contains(function.name)
         {
             return;

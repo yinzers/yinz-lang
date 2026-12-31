@@ -9097,8 +9097,10 @@ fn lower_function<'ctx, 'g>(
         sig_table,
         m3d_spike,
     );
-    cg.string_append_sites = string_append::StringAppendSites::of_function(f);
-    cg.static_key_sites = static_key_map::StaticKeyMapSites::of_function(f);
+    if !cpu_hosts.pauses_when_auto_parallel_is_on(&f.name) {
+        cg.string_append_sites = string_append::StringAppendSites::of_function(f);
+        cg.static_key_sites = static_key_map::StaticKeyMapSites::of_function(f);
+    }
     cg.length_subst = lengths;
     cg.instance_lengths = version
         .map(|version| version.lengths.clone())

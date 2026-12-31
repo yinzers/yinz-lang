@@ -1,7 +1,8 @@
 mod promotion_lint_support;
 
 use promotion_lint_support::{
-    assert_only_suggestions, entrypoint_with, lints_of_error_free_source, source_file_of,
+    assert_lint_count_is_the_same_in_every_parallel_mode, assert_only_suggestions, entrypoint_with,
+    lints_of_error_free_source, source_file_of,
 };
 use ynz_diagnostics::Diagnostic;
 use ynz_parser::CompilerDb;
@@ -215,4 +216,12 @@ fn medium_the_lint_says_the_same_words_as_the_hint_hover() {
         );
     }
     assert_eq!(hover.placement_category, "Replacement");
+}
+
+#[test]
+fn medium_a_function_that_hosts_a_cpu_group_gets_the_same_answer_in_every_parallel_mode() {
+    let source = format!(
+        "function spin(n: Int) -> Int {{\n  let acc = 0\n  let i = 0\n  while (i < 11) {{\n    acc = acc + i + n\n    i = i + 1\n  }}\n  return acc\n}}\n\nfunction host() -> Nothing {{\n{SCORES}  let first = spin(3)\n  let second = spin(6)\n  let third = spin(9)\n  print(first.toString())\n  print(second.toString())\n  print(third.toString())\n}}\n\nfunction entrypoint() -> Nothing {{\n  host()\n}}\n"
+    );
+    assert_lint_count_is_the_same_in_every_parallel_mode(FILE_NAME, &source, RULE);
 }

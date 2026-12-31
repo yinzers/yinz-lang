@@ -1275,7 +1275,8 @@ pub fn map_to_shape_promotion_hints(
 ) -> Vec<PromotionHint> {
     let parse = parse_query(db, source);
     let text = source.text(db);
-    let state_machine_functions = &cpu_promotion_query(db, source).pausing;
+    let promotion = cpu_promotion_query(db, source);
+    let state_machine_functions = promotion.hosts.pausing_when_auto_parallel_is_on();
     let mut hints = Vec::new();
     for item in &parse.module.items {
         let Item::Function(function) = item else {
