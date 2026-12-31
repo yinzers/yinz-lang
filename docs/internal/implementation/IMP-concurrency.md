@@ -230,8 +230,38 @@ Every function, a `background` task's included, releases its heap locals at ever
 - **A value given, sent or stored is not released by the giver.** A `give` argument of a `background` call is owned by the task, and the task releases it at its own scope exits (or the spawn ladder does, at a position the worker does not release). A value sent on a channel belongs to the receiver from the `send`; the channel's element drop glue frees one nobody received (`channel_drop_glue`, `emit.rs:22775-22830`; the element kinds are `ChannelElemDrop`, `crates/ynz-typeck/src/types.rs:360-373`, chosen by `channel_elem_drop`, `types.rs:393-401`). A value given on only some paths is released by the paths that kept it (`Fate::ReleaseIfLive`, `release_plan.rs:160-167`; the take nulls the founder's slot, `MoveSite`, `release_plan.rs:200-209`).
 - **A channel binding's reference is released at its scope exit** (`ReleaseStep::Channel` calls `ynz_channel_free`, `emit.rs:30642-30646`). The spawner's reference and each task's reference are counted holders of one channel; a release says a holder left, never which end it was ("Channel Close" below).
 - **A `background` task handle leaving scope stops its task.** The handle local's release is `ynz_handle_free` (`ReleaseStep::Handle`, `emit.rs:30647-30651`, in `emit_release_body`, `emit.rs:30550-30660`; the runtime entry, `crates/ynz-runtime/src/handle.rs:544-573`), which aborts the task at its next suspension point: a task parked in `wait` does not resume, and what it would have done afterwards never runs. There is no detach and no join rule. A task that must finish keeps its handle live until then (`handle.receive()`). The frame, the argument copies and an unreceived result are each freed exactly once. [`IMP-no-function-coloring.md`](IMP-no-function-coloring.md) "Task Cancellation" owns the semantics, and `examples/pirates-roster/entrypoint.ynz` shows it running.
-- **A fire-and-forget `background f()` has no handle**, so nothing leaves a scope: it runs to its end, or until `entrypoint` returns and the runtime stops every task still running at its next suspension point.
+- **A fire-and-forget `background f()` has no handle**, so nothing leaves a scope: it runs to its end. Built today: it also stops when `entrypoint` returns, at its next suspension point, or after a 5-second window for a CPU task. Designed, not built: the program waits for it ("Program Exit and Fire-and-Forget Tasks" below).
 - **A CPU task cannot be stopped.** It has no suspension point, so a handle dropped over a running CPU task lets it finish and keeps its argument context until it ends ([`IMP-no-function-coloring.md`](IMP-no-function-coloring.md) "Task Cancellation", the CPU-bound edge case).
+
+## Program Exit and Fire-and-Forget Tasks — The Program Waits (DESIGNED, NOT BUILT)
+
+**Decision**: when `entrypoint` returns normally, the program waits for every fire-and-forget `background` task (one with no handle) to finish before it exits. Reason: Golden Rule 2, "No silent runtime failure": built today, a task still running at exit is stopped with no message and exit code 0 (suspending tasks at their next suspension point, CPU tasks after the 5-second shutdown window, `DEFAULT_SHUTDOWN_TIMEOUT_MS`, `crates/ynz-runtime/src/runtime.rs:550`).
+
+**What stays as it is**:
+- A task with a handle is tied to its handle: dropping the handle stops the task ("Scope Exit and `background` Tasks" above). The user kept the handle and let it go, so that is not a silent failure. The handle is also the way to say "do not wait for this task": `entrypoint` releases its handles at its return edge (`cg.release_at_return`, `crates/ynz-codegen/src/emit.rs`) before it calls `ynz_rt_shutdown`.
+- No new keyword or marker. `auto-promotion.md` "Overrides": existing syntax already expresses the opt-out for a suspending task, and no real use case needs another.
+
+**Consequences**:
+- A task that never ends keeps the program running, like any endless loop the user wrote. That is not a failure. Handles for CPU-bound tasks stay their own registry item (`background-handle-nonsuspending-callee`), so an endless CPU task has no way to be stopped yet.
+- The 5-second CPU cut-off goes: it drops work silently. The shutdown wait has no deadline.
+- A program that ends because of an uncaught runtime error does not wait: it already failed loudly.
+- The wait counts tasks that suspend and CPU tasks alike. Today `PENDING_BLOCKING_TASKS` counts only blocking-pool (CPU) tasks that are handed off and not finished (`runtime.rs:43-57`).
+
+**Language Design checks**:
+- **`--kernel`**: `background` needs a scheduler there (`IMP-no-runtime-mode.md`), so a custom scheduler must provide a "wait for all tasks" hook next to its spawn hook.
+- **Compile cost**: none. No compiler analysis changes.
+- **Rust baseline**: what a careful Rust programmer writes is collecting the thread handles and calling `join` on each at the end of `main`. The runtime cost is one counter step at each spawn and each finish. The build card benchmarks it against that baseline before it merges.
+- **Auto-promotion checklist**: no stricter or faster form for the compiler to prove here. The override direction "stop this task at exit" is the handle; the direction "wait for a handled task" is `handle.receive()`. No other override is built.
+
+**Change list for the build card**:
+1. Runtime: count every live task, including suspending ones, and have `ynz_rt_shutdown` wait for the count to reach zero with no deadline on a normal return. Decide what `YNZ_SHUTDOWN_TIMEOUT_MS` (test-only) becomes.
+2. Runtime: a program stopped by a runtime error skips the wait. Confirm which exit paths call `ynz_rt_shutdown`.
+3. Lint `unused-variables`: it says "Keep the call and delete `let h =`, so the line becomes `background worker()`". Under this design that changes the meaning from "stop with the handle" to "run to the end", so the text must say so.
+4. Hover of `background` (registry `hover_why`) and the muted hint at a handle-less `background` line: say the program waits for the task at exit.
+5. Docs: `REF-concurrency.md` "When the handle goes out of scope" and the `sleep(50)` at the end of the `background` example go once it is built; `IMP-no-function-coloring.md` "Current semantics" is rewritten.
+6. Tests: a fire-and-forget task finishes after `entrypoint` returns (suspending and CPU, both build levels); a handle dropped at `entrypoint`'s return still stops its task; a CPU task running longer than 5 seconds finishes.
+
+---
 
 ## Error Cancellation — Best-Effort with Result Discard
 
