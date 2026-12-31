@@ -37,7 +37,7 @@ use ynz_ast::nodes::{Expr, FunctionDecl, Item, MatchPatternKind, Module, Postfix
 
 use crate::binding_names::{decl_key, BindingNames, DeclKey};
 use crate::effective_ownership::EffectiveOwnershipReport;
-use crate::non_owned_reads::{NonOwnedReads, ReadTracker};
+use crate::non_owned_reads::{NonOwnedReads, ReadTracker, SuspensionFacts};
 use crate::types::{is_bignum, is_owned_text, Type};
 
 /// The record: the `(span.start, span.end)` of every string-typed expression a store takes by
@@ -92,13 +92,14 @@ impl StringMoves {
 ///
 /// `expr_types` is typeck's per-expression type map, `names` resolves each identifier use to its
 /// declaration, `callable_fns` holds the names of every Yinz function a call can reach (local and
-/// imported), `imported_fns` the imported ones alone, and `ownership` is the effective-ownership fixpoint (which call positions only read).
+/// imported), `imported_fns` the imported ones alone, `suspension` where a function suspends (`SuspensionFacts`), and `ownership` is the effective-ownership fixpoint (which call positions only read).
 pub fn record_moves_and_reads(
     module: &Module,
     expr_types: &HashMap<(usize, usize), Type>,
     names: &BindingNames,
     callable_fns: &HashSet<String>,
     imported_fns: &HashSet<String>,
+    suspension: SuspensionFacts<'_>,
     ownership: &EffectiveOwnershipReport,
 ) -> (StringMoves, NonOwnedReads) {
     let mut recorder = Recorder {
@@ -107,7 +108,19 @@ pub fn record_moves_and_reads(
         callable_fns,
         lets: HashSet::new(),
         moves: StringMoves::default(),
-        reads: ReadTracker::new(names, ownership, imported_fns, expr_types),
+        reads: ReadTracker::new(names, ownership, imported_fns, suspension, expr_types),
+        suspending_names: suspension
+            .suspending_fns
+            .iter()
+            .map(String::as_str)
+            .collect(),
+        cpu_supported_names: suspension
+            .cpu_supported_callees
+            .iter()
+            .map(String::as_str)
+            .collect(),
+        back_edge_yield_fns: suspension.back_edge_yield_fns,
+        loops_yield: false,
     };
     for item in &module.items {
         if let Item::Function(function) = item {
@@ -126,6 +139,10 @@ struct Recorder<'a> {
     moves: StringMoves,
     /// Judges which non-owned reads are views, over the same evaluations.
     reads: ReadTracker<'a>,
+    suspending_names: HashSet<&'a str>,
+    cpu_supported_names: HashSet<&'a str>,
+    back_edge_yield_fns: &'a HashSet<String>,
+    loops_yield: bool,
 }
 
 /// Names of the string methods that always build a new string (never return the receiver).
@@ -137,6 +154,7 @@ impl Recorder<'_> {
         self.lets.clear();
         collect_lets(&function.body.stmts, &mut self.lets);
         self.reads.start_function(function);
+        self.loops_yield = self.back_edge_yield_fns.contains(&function.name);
         self.block(&function.body.stmts, &HashSet::new());
         self.reads.finish_function();
     }
@@ -163,7 +181,16 @@ impl Recorder<'_> {
             live_after[index] = running.clone();
             self.mentions_stmt(stmt, &mut running);
         }
-        for (stmt, after) in stmts.iter().zip(&live_after) {
+        let cpu_pair_joins_at = crate::check::cpu_spike_pair_first_index(
+            stmts,
+            &self.suspending_names,
+            &self.cpu_supported_names,
+        )
+        .map(|first_member| first_member + 1);
+        for (index, (stmt, after)) in stmts.iter().zip(&live_after).enumerate() {
+            if cpu_pair_joins_at == Some(index) {
+                self.reads.evaluate_suspension(after);
+            }
             self.stmt(stmt, after);
         }
         // The `let`s declared directly in this block die here.
@@ -295,6 +322,7 @@ impl Recorder<'_> {
             }
             Stmt::While { cond, body, .. } => {
                 let around = self.loop_live(Some(cond), &body.stmts, after);
+                self.loop_yields_at_back_edge(stmt, &around);
                 self.simple(&[cond], &around);
                 self.block(&body.stmts, &around);
             }
@@ -309,11 +337,18 @@ impl Recorder<'_> {
                 self.mentions_block(&body.stmts, &mut with_body);
                 self.simple(&[iter], &with_body);
                 let around = self.loop_live(None, &body.stmts, after);
+                self.loop_yields_at_back_edge(stmt, &around);
                 // The loop variable reads an element of the iterated place for the whole body.
                 self.reads.begin_loop(var, var_span, iter, &self.lets);
                 self.block(&body.stmts, &around);
                 self.reads.end_loop(var_span, var);
             }
+        }
+    }
+
+    fn loop_yields_at_back_edge(&mut self, stmt: &Stmt, around: &HashSet<DeclKey>) {
+        if self.loops_yield && crate::check::loop_stmt_back_edge_yields(stmt, self.expr_types) {
+            self.reads.evaluate_suspension(around);
         }
     }
 

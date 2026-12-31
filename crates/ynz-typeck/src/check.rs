@@ -743,6 +743,7 @@ fn record_string_moves_of(
     binding_names: &crate::binding_names::BindingNames,
     local_fns: &HashSet<String>,
     imported_fns: &HashSet<String>,
+    suspension: crate::non_owned_reads::SuspensionFacts<'_>,
     ownership: &crate::effective_ownership::EffectiveOwnershipReport,
 ) -> (
     crate::string_ownership::StringMoves,
@@ -755,8 +756,38 @@ fn record_string_moves_of(
         binding_names,
         &callable,
         imported_fns,
+        suspension,
         ownership,
     )
+}
+
+fn cpu_supported_callees_if_spiking(
+    module: &Module,
+    sig_table: &SignatureTable,
+    ownership: &crate::effective_ownership::EffectiveOwnershipReport,
+    spiking_is_off: bool,
+) -> HashSet<String> {
+    if spiking_is_off {
+        HashSet::new()
+    } else {
+        crate::independence::cpu_supported_callees(module, sig_table, ownership)
+    }
+}
+
+fn suspending_fn_names(
+    sig_table: &SignatureTable,
+    generic_fn_table: &GenericFnTable,
+    may_pause_after_promotion: &HashSet<String>,
+) -> HashSet<String> {
+    let plain = sig_table.fns.iter();
+    let generic = generic_fn_table.fns.iter();
+    plain
+        .map(|(name, sig)| (name, sig.suspends))
+        .chain(generic.map(|(name, sig)| (name, sig.suspends)))
+        .filter(|(_, suspends)| *suspends)
+        .map(|(name, _)| name.clone())
+        .chain(may_pause_after_promotion.iter().cloned())
+        .collect()
 }
 
 /// The record of the temporaries of `module` (`crate::temporaries`), for the finished check.
@@ -1333,6 +1364,20 @@ fn check_one_pass(
         &binding_names,
         &checker.local_fn_names,
         checker.imported_fn_names,
+        crate::non_owned_reads::SuspensionFacts {
+            suspending_fns: &suspending_fn_names(
+                checker.sig_table,
+                checker.generic_fn_table,
+                &checker.may_pause_after_promotion,
+            ),
+            cpu_supported_callees: &cpu_supported_callees_if_spiking(
+                module,
+                checker.sig_table,
+                checker.ownership,
+                checker.kernel_mode || checker.no_auto_parallel,
+            ),
+            back_edge_yield_fns: &checker.back_edge_yield_admitted,
+        },
         checker.ownership,
     );
     let transfers = checker.transfers.finish(&binding_names, &non_owned_reads);
@@ -1513,6 +1558,20 @@ pub fn check_with_kernel_mode(
         &binding_names,
         &checker.local_fn_names,
         checker.imported_fn_names,
+        crate::non_owned_reads::SuspensionFacts {
+            suspending_fns: &suspending_fn_names(
+                checker.sig_table,
+                checker.generic_fn_table,
+                &checker.may_pause_after_promotion,
+            ),
+            cpu_supported_callees: &cpu_supported_callees_if_spiking(
+                module,
+                checker.sig_table,
+                checker.ownership,
+                checker.kernel_mode || checker.no_auto_parallel,
+            ),
+            back_edge_yield_fns: &checker.back_edge_yield_admitted,
+        },
         checker.ownership,
     );
     let transfers = checker.transfers.finish(&binding_names, &non_owned_reads);
@@ -13658,21 +13717,10 @@ fn block_contains_inferred_suspension(
     expr_types: &HashMap<(usize, usize), Type>,
 ) -> bool {
     block.stmts.iter().any(|stmt| match stmt {
-        Stmt::Expr(Expr::Call(c)) => is_suspending_call(c, suspending),
-        Stmt::Let {
-            value: Expr::Call(c),
-            ..
-        } => is_suspending_call(c, suspending),
-        // `return suspendingCall()` suspends before the return's scope-exit release runs, so a
-        // branch holding one suspends: the crossing scan must enter it to see that release read.
+        _ if stmt_root_suspends(stmt, suspending, expr_types) => true,
         Stmt::Return {
-            value: Some(Expr::Call(c)),
-            ..
-        } => is_suspending_call(c, suspending),
-        // v0.3-M4: a suspending conduit-method statement (`ch.send(v)` / `let x = ch.receive()`).
-        Stmt::Expr(e) | Stmt::Let { value: e, .. } if expr_is_conduit_suspend(e, expr_types) => {
-            true
-        }
+            value: Some(value), ..
+        } => return_value_suspends(value, suspending, expr_types),
         // Recurse into nested `if` bodies — a branch inside a branch can suspend.
         Stmt::If { body, .. } => {
             block_contains_wait(body)
@@ -14020,40 +14068,15 @@ fn has_top_level_let_before_suspension(
     for stmt in stmts {
         match stmt {
             // A suspension point before any top-level `let target` → the target is inner-only.
-            Stmt::Expr(Expr::Wait(_, _)) => return false,
-            Stmt::Expr(Expr::Call(c)) if is_suspending_call(c, suspending) => return false,
-            // v0.3-M4: a bare conduit-method suspension (`ch.send(v)` / `ch.receive()`).
-            Stmt::Expr(e) if expr_is_conduit_suspend(e, expr_types) => return false,
-            // v0.3-M4: a conduit-suspend result binding — target's own producing suspension
-            // makes it a top-level crossing candidate; a different binding's is a suspension.
-            Stmt::Let { name, value, .. } if expr_is_conduit_suspend(value, expr_types) => {
+            Stmt::Expr(e) if expr_suspends_the_task(e, expr_types, &|n| suspending.contains(n)) => {
+                return false;
+            }
+            // A result binding crosses by its OWN suspension, so it is a top-level crossing
+            // candidate; a different binding's suspension is a suspension point.
+            Stmt::Let { name, value, .. }
+                if expr_suspends_the_task(value, expr_types, &|n| suspending.contains(n)) =>
+            {
                 return name == target;
-            }
-            Stmt::Let {
-                name,
-                value: Expr::Wait(_, _),
-                ..
-            } if name == target => {
-                // The target itself is a result-binding of a wait — it crosses by its OWN
-                // wait, so it's a top-level crossing candidate.
-                return true;
-            }
-            Stmt::Let {
-                name,
-                value: Expr::Wait(_, _),
-                ..
-            } => {
-                // A DIFFERENT result-binding wait — counts as a suspension point.
-                let _ = name;
-                return false;
-            }
-            Stmt::Let {
-                name,
-                value: Expr::Call(c),
-                ..
-            } if is_suspending_call(c, suspending) && name != target => {
-                // A different result-binding via suspending call — suspension point.
-                return false;
             }
             // An `if` body containing a wait is a suspension point for the outer sequence.
             Stmt::If { body, .. }
@@ -14229,18 +14252,7 @@ fn first_top_level_suspension_idx(
 ) -> Option<usize> {
     for (i, stmt) in stmts.iter().enumerate() {
         match stmt {
-            Stmt::Expr(Expr::Wait(_, _)) => return Some(i),
-            Stmt::Expr(Expr::Call(c)) if is_suspending_call(c, suspending) => return Some(i),
-            // v0.3-M4: conduit-method suspension statements (`ch.send(v)` / `let x = ch.receive()`).
-            s if stmt_is_conduit_suspend(s, expr_types) => return Some(i),
-            Stmt::Let {
-                value: Expr::Wait(_, _),
-                ..
-            } => return Some(i),
-            Stmt::Let {
-                value: Expr::Call(c),
-                ..
-            } if is_suspending_call(c, suspending) => return Some(i),
+            _ if stmt_root_suspends(stmt, suspending, expr_types) => return Some(i),
             Stmt::If { body, .. }
                 if block_contains_wait(body)
                     || block_contains_inferred_suspension(body, suspending, expr_types) =>
@@ -16162,7 +16174,7 @@ fn stmt_is_cpu_spike_member(
 /// crossing and treat the two member binds as result-bindings (safe across their own join).
 ///
 /// Time: O(n) where n = stmts length  Space: O(1).
-fn cpu_spike_pair_first_index(
+pub(crate) fn cpu_spike_pair_first_index(
     stmts: &[Stmt],
     suspending: &std::collections::HashSet<&str>,
     cpu_supported: &std::collections::HashSet<&str>,
@@ -16357,26 +16369,14 @@ fn collect_crossings_in_stmts(
             // `declared_since_suspension` flush differently, and this is the ONE place
             // that classification is derived.
             let stmt_suspension: Option<SuspensionSite> = match stmt {
-                Stmt::Expr(Expr::Wait(_, _)) => Some(SuspensionSite::AtRoot),
-                Stmt::Expr(Expr::Call(c)) if is_suspending_call(c, suspending) => {
+                _ if stmt_root_suspends(stmt, suspending, expr_types) => {
                     Some(SuspensionSite::AtRoot)
                 }
-                // v0.3-M4: conduit-method suspension statements.
-                s if stmt_is_conduit_suspend(s, expr_types) => Some(SuspensionSite::AtRoot),
-                Stmt::Let {
-                    value: Expr::Wait(_, _),
-                    ..
-                } => Some(SuspensionSite::AtRoot),
-                Stmt::Let {
-                    value: Expr::Call(c),
-                    ..
-                } if is_suspending_call(c, suspending) => Some(SuspensionSite::AtRoot),
-                // `return suspendingCall()` suspends inside the return statement; the scope-exit
-                // release at that return reads the open locals after the suspension.
                 Stmt::Return {
-                    value: Some(Expr::Call(c)),
-                    ..
-                } if is_suspending_call(c, suspending) => Some(SuspensionSite::AtRoot),
+                    value: Some(value), ..
+                } if return_value_suspends(value, suspending, expr_types) => {
+                    Some(SuspensionSite::AtRoot)
+                }
                 Stmt::If { body, .. }
                     if block_suspends_m3d(
                         body,
@@ -16641,65 +16641,21 @@ fn collect_crossings_in_stmts(
             }
         } else {
             match stmt {
-                // Explicit bare top-level wait — all currently-declared locals cross.
-                Stmt::Expr(Expr::Wait(_, _)) => {
+                Stmt::Expr(e)
+                    if expr_suspends_the_task(e, expr_types, &|n| suspending.contains(n)) =>
+                {
                     past_wait = true;
                 }
-                // Inferred-suspension bare call (no `wait` keyword) at statement position.
-                // Under M2 inference this lowers to the same state-machine step as an
-                // explicit `wait`, so locals declared before it must not be read after.
-                Stmt::Expr(Expr::Call(c)) if is_suspending_call(c, suspending) => {
-                    past_wait = true;
-                }
-                // `return suspendingCall()`: the return's own release reads the locals after the suspension.
                 Stmt::Return {
-                    value: Some(Expr::Call(c)),
-                    ..
-                } if is_suspending_call(c, suspending) => {
+                    value: Some(value), ..
+                } if return_value_suspends(value, suspending, expr_types) => {
                     past_wait = true;
                 }
-                // v0.3-M4: bare conduit-method suspension (`ch.send(v)` / `ch.receive()`).
-                Stmt::Expr(e) if expr_is_conduit_suspend(e, expr_types) => {
-                    past_wait = true;
-                }
-                // v0.3-M4: conduit-suspend result binding (`let x = ch.receive()`) — safe
-                // across its OWN producing suspension; a crossing candidate for later ones.
-                Stmt::Let { name, value, .. } if expr_is_conduit_suspend(value, expr_types) => {
-                    past_wait = true;
-                    if !declared.contains(name)
-                        && !param_names.contains(&name.as_str())
-                        && !declared_since_suspension.contains(name)
-                    {
-                        declared_since_suspension.push(name.clone());
-                    }
-                }
-                // `let name = wait expr` — name is safe across its OWN producing suspension
-                // (the state machine writes it to the frame, resumes with it available), but
-                // is a crossing candidate for every LATER suspension. Defer tracking to
-                // `declared_since_suspension`; it flushes into `declared` when the next
-                // suspension is encountered, making it catchable only then.
-                Stmt::Let {
-                    name,
-                    value: Expr::Wait(_, _),
-                    ..
-                } => {
-                    past_wait = true;
-                    if !declared.contains(name)
-                        && !param_names.contains(&name.as_str())
-                        && !declared_since_suspension.contains(name)
-                    {
-                        declared_since_suspension.push(name.clone());
-                    }
-                }
-                // `let name = suspending_call()` — same semantics as the explicit-wait form.
-                // Safe across its OWN producing suspension; a crossing candidate only for
-                // subsequent suspensions. Defer into `declared_since_suspension` for the same
-                // reason as the `wait` arm above.
-                Stmt::Let {
-                    name,
-                    value: Expr::Call(c),
-                    ..
-                } if is_suspending_call(c, suspending) => {
+                // A result binding is safe across its OWN producing suspension and a crossing
+                // candidate for later ones: it waits in `declared_since_suspension`.
+                Stmt::Let { name, value, .. }
+                    if expr_suspends_the_task(value, expr_types, &|n| suspending.contains(n)) =>
+                {
                     past_wait = true;
                     if !declared.contains(name)
                         && !param_names.contains(&name.as_str())
@@ -17606,10 +17562,62 @@ fn is_suspending_call(
     c: &ynz_ast::nodes::CallExpr,
     suspending: &std::collections::HashSet<&str>,
 ) -> bool {
-    if let Some(name) = call_name(c) {
-        return suspending.contains(name.as_str()) || is_base_suspension_intrinsic(name.as_str());
+    call_suspends(c, &|name| suspending.contains(name))
+}
+
+fn call_suspends(c: &ynz_ast::nodes::CallExpr, callee_suspends: &dyn Fn(&str) -> bool) -> bool {
+    match call_name(c) {
+        Some(name) => callee_suspends(name.as_str()) || is_base_suspension_intrinsic(name.as_str()),
+        None => false,
     }
-    false
+}
+
+pub(crate) fn expr_suspends_the_task(
+    expr: &Expr,
+    expr_types: &HashMap<(usize, usize), Type>,
+    callee_suspends: &dyn Fn(&str) -> bool,
+) -> bool {
+    match expr {
+        Expr::Wait(..) => true,
+        Expr::Call(call) => call_suspends(call, callee_suspends),
+        other => {
+            expr_is_conduit_suspend(other, expr_types)
+                || expr_is_ufcs_suspending_call(other, expr_types, callee_suspends)
+        }
+    }
+}
+
+pub(crate) fn expr_is_suspension_point(
+    expr: &Expr,
+    expr_types: &HashMap<(usize, usize), Type>,
+    callee_suspends: &dyn Fn(&str) -> bool,
+) -> bool {
+    matches!(expr, Expr::Background(..))
+        || expr_suspends_the_task(expr, expr_types, callee_suspends)
+}
+
+fn stmt_root_suspends(
+    stmt: &Stmt,
+    suspending: &std::collections::HashSet<&str>,
+    expr_types: &HashMap<(usize, usize), Type>,
+) -> bool {
+    match stmt {
+        Stmt::Expr(expr) | Stmt::Let { value: expr, .. } => {
+            expr_suspends_the_task(expr, expr_types, &|name| suspending.contains(name))
+        }
+        _ => false,
+    }
+}
+
+fn return_value_suspends(
+    value: &Expr,
+    suspending: &std::collections::HashSet<&str>,
+    expr_types: &HashMap<(usize, usize), Type>,
+) -> bool {
+    match value {
+        Expr::Call(call) => is_suspending_call(call, suspending),
+        other => expr_is_ufcs_suspending_call(other, expr_types, &|name| suspending.contains(name)),
+    }
 }
 
 /// Extract the function name from a `CallExpr`'s callee, if it's a bare `Ident`.
