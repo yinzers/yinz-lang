@@ -4,7 +4,8 @@ use ynz_diagnostics::{Diagnostic, DiagnosticKind, Severity};
 use ynz_parser::{CompilerDb, SourceFile};
 use ynz_typeck::{builtin_dispatch, lint_query, severity_for_registry_value};
 
-const LEGACY_FIRING_SITE_RULES: [&str; 6] = [
+const LEGACY_FIRING_SITE_RULES: [&str; 7] = [
+    "large-background-copy",
     "cross-thread-fields-not-padded",
     "prefer-yielding-sleep",
     "array-using-soa-layout",
@@ -293,3 +294,92 @@ fn medium_prefer_fixed_says_the_same_words_as_the_hint_hover() {
         );
     }
 }
+
+fn program_with_body(body_lines: &str) -> String {
+    format!("function entrypoint() -> Nothing {{\n{body_lines}\n  print(`ok`)\n}}\n")
+}
+
+fn rule_lints(source: &str, rule_name: &str) -> Vec<Diagnostic> {
+    lints_for(source)
+        .into_iter()
+        .filter(|lint| matches!(&lint.kind, Some(DiagnosticKind::LintRule { rule }) if *rule == rule_name))
+        .collect()
+}
+
+fn assert_program_builds(program: &str) {
+    let mut db = CompilerDb::default();
+    let sf = SourceFile::new(&db, "suggested_text.ynz".to_string(), program.to_string());
+    db.register_source(sf);
+    let check = ynz_typeck::check_query(&db, sf);
+    assert!(
+        !check.diagnostics.has_errors(),
+        "program must build; program:\n{program}\ndiagnostics: {:#?}",
+        check.diagnostics
+    );
+}
+
+macro_rules! avoid_float_for_finance_case {
+    ($name:ident, $setup_lines:expr, $declaration:expr, $expected_lints:expr) => {
+        #[test]
+        fn $name() {
+            let source = program_with_body(&format!("{}  {}", $setup_lines, $declaration));
+            assert_program_builds(&source);
+            let lints = rule_lints(&source, "avoid-float-for-finance");
+            assert_eq!(lints.len(), $expected_lints, "got: {lints:#?}");
+            for lint in &lints {
+                assert_eq!(lint.severity, Severity::Suggestion);
+                let fix = lint
+                    .what_instead
+                    .split('`')
+                    .find(|segment| segment.starts_with("let ") || segment.starts_with("const "))
+                    .expect("the suggestion writes the fixed declaration in backticks");
+                let fixed_source = source.replace($declaration, fix);
+                assert_program_builds(&fixed_source);
+                assert!(rule_lints(&fixed_source, "avoid-float-for-finance").is_empty());
+            }
+        }
+    };
+}
+
+avoid_float_for_finance_case!(
+    medium_float_named_price_is_flagged_and_its_fix_builds,
+    "",
+    "let price: Float = 19.99",
+    1
+);
+avoid_float_for_finance_case!(
+    medium_float_const_named_with_a_money_word_inside_camel_case_is_flagged,
+    "",
+    "const unitTax: Float = 0.07",
+    1
+);
+avoid_float_for_finance_case!(
+    medium_float_price_computed_from_another_float_is_not_flagged_because_no_one_line_fix_builds,
+    "  let rate: Float = 0.5\n",
+    "let price: Float = rate * rate",
+    0
+);
+avoid_float_for_finance_case!(
+    medium_float_price_from_a_whole_number_is_not_flagged_because_a_number_cannot_take_one,
+    "",
+    "let price: Float = 5",
+    0
+);
+avoid_float_for_finance_case!(
+    medium_number_named_price_is_the_valid_form,
+    "",
+    "let price: Number = 19.99",
+    0
+);
+avoid_float_for_finance_case!(
+    medium_float_not_named_for_money_stays_quiet,
+    "",
+    "let gravityPull: Float = 9.81",
+    0
+);
+avoid_float_for_finance_case!(
+    medium_money_letters_inside_a_longer_word_are_not_a_money_word,
+    "",
+    "let syntax: Float = 1.5",
+    0
+);

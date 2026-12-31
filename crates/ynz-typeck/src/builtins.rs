@@ -204,12 +204,6 @@ pub fn map_method_return(method: &str, key: &Type, val: &Type) -> Option<Type> {
         "values" => Some(Type::BuiltinArray {
             elem: Box::new(val.clone()),
         }),
-        "entries" => Some(Type::BuiltinArray {
-            elem: Box::new(Type::MapEntry {
-                key: Box::new(key.clone()),
-                val: Box::new(val.clone()),
-            }),
-        }),
         _ => None,
     }
 }
@@ -234,11 +228,12 @@ pub fn map_method_is_mutating(method: &str) -> bool {
 ///   shared. Audited with it: of the built-in methods codegen lowers, `split` is the only other
 ///   one that returns a fresh heap value (the string methods return strings, which `string_ownership`
 ///   judges; `get`/`first`/`last`/`or`/`reveal` hand out a cell or the receiver).
-///
-/// (`keys`/`values`/`entries` are typed as fresh arrays but have no codegen lowering yet —
-/// "not yet lowered in P4b" — so they carry no evidence and stay out until they do.)
 pub fn builtin_method_returns_fresh(method: &str) -> bool {
-    matches!(method, "receive" | "split" | "remove")
+    matches!(method, "receive" | "split" | "remove") || map_method_returns_fresh_array(method)
+}
+
+pub fn map_method_returns_fresh_array(method: &str) -> bool {
+    matches!(method, "keys" | "values")
 }
 
 /// True when the built-in `method` on a `receiver` of this type returns a `maybe` whose payload is a
@@ -349,7 +344,7 @@ pub fn builtin_method_argument_count(receiver: &Type, method: &str) -> Option<us
             _ => None,
         },
         Type::BuiltinMap { .. } => match method {
-            "clear" | "count" | "keys" | "values" | "entries" => Some(0),
+            "clear" | "count" | "keys" | "values" => Some(0),
             "get" | "has" | "remove" => Some(1),
             "set" => Some(2),
             _ => None,

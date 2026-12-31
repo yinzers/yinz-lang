@@ -12,20 +12,7 @@ struct SanctionedGap {
     method: &'static str,
 }
 
-const SANCTIONED_GAPS: &[SanctionedGap] = &[
-    SanctionedGap {
-        receiver: "Map",
-        method: "keys",
-    },
-    SanctionedGap {
-        receiver: "Map",
-        method: "values",
-    },
-    SanctionedGap {
-        receiver: "Map",
-        method: "entries",
-    },
-];
+const SANCTIONED_GAPS: &[SanctionedGap] = &[];
 
 #[derive(Debug)]
 enum Verdict {

@@ -30112,6 +30112,53 @@ fn emit_fixed_item_cells_copy<'ctx>(
     )
 }
 
+fn copy_what_a_map_cell_owns<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    cell: PointerValue<'ctx>,
+    cell_ty: &Type,
+    site: &str,
+) -> Result<(), String> {
+    let cell_ty = cg.resolve_type(cell_ty);
+    if !cg.field_needs_deepen(&cell_ty) {
+        return Ok(());
+    }
+    let i64_ty = cg.i64();
+    if let Some(variants) = cg.envelope_union_variants(&cell_ty) {
+        let deepen = cg.union_deepen_fn(&variants)?;
+        cg.builder
+            .build_call(deepen, &[cell.into()], "")
+            .map_err(|err| format!("{site} map cell union: {err}"))?;
+    } else if let Type::Shape { name } = &cell_ty {
+        cg.deepen_shape_fields(cell, name)?;
+    } else {
+        let bits = cg
+            .builder
+            .build_load(i64_ty, cell, &format!("{site}_bits"))
+            .map_err(|err| format!("{site} map cell bits: {err}"))?
+            .into_int_value();
+        let original = cg
+            .builder
+            .build_int_to_ptr(bits, cg.ptr(), &format!("{site}_item"))
+            .map_err(|err| format!("{site} map cell inttoptr: {err}"))?;
+        let (copied, _) = emit_owned_copy(
+            cg,
+            None,
+            original.into(),
+            &cell_ty,
+            CopyMode::Body,
+            &format!("{site}_item"),
+        )?;
+        let copied_bits = cg
+            .builder
+            .build_ptr_to_int(copied.into_pointer_value(), i64_ty, &format!("{site}_new"))
+            .map_err(|err| format!("{site} map cell ptrtoint: {err}"))?;
+        cg.builder
+            .build_store(cell, copied_bits)
+            .map_err(|err| format!("{site} map cell store: {err}"))?;
+    }
+    Ok(())
+}
+
 /// Give every entry of an already-cloned map a copy of the heap its value owns, when the value is
 /// not a plain string (strings are copied by `ynz_map_clone_strings`): a counted loop over the
 /// insertion order that reads the entry, copies the value (`deepen_shape_fields` for a shape,
@@ -30143,43 +30190,7 @@ fn emit_map_values_deep_copy<'ctx>(
             value_buffer,
             &format!("{site}_values_get"),
         )?;
-        if let Some(variants) = cg.envelope_union_variants(&value_ty) {
-            let deepen = cg.union_deepen_fn(&variants)?;
-            cg.builder
-                .build_call(deepen, &[value_buffer.into()], "")
-                .map_err(|err| format!("{site} map values union: {err}"))?;
-        } else if let Type::Shape { name } = &value_ty {
-            cg.deepen_shape_fields(value_buffer, name)?;
-        } else {
-            let bits = cg
-                .builder
-                .build_load(i64_ty, value_buffer, &format!("{site}_values_bits"))
-                .map_err(|err| format!("{site} map values bits: {err}"))?
-                .into_int_value();
-            let original = cg
-                .builder
-                .build_int_to_ptr(bits, cg.ptr(), &format!("{site}_values_item"))
-                .map_err(|err| format!("{site} map values inttoptr: {err}"))?;
-            let (copied, _) = emit_owned_copy(
-                cg,
-                None,
-                original.into(),
-                &value_ty,
-                CopyMode::Body,
-                &format!("{site}_values_item"),
-            )?;
-            let copied_bits = cg
-                .builder
-                .build_ptr_to_int(
-                    copied.into_pointer_value(),
-                    i64_ty,
-                    &format!("{site}_values_new"),
-                )
-                .map_err(|err| format!("{site} map values ptrtoint: {err}"))?;
-            cg.builder
-                .build_store(value_buffer, copied_bits)
-                .map_err(|err| format!("{site} map values store: {err}"))?;
-        }
+        copy_what_a_map_cell_owns(cg, value_buffer, &value_ty, &format!("{site}_values"))?;
         let null = cg.ptr().const_null();
         let zero = cg.i32().const_zero();
         match key_kind {
@@ -37407,8 +37418,59 @@ fn lower_map_method<'ctx>(
             let removed = cg.map_val_remove_maybe(map, key_operand, key_kind, val_ty, "mrm")?;
             Ok(removed.into())
         }
+        "keys" => lower_map_keys_or_values(cg, map, key_ty, val_ty, MapItems::Keys),
+        "values" => lower_map_keys_or_values(cg, map, key_ty, val_ty, MapItems::Values),
         other => Err(format!("map method `{other}` not yet lowered in P4b")),
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MapItems {
+    Keys,
+    Values,
+}
+
+fn lower_map_keys_or_values<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    map: PointerValue<'ctx>,
+    key_ty: &Type,
+    val_ty: &Type,
+    items: MapItems,
+) -> Result<BasicValueEnum<'ctx>, String> {
+    let cg: &Cg<'ctx, '_> = cg;
+    let key_kind = cg.map_key_kind(key_ty)?;
+    let (item_ty, site) = match items {
+        MapItems::Keys => (key_ty, "map_keys"),
+        MapItems::Values => (val_ty, "map_values"),
+    };
+    let array = cg.array_new(item_ty, &format!("{site}_array"))?;
+    let count = cg.map_count_val(map, &format!("{site}_count"))?;
+    let key_slot = cg.map_key_out_buffer(key_ty, &format!("{site}_key"))?;
+    let value_buffer = cg.array_elem_out_buffer(val_ty, &format!("{site}_value"))?;
+    let item_cell = match items {
+        MapItems::Keys => key_slot,
+        MapItems::Values => value_buffer,
+    };
+    cg.emit_counted_loop(count, site, |position| {
+        cg.map_iter_get_into(
+            map,
+            position,
+            key_kind,
+            key_slot,
+            value_buffer,
+            &format!("{site}_get"),
+        )?;
+        copy_what_a_map_cell_owns(cg, item_cell, item_ty, site)?;
+        cg.builder
+            .build_call(
+                cg.rt.ynz_array_push,
+                &[array.into(), item_cell.into()],
+                &format!("{site}_push"),
+            )
+            .map_err(|err| format!("{site} push: {err}"))?;
+        Ok(())
+    })?;
+    Ok(array.into())
 }
 
 // ── M6: options + fallible-conversion codegen helpers ────────────────────────

@@ -473,9 +473,6 @@ impl Walk<'_> {
             .is_some_and(|ty| crate::builtins::builtin_method_returns_fresh_maybe(ty, method))
     }
 
-    /// True when `expr` is a built-in method on a string whose result is a fresh heap value
-    /// (`builtins::builtin_method_returns_fresh`: `s.split(sep)` builds an array of new strings).
-    /// A channel or task handle `receive` is in the same table but is not a string method.
     fn is_fresh_builtin_result(&self, expr: &Expr) -> bool {
         let Expr::MethodCall {
             receiver, method, ..
@@ -483,12 +480,17 @@ impl Walk<'_> {
         else {
             return false;
         };
-        let on_a_string = match self.type_of(receiver) {
-            Some(Type::String) => true,
-            Some(Type::Sensitive { inner }) => matches!(inner.as_ref(), Type::String),
+        match self.type_of(receiver) {
+            Some(Type::String) => crate::builtins::builtin_method_returns_fresh(method),
+            Some(Type::Sensitive { inner }) => {
+                matches!(inner.as_ref(), Type::String)
+                    && crate::builtins::builtin_method_returns_fresh(method)
+            }
+            Some(Type::BuiltinMap { .. }) => {
+                crate::builtins::map_method_returns_fresh_array(method)
+            }
             _ => false,
-        };
-        on_a_string && crate::builtins::builtin_method_returns_fresh(method)
+        }
     }
 
     /// True when `expr` builds a value no other holder has seen.

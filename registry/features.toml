@@ -2169,8 +2169,17 @@ name = "entries"
 kind = "method"
 receiver_type = "Map"
 param_types = []
-return_type = "Array<{key: K, value: V}>"
+return_type = "Iterable<MapEntry<K, V>>"
 since = "M4"
+built = false
+not_built_instead = "Walk the map with a `for` loop. Each pass gives you one entry, and the entry has a `.key` and a `.value`."
+not_built_example = '''
+let scores: Map<String, Int> = { `alice`: 90, `bob`: 70 }
+for (entry in scores) {
+  print(entry.key)
+  print(entry.value)
+}
+'''
 
 # ---------------------------------------------------------------------------
 # [[primitive_intrinsic]] — Array<T> methods (gaps: find, set, map)
@@ -3252,6 +3261,35 @@ what_template = "The `for` loop over `{walked}` {write}. That frees the {walkedK
 what_instead_template = "Copy the {walkedKind} into a local before the loop and walk the copy: `let {copyName} = {walked}.copy()`, then `for ({loopVariable} in {copyName})`. The body can then assign `{released}` freely."
 why_template = "Assigning a place replaces its value and releases the old one. This loop reads `{walked}` straight from the value it started with, so once `{released}` is assigned, the next pass of `{loopVariable}` would read a {walkedKind} that was already released. A copy is a {walkedKind} of its own, so the body can change the original while the loop walks the copy."
 
+# v0.4 lint system: fires on a `let` or `const` annotated `Float` whose name holds a money word
+# (the MONEY_WORDS list in the rule's pass) and whose value is a decimal literal, the one case
+# where the suggested one-line `Number` declaration builds on its own. No codegen promotion exists or can: a `Float` and a
+# `Number` hold different values, so the compiler cannot swap one for the other, and the user
+# chose `Float` in writing.
+[[lint_rule]]
+name = "avoid-float-for-finance"
+severity = "suggestion"
+description = "A `Float` variable named for money (price, cost, tax and similar) and set from a decimal literal such as `19.99`: suggests `Number`, which keeps decimal amounts exact."
+what_template = "`{name}` holds money as a `Float`, which cannot store most decimal amounts exactly."
+what_instead_template = "Declare it as a `Number`, which keeps decimal amounts exact: `{fix}`."
+why_template = "A `Float` keeps the closest value it can, which is not always the decimal you wrote: 0.1 + 0.2 comes out as 0.30000000000000004. Each tiny error is invisible alone, but adding or multiplying many prices lets them pile up until a total is off by a cent. A `Number` keeps decimal digits exactly, so amounts add up the way they do on paper."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+# v0.4 lint system: registers the two warnings that `check.rs` already emitted when a `background`
+# call copies a shape larger than 64 bytes (an explicit `.copy()`, and the copy the compiler chose
+# because the value is read again after the spawn). The compiler already moves the value instead
+# of copying when it is not read after the spawn, so the promotion this lint teaches exists.
+[[lint_rule]]
+name = "large-background-copy"
+severity = "warning"
+description = "A `background` call that copies a value larger than 64 bytes into the task: suggests handing the value over instead of copying it."
+what_template = "Copying {bytes} bytes into a background task{reason}."
+what_instead_template = "{fix}"
+why_template = "When a value is not read after the `background` call, the compiler hands it to the task without copying anything. When it is read again, both the task and your function need their own copy, and every extra byte is copied each time the task starts."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
 # v0.4 lint system: a function longer than MAX_FUNCTION_LINES (50) lines, counted from the line of
 # `function` to its closing brace. Code quality only: no codegen promotion applies, because the
 # compiler cannot pick a better way to split a function. The limit is a constant in the rule's pass,
@@ -3388,3 +3426,12 @@ kind_name = "WalkedCollectionRemovedFromInLoop"
 what_template = "The `for` loop over `{walked}` calls `{call}`, which removes an item from `{removedFrom}`. That changes the {walkedKind} the loop is still walking."
 what_instead_template = "Walk a copy and remove from the original: `let {copyName} = {walked}.copy()`, then `for ({loopVariable} in {copyName})`. The body can then call `{call}` freely."
 why_template = "A loop reads how many items the {walkedKind} holds once, before its first pass. Removing an item leaves the {walkedKind} one shorter and moves the items after it up one place, so the loop would skip the item right after each removed one and finally reach places where no item is left. A copy is a {walkedKind} of its own, so the loop visits every item of it while the body removes from the original."
+
+# The same refusal for a `Map`, selected by `check_walked_collection_not_removed_from` when the loop
+# walks a map: a map has no numbered places, so the WHY speaks of the order the entries were added
+# in. It has no `DiagnosticKind` variant of its own: the diagnostic carries `WalkedCollectionRemovedFromInLoop`.
+[[diagnostic_template]]
+kind_name = "WalkedCollectionRemovedFromInLoopMap"
+what_template = "The `for` loop over `{walked}` calls `{call}`, which removes an entry from `{removedFrom}`. That changes the map the loop is still walking."
+what_instead_template = "Walk a copy and remove from the original: `let {copyName} = {walked}.copy()`, then `for ({loopVariable} in {copyName})`. The body can then call `{call}` freely."
+why_template = "A `for` loop over a map takes its entries one at a time, in the order they were added to the map. Removing an entry leaves the map one entry shorter and moves every entry added after it one step earlier in that order, so the loop would skip the entry added right after each one you remove. A copy is a map of its own, so the loop visits every entry of it while the body removes from the original."
