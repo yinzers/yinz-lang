@@ -269,7 +269,7 @@ read-only
 
 A `Circle` can go where a `Figure` is expected. A `Figure` cannot go where a `Circle` is expected: it might hold a `Square`, so the compiler refuses it until an `is` arm has checked.
 
-```ynz
+```ynz error
 shape Circle {
   radius: Number
 }
@@ -327,7 +327,7 @@ The suggestion changes with what can be checked. An `is` arm checks a name and n
 
 When you use a multi-case `if` on a union, you must cover every variant, or add an `else =>` line for the rest:
 
-```ynz
+```ynz error
 shape Circle {
   radius: Number
 }

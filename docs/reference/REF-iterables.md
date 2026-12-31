@@ -262,7 +262,7 @@ Output:
 
 A shape with no `next` function cannot be looped over:
 
-```ynz
+```ynz error
 shape Roster {
   title: String
 }

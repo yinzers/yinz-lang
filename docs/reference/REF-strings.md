@@ -118,7 +118,7 @@ print(path)
 
 Writing `+` between two strings is a compile error:
 
-```ynz
+```ynz error
 let first = `Hello `
 let second = `Alice`
 let full = first + second
@@ -160,7 +160,7 @@ A single character in Yinz is just a string of length 1. There is no separate `c
 
 You cannot replace a character by its position:
 
-```ynz
+```ynz error
 let name = `Alice`
 name[0] = `B`
 // COMPILE ERROR: `String` does not support index assignment.

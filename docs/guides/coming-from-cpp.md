@@ -83,7 +83,7 @@ int main() {
 
 Yinz:
 
-```
+```ynz error
 function startRound() -> Nothing {
   const maxPlayers = 10
   maxPlayers = 20
@@ -116,7 +116,7 @@ int main() {
 
 Yinz:
 
-```
+```ynz
 let name = `Alice`
 let greeting = `Hello ${name}`
 print(greeting)    // Hello Alice
@@ -124,7 +124,7 @@ print(greeting)    // Hello Alice
 
 Double quotes do not exist:
 
-```
+```ynz error
 let greeting = "Hello"
 // COMPILE ERROR: Double-quoted strings don't exist in Yinz.
 // Use backtick strings instead: `` `hello` `` or `` `Hello ${name}` ``
@@ -134,7 +134,7 @@ There is no `std::string`, no `std::format` and no `{}` placeholder. The compile
 
 `std::cout << health << name` joins pieces with `<<`. In Yinz, `print` is a function that takes exactly one value, so build the text first:
 
-```
+```ynz error
 print(`Health:`, health)
 // COMPILE ERROR: `print` takes 1 argument, but 2 were given.
 // Call it with one value: `print(value)`
@@ -146,7 +146,12 @@ Write ``print(`Health: ${health}`)`` instead.
 
 `//` works as in C++. A doc comment is written with `///` directly above a declaration, and it shows in the editor when you hover over the name. There is no `/* */` block comment.
 
-```
+```ynz
+shape Player {
+  name: String
+  health: Int
+}
+
 /// Adds `amount` to the player's health.
 function heal(lend self: Player, amount: Int) -> Nothing {
   self.health = self.health + amount
@@ -155,7 +160,7 @@ function heal(lend self: Player, amount: Int) -> Nothing {
 
 In C++, `;` ends a statement, and a class needs one after its closing brace. In Yinz, a newline ends a statement, and a `;` is an error:
 
-```
+```ynz error
 let health = 100;
 // COMPILE ERROR: Semicolons are not used in Yinz.
 // Remove the `;` — Yinz uses newlines to end statements.
@@ -194,7 +199,7 @@ int main() {
 
 Yinz:
 
-```
+```ynz
 shape Player {
   name: String
   health: Int
@@ -213,7 +218,7 @@ function entrypoint() -> Nothing {
 
 `class` is not valid in Yinz. Writing `class Player {` gives errors, and among them this warning:
 
-```
+```ynz error
 class Player {
 // COMPILE WARNING: `class` is not a keyword in Yinz.
 // `class` not valid here
@@ -261,7 +266,7 @@ int main() {
 
 Yinz:
 
-```
+```ynz
 shape Player {
   name: String
   health: Int
@@ -288,7 +293,7 @@ void heal(Player player, int amount) {
 
 In Yinz, the compiler stops you when a function that only reads tries to change a value:
 
-```
+```ynz error
 function heal(share player: Player, amount: Int) -> Nothing {
   player.health = player.health + amount
 }
@@ -321,7 +326,7 @@ int main() {
 
 Yinz:
 
-```
+```ynz
 let nickname: Maybe<String> = none
 let display = nickname.or(`Anonymous`)
 
@@ -334,7 +339,7 @@ if (nickname.exists()) {
 
 Skipping the check does not compile:
 
-```
+```ynz error
 let nickname: Maybe<String> = none
 print(nickname.value)
 // COMPILE ERROR: `Maybe.value` requires you to first check `m.exists()`.
@@ -375,7 +380,7 @@ int main() {
 
 Yinz:
 
-```
+```ynz
 function battingAverage(hits: Int, atBats: Int) -> Int errors {
   return (hits * 1000) / atBats
 }
@@ -391,10 +396,16 @@ The C++ version throws when `atBats` is zero, and the `catch` sets `average` to 
 
 To look at the failure yourself, use `.failed()`:
 
-```
-let checked = battingAverage(50, 200)
-if (checked.failed()) {
-  print(`battingAverage failed`)
+```ynz
+function battingAverage(hits: Int, atBats: Int) -> Int errors {
+  return (hits * 1000) / atBats
+}
+
+function entrypoint() -> Nothing {
+  let checked = battingAverage(50, 200)
+  if (checked.failed()) {
+    print(`battingAverage failed`)
+  }
 }
 ```
 
@@ -402,9 +413,15 @@ if (checked.failed()) {
 
 A failure left unhandled is a compile error, so it cannot slip through:
 
-```
-let attempt = battingAverage(127, 400)
-print(attempt)
+```ynz error
+function battingAverage(hits: Int, atBats: Int) -> Int errors {
+  return (hits * 1000) / atBats
+}
+
+function entrypoint() -> Nothing {
+  let attempt = battingAverage(127, 400)
+  print(attempt)
+}
 // COMPILE ERROR: This function can fail, but the failure is not handled here.
 // Three options: (1) Mark this function `-> T errors` to pass failures up. (2) Use `.or(default)` for a fallback. (3) Check `.failed()` explicitly.
 ```
@@ -446,7 +463,7 @@ void describe(const Shape& outline) {
 
 Yinz:
 
-```
+```ynz
 shape Circle {
   radius: Int
 }
@@ -486,10 +503,27 @@ function entrypoint() -> Nothing {
 
 As in C++, a forgotten kind is an error, and the Yinz compiler names it in a short message:
 
-```
-if (outline) {
-  is Circle => { print(`circle`) }
-  is Square => { print(`square`) }
+```ynz error
+shape Circle {
+  radius: Int
+}
+
+shape Square {
+  side: Int
+}
+
+shape Triangle {
+  baseLength: Int
+  height: Int
+}
+
+shape Shape = Circle | Square | Triangle
+
+function describe(share outline: Shape) -> Nothing {
+  if (outline) {
+    is Circle => { print(`circle`) }
+    is Square => { print(`square`) }
+  }
 }
 // COMPILE ERROR: Non-exhaustive union multi-case — 1 variant is not handled: Triangle.
 // Add the missing arms (e.g. `is Triangle =>`) or add an `else =>` default arm.
@@ -523,7 +557,7 @@ int main() {
 
 Yinz:
 
-```
+```ynz
 options Status {
   active
   banned
@@ -546,7 +580,7 @@ This prints `online`. In C++, `static_cast<Status>(7)` is a valid `Status`, and 
 
 `enum` and `enum class` do not exist. Writing `enum Status {` gives errors, and among them this warning:
 
-```
+```ynz error
 enum Status {
 // COMPILE WARNING: `enum` is not a keyword in Yinz.
 // Use `options` to declare a set of named values: `options Status { active, inactive, banned }`
@@ -590,11 +624,12 @@ int main() {
 
 Yinz:
 
-```
+```ynz
 let scores: Array<Int> = [70, 85, 92]
+let position = 5
 let score = 0
-if (scores.count() > 5) {
-  score = scores[5]
+if (position < scores.count()) {
+  score = scores[position]
 }
 print(score)    // 0
 
@@ -615,7 +650,8 @@ The everyday functions have new names, and they are called with a dot:
 
 C++'s collection names are not valid. `std::vector<Int>` gives only general errors, so remember the rule: write `Array<Int>`. A C++ method name gives an error that names the Yinz type:
 
-```
+```ynz error
+let scores: Array<Int> = [70, 85, 92]
 let total = scores.size()
 // COMPILE ERROR: `Array<Int>` does not have a method called `size`.
 ```
@@ -624,8 +660,15 @@ Use `scores.count()` instead.
 
 A value written with `{ ... }` is a single shape value, not a collection. Use `[...]` to make one:
 
-```
-let team: Array<Player> = { name: `Alice`, health: 100 }
+```ynz error
+shape Player {
+  name: String
+  health: Int
+}
+
+function entrypoint() -> Nothing {
+  let team: Array<Player> = { name: `Alice`, health: 100 }
+}
 // COMPILE ERROR: `{ ... }` creates a single `Player` value, not an `Array<Player>`.
 // Put it inside `[...]` to make an array: `[{ ... }]`
 ```
@@ -651,7 +694,7 @@ int main() {
 
 A C++ size or sign is not a Yinz type:
 
-```
+```ynz error
 let health: unsigned = 100
 // COMPILE ERROR: `unsigned` is not a known type.
 ```
@@ -660,7 +703,7 @@ Use `Int`.
 
 Whole-number division works as in C++: `/` on two `Int` values gives an `Int`, and the decimals are cut off. `//` starts a comment, so it is not an operator:
 
-```
+```ynz
 let half = 7 / 2
 print(half)    // 3
 ```
@@ -681,14 +724,14 @@ int main() {
 }
 ```
 
-```
+```ynz
 let total = 0.1 + 0.2
 print(total)    // 0.3
 ```
 
 Use `Int` for whole numbers, `Number` for anything where the exact value matters, and `Float` only when you want speed and can accept rounding differences. C++'s `double` is not a Yinz type:
 
-```
+```ynz error
 let price: double = 24.5
 // COMPILE ERROR: `double` is not a known type.
 ```
@@ -699,7 +742,7 @@ Use `Float` or `Number`.
 
 The logic operators are words, not symbols:
 
-```
+```ynz
 function canEnter(score: Int, banned: Boolean, isAdmin: Boolean) -> Boolean {
   if (isAdmin) {
     return true
@@ -712,7 +755,7 @@ A single `|` is for unions, not for "or". Writing `&&`, `||` or `!` is a compile
 
 C++ converts types silently when it compares, so `5 == 5.0` is `true`, and comparing a signed number with an unsigned one can give a wrong answer. In Yinz, comparing different types is an error:
 
-```
+```ynz error
 let input: String = `5`
 let count: Int = 5
 if (input == count) { print(1) }
@@ -722,7 +765,7 @@ if (input == count) { print(1) }
 
 C++'s `std::stoi(input)` throws when the text is not a number. In Yinz, `.toInt()` gives a `Maybe<Int>`:
 
-```
+```ynz
 let input: String = `5`
 let parsed = input.toInt()
 let count = parsed.or(0)
@@ -731,7 +774,7 @@ print(count)    // 5
 
 `+=`, `-=`, `*=`, `/=` and `++` do not exist. Write the assignment out:
 
-```
+```ynz error
 let score = 10
 score += 5
 // COMPILE ERROR: `+=` is not supported in Yinz.
@@ -740,7 +783,7 @@ score += 5
 score = score + 5
 ```
 
-```
+```ynz error
 score++
 // COMPILE ERROR: `++` is not supported in Yinz.
 // Use `x = x + 1` instead.
@@ -770,7 +813,7 @@ std::string describe(int health) {
 
 Yinz:
 
-```
+```ynz
 function describe(health: Int) -> String {
   if (health <= 0) {
     return `dead`
@@ -784,7 +827,7 @@ function describe(health: Int) -> String {
 
 An `else` block is not valid:
 
-```
+```ynz error
 if (health <= 0) {
   return `dead`
 } else {
@@ -797,7 +840,8 @@ Yinz has no `else` block, so end the first branch with `return` and carry on bel
 
 When you cannot return, set a value first and change it. This replaces the `?:` operator, as in `health > 50 ? "healthy" : "in danger"`:
 
-```
+```ynz
+let health = 80
 let message = `in danger`
 if (health > 50) {
   message = `healthy`
@@ -826,7 +870,7 @@ void describeStatus(int statusCode) {
 }
 ```
 
-```
+```ynz
 function describeStatus(statusCode: Int) -> Nothing {
   if (statusCode) {
     200 => {
@@ -844,7 +888,7 @@ function describeStatus(statusCode: Int) -> Nothing {
 
 Writing `switch` gives errors, and among them this warning:
 
-```
+```ynz error
 switch (statusCode) {
 // COMPILE WARNING: `switch` is not a keyword in Yinz.
 // Use multi-case `if` with `=>` arms: `if (value) { 1 => ...; 2 => ...; else => ... }`
@@ -877,7 +921,7 @@ int main() {
 
 Yinz:
 
-```
+```ynz
 shape Player {
   name: String
   health: Int
@@ -906,7 +950,7 @@ In Yinz, write each step on its own line and give each result a name, as above.
 
 In C++, `#include` pastes a header file into yours before compiling. A header holds the declarations, a `.cpp` file holds the code, and you keep the two in step by hand. In Yinz, there is no preprocessor, no header and no `#pragma once`: each file is one file, and a single `import` brings in the names you list. You call them without a prefix such as `services::`. Import paths start at your project root and are written in backticks. A leading `./` or `../` is an error:
 
-```
+```ynz error
 import { fetchUser } from `../services/users`
 // COMPILE ERROR: Import paths must be project-root relative, not relative paths.
 // Write `services/users` instead of `../services/users`.
@@ -947,14 +991,14 @@ int main() {
 
 Yinz, with the exporting file above it:
 
-```
+```ynz
 // services/users.ynz
 export function fetchUser(userId: Int) -> String {
   return `user ${userId}`
 }
 ```
 
-```
+```ynz excerpt
 // entrypoint.ynz
 import { fetchUser } from `services/users`
 
@@ -969,7 +1013,7 @@ Names are private unless you mark them with `export`. There are no default expor
 
 Two imports cannot use the same name. Yinz stops you and asks you to rename one:
 
-```
+```ynz excerpt
 import { Player } from `models/game`
 import { Player } from `external/legacy`
 // COMPILE ERROR: `Player` is imported twice in this file, so a use of `Player` could mean one import or the other.
@@ -1008,7 +1052,7 @@ int main() {
 
 Yinz:
 
-```
+```ynz
 function fetchLowerBowlPrice() -> Number {
   sleep(60)
   return 24.50
@@ -1033,7 +1077,7 @@ Your editor shows a muted `wait` hint where a call pauses. Write `wait` yourself
 
 The C++ words are not valid. `std::thread` gives only general errors, so remember the rule: write `background fetchLowerBowlPrice()`. Writing `std::async(...)` gives errors, and among them this warning:
 
-```
+```ynz error
 let lowerBowl = std::async(fetchLowerBowlPrice)
 // COMPILE WARNING: `async` is not a keyword in Yinz.
 // `async` not valid here
@@ -1062,7 +1106,7 @@ int main() {
 
 Yinz:
 
-```
+```ynz error
 let scores: Array<Int> = [70, 85, 92]
 let backup: Array<Int> = scores
 let total = scores.count()
@@ -1072,7 +1116,7 @@ let total = scores.count()
 
 Ask for a second value with `.copy()`:
 
-```
+```ynz
 let scores: Array<Int> = [70, 85, 92]
 let backup = scores.copy()
 backup.add(100)
@@ -1084,16 +1128,18 @@ print(total)    // 3
 
 Passing a value to a function is not a store: the signature decides, with `share`, `lend` or `give` as the Functions trap shows. The same hand-over rule applies when you store a shape value in an array. In C++, `path.push_back(start)` copies `start`, and a later change to `start` does not reach the vector. In Yinz, you ask for the copy:
 
-```
+```ynz
 shape Position {
   x: Int
   y: Int
 }
 
-let path: Array<Position> = []
-let start: Position = { x: 1, y: 2 }
-path.add(start.copy())
-start.x = 99
+function entrypoint() -> Nothing {
+  let path: Array<Position> = []
+  let start: Position = { x: 1, y: 2 }
+  path.add(start.copy())
+  start.x = 99
+}
 ```
 
 To change a stored element, write through the collection: `path[0] = { x: 99, y: 2 }`.
