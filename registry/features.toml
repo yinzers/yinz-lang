@@ -649,6 +649,7 @@ kind = "free_fn"
 param_types = ["Int"]
 return_type = "Nothing"
 since = "v0.3-M2"
+doc = "Pauses this task for that many milliseconds: `sleep(10)` pauses for 10 milliseconds, and 1000 milliseconds make one second. Other tasks keep running while this one pauses."
 
 # --- free_fn: some ---
 # `some(value)` turns a plain value into a `Maybe<T>`: the way to return a value from a `next`
