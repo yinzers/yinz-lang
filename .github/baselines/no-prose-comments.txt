@@ -172,7 +172,7 @@
 11 crates/ynz-lsp/tests/references.rs
 13 crates/ynz-lsp/tests/regression.rs
 13 crates/ynz-lsp/tests/rename.rs
-14 crates/ynz-lsp/tests/replacement_marker.rs
+13 crates/ynz-lsp/tests/replacement_marker.rs
 9 crates/ynz-lsp/tests/semantic_tokens.rs
 19 crates/ynz-lsp/tests/stdio_smoke.rs
 85 crates/ynz-numerics/src/decimal128/bits.rs
