@@ -710,6 +710,8 @@ The restriction is the design: a shape rewrite must exist for every use the comp
 
 **Compile-time cost**: one walk over each function body, O(statements + expressions), no query and no whole-program work.
 
+**Measured against main** (release build, interleaved, card #4447): 100 million iterations of reads and writes through a literal-key `Map` took a median of 7.10 s on main (7 runs) and 0.222 s promoted, about 32 times faster. The same loop written by hand as a `shape` took 0.353 s on main (5 runs, interleaved with the promoted map at 0.370 s), so the promoted map runs as fast as the shape the lint suggests. The machine was under load, so the spread of single runs on main was wide (5.85 s to 10.13 s); the ratio is the claim, not the seconds.
+
 **Tests the build carries**: typeck (`prefer_shape_when_static_keys.rs`): the lint and the hint fire on exactly the same lets, each disqualifying use keeps the `Map` and fires nothing, the edits applied to the source build and leave the lint silent; driver (`v04_prefer_shape_when_static_keys.rs`): a promoted map emits no `ynz_map_new`, prints the hand-computed values at both optimization levels, frees every allocation and is clean under AddressSanitizer, and the shape the lint suggests prints the same values; LSP (`map_to_shape_rewrite.rs`): the action applies every edit and a map with a variable key gets none.
 
 ---

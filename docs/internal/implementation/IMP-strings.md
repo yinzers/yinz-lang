@@ -249,6 +249,8 @@ Tests: `crates/ynz-driver/tests/v03_m9_string_count_header.rs` (every kind of st
 
 **Compile-time cost**: one walk over each function body, O(statements + expressions), no query and no whole-program work.
 
+**Measured against main** (release build, interleaved, median of 5, card #4447): a loop appending a 4-byte piece 100000 times took 12.19 s on main and 0.006 s promoted, and 2000 appends took 0.005 s on main and 0.004 s promoted, which is within the noise of the machine, so the small case does not regress.
+
 **Tests the build carries**: a loop that grows a string runs in linear time (the string allocation byte counter `YNZ_STRING_ALLOC_BYTES` grows with n, not with n squared) and prints what the unpromoted build prints; a write that is not an append keeps the copy; the lint fires on exactly the promoted bindings; the string releases once at both optimization levels under AddressSanitizer.
 
 ---
