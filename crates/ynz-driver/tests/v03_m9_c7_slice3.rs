@@ -92,10 +92,10 @@ shape Tag {
   id: Int
 }
 function entrypoint() -> Nothing {
-  let names: Array<String> = [`aa`, `bb`]
-  let tags: Array<Tag> = [{ name: `n`, id: 1 }]
-  let rows: Array<Array<Int>> = [[1, 2]]
-  let nums: Array<Number<34> > = [1.50]
+  let names: Map<Int, String> = {0: `aa`, 1: `bb`}
+  let tags: Map<Int, Tag> = {0: { name: `n`, id: 1 }}
+  let rows: Map<Int, Array<Int>> = {0: [1, 2]}
+  let nums: Map<Int, Number<34> > = {0: 1.50}
   let total: Int = 0
   for (i in range(0, 100)) {
     let first: Maybe<String> = names.get(0)
@@ -121,15 +121,15 @@ shape Tag {
   name: String
   id: Int
 }
-function findTag(share tags: Array<Tag>, index: Int) -> Maybe<Tag> {
+function findTag(share tags: Map<Int, Tag>, index: Int) -> Maybe<Tag> {
   return tags.get(index)
 }
-function findName(share names: Array<String>, index: Int) -> Maybe<String> {
+function findName(share names: Map<Int, String>, index: Int) -> Maybe<String> {
   return names.get(index)
 }
 function entrypoint() -> Nothing {
-  let tags: Array<Tag> = [{ name: `a${1}`, id: 1 }, { name: `b${2}`, id: 2 }]
-  let names: Array<String> = [`aa-${1}`, `bb-${2}`]
+  let tags: Map<Int, Tag> = {0: { name: `a${1}`, id: 1 }, 1: { name: `b${2}`, id: 2 }}
+  let names: Map<Int, String> = {0: `aa-${1}`, 1: `bb-${2}`}
   let held: Maybe<Tag> = findTag(tags, 0)
   let label: Maybe<String> = findName(names, 0)
   let total: Int = 0
@@ -221,8 +221,7 @@ function entrypoint() -> Nothing {
     let other: Array<Int> = [1, 2]
     let rows: Fixed<Array<Int> > = [row, other]
     names.set(0, `c${index}`)
-    let fallback: String = `f`
-    total = total + names[0].or(fallback).count() + rows.count() + tags.count()
+    total = total + names[0].count() + rows.count() + tags.count()
   }
   print(total)
 }

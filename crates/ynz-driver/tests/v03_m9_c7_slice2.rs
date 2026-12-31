@@ -602,7 +602,7 @@ function or(share first: Array<Int>, share second: Array<Int>) -> Array<Int> {
 }
 
 function entrypoint() -> Nothing {
-  let rows: Array<Array<Int>> = [[1, 2]]
+  let rows: Map<Int, Array<Int>> = {0: [1, 2]}
   let found = rows.get(0)
   let backup: Array<Int> = [7]
   let picked = found.or(backup)

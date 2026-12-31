@@ -6873,7 +6873,7 @@ impl<'b> Checker<'b> {
             Some(element) => {
                 crate::owned_copy::maybe_payload(element)
                     == crate::owned_copy::MaybePayload::Container
-                    && self.reads_one_list_element(value)
+                    && (self.reads_one_list_element(value) || self.is_list_read_binding(value))
             }
             None => false,
         }
@@ -6887,12 +6887,19 @@ impl<'b> Checker<'b> {
         crate::returned_containers::element_taken_from(value, &type_of).is_some()
     }
 
+    fn is_list_read_binding(&self, value: &Expr) -> bool {
+        let Expr::Ident(name, _) = value else {
+            return false;
+        };
+        self.scope.lookup(name).is_some_and(|entry| {
+            self.list_read_bindings
+                .contains(&(entry.defined_at.start, entry.defined_at.end))
+        })
+    }
+
     fn is_list_position_read(&self, value: &Expr) -> bool {
-        if let Expr::Ident(name, _) = value {
-            return self.scope.lookup(name).is_some_and(|entry| {
-                self.list_read_bindings
-                    .contains(&(entry.defined_at.start, entry.defined_at.end))
-            });
+        if matches!(value, Expr::Ident(..)) {
+            return self.is_list_read_binding(value);
         }
         let type_of = |expr: &Expr| {
             let span = expr.span();

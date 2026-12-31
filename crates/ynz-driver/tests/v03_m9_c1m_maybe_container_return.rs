@@ -121,12 +121,12 @@ function entrypoint() -> Nothing {{
 }
 
 #[test]
-fn high_taken_out_row_allocates_more_than_a_move_or_the_copy_form_stops_costing_three_more() {
+fn high_taken_out_row_allocates_more_than_a_move_or_the_copy_form_stops_costing_two_more() {
     support::at_both_optimization_levels(|no_optimize| {
         assert_eq!(counted_allocations_of("rows.get(0)", no_optimize), (4, 4));
         assert_eq!(
             counted_allocations_of("rows.get(0).copy()", no_optimize),
-            (7, 7)
+            (6, 6)
         );
     });
 }

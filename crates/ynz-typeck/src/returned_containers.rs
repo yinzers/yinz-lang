@@ -58,10 +58,7 @@ fn one_cell_receiver<'e>(
     takes_one_cell.then_some(receiver)
 }
 
-pub fn reads_one_list_position(
-    value: &Expr,
-    type_of: &dyn Fn(&Expr) -> Option<Type>,
-) -> bool {
+pub fn reads_one_list_position(value: &Expr, type_of: &dyn Fn(&Expr) -> Option<Type>) -> bool {
     let receiver = match value {
         Expr::MethodCall {
             receiver, method, ..
@@ -77,11 +74,13 @@ pub fn reads_one_list_position(
 
 pub fn is_text_element_read(value: &Expr, type_of: &dyn Fn(&Expr) -> Option<Type>) -> bool {
     one_cell_receiver(value, type_of, true).is_some()
-        && matches!(
-            type_of(value),
-            Some(Type::Maybe { inner })
-                if crate::owned_copy::maybe_payload(&inner) == crate::owned_copy::MaybePayload::String
-        )
+        && match type_of(value) {
+            Some(Type::Maybe { inner }) => {
+                crate::owned_copy::maybe_payload(&inner) == crate::owned_copy::MaybePayload::String
+            }
+            Some(Type::String) => true,
+            _ => false,
+        }
 }
 
 pub fn returned_container_verdict(source: &ReturnedSource) -> ContainerReturn {

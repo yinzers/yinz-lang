@@ -41,7 +41,7 @@ walked_list_refusal_high_case! {
     // case: `outer.inner = ...` releases the `Inner` whose `rows` the loop is walking
     a_write_to_a_prefix_of_the_walked_place_is_refused, "v0_3_m9_c10_walked_prefix_refused.ynz", "The `for` loop over `outer.inner.rows` assigns `outer.inner`. That frees the list `row` is still being read from.";
     // case: `cube[0] = ...` releases the list at `cube[0]`, the one the loop walks
-    a_write_to_an_element_the_loop_walks_through_is_refused, "v0_3_m9_c10_walked_element_refused.ynz", "The `for` loop over `cube[0].or(empty)` assigns `cube[0]`. That frees the list `row` is still being read from.";
+    a_write_to_an_element_the_loop_walks_through_is_refused, "v0_3_m9_c10_walked_element_refused.ynz", "The `for` loop over `cube[0]` assigns `cube[0]`. That frees the list `row` is still being read from.";
     // case: `holder = ...` releases the whole `Holder`, and the list with it
     a_write_to_the_root_binding_is_refused, "v0_3_m9_c10_walked_root_refused.ynz", "The `for` loop over `holder.rows` assigns `holder`. That frees the list `row` is still being read from.";
     // case: `reset(holder)` assigns `holder.rows` inside `reset`, out of the loop body's sight

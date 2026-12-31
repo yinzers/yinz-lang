@@ -5,9 +5,9 @@
 // Expected output: one value per line below.
 
 function entrypoint() -> Nothing {
-  let names: Array<String> = [`a`, `b`]
+  let names: Map<Int, String> = {0: `a`, 1: `b`}
   for (index in range(0, 4)) {
-    let chosen: String = names[index]
+    let chosen: String = names[index].or(`none`)
     print(chosen)
   }
 }

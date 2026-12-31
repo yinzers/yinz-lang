@@ -1,6 +1,6 @@
 // v0.3-M9 C6 cost fixture: a `let` of a `maybe<array>` element read, and of its `.or`, copies no
 // payload while nothing writes the list.
-// Allocations: the outer literal and its one inner literal (4) and the fallback literal (2).
+// Allocations: the outer map (5), its one inner literal (2) and the fallback literal (2).
 
 function entrypoint() -> Nothing {
   let rows: Map<Int, Array<Int>> = { 0: [10, 20, 30] }

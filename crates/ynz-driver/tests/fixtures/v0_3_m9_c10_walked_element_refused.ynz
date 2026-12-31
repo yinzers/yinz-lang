@@ -2,7 +2,6 @@
 // walking `cube[0]`). The assignment frees the walked list; refused.
 function entrypoint() -> Nothing {
   let cube: Array<Array<Array<Int>>> = [[[1], [2], [3]], [[4]]]
-  let empty: Array<Array<Int>> = []
   let total = 0
   for (row in cube[0]) {
     cube[0] = [[9]]

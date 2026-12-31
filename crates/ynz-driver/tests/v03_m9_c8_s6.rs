@@ -327,7 +327,7 @@ function fetchName(fail: Boolean) -> String errors {
 
 function pickShape(index: Int) -> Maybe<Big> {
   wait sleep(1)
-  let items: Array<Big> = [{ label: `a`, count: 1 }]
+  let items: Map<Int, Big> = {0: { label: `a`, count: 1 }}
   let found = items.get(index)
   return found
 }
@@ -752,7 +752,7 @@ function makeBig() -> {return_type} {{
   wait sleep(1)
   let big: Big = {{ label: `abc`.toUpperCase(), count: 7 }}
   let wrapped: Thing = big
-  let items: Array<Thing> = [wrapped]
+  let items: Map<Int, Thing> = {{0: wrapped}}
   return items.get(0)
 }}
 
@@ -777,15 +777,15 @@ function entrypoint() -> Nothing {{
 const MAYBE_UNION_SOME: &str = "  if (flag) {
     let tiny: Tiny = { flag: true }
     let wrapped: Thing = tiny
-    let items: Array<Thing> = [wrapped]
+    let items: Map<Int, Thing> = {0: wrapped}
     return items.get(0)
   }
   let big: Big = { label: `abc`.toUpperCase(), count: 7 }
   let wrapped: Thing = big
-  let items: Array<Thing> = [wrapped]
+  let items: Map<Int, Thing> = {0: wrapped}
   return items.get(0)";
 
-const MAYBE_UNION_NONE: &str = "  let items: Array<Thing> = []
+const MAYBE_UNION_NONE: &str = "  let items: Map<Int, Thing> = {}
   return items.get(0)";
 
 const RECEIVE_MAYBE_UNION: &str = "  let pending = background make(false)
@@ -985,7 +985,7 @@ function entrypoint() -> Nothing {
     let source = unreceived_after_finish(
         "function make() -> Maybe<String> {
   wait sleep(1)
-  let items: Array<String> = [`a`.toUpperCase()]
+  let items: Map<Int, String> = {0: `a`.toUpperCase()}
   let found = items.get(0)
   return found
 }",
@@ -1259,7 +1259,7 @@ function entrypoint() -> Nothing {
     a_finished_member_returning_a_maybe_string_is_released_when_the_task_is_dropped => {
         let source = finished_member_program(
             "Maybe<String>",
-            "  let items: Array<String> = [`a`.toUpperCase()]\n  return items.get(0)",
+            "  let items: Map<Int, String> = {0: `a`.toUpperCase()}\n  return items.get(0)",
         );
         balanced_and_asan_clean(
             "a_finished_member_returning_a_maybe_string_is_released_when_the_task_is_dropped",
@@ -1270,7 +1270,7 @@ function entrypoint() -> Nothing {
     a_finished_member_returning_a_maybe_shape_is_released_when_the_task_is_dropped => {
         let source = finished_member_program(
             "Maybe<Big>",
-            "  let items: Array<Big> = [{ label: `a`, count: 1 }]\n  return items.get(0)",
+            "  let items: Map<Int, Big> = {0: { label: `a`, count: 1 }}\n  return items.get(0)",
         );
         balanced_and_asan_clean(
             "a_finished_member_returning_a_maybe_shape_is_released_when_the_task_is_dropped",
@@ -1281,7 +1281,7 @@ function entrypoint() -> Nothing {
     a_finished_member_returning_a_maybe_decimal_is_released_when_the_task_is_dropped => {
         let source = finished_member_program(
             "Maybe<Number<20> >",
-            "  let items: Array<Number<20> > = [2.5]\n  return items.get(0)",
+            "  let items: Map<Int, Number<20> > = {0: 2.5}\n  return items.get(0)",
         );
         balanced_and_asan_clean(
             "a_finished_member_returning_a_maybe_decimal_is_released_when_the_task_is_dropped",
@@ -1303,7 +1303,7 @@ function entrypoint() -> Nothing {
     a_finished_member_returning_a_maybe_string_errors_is_released_when_the_task_is_dropped => {
         let source = finished_member_program(
             "Maybe<String> errors",
-            "  let items: Array<String> = [`a`.toUpperCase()]\n  return items.get(0)",
+            "  let items: Map<Int, String> = {0: `a`.toUpperCase()}\n  return items.get(0)",
         );
         balanced_and_asan_clean(
             "a_finished_member_returning_a_maybe_string_errors_is_released_when_the_task_is_dropped",
@@ -1314,7 +1314,7 @@ function entrypoint() -> Nothing {
     a_finished_member_returning_a_maybe_shape_errors_is_released_when_the_task_is_dropped => {
         let source = finished_member_program(
             "Maybe<Big> errors",
-            "  let items: Array<Big> = [{ label: `a`, count: 1 }]\n  return items.get(0)",
+            "  let items: Map<Int, Big> = {0: { label: `a`, count: 1 }}\n  return items.get(0)",
         );
         balanced_and_asan_clean(
             "a_finished_member_returning_a_maybe_shape_errors_is_released_when_the_task_is_dropped",
@@ -1347,7 +1347,7 @@ function entrypoint() -> Nothing {
     an_unreceived_maybe_shape_result_is_released_with_the_handle => {
         let source = unreceived_result_program(
             "Maybe<Big>",
-            "  let items: Array<Big> = [{ label: `a`, count: 1 }]\n  return items.get(0)",
+            "  let items: Map<Int, Big> = {0: { label: `a`, count: 1 }}\n  return items.get(0)",
         );
         balanced_and_asan_clean(
             "an_unreceived_maybe_shape_result_is_released_with_the_handle",
@@ -1358,7 +1358,7 @@ function entrypoint() -> Nothing {
     an_unreceived_maybe_decimal_result_is_released_with_the_handle => {
         let source = unreceived_result_program(
             "Maybe<Number<20> >",
-            "  let items: Array<Number<20> > = [2.5]\n  return items.get(0)",
+            "  let items: Map<Int, Number<20> > = {0: 2.5}\n  return items.get(0)",
         );
         balanced_and_asan_clean(
             "an_unreceived_maybe_decimal_result_is_released_with_the_handle",
@@ -1369,7 +1369,7 @@ function entrypoint() -> Nothing {
     an_unreceived_maybe_string_errors_result_is_released_with_the_handle => {
         let source = unreceived_result_program(
             "Maybe<String> errors",
-            "  let items: Array<String> = [`a`.toUpperCase()]\n  return items.get(0)",
+            "  let items: Map<Int, String> = {0: `a`.toUpperCase()}\n  return items.get(0)",
         );
         balanced_and_asan_clean(
             "an_unreceived_maybe_string_errors_result_is_released_with_the_handle",
@@ -1380,7 +1380,7 @@ function entrypoint() -> Nothing {
     an_unreceived_maybe_shape_errors_result_is_released_with_the_handle => {
         let source = unreceived_result_program(
             "Maybe<Big> errors",
-            "  let items: Array<Big> = [{ label: `a`, count: 1 }]\n  return items.get(0)",
+            "  let items: Map<Int, Big> = {0: { label: `a`, count: 1 }}\n  return items.get(0)",
         );
         balanced_and_asan_clean(
             "an_unreceived_maybe_shape_errors_result_is_released_with_the_handle",
@@ -1391,7 +1391,7 @@ function entrypoint() -> Nothing {
     an_unreceived_maybe_decimal_errors_result_is_released_with_the_handle => {
         let source = unreceived_result_program(
             "Maybe<Number<20> > errors",
-            "  let items: Array<Number<20> > = [2.5]\n  return items.get(0)",
+            "  let items: Map<Int, Number<20> > = {0: 2.5}\n  return items.get(0)",
         );
         balanced_and_asan_clean(
             "an_unreceived_maybe_decimal_errors_result_is_released_with_the_handle",

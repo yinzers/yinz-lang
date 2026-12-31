@@ -33,7 +33,7 @@ const MAYBE: FieldKind = FieldKind {
     name: "maybe",
     declared: "Maybe<String>",
     local: "Maybe<String>",
-    setup: "let labels: Array<String> = [`m`.toUpperCase()]\n  ",
+    setup: "let labels: Map<Int, String> = {0: `m`.toUpperCase()}\n  ",
     made: "labels.get(0)",
 };
 const UNION: FieldKind = FieldKind {
@@ -138,7 +138,7 @@ fn high_2541_failed_task_leaks_value_moved_into_field_of_half_built_shape_litera
 }
 
 const MAYBE_AND_EITHER_HELPERS: &str = "shape Either = Tag | Ring
-function maybeLabel(labels: Array<String>, divisor: Int) -> Maybe<String> {
+function maybeLabel(labels: Map<Int, String>, divisor: Int) -> Maybe<String> {
   return labels.get(5 / divisor - 5)
 }
 function eitherTag(divisor: Int) -> Either {
@@ -175,7 +175,7 @@ fn literal_program(form: &str, suspends: bool, seed: i64) -> String {
         ),
         "call_given_maybe" => (
             "function show(give label: Maybe<String>, count: Int) -> Int {\n  return count\n}\n",
-            "let labels: Array<String> = [`m`.toUpperCase()]\n  let label: Maybe<String> = labels.get(0)\n  let shown = show(label, 5 / seed)\n  print(shown.toString())",
+            "let labels: Map<Int, String> = {0: `m`.toUpperCase()}\n  let label: Maybe<String> = labels.get(0)\n  let shown = show(label, 5 / seed)\n  print(shown.toString())",
         ),
         "call_given_union" => (
             "function show(give either: Tag | Ring, count: Int) -> Int {\n  return count\n}\n",
@@ -199,11 +199,11 @@ fn literal_program(form: &str, suspends: bool, seed: i64) -> String {
         ),
         "fixed_maybe_string" => (
             MAYBE_AND_EITHER_HELPERS,
-            "let labels: Array<String> = [`m`.toUpperCase()]\n  let xs: Fixed<Maybe<String> > = [labels.get(0), maybeLabel(labels, seed)]\n  print(xs.count().toString())",
+            "let labels: Map<Int, String> = {0: `m`.toUpperCase()}\n  let xs: Fixed<Maybe<String> > = [labels.get(0), maybeLabel(labels, seed)]\n  print(xs.count().toString())",
         ),
         "fixed_local_maybe_string" => (
             MAYBE_AND_EITHER_HELPERS,
-            "let labels: Array<String> = [`m`.toUpperCase()]\n  let first: Maybe<String> = labels.get(0)\n  let xs: Fixed<Maybe<String> > = [first, maybeLabel(labels, seed)]\n  print(xs.count().toString())",
+            "let labels: Map<Int, String> = {0: `m`.toUpperCase()}\n  let first: Maybe<String> = labels.get(0)\n  let xs: Fixed<Maybe<String> > = [first, maybeLabel(labels, seed)]\n  print(xs.count().toString())",
         ),
         "fixed_call_union" => (
             MAYBE_AND_EITHER_HELPERS,

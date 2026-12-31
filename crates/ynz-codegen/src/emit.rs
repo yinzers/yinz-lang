@@ -36520,7 +36520,11 @@ fn lower_list_read<'ctx>(
             if takes_element_out {
                 cg.blank_handover_cell(HandoverCell::ArrayItem { list, index: idx })?;
             }
-            cg.array_elem_from_out(out, elem, read_site)
+            let item = cg.array_elem_from_out(out, elem, read_site)?;
+            if takes_element_out && item.is_pointer_value() {
+                cg.moved_cell_values.insert(item.as_value_ref() as usize);
+            }
+            Ok(item)
         }
         ListReceiver::Fixed { known_length } => {
             let item_count = known_length.ok_or_else(|| {
