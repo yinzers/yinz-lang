@@ -57,7 +57,7 @@
       "name": "invalid.illegal"
     },
     "keywords": {
-      "match": "\\b(background|sensitive|function|follows|extends|dynamic|options|return|hidden|errors|import|export|const|while|shape|else|base|Self|self|wait|let|for|if|in|is)\\b",
+      "match": "\\b(background|sensitive|function|follows|extends|dynamic|options|return|hidden|errors|import|export|const|while|shape|else|base|Self|self|wait|let|for|and|not|if|in|is|or)\\b",
       "name": "keyword.control.ynz"
     },
     "literals": {

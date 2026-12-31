@@ -114,16 +114,13 @@ pub enum Token {
     /// `>=`
     GtEq,
 
-    /// `&&`
-    AmpAmp,
-    /// `||`
-    PipePipe,
-    /// `!`
-    Bang,
+    And,
+    Or,
+    Not,
 
-    /// `&` (bitwise AND — distinguished from `&&` by token kind)
+    /// `&` (bitwise AND)
     Amp,
-    /// `|` (bitwise OR — distinguished from `||` by token kind)
+    /// `|` (bitwise OR)
     Pipe,
     /// `^`
     Caret,

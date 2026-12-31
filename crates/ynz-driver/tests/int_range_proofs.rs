@@ -25,7 +25,7 @@ const OVERFLOW_ON_THE_FINAL_CONDITION_CHECK: &str = "
 function entrypoint() -> Nothing {
   let i: Int = 0
   let acc: Int = 0
-  while (acc + 2 > 0 && i < 2) {
+  while (acc + 2 > 0 and i < 2) {
     acc = acc + 4611686018427387903
     i = i + 1
   }

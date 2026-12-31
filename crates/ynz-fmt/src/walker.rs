@@ -550,8 +550,8 @@ fn binop_str(op: &BinOpKind) -> &'static str {
         BinOpKind::GtEq => ">=",
         BinOpKind::EqEq => "==",
         BinOpKind::NotEq => "!=",
-        BinOpKind::And => "&&",
-        BinOpKind::Or => "||",
+        BinOpKind::And => "and",
+        BinOpKind::Or => "or",
         BinOpKind::BitAnd => "&",
         BinOpKind::BitOr => "|",
         BinOpKind::BitXor => "^",
@@ -577,6 +577,10 @@ fn emit_postfix_receiver(receiver: &Expr) -> String {
 /// binding power to correctly add parentheses only where semantics require them.
 use ynz_parser::IS_CHECK_BP;
 
+const NOT_OPERAND_MIN_BP: u8 = 5;
+
+const NOT_MAX_CONTEXT_BP: u8 = 5;
+
 pub fn emit_expr(e: &Expr, min_bp: u8) -> String {
     match e {
         Expr::Ident(n, _) => n.clone(),
@@ -601,16 +605,18 @@ pub fn emit_expr(e: &Expr, min_bp: u8) -> String {
             }
         }
 
-        Expr::UnaryOp { op, operand, .. } => {
-            let op_s = match op {
-                UnaryOpKind::Neg => "-",
-                UnaryOpKind::Not => "!",
-                UnaryOpKind::BitNot => "~",
-            };
-            // Unary has higher precedence than all binops; no need to ever add parens around operand
-            // unless it's also a unary or another special case — treat it as highest bp
-            format!("{op_s}{}", emit_expr(operand, 255))
-        }
+        Expr::UnaryOp { op, operand, .. } => match op {
+            UnaryOpKind::Not => {
+                let inner = format!("not {}", emit_expr(operand, NOT_OPERAND_MIN_BP));
+                if min_bp > NOT_MAX_CONTEXT_BP {
+                    format!("({inner})")
+                } else {
+                    inner
+                }
+            }
+            UnaryOpKind::Neg => format!("-{}", emit_expr(operand, 255)),
+            UnaryOpKind::BitNot => format!("~{}", emit_expr(operand, 255)),
+        },
 
         Expr::Call(c) => {
             let args: Vec<String> = c.args.iter().map(|a| emit_expr(a, 0)).collect();

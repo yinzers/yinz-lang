@@ -135,6 +135,21 @@ name = "is"
 token = "Is"
 since = "M6"
 
+[[keyword]]
+name = "and"
+token = "And"
+since = "v0.4"
+
+[[keyword]]
+name = "or"
+token = "Or"
+since = "v0.4"
+
+[[keyword]]
+name = "not"
+token = "Not"
+since = "v0.4"
+
 # M7 keywords
 [[keyword]]
 name = "errors"

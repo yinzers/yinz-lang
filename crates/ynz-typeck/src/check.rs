@@ -682,7 +682,7 @@ fn expr_source_text(expr: &Expr) -> String {
         Expr::UnaryOp { op, operand, .. } => {
             let symbol = match op {
                 UnaryOpKind::Neg => "-",
-                UnaryOpKind::Not => "!",
+                UnaryOpKind::Not => "not ",
                 UnaryOpKind::BitNot => "~",
             };
             format!("{symbol}{}", operand_text(operand))
@@ -717,8 +717,8 @@ fn binop_symbol(op: &BinOpKind) -> &'static str {
         BinOpKind::Gt => ">",
         BinOpKind::EqEq => "==",
         BinOpKind::NotEq => "!=",
-        BinOpKind::And => "&&",
-        BinOpKind::Or => "||",
+        BinOpKind::And => "and",
+        BinOpKind::Or => "or",
         BinOpKind::BitAnd => "&",
         BinOpKind::BitOr => "|",
         BinOpKind::BitXor => "^",
@@ -9733,9 +9733,9 @@ impl<'b> Checker<'b> {
                 other => {
                     self.diags.push(Diagnostic::error(
                         span.clone(),
-                        format!("`!` cannot be used on a `{}` value.", type_name(other)),
-                        "Use `!` only with `Boolean` expressions.",
-                        "`!` is the boolean NOT operator — it flips `true` to `false` and vice versa.",
+                        format!("`not` cannot be used on a `{}` value.", type_name(other)),
+                        "Use `not` only with `Boolean` expressions.",
+                        "`not` flips `true` to `false` and `false` to `true`, so it needs a `Boolean`.",
                     ));
                     Type::Error
                 }
@@ -17999,8 +17999,8 @@ fn binop_display(op: &BinOpKind) -> &'static str {
         GtEq => ">=",
         EqEq => "==",
         NotEq => "!=",
-        And => "&&",
-        Or => "||",
+        And => "and",
+        Or => "or",
         BitAnd => "&",
         BitOr => "|",
         BitXor => "^",

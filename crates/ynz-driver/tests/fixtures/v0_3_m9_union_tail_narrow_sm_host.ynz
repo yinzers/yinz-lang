@@ -16,7 +16,7 @@ function area(share self: Circle) -> Number {
 }
 
 function showSuspending(share fig: Figure) -> Nothing {
-  if (!(fig is Circle)) {
+  if (not (fig is Circle)) {
     return
   }
   print(describe(fig))

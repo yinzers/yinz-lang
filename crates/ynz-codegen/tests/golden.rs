@@ -57,7 +57,7 @@ const ARITHMETIC_SOURCE: &str = r#"function entrypoint() -> Nothing {
   let active = true
   print(price)
   print(count * count - 1)
-  print(active && (count > 0))
+  print(active and (count > 0))
 }"#;
 
 const FIB_SOURCE: &str = r#"function fib(n: Int) -> Int {
