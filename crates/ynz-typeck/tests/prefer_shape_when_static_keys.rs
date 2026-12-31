@@ -1,45 +1,24 @@
-use ynz_diagnostics::{Diagnostic, DiagnosticKind, Severity};
-use ynz_parser::{CompilerDb, SourceFile};
-use ynz_typeck::{
-    map_to_shape_promotion_hints,
-    static_key_map::promoted_static_key_maps_of_function,
-    static_key_map_rewrite::{apply_rewrites, shape_rewrite_of},
+mod promotion_lint_support;
+
+use promotion_lint_support::{
+    assert_only_suggestions, entrypoint_with, lints_of_error_free_source, source_file_of,
 };
+use ynz_diagnostics::Diagnostic;
+use ynz_parser::CompilerDb;
+use ynz_typeck::{map_to_shape_promotion_hints, static_key_map_rewrite::apply_rewrites};
 
 const RULE: &str = "prefer-shape-when-static-keys";
 
-fn source_file_of(db: &mut CompilerDb, source: &str) -> SourceFile {
-    let file = SourceFile::new(db, "static_keys.ynz".to_string(), source.to_string());
-    db.register_source(file);
-    file
-}
+const FILE_NAME: &str = "static_keys.ynz";
 
 fn lints_of(source: &str) -> Vec<Diagnostic> {
-    let mut db = CompilerDb::default();
-    let file = source_file_of(&mut db, source);
-    let check = ynz_typeck::check_query(&db, file);
-    assert!(
-        !check.diagnostics.has_errors(),
-        "the lint is silent on a file with errors, so a quiet case proves nothing; source:\n{source}\n{:#?}",
-        check.diagnostics
-    );
-    ynz_typeck::lint_query(&db, file)
-        .iter()
-        .filter(
-            |lint| matches!(&lint.kind, Some(DiagnosticKind::LintRule { rule }) if *rule == RULE),
-        )
-        .cloned()
-        .collect()
+    lints_of_error_free_source(FILE_NAME, source, RULE)
 }
 
 fn hint_count_of(source: &str) -> usize {
     let mut db = CompilerDb::default();
-    let file = source_file_of(&mut db, source);
+    let file = source_file_of(&mut db, FILE_NAME, source);
     map_to_shape_promotion_hints(&db, file).len()
-}
-
-fn entrypoint_with(body: &str) -> String {
-    format!("function entrypoint() -> Nothing {{\n{body}\n}}\n")
 }
 
 const SCORES: &str = "  let scores: Map<String, Int> = { `alice`: 90, `bob`: 85 }\n";
@@ -51,15 +30,12 @@ macro_rules! static_key_case {
             fn $name() {
                 let source: String = $source;
                 let lints = lints_of(&source);
-                assert_eq!(lints.len(), $lints, "lint count for:\n{source}\n{lints:#?}");
                 assert_eq!(
                     hint_count_of(&source),
                     $lints,
                     "the editor hint fires exactly where the lint does, for:\n{source}"
                 );
-                for lint in &lints {
-                    assert_eq!(lint.severity, Severity::Suggestion);
-                }
+                assert_only_suggestions(&source, &lints, $lints);
             }
         )+
     };
@@ -152,23 +128,10 @@ fn medium_the_lint_marks_the_map_keyword_and_names_the_users_own_keys() {
 
 fn rewritten_source_of(source: &str) -> String {
     let mut db = CompilerDb::default();
-    let file = source_file_of(&mut db, source);
-    let parse = ynz_parser::parse_query(&db, file);
-    let function = parse
-        .module
-        .items
-        .iter()
-        .find_map(|item| match item {
-            ynz_ast::nodes::Item::Function(function) if function.name == "entrypoint" => {
-                Some(function)
-            }
-            _ => None,
-        })
-        .expect("the source has an entrypoint");
-    let promoted = promoted_static_key_maps_of_function(function);
-    assert_eq!(promoted.len(), 1);
-    let rewrite = shape_rewrite_of(source, &promoted[0]).expect("a rewrite exists");
-    apply_rewrites(source, &rewrite.edits)
+    let file = source_file_of(&mut db, FILE_NAME, source);
+    let hints = map_to_shape_promotion_hints(&db, file);
+    assert_eq!(hints.len(), 1);
+    apply_rewrites(source, &hints[0].rewrite_edits)
 }
 
 #[test]

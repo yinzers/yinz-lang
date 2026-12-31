@@ -4,8 +4,7 @@ use support::{
     assert_source_balanced_and_asan_clean, build_source, ir_allocas_outside_entry, ir_call_count,
 };
 use ynz_parser::{CompilerDb, SourceFile};
-use ynz_typeck::static_key_map::promoted_static_key_maps_of_function;
-use ynz_typeck::static_key_map_rewrite::{apply_rewrites, shape_rewrite_of};
+use ynz_typeck::{map_to_shape_promotion_hints, static_key_map_rewrite::apply_rewrites};
 
 const SINGLE_MAP_PROGRAM: &str = "function entrypoint() -> Nothing {
   let scores: Map<String, Int> = { `alice`: 90, `bob`: 85, `carol`: 78 }
@@ -155,20 +154,9 @@ fn medium_the_shape_the_lint_suggests_prints_the_same_values_without_a_map() {
         SINGLE_MAP_PROGRAM.to_string(),
     );
     db.register_source(file);
-    let parse = ynz_parser::parse_query(&db, file);
-    let function = parse
-        .module
-        .items
-        .iter()
-        .find_map(|item| match item {
-            ynz_ast::nodes::Item::Function(function) => Some(function),
-            _ => None,
-        })
-        .expect("the program has a function");
-    let promoted = promoted_static_key_maps_of_function(function);
-    assert_eq!(promoted.len(), 1);
-    let rewrite = shape_rewrite_of(SINGLE_MAP_PROGRAM, &promoted[0]).expect("a rewrite exists");
-    let rewritten = apply_rewrites(SINGLE_MAP_PROGRAM, &rewrite.edits);
+    let hints = map_to_shape_promotion_hints(&db, file);
+    assert_eq!(hints.len(), 1);
+    let rewritten = apply_rewrites(SINGLE_MAP_PROGRAM, &hints[0].rewrite_edits);
     assert!(rewritten.contains("let scores: Scores = { alice: 90, bob: 85, carol: 78 }"));
     assert_prints_single_map_output_at_both_levels(&rewritten, "static_key_map_shape");
 }

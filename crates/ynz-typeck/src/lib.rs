@@ -41,6 +41,7 @@
 pub mod array_promotion;
 pub mod ast_offset;
 pub mod binding_names;
+pub mod binding_scopes;
 pub mod builtins;
 pub mod check;
 pub mod cpu_admission;

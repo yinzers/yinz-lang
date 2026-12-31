@@ -1,29 +1,14 @@
-use ynz_diagnostics::{Diagnostic, DiagnosticKind, Severity};
-use ynz_parser::{CompilerDb, SourceFile};
+mod promotion_lint_support;
+
+use promotion_lint_support::{
+    assert_only_suggestions, entrypoint_with, lints_of_error_free_source,
+};
+use ynz_diagnostics::Diagnostic;
 
 const RULE: &str = "string-appended-in-place";
 
 fn lints_of(source: &str) -> Vec<Diagnostic> {
-    let mut db = CompilerDb::default();
-    let file = SourceFile::new(&db, "string_appended.ynz".to_string(), source.to_string());
-    db.register_source(file);
-    let check = ynz_typeck::check_query(&db, file);
-    assert!(
-        !check.diagnostics.has_errors(),
-        "the lint is silent on a file with errors, so a quiet case proves nothing; source:\n{source}\n{:#?}",
-        check.diagnostics
-    );
-    ynz_typeck::lint_query(&db, file)
-        .iter()
-        .filter(
-            |lint| matches!(&lint.kind, Some(DiagnosticKind::LintRule { rule }) if *rule == RULE),
-        )
-        .cloned()
-        .collect()
-}
-
-fn entrypoint_with(body: &str) -> String {
-    format!("function entrypoint() -> Nothing {{\n{body}\n}}\n")
+    lints_of_error_free_source("string_appended.ynz", source, RULE)
 }
 
 macro_rules! string_appended_case {
@@ -33,10 +18,7 @@ macro_rules! string_appended_case {
             fn $name() {
                 let source: String = $source;
                 let lints = lints_of(&source);
-                assert_eq!(lints.len(), $lints, "lint count for:\n{source}\n{lints:#?}");
-                for lint in &lints {
-                    assert_eq!(lint.severity, Severity::Suggestion);
-                }
+                assert_only_suggestions(&source, &lints, $lints);
             }
         )+
     };

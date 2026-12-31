@@ -1,11 +1,11 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use ynz_ast::nodes::{
     Block, Expr, FunctionDecl, MatchPatternKind, Stmt, StringPart, Type as AstType,
 };
 use ynz_diagnostics::SourceSpan;
 
-use crate::string_ownership::children;
+use crate::{binding_scopes::BindingScopes, string_ownership::children};
 
 const FIELD_NAMES_THE_COLLECTION_METHODS_TAKE: [&str; 12] = [
     "count", "get", "set", "has", "keys", "values", "or", "value", "first", "last", "copy",
@@ -76,7 +76,7 @@ struct MapBinding {
 
 #[derive(Default)]
 struct UseWalk {
-    scopes: Vec<HashMap<String, Option<usize>>>,
+    scopes: BindingScopes,
     bindings: Vec<MapBinding>,
     concurrent_depth: usize,
 }
@@ -85,14 +85,10 @@ pub fn promoted_static_key_maps_of_function(function: &FunctionDecl) -> Vec<Prom
     if !function.generics.is_empty() {
         return Vec::new();
     }
-    let mut walk = UseWalk::default();
-    walk.scopes.push(
-        function
-            .params
-            .iter()
-            .map(|parameter| (parameter.name.clone(), None))
-            .collect(),
-    );
+    let mut walk = UseWalk {
+        scopes: BindingScopes::of_parameters(function),
+        ..UseWalk::default()
+    };
     walk.walk_block(&function.body);
     walk.bindings
         .into_iter()
@@ -106,30 +102,15 @@ pub fn promoted_static_key_maps_of_function(function: &FunctionDecl) -> Vec<Prom
 
 impl UseWalk {
     fn walk_block(&mut self, block: &Block) {
-        self.scopes.push(HashMap::new());
+        self.scopes.enter();
         for stmt in &block.stmts {
             self.walk_stmt(stmt);
         }
-        self.scopes.pop();
-    }
-
-    fn declare(&mut self, name: &str, binding: Option<usize>) {
-        if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name.to_string(), binding);
-        }
-    }
-
-    fn resolve(&self, name: &str) -> Option<usize> {
-        self.scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(name))
-            .copied()
-            .flatten()
+        self.scopes.leave();
     }
 
     fn disqualify(&mut self, name: &str) {
-        if let Some(binding) = self.resolve(name) {
+        if let Some(binding) = self.scopes.resolve(name) {
             self.bindings[binding].disqualified = true;
         }
     }
@@ -182,17 +163,11 @@ impl UseWalk {
                 ..
             } => {
                 self.walk_expr(iter);
-                self.scopes.push(HashMap::new());
-                self.declare(var, None);
-                for binding in destructure_pattern.iter().flatten() {
-                    self.declare(binding.alias.as_deref().unwrap_or(&binding.field), None);
-                }
-                if let Some((key_name, value_name)) = map_destructure_pattern {
-                    self.declare(key_name, None);
-                    self.declare(value_name, None);
-                }
+                self.scopes.enter();
+                self.scopes
+                    .declare_loop_names(var, destructure_pattern, map_destructure_pattern);
                 self.walk_block(body);
-                self.scopes.pop();
+                self.scopes.leave();
             }
             Stmt::Return { value, .. } => {
                 if let Some(returned) = value {
@@ -248,11 +223,11 @@ impl UseWalk {
                     disqualified: false,
                 });
                 let binding = self.bindings.len() - 1;
-                self.declare(name, Some(binding));
+                self.scopes.declare(name, Some(binding));
             }
             _ => {
                 self.walk_expr(value);
-                self.declare(name, None);
+                self.scopes.declare(name, None);
             }
         }
     }
@@ -266,7 +241,7 @@ impl UseWalk {
     ) {
         if let (Expr::Ident(name, _), Some((key_bytes, _))) = (receiver, static_text_of(index)) {
             if let Some(key_index) = self.known_key(name, key_bytes) {
-                if let Some(binding) = self.resolve(name) {
+                if let Some(binding) = self.scopes.resolve(name) {
                     if self.concurrent_depth == 0 {
                         self.bindings[binding].promoted.writes.push(StaticKeyUse {
                             key_index,
@@ -305,7 +280,7 @@ impl UseWalk {
                 args.first().and_then(static_text_of),
             ) {
                 if let (Some(key_index), Some(binding)) =
-                    (self.known_key(name, key_bytes), self.resolve(name))
+                    (self.known_key(name, key_bytes), self.scopes.resolve(name))
                 {
                     if self.concurrent_depth == 0 {
                         self.bindings[binding].promoted.writes.push(StaticKeyUse {
@@ -327,7 +302,7 @@ impl UseWalk {
     }
 
     fn known_key(&self, name: &str, key_bytes: &[u8]) -> Option<usize> {
-        let binding = self.resolve(name)?;
+        let binding = self.scopes.resolve(name)?;
         let key_text = std::str::from_utf8(key_bytes).ok()?;
         self.bindings[binding]
             .promoted
@@ -372,7 +347,7 @@ impl UseWalk {
         let Some((name, key_bytes)) = static_key_read_of(receiver) else {
             return false;
         };
-        let (Some(binding), [fallback]) = (self.resolve(name), args.as_slice()) else {
+        let (Some(binding), [fallback]) = (self.scopes.resolve(name), args.as_slice()) else {
             return false;
         };
         let key_index = self.known_key(name, key_bytes);
