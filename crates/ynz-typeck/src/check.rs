@@ -1260,6 +1260,7 @@ fn check_one_pass(
         imported_fn_names,
         local_fn_names: local_fn_names(module),
         expr_types: HashMap::new(),
+        list_read_bindings: HashSet::new(),
         diags,
         scope: Scope::new(),
         current_fn_name: String::new(),
@@ -1444,6 +1445,7 @@ pub fn check_with_kernel_mode(
         imported_fn_names: &no_imports,
         local_fn_names: local_fn_names(module),
         expr_types: HashMap::new(),
+        list_read_bindings: HashSet::new(),
         diags,
         scope: Scope::new(),
         current_fn_name: String::new(),
@@ -1900,6 +1902,7 @@ struct Checker<'b> {
     // These accumulate results across the entire module; they are NOT reset
     // between functions.
     expr_types: HashMap<(usize, usize), Type>,
+    list_read_bindings: HashSet<(usize, usize)>,
     diags: DiagnosticBucket,
     /// Accumulated monomorphization entries for all generic call sites in this module.
     mono_table: MonomorphizationTable,
@@ -3981,6 +3984,10 @@ impl<'b> Checker<'b> {
         };
         let declaration = decl_key(name_span, name);
         let value_span = Some((value.span().start, value.span().end));
+        if self.is_list_position_read(value) {
+            self.list_read_bindings
+                .insert((name_span.start, name_span.end));
+        }
         self.declare_binding_of(
             name.to_string(),
             ScopeEntry {
@@ -6881,6 +6888,12 @@ impl<'b> Checker<'b> {
     }
 
     fn is_list_position_read(&self, value: &Expr) -> bool {
+        if let Expr::Ident(name, _) = value {
+            return self.scope.lookup(name).is_some_and(|entry| {
+                self.list_read_bindings
+                    .contains(&(entry.defined_at.start, entry.defined_at.end))
+            });
+        }
         let type_of = |expr: &Expr| {
             let span = expr.span();
             self.expr_types.get(&(span.start, span.end)).cloned()
