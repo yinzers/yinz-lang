@@ -6880,6 +6880,25 @@ impl<'b> Checker<'b> {
         crate::returned_containers::element_taken_from(value, &type_of).is_some()
     }
 
+    fn is_list_position_read(&self, value: &Expr) -> bool {
+        let type_of = |expr: &Expr| {
+            let span = expr.span();
+            self.expr_types.get(&(span.start, span.end)).cloned()
+        };
+        crate::returned_containers::reads_one_list_position(value, &type_of)
+    }
+
+    fn push_list_read_gives_item(&mut self, span: SourceSpan, used: &str) {
+        self.diags.push(Diagnostic::error(
+            span,
+            format!(
+                "`.{used}` has nothing to check here: reading a list position gives the item itself."
+            ),
+            "Drop it and use the item directly. To read a position that may not exist, check it first: `if (position < items.count()) { ... }`.",
+            "A list read gives the item itself and stops the task when the position is past the end, so there is never a missing item to check for or to replace.",
+        ));
+    }
+
     fn returns_a_maybe_of_type_parameter(&self, value: &Expr) -> bool {
         let span = value.span();
         match self.expr_types.get(&(span.start, span.end)) {
@@ -9851,6 +9870,16 @@ impl<'b> Checker<'b> {
             return Type::Error;
         }
 
+        if let Some(list_read) = receiver_expr {
+            if matches!(method, "or" | "exists")
+                && !matches!(receiver_ty, Type::Maybe { .. })
+                && self.is_list_position_read(list_read)
+            {
+                self.push_list_read_gives_item(method_span.clone(), method);
+                return Type::Error;
+            }
+        }
+
         // M6: reject `.toInt()` on bool — no silent 0/1 coercion.
         if *receiver_ty == Type::Bool && method == "toInt" {
             self.diags.push(Diagnostic::error(
@@ -11456,6 +11485,10 @@ impl<'b> Checker<'b> {
             Type::Dynamic { contract } => contract.clone(),
             Type::Error => return Type::Error,
             other => {
+                if field == "value" && self.is_list_position_read(receiver) {
+                    self.push_list_read_gives_item(field_span.clone(), field);
+                    return Type::Error;
+                }
                 self.diags.push(Diagnostic::error(
                     field_span.clone(),
                     format!("`{}` values do not have fields.", type_name(other)),

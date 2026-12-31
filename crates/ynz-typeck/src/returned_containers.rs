@@ -58,6 +58,23 @@ fn one_cell_receiver<'e>(
     takes_one_cell.then_some(receiver)
 }
 
+pub fn reads_one_list_position(
+    value: &Expr,
+    type_of: &dyn Fn(&Expr) -> Option<Type>,
+) -> bool {
+    let receiver = match value {
+        Expr::MethodCall {
+            receiver, method, ..
+        } if crate::non_owned_reads::ELEMENT_READ_METHODS.contains(&method.as_str()) => receiver,
+        Expr::IndexAccess { receiver, .. } => receiver,
+        _ => return false,
+    };
+    matches!(
+        type_of(receiver),
+        Some(Type::BuiltinArray { .. } | Type::BuiltinFixed { .. })
+    )
+}
+
 pub fn is_text_element_read(value: &Expr, type_of: &dyn Fn(&Expr) -> Option<Type>) -> bool {
     one_cell_receiver(value, type_of, true).is_some()
         && matches!(
