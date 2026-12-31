@@ -151,7 +151,7 @@ export shape Drawable {
 
 `button.ynz`:
 
-```ynz
+```ynz excerpt
 import { Drawable } from `drawable`
 
 export shape Button follows Drawable {
@@ -165,7 +165,7 @@ function draw(share self: Button) -> String {
 
 `slider.ynz`:
 
-```ynz
+```ynz excerpt
 import { Drawable } from `drawable`
 
 export shape Slider follows Drawable {
@@ -179,7 +179,7 @@ function draw(share self: Slider) -> String {
 
 `entrypoint.ynz`:
 
-```ynz
+```ynz excerpt
 import { Drawable } from `drawable`
 import { Button } from `button`
 import { Slider } from `slider`

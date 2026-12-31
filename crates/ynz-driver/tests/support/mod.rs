@@ -22,6 +22,8 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub mod typed_member_cases;
@@ -1459,4 +1461,38 @@ pub fn assert_host_spawns_and_prints_like_no_auto_parallel(
 pub fn fixture_source(fixture_name: &str) -> String {
     std::fs::read_to_string(fixture_path(fixture_name))
         .unwrap_or_else(|err| panic!("read fixture {fixture_name}: {err}"))
+}
+
+pub fn parallel_sweep<Item, Finding, F>(corpus: &[Item], f: F) -> Vec<Finding>
+where
+    Item: Sync,
+    Finding: Ord + Send,
+    F: Fn(&Item) -> Vec<Finding> + Sync,
+{
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(corpus.len().max(1));
+    let cursor = AtomicUsize::new(0);
+    let collected = Mutex::new(Vec::new());
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let idx = cursor.fetch_add(1, Ordering::Relaxed);
+                let Some(path) = corpus.get(idx) else { break };
+                let mut found = f(path);
+                if !found.is_empty() {
+                    collected
+                        .lock()
+                        .expect("findings mutex poisoned")
+                        .append(&mut found);
+                }
+            });
+        }
+    });
+
+    let mut out = collected.into_inner().expect("findings mutex poisoned");
+    out.sort();
+    out
 }

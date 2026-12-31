@@ -1,0 +1,62 @@
+shape Tiny {
+  flag: Boolean
+}
+shape Big {
+  label: String
+}
+shape Thing = Tiny | Big
+
+function name(share t: Thing) -> String {
+  if (t is Tiny) {
+    return `tiny`
+  }
+  return `big`
+}
+
+function pair(share a: Tiny, share b: Thing) -> Nothing {
+  print(a.flag)
+  print(name(b))
+}
+
+function genericName<T>(share t: Thing, share extra: T) -> String {
+  return name(t)
+}
+
+function pass(share t: Thing) -> Thing {
+  if (!(t is Tiny)) {
+    return t
+  }
+  return t
+}
+
+function nameLater(share t: Thing) -> Nothing {
+  wait sleep(1)
+  print(name(t))
+}
+
+function suspendingHost(share thing: Thing) -> Nothing {
+  if (!(thing is Tiny)) {
+    return
+  }
+  wait nameLater(thing)
+  print(thing.flag)
+}
+
+function hostPair(share thing: Thing) -> Nothing {
+  if (!(thing is Tiny)) {
+    return
+  }
+  print(name(thing))
+  thing.pair(thing)
+  print(genericName(thing, 3))
+}
+
+function entrypoint() -> Nothing {
+  let tiny: Tiny = { flag: true }
+  let thing: Thing = tiny
+  hostPair(thing)
+  let back = pass(thing)
+  print(name(back))
+  suspendingHost(thing)
+  print(`end`)
+}

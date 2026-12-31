@@ -68,7 +68,7 @@ The table and the traps below follow this list, in this order:
 
 In TypeScript, `const` stops reassignment but you can still change the fields. In Yinz, a `const` value cannot change at all.
 
-```
+```ynz error
 const player: Player = { name: `Patrick`, health: 100 }
 player.health = 50
 // COMPILE ERROR: `player` is `const` and its fields cannot be changed.
@@ -81,7 +81,7 @@ Use `let` if the value needs to change.
 
 Yinz has one text form: backticks. It supports `${}` and multiple lines.
 
-```
+```ynz error
 print("hello world")
 // COMPILE ERROR: Double-quoted strings don't exist in Yinz.
 // Use backtick strings instead: `` `hello` `` or `` `Hello ${name}` ``
@@ -93,7 +93,7 @@ Single quotes get the same error.
 
 A newline ends a statement. A `;` is an error:
 
-```
+```ynz error
 let health = 100;
 // COMPILE ERROR: Semicolons are not used in Yinz.
 // Remove the `;` — Yinz uses newlines to end statements.
@@ -101,9 +101,11 @@ let health = 100;
 
 There is no `/* */` block comment. A `///` block directly above a declaration is its doc comment, and it shows in editor hover.
 
-```
+```ynz
 // regular comment, one line
 /// doc comment, shown in IDE hover
+function entrypoint() -> Nothing {
+}
 ```
 
 ### Data structures: `shape` replaces `interface` and `class`
@@ -123,20 +125,23 @@ const player: Player = { name: 'Alice', health: 50 }
 
 Yinz:
 
-```
+```ynz
 shape Player {
   name: String
   health: Int
 }
 
-let player: Player = { name: `Alice`, health: 50 }
+function entrypoint() -> Nothing {
+  let player: Player = { name: `Alice`, health: 50 }
+  print(player.name)
+}
 ```
 
 A TypeScript `class` with a constructor becomes the same `shape`. Its methods become standalone functions, which the next trap shows.
 
 Writing `class` gives errors, and among them you also get this warning:
 
-```
+```ynz error
 class Player {
   name: String
 }
@@ -148,7 +153,7 @@ class Player {
 
 A `shape` holds data. Behavior lives in standalone functions, and `player.heal(20)` is shorthand for `heal(player, 20)`.
 
-```
+```ynz
 shape Player {
   name: String
   health: Int
@@ -158,9 +163,11 @@ function heal(lend self: Player, amount: Int) -> Nothing {
   self.health = self.health + amount
 }
 
-let player: Player = { name: `Alice`, health: 50 }
-player.heal(20)
-print(player.health)    // 70
+function entrypoint() -> Nothing {
+  let player: Player = { name: `Alice`, health: 50 }
+  player.heal(20)
+  print(player.health)    // 70
+}
 ```
 
 `lend` says "this function changes the value." `share` says "this function only reads it." You write these words in the function signature, never at the call.
@@ -169,7 +176,7 @@ print(player.health)    // 70
 
 A value that might be missing has the type `Maybe<T>`. You cannot use it until you handle the `none` case.
 
-```
+```ynz error
 let nickname: Maybe<String> = none
 print(nickname.value)
 // COMPILE ERROR: `Maybe.value` requires you to first check `m.exists()`.
@@ -178,7 +185,8 @@ print(nickname.value)
 
 Two correct ways:
 
-```
+```ynz
+let nickname: Maybe<String> = none
 let display = nickname.or(`Anonymous`)
 
 if (nickname.exists()) {
@@ -188,7 +196,7 @@ if (nickname.exists()) {
 
 A `?` after a type is not valid either:
 
-```
+```ynz error
 let score: Int? = none
 // COMPILE ERROR: The `?` optional suffix is not valid in Yinz.
 // Use `Maybe<T>` instead: `Maybe<Int>` not `Int?`.
@@ -198,7 +206,7 @@ let score: Int? = none
 
 A function that can fail says so in its signature with `errors`. The caller either passes the failure up, supplies a fallback, or checks it.
 
-```
+```ynz
 function readFile(path: String) -> String errors {
   return `file contents`
 }
@@ -216,7 +224,19 @@ To pass the failure up instead, mark the calling function `errors` too. Using th
 
 A union uses `|`, as in TypeScript. You check the kind with `is` inside an `if` that has one arm per kind. Inside an arm, the value already has the right kind, so you read its fields directly.
 
-```
+```ynz
+shape Circle {
+  radius: Int
+}
+
+shape Square {
+  side: Int
+}
+
+shape Triangle {
+  width: Int
+}
+
 shape Shape = Circle | Square | Triangle
 
 function describe(share outline: Shape) -> Nothing {
@@ -230,7 +250,27 @@ function describe(share outline: Shape) -> Nothing {
 
 If you forget a kind, the compiler names it:
 
-```
+```ynz error
+shape Circle {
+  radius: Int
+}
+
+shape Square {
+  side: Int
+}
+
+shape Triangle {
+  width: Int
+}
+
+shape Shape = Circle | Square | Triangle
+
+function describe(share outline: Shape) -> Nothing {
+  if (outline) {
+    is Circle => print(`circle`)
+    is Square => print(`square`)
+  }
+}
 // COMPILE ERROR: Non-exhaustive union multi-case — 1 variant is not handled: Triangle.
 // Add the missing arms (e.g. `is Triangle =>`) or add an `else =>` default arm.
 ```
@@ -261,7 +301,7 @@ console.log(describeStatus(Status.Active))    // online
 
 Yinz:
 
-```
+```ynz
 options Status {
   active
   banned
@@ -284,7 +324,7 @@ This prints `online`. Names are camelCase, like every other name that is not a t
 
 Writing `enum` gives errors, and among them you also get this warning:
 
-```
+```ynz error
 enum Status {
 // COMPILE WARNING: `enum` is not a keyword in Yinz.
 // Use `options` to declare a set of named values: `options Status { active, inactive, banned }`
@@ -294,7 +334,7 @@ enum Status {
 
 Every type starts with a capital letter, built-in collections included.
 
-```
+```ynz error
 let scores: array<Int> = []
 // COMPILE ERROR: `array` is not a type name.
 // Write `Array`. — Every type in Yinz starts with a capital letter, built-ins included.
@@ -302,24 +342,27 @@ let scores: array<Int> = []
 
 Reading a list by position gives the item itself, so there is no `undefined`. A position the list does not hold stops the task with an error that names the position and how many items the list holds, so check `scores.count()` first when you are not sure. Reading a map by key gives a `Maybe`, because a missing key is an ordinary answer:
 
-```
+```ynz
 let scores: Array<Int> = [70, 85, 92]
+let position = 5
 let score = 0
-if (scores.count() > 5) {
-  score = scores[5]
+if (position < scores.count()) {
+  score = scores[position]
 }
 print(score)    // 0
 ```
 
 A shape value is not a collection. Use `[...]` to make one:
 
-```
+```ynz error
 shape Player {
   name: String
   health: Int
 }
 
-let team: Array<Player> = { name: `Alice`, health: 100 }
+function entrypoint() -> Nothing {
+  let team: Array<Player> = { name: `Alice`, health: 100 }
+}
 // COMPILE ERROR: `{ ... }` creates a single `Player` value, not an `Array<Player>`.
 // Put it inside `[...]` to make an array: `[{ ... }]`
 ```
@@ -328,7 +371,7 @@ let team: Array<Player> = { name: `Alice`, health: 100 }
 
 In TypeScript, `0.1 + 0.2` gives `0.30000000000000004`. In Yinz, `Number` stores decimal digits exactly, so you get the answer you expect:
 
-```
+```ynz
 let total = 0.1 + 0.2
 print(total)    // 0.3
 ```
@@ -339,7 +382,7 @@ Use `Int` for whole numbers and `Float` only when you want fast binary arithmeti
 
 `==` compares values and never converts types silently. Comparing different types is an error:
 
-```
+```ynz error
 let label: String = `5`
 let count: Number = 5.0
 if (label == count) { }
@@ -351,7 +394,7 @@ There is no `===`.
 
 `+=`, `-=`, `++` and `--` do not exist. Write the assignment out:
 
-```
+```ynz error
 let score = 10
 score += 5
 // COMPILE ERROR: `+=` is not supported in Yinz.
@@ -364,7 +407,12 @@ score = score + 5
 
 Handle one case with an early `return`, then carry on:
 
-```
+```ynz
+shape Player {
+  name: String
+  health: Int
+}
+
 function describe(share player: Player) -> String {
   if (player.health <= 0) {
     return `dead`
@@ -375,17 +423,26 @@ function describe(share player: Player) -> String {
 
 When you cannot return, set a value first and change it:
 
-```
-let message = `in danger`
-if (player.health > 50) {
-  message = `healthy`
+```ynz
+shape Player {
+  name: String
+  health: Int
 }
-print(message)
+
+function entrypoint() -> Nothing {
+  let player: Player = { name: `Alice`, health: 80 }
+  let message = `in danger`
+  if (player.health > 50) {
+    message = `healthy`
+  }
+  print(message)
+}
 ```
 
 To match a value against several cases, use a multi-case `if`. `else =>` is the catch-all:
 
-```
+```ynz
+let statusCode = 200
 if (statusCode) {
   200 => print(`ok`)
   404 => print(`not found`)
@@ -395,7 +452,7 @@ if (statusCode) {
 
 Writing `switch (statusCode) {` gives errors, and among them this warning:
 
-```
+```ynz error
 switch (statusCode) {
 // COMPILE WARNING: `switch` is not a keyword in Yinz.
 // Use multi-case `if` with `=>` arms: `if (value) { 1 => ...; 2 => ...; else => ... }`
@@ -419,7 +476,7 @@ console.log(activeNames.length)    // 2
 
 Yinz:
 
-```
+```ynz
 shape Player {
   name: String
   health: Int
@@ -448,7 +505,7 @@ In Yinz, write each step on its own line and give each result a name, as above.
 
 Import paths start at your project root. `./` and `../` are errors, and the path is a backtick string.
 
-```
+```ynz error
 import { fetchUser } from `../services/users`
 // COMPILE ERROR: Import paths must be project-root relative, not relative paths.
 // Write `services/users` instead of `../services/users`.
@@ -456,7 +513,7 @@ import { fetchUser } from `../services/users`
 
 There are no default exports, and you export by name:
 
-```
+```ynz error
 export default function fetchUser() { }
 // COMPILE ERROR: Yinz does not have default exports.
 // Name the export instead: `export function foo()` or `export const PI = 3.14`.
@@ -464,7 +521,7 @@ export default function fetchUser() { }
 
 Two imports cannot use the same name. Yinz stops you and asks you to rename one:
 
-```
+```ynz excerpt
 import { Player } from `models/game`
 import { Player } from `external/legacy`
 // COMPILE ERROR: `Player` is imported twice in this file, so a use of `Player` could mean one import or the other.
@@ -492,7 +549,7 @@ console.log(scores.length)    // 4, because both names are one array
 
 Yinz:
 
-```
+```ynz error
 let scores: Array<Int> = [70, 85, 92]
 let backup: Array<Int> = scores
 let total = scores.count()
@@ -502,7 +559,7 @@ let total = scores.count()
 
 Ask for a second value with `.copy()`. TypeScript's `structuredClone(scores)` is the match:
 
-```
+```ynz
 let scores: Array<Int> = [70, 85, 92]
 let backup = scores.copy()
 backup.add(100)
@@ -512,35 +569,45 @@ print(total)    // 3
 
 The same rule applies when you store a shape value in an array. In TypeScript, `path.push(start)` stores the same object, and a later change to `start` shows through the array. In Yinz, you ask for the copy:
 
-```
+```ynz
 shape Position {
   x: Int
   y: Int
 }
 
-let path: Array<Position> = []
-let start: Position = { x: 1, y: 2 }
-path.add(start.copy())
-start.x = 99
+function entrypoint() -> Nothing {
+  let path: Array<Position> = []
+  let start: Position = { x: 1, y: 2 }
+  path.add(start.copy())
+  start.x = 99
+}
 ```
 
 To change a stored element, write through the collection:
 
-```
-path[0] = { x: 99, y: 2 }
+```ynz
+shape Position {
+  x: Int
+  y: Int
+}
+
+function entrypoint() -> Nothing {
+  let path: Array<Position> = [{ x: 1, y: 2 }]
+  path[0] = { x: 99, y: 2 }
+}
 ```
 
 ## Habits from other languages
 
 The compiler also catches syntax from Python, shell and PHP:
 
-```
+```ynz error
 # this is a comment
 // COMPILE ERROR: Yinz uses `//` for comments, not `#`.
 // Change `#` to `//`: `// this is a comment`
 ```
 
-```
+```ynz error
 let y = $x
 // COMPILE ERROR: Variables in Yinz don't use a `$` prefix.
 // Remove the `$`: write `x` instead of `$x`.

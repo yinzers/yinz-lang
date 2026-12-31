@@ -67,6 +67,7 @@ pub mod lints;
 pub mod loop_row_handover;
 pub mod loop_unroll;
 pub mod may_block;
+pub mod narrow;
 pub mod non_owned_reads;
 pub mod options_table;
 mod out_of_bounds_literal;

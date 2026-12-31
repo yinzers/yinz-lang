@@ -32,7 +32,7 @@ pub mod queries;
 pub mod token;
 pub mod trivia;
 pub mod type_positions;
-pub use parser::infix_bp;
+pub use parser::{infix_bp, IS_CHECK_BP};
 
 pub use db::{BuildMode, BuildModeFlags, CompilerDb, ProjectFiles, SourceFile, SourceFileRegistry};
 pub use lexer::{is_ident_byte, lex_with_trivia};

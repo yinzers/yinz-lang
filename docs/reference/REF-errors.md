@@ -126,7 +126,7 @@ Check for failure BEFORE you use the value. After `if (average.failed()) { ... }
 
 If your function does NOT declare `errors`, you must handle every call that can fail. The compiler enforces this:
 
-```ynz
+```ynz error
 function safeDivide(a: Int, b: Int) -> Int errors {
   return a / b
 }
@@ -277,7 +277,7 @@ The channel is closed — close() was called, so this value cannot be delivered.
 
 **`.message` requires a `.failed()` check first.** Reading it without that check is a compile error:
 
-```ynz
+```ynz error
 function safeDivide(a: Int, b: Int) -> Int errors {
   return a / b
 }
@@ -304,7 +304,7 @@ Error: `average.message` is read here, but `average` hasn't been checked with `.
 
 `.suggestions`, `.trace` and `.source` are not available yet. Reading one inside a checked branch is a compile error:
 
-```ynz
+```ynz error
 function safeDivide(a: Int, b: Int) -> Int errors {
   return a / b
 }
