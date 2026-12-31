@@ -176,18 +176,14 @@ function entrypoint() -> Nothing {
 }
 "#
         => clean;
-    map_entries_is_an_array_of_map_entries_and_is_clean:
+    map_entries_is_refused_as_not_built_yet:
         r#"
 function entrypoint() -> Nothing {
     let m: Map<String, Int> = { `alice`: 90 }
     let entries = m.entries()
-    for (e in entries) {
-        print(e.key)
-        print(e.value.toString())
-    }
 }
 "#
-        => clean;
+        => 1;
     map_clear_is_refused_as_not_built_yet:
         r#"
 function entrypoint() -> Nothing {

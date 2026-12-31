@@ -2169,8 +2169,17 @@ name = "entries"
 kind = "method"
 receiver_type = "Map"
 param_types = []
-return_type = "Array<{key: K, value: V}>"
+return_type = "Iterable<MapEntry<K, V>>"
 since = "M4"
+built = false
+not_built_instead = "Walk the map with a `for` loop. Each pass gives you one entry, and the entry has a `.key` and a `.value`."
+not_built_example = '''
+let scores: Map<String, Int> = { `alice`: 90, `bob`: 70 }
+for (entry in scores) {
+  print(entry.key)
+  print(entry.value)
+}
+'''
 
 # ---------------------------------------------------------------------------
 # [[primitive_intrinsic]] — Array<T> methods (gaps: find, set, map)
@@ -3411,3 +3420,12 @@ kind_name = "WalkedCollectionRemovedFromInLoop"
 what_template = "The `for` loop over `{walked}` calls `{call}`, which removes an item from `{removedFrom}`. That changes the {walkedKind} the loop is still walking."
 what_instead_template = "Walk a copy and remove from the original: `let {copyName} = {walked}.copy()`, then `for ({loopVariable} in {copyName})`. The body can then call `{call}` freely."
 why_template = "A loop reads how many items the {walkedKind} holds once, before its first pass. Removing an item leaves the {walkedKind} one shorter and moves the items after it up one place, so the loop would skip the item right after each removed one and finally reach places where no item is left. A copy is a {walkedKind} of its own, so the loop visits every item of it while the body removes from the original."
+
+# The same refusal for a `Map`, selected by `check_walked_collection_not_removed_from` when the loop
+# walks a map: a map has no numbered places, so the WHY speaks of the order the entries were added
+# in. It has no `DiagnosticKind` variant of its own: the diagnostic carries `WalkedCollectionRemovedFromInLoop`.
+[[diagnostic_template]]
+kind_name = "WalkedCollectionRemovedFromInLoopMap"
+what_template = "The `for` loop over `{walked}` calls `{call}`, which removes an entry from `{removedFrom}`. That changes the map the loop is still walking."
+what_instead_template = "Walk a copy and remove from the original: `let {copyName} = {walked}.copy()`, then `for ({loopVariable} in {copyName})`. The body can then call `{call}` freely."
+why_template = "A `for` loop over a map takes its entries one at a time, in the order they were added to the map. Removing an entry leaves the map one entry shorter and moves every entry added after it one step earlier in that order, so the loop would skip the entry added right after each one you remove. A copy is a map of its own, so the loop visits every entry of it while the body removes from the original."
