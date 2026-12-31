@@ -236,6 +236,12 @@ union_condition_narrowing_high_case! {
             "circle0\nsquare1\nsame\ncircle0\nsquare1\ncircle0\nsquare1\nend\n",
         );
     }
+    high_an_is_check_on_a_value_already_known_to_be_that_variant_stops_the_build_or_loses_the_known_variant => {
+        assert_asan_clean_and_prints_at_both_levels(
+            "v0_3_m9_union_flow_redundant_is_check.ynz",
+            "circle0\nswapped\nswapped\nsquare\nplain\nend\n",
+        );
+    }
     high_an_assignment_outside_every_check_or_to_a_shadowing_binding_must_still_compile => {
         at_both_optimization_levels(|no_optimize| {
             assert_fixture_prints(

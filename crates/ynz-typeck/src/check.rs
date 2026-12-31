@@ -4991,6 +4991,9 @@ impl<'b> Checker<'b> {
     fn union_variants_proved_by(&self, known: &crate::narrow::Known) -> Vec<(String, String)> {
         known.narrowed_variants(|name| {
             let entry = self.scope.lookup(name)?;
+            if entry.held != crate::narrow::Held::Declared {
+                return None;
+            }
             crate::narrow::UnionView::of(&entry.ty)
         })
     }
@@ -13058,9 +13061,8 @@ impl<'b> Checker<'b> {
                 }
             }
             Type::Error => {}
+            other if crate::narrow::check_is_always_true(other, &type_path.name) => {}
             other => {
-                // INFO-level: is-check on non-union (always true or wrong).
-                // For now emit a regular error for structural correctness.
                 self.diags.push(Diagnostic::error(
                     type_path.span.clone(),
                     format!("`is {}` used on `{}` which is not a union type.", type_path.name, type_name(other)),

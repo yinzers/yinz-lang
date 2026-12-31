@@ -25743,11 +25743,16 @@ fn lower_expr_node<'ctx>(
         Expr::Is {
             expr: inner, ty, ..
         } => {
-            let Type::Union { variants } = cg.resolve_type(&cg.expr_type(inner)) else {
-                return Err(format!(
-                    "codegen: `is {}` on a value that is not a union",
-                    ty.name
-                ));
+            let checked_ty = cg.resolve_type(&cg.expr_type(inner));
+            let Type::Union { variants } = checked_ty else {
+                if !ynz_typeck::narrow::check_is_always_true(&checked_ty, &ty.name) {
+                    return Err(format!(
+                        "codegen: `is {}` on a value that is not a union and not a `{}`",
+                        ty.name, ty.name
+                    ));
+                }
+                lower_expr(cg, inner)?;
+                return Ok(cg.ctx.bool_type().const_int(1, false).into());
             };
             let envelope = lower_expr(cg, inner)?.into_pointer_value();
             Ok(cg

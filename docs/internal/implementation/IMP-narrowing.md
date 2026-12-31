@@ -49,7 +49,7 @@ Full rules table — every form the compiler tracks in M6.
 | `if (m.exists()) { mutatingFn(m.lend); m.value }` | **NO** — `lend` call invalidates | Passing `m` as `lend self` may invalidate the field backing the exists check. Conservative: the compiler always invalidates on `lend`. |
 | `if (m.exists()) { immutableFn(m.share); m.value }` | YES — `share` does NOT invalidate | Read-only access cannot change whether `m` has a value. |
 | `if (m.exists()) { () => m.value }` | **NO** — closures don't carry narrowing flags | Forward-defensive. Closures ship v0.3+; this rule is documented here to prevent drift when closures land. |
-| `if (x is Foo) { ... }` where `x: Foo` (not a union) | **Designed, not built** — INFO diagnostic (non-blocking), check is always true | Today it is a compile error ("not a union type"). Precursor to v0.4 Tier 3 lint `prefer-no-redundant-is`. |
+| `if (x is Foo) { ... }` where `x` is already known to be a `Foo` (declared as a non-union `Foo`, or narrowed by an earlier check, `is` arm or assignment) | **Built** — compiles, and the lint `prefer-no-redundant-is` (suggestion tier) says the check is always true | `check_is_expr` accepts the check when `narrow::check_is_always_true(scrutinee type, variant)`; the lint pass reads the same function over `expr_types`, so the two cannot disagree. The check compiles to `true` and the binding keeps what it already held. An `is Bar` on a non-union `Foo` is still a compile error (always false). The `is Foo =>` arm pattern on a non-union is still a compile error. |
 | `m.value` with no surrounding proof | **NO** — compile error | Base case. Suggests `.exists()` check or `.or(default)`. |
 
 ---
@@ -267,7 +267,7 @@ impl Known {
 
 - **Stricter or faster form the compiler can prove fits:** no. The condition form is another way to write the proof the arm form already expresses; both produce the same code.
 - **Surfaces:** none. There is no promotion, so no IDE hint or Tier 3 lint applies.
-- **Teaching error when the proof fails:** the existing "`Circle | Square` values do not have fields" error, and the `is` errors `check_is_expr` already gives (a name that is not a variant, `is` on a non-union).
+- **Teaching error when the proof fails:** the existing "`Circle | Square` values do not have fields" error, and the `is` errors `check_is_expr` already gives (a name that is not a variant, `is` of a different type on a non-union). An `is` the value already satisfies is accepted and linted (`prefer-no-redundant-is`).
 - **Overrides:** force the narrowing off: not offered, because reading the whole union is the un-narrowed code. Force it on where the compiler declines (an `||` that proves nothing, a non-identifier scrutinee): not possible, since the compiler cannot manufacture the proof; the user writes an `is` arm or re-checks.
 
 ### Not covered

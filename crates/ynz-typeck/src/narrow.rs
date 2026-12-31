@@ -74,6 +74,11 @@ pub struct UnionFlow {
     pub widened_after: HashMap<(usize, usize), Vec<DeclKey>>,
 }
 
+pub fn check_is_always_true(scrutinee: &Type, variant: &str) -> bool {
+    !matches!(scrutinee, Type::Union { .. } | Type::Error)
+        && crate::types::type_name(scrutinee) == variant
+}
+
 pub fn assigned_names(block: &Block) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     collect_assigned_names(&block.stmts, &mut names);
