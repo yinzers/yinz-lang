@@ -60,9 +60,11 @@ fn medium_tier_the_batched_loop_lint_reaches_the_codegen_query_diagnostic_bucket
 }
 
 const RANGE_LOOP: &str = "function entrypoint() -> Nothing {
+  let values: Array<Int> = [1, 2, 3]
+  values.add(4)
   let acc: Int = 0
   for (i in range(0, 1000)) {
-    acc = acc + i
+    acc = acc + values[i % 3]
   }
   print(acc.toString())
 }

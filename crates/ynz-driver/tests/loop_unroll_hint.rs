@@ -197,7 +197,7 @@ macro_rules! loop_carries_no_mark {
     ($name:ident, $program:expr) => {
         #[test]
         fn $name() {
-            let built = build_source(&$program, stringify!($name), true);
+            let built = build_source($program, stringify!($name), true);
             let (marks, _) = mark_count_and_calls_in_marked_loops(&built);
             assert_eq!(marks, 0, "a loop the rule declines must carry no mark");
         }
@@ -214,7 +214,7 @@ loop_is_marked_and_holds_no_call!(
 );
 loop_is_marked_and_holds_no_call!(
     medium_tier_a_while_loop_reading_the_length_of_a_text_is_marked_and_holds_no_call,
-    "let word: String = `abc`\n  let i: Int = 0\n  while (i < 1000) {\n    acc = acc + word.count() + i\n    i = i + 1\n  }"
+    "let word: String = `abc`\n  let i: Int = 0\n  while (i < 1000) {\n    acc = acc + word.count() + values[i % 3]\n    i = i + 1\n  }"
 );
 loop_is_marked_and_holds_no_call!(
     medium_tier_a_while_loop_with_a_list_read_is_marked_and_holds_no_call,
@@ -222,28 +222,32 @@ loop_is_marked_and_holds_no_call!(
 );
 loop_is_marked_and_holds_no_call!(
     medium_tier_a_range_loop_is_marked_and_holds_no_call,
-    "for (i in range(0, 1000)) {\n    acc = acc + i\n  }"
+    "for (i in range(0, 1000)) {\n    acc = acc + values[i % 3]\n  }"
 );
 loop_is_marked_and_holds_no_call!(
     medium_tier_a_float_loop_is_marked_and_holds_no_call,
-    "let total: Float = 0.5\n  for (i in range(0, 1000)) {\n    total = total + total\n  }\n  acc = 1"
+    "let total: Float = 0.5\n  for (p in players) {\n    total = total + total\n  }\n  acc = 1"
 );
 
 loop_carries_no_mark!(
+    medium_tier_a_loop_that_only_does_arithmetic_carries_no_mark,
+    &players_program("for (i in range(0, 1000)) {\n    acc = acc + i % 7\n  }")
+);
+loop_carries_no_mark!(
     medium_tier_a_range_loop_of_eight_turns_carries_no_mark,
-    players_program("for (i in range(0, 8)) {\n    acc = acc + i\n  }")
+    &players_program("for (i in range(0, 8)) {\n    acc = acc + values[i % 3]\n  }")
 );
 loop_carries_no_mark!(
     medium_tier_a_loop_with_a_call_carries_no_mark,
-    players_program("for (p in players) {\n    acc = acc + p.name.toUpperCase().count()\n  }")
+    &players_program("for (p in players) {\n    acc = acc + p.name.toUpperCase().count()\n  }")
 );
 loop_carries_no_mark!(
     medium_tier_a_loop_checked_once_after_the_loop_carries_no_mark,
-    SOA_PHYSICS_LARGE.to_string()
+    SOA_PHYSICS_LARGE
 );
 loop_carries_no_mark!(
     medium_tier_a_loop_in_a_function_that_waits_carries_no_mark,
-    players_program("wait sleep(1)\n  for (p in players) {\n    acc = acc + p.x + p.y\n  }")
+    &players_program("wait sleep(1)\n  for (p in players) {\n    acc = acc + p.x + p.y\n  }")
 );
 
 fn numbers_program(elements: &[&str], starting_accumulator: &str) -> String {

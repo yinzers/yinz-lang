@@ -83,7 +83,7 @@ loop_is_hinted!(
 );
 loop_is_hinted!(
     medium_tier_a_range_loop_of_thirty_three_turns_is_hinted,
-    "for (i in range(0, 33)) {\n    acc = acc + i\n  }"
+    "for (i in range(0, 33)) {\n    acc = acc + values[i % 3]\n  }"
 );
 loop_is_hinted!(
     medium_tier_a_loop_with_an_if_and_a_let_is_hinted,
@@ -95,12 +95,24 @@ loop_is_hinted!(
 );
 
 loop_is_left_alone!(
+    medium_tier_a_range_loop_that_only_adds_up_its_counter_is_left_alone,
+    in_entrypoint("for (i in range(0, 1000)) {\n    acc = acc + i\n  }")
+);
+loop_is_left_alone!(
+    medium_tier_a_while_loop_that_only_does_arithmetic_is_left_alone,
+    in_entrypoint(
+        "let i: Int = 0\n  while (i < 1000) {\n    acc = acc + i % 7 + 1\n    i = i + 1\n  }"
+    )
+);
+loop_is_left_alone!(
     medium_tier_a_range_loop_of_thirty_two_turns_is_left_alone,
-    in_entrypoint("for (i in range(0, 32)) {\n    acc = acc + i\n  }")
+    in_entrypoint("for (i in range(0, 32)) {\n    acc = acc + values[i % 3]\n  }")
 );
 loop_is_left_alone!(
     medium_tier_a_while_loop_known_to_run_eight_times_is_left_alone,
-    in_entrypoint("let i: Int = 0\n  while (i < 8) {\n    acc = acc + i\n    i = i + 1\n  }")
+    in_entrypoint(
+        "let i: Int = 0\n  while (i < 8) {\n    acc = acc + values[i % 3]\n    i = i + 1\n  }"
+    )
 );
 loop_is_left_alone!(
     medium_tier_a_loop_with_a_call_in_its_body_is_left_alone,
@@ -181,7 +193,7 @@ fn medium_tier_only_the_inner_loop_of_a_nest_is_hinted() {
 #[test]
 fn medium_tier_a_while_loop_whose_limit_is_a_let_of_twenty_is_left_alone() {
     let program = in_entrypoint(
-        "let n: Int = 20\n  let i: Int = 0\n  while (i < n) {\n    acc = acc + i\n    i = i + 1\n  }",
+        "let n: Int = 20\n  let i: Int = 0\n  while (i < n) {\n    acc = acc + values[i % 3]\n    i = i + 1\n  }",
     );
     assert_eq!(hinted_loop_count(&program), 0);
 }

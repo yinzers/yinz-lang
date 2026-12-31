@@ -30,7 +30,7 @@ pub(crate) fn unrolled_loops_of_function(
     }
     let mut unrolled = Vec::new();
     for_each_statement(&function.body, &mut |statement| {
-        let Some((span, header_end, body)) = loop_parts(inputs, statement) else {
+        let Some((span, header_end, body, walks_a_list)) = loop_parts(inputs, statement) else {
             return;
         };
         let span_key = (span.start, span.end);
@@ -41,6 +41,7 @@ pub(crate) fn unrolled_loops_of_function(
         if inputs.batched_loops.contains(&span_key)
             || has_small_trip_bound
             || !is_call_free_block(inputs, body)
+            || !(walks_a_list || block_reads_a_list_element(body))
         {
             return;
         }
@@ -60,11 +61,21 @@ pub(crate) fn unrolled_loops_of_function(
 fn loop_parts<'tree>(
     inputs: &UnrollInputs,
     statement: &'tree Stmt,
-) -> Option<(&'tree ynz_diagnostics::SourceSpan, usize, &'tree Block)> {
+) -> Option<(
+    &'tree ynz_diagnostics::SourceSpan,
+    usize,
+    &'tree Block,
+    bool,
+)> {
     match statement {
-        Stmt::While { cond, body, span } => {
-            is_call_free_expression(inputs, cond).then(|| (span, cond.span().end, body))
-        }
+        Stmt::While { cond, body, span } => is_call_free_expression(inputs, cond).then(|| {
+            (
+                span,
+                cond.span().end,
+                body,
+                expression_reads_a_list_element(cond),
+            )
+        }),
         Stmt::For {
             iter,
             body,
@@ -72,8 +83,11 @@ fn loop_parts<'tree>(
             destructure_pattern: None,
             map_destructure_pattern: None,
             ..
-        } => (is_array_name(inputs, iter) || is_range_call(inputs, iter))
-            .then(|| (span, iter.span().end, body)),
+        } => {
+            let walks_a_list = is_array_name(inputs, iter);
+            (walks_a_list || is_range_call(inputs, iter))
+                .then(|| (span, iter.span().end, body, walks_a_list))
+        }
         _ => None,
     }
 }
@@ -160,6 +174,29 @@ fn is_call_free_expression(inputs: &UnrollInputs, expr: &Expr) -> bool {
                 && (is_array_type(inputs, receiver)
                     || matches!(type_of(inputs, receiver), Some(Type::String)))
         }
+        _ => false,
+    }
+}
+
+fn block_reads_a_list_element(block: &Block) -> bool {
+    block.stmts.iter().any(|statement| match statement {
+        Stmt::Let { value, .. } | Stmt::Assign { value, .. } => {
+            expression_reads_a_list_element(value)
+        }
+        Stmt::If { cond, body, .. } => {
+            expression_reads_a_list_element(cond) || block_reads_a_list_element(body)
+        }
+        _ => false,
+    })
+}
+
+fn expression_reads_a_list_element(expr: &Expr) -> bool {
+    match expr {
+        Expr::IndexAccess { .. } => true,
+        Expr::BinOp { lhs, rhs, .. } => {
+            expression_reads_a_list_element(lhs) || expression_reads_a_list_element(rhs)
+        }
+        Expr::UnaryOp { operand, .. } => expression_reads_a_list_element(operand),
         _ => false,
     }
 }

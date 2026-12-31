@@ -66,7 +66,7 @@ fn medium_tier_a_loop_the_compiler_leaves_alone_gets_no_suggestion() {
 #[test]
 fn medium_tier_two_hinted_loops_get_one_suggestion_each_and_match_what_codegen_is_told() {
     let source_text = program(
-        "for (p in players) {\n    acc = acc + p.x\n  }\n  let i: Int = 0\n  while (i < 1000) {\n    acc = acc + i\n    i = i + 1\n  }",
+        "for (p in players) {\n    acc = acc + p.x\n  }\n  let counts: Array<Int> = [1, 2, 3]\n  counts.add(4)\n  let i: Int = 0\n  while (i < 1000) {\n    acc = acc + counts[i % 3]\n    i = i + 1\n  }",
     );
     let lints = unrolled_lints_for(&source_text);
     assert_eq!(lints.len(), 2, "lints were {lints:#?}");
