@@ -225,7 +225,10 @@ pub enum Token {
     /// between this line's terminating `\n` and the next non-trivia content).
     /// When `break_after` is `true`, the parser discards this comment chain — it is not
     /// attached to the following item. Regular `//` comments do NOT count as a break.
-    DocComment { content: String, break_after: bool },
+    DocComment {
+        content: String,
+        break_after: bool,
+    },
 }
 
 impl Token {
