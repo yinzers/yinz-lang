@@ -53,7 +53,7 @@ function looper() -> Nothing {
 }
 
 function entrypoint() -> Nothing {
-  background looper()
+  let looperTask = background looper()
   wait sleep(1000)
   print(`done`)
 }

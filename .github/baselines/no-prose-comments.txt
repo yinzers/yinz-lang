@@ -108,7 +108,7 @@
 21 crates/ynz-driver/tests/v03_m9_c8_s4a.rs
 19 crates/ynz-driver/tests/v03_m9_c8_s4b.rs
 102 crates/ynz-driver/tests/v03_m9_c8_s5.rs
-116 crates/ynz-driver/tests/v03_m9_c8_s6.rs
+113 crates/ynz-driver/tests/v03_m9_c8_s6.rs
 37 crates/ynz-driver/tests/v03_m9_release_safety.rs
 37 crates/ynz-driver/tests/v03_m9_slot_identity.rs
 15 crates/ynz-driver/tests/v03_m9_store_hands_over.rs
@@ -232,7 +232,6 @@
 26 crates/ynz-runtime/tests/container_string_release.rs
 171 crates/ynz-runtime/tests/m2_runtime.rs
 17 crates/ynz-runtime/tests/m2_spike.rs
-50 crates/ynz-runtime/tests/m6_shutdown_admission_race.rs
 33 crates/ynz-runtime/tests/m6_shutdown_mutex_scope.rs
 32 crates/ynz-runtime/tests/map_str_hash_probe.rs
 31 crates/ynz-runtime/tests/no_blocking_in_conduit_path.rs

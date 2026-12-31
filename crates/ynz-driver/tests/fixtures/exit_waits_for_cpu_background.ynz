@@ -1,0 +1,9 @@
+function burn() -> Nothing {
+  sleepBlocking(5600)
+  print(`burn: done`)
+}
+
+function entrypoint() -> Nothing {
+  background burn()
+  print(`entrypoint: returning`)
+}
