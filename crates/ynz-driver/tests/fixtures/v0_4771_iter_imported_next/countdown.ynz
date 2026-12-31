@@ -1,0 +1,13 @@
+export shape Countdown {
+  rows: Array<Array<Int>>
+  hidden position: Int = 0
+}
+
+export function next(lend self: Countdown) -> Maybe<Array<Int>> {
+  if (self.position >= self.rows.count()) {
+    return none
+  }
+  let found = some(self.rows[self.position].copy())
+  self.position = self.position + 1
+  return found
+}

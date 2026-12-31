@@ -22257,7 +22257,10 @@ fn lower_stmt_for<'ctx>(
         let shape_name = shape_name.clone();
         let obj_ptr = lower_expr(cg, iter)?;
 
-        let next_fn = cg.module.get_function("next").ok_or_else(|| {
+        let next_symbol = cg
+            .imported_function_symbol("next")
+            .unwrap_or_else(|| "next".to_string());
+        let next_fn = cg.module.get_function(&next_symbol).ok_or_else(|| {
             format!("codegen: shape `{shape_name}` follows Iterable<T> but `next` is not compiled")
         })?;
 
@@ -22312,8 +22315,10 @@ fn lower_stmt_for<'ctx>(
         cg.builder
             .build_store(envelope_slot, maybe_env)
             .map_err(|e| format!("{e}"))?;
-        let owns_item = matches!(item_type, Type::String | Type::Shape { .. })
-            || cg.is_inline_decimal(&item_type);
+        let owns_item = matches!(
+            item_type,
+            Type::String | Type::Shape { .. } | Type::BuiltinArray { .. } | Type::BuiltinMap { .. }
+        ) || cg.is_inline_decimal(&item_type);
         let item_envelope = if owns_item {
             cg.maybe_to_owned_taking(envelope_slot, &item_type, "uf_item")?
         } else {
