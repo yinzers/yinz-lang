@@ -50,7 +50,7 @@ false
 
 `none` is the built-in value for "nothing here." It only works with `Maybe` types:
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let name: String = none
   print(name)
@@ -128,7 +128,7 @@ Anonymous
 
 **`.value` without checking — compile error:**
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let nicknames: Map<String, String> = { `Patrick`: `Pat` }
   let nickname = nicknames.get(`Patrick`)

@@ -199,9 +199,22 @@ This prints `3997`. Here `total` can never get near `Int.max`, so none of the th
 A loop that adds up fields of a long list keeps every check too, but the compiler may check once after the loop instead of on every addition:
 
 ```ynz
-let total = 0
-for (player in players) {
-  total = total + player.gold + player.level
+shape Player {
+  gold: Int
+  level: Int
+}
+
+function totalWealth(share players: Array<Player>) -> Int {
+  let total = 0
+  for (player in players) {
+    total = total + player.gold + player.level
+  }
+  return total
+}
+
+function entrypoint() -> Nothing {
+  let players: Array<Player> = [{ gold: 10, level: 2 }, { gold: 5, level: 1 }]
+  print(totalWealth(players))
 }
 ```
 

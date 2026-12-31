@@ -25,7 +25,7 @@ Each message the compiler prints has three parts: WHAT happened, WHAT to do inst
 
 **A value you gave away:**
 
-```ynz
+```ynz error
 shape Player {
   name: String
   health: Int
@@ -50,7 +50,7 @@ Call `.copy()` before giving the value away if you need it in both places.
 
 **A path that does not return:**
 
-```ynz
+```ynz error
 shape Player {
   name: String
   active: Boolean
@@ -74,7 +74,7 @@ function entrypoint() -> Nothing {
 
 **A value of the wrong type:**
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let count: Int = `hello`
 }
@@ -86,7 +86,7 @@ This value is `String`, but `count` is declared as `Int`.
 
 **A failure that nothing handles:**
 
-```ynz
+```ynz error
 function loadScore() -> Int errors {
   return 42
 }
@@ -104,7 +104,7 @@ Mark the calling function `errors`, give a fallback with `.or(default)`, or chec
 
 **A `Maybe` used as if it always had a value:**
 
-```ynz
+```ynz error
 shape User {
   name: String
 }
@@ -127,7 +127,7 @@ Check `user.exists()` first and then read `user.value`, or give a fallback with 
 
 **Changing a `const`:**
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   const name = `Patrick`
   name = `Alice`
@@ -140,7 +140,7 @@ function entrypoint() -> Nothing {
 
 **Mixed types in a collection:**
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let stuff = [42, `hello`]
 }
@@ -154,7 +154,7 @@ All elements of an array must have the same type.
 
 **Adding to a fixed array:**
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let nums: Fixed<Int> = [1, 2, 3]
   nums.add(4)
@@ -169,7 +169,7 @@ function entrypoint() -> Nothing {
 
 **Sharing with a background task:**
 
-```ynz
+```ynz error
 shape Report {
   title: String
 }
@@ -243,7 +243,7 @@ Write `fetchUser`, in the declaration and everywhere it is used.
 
 **The same name imported twice:**
 
-```ynz error
+```ynz excerpt
 import { Player } from `models/game`
 import { Player } from `external/legacy`
 
@@ -325,7 +325,7 @@ export function createUser(id: Int) -> String {
 }
 ```
 
-```ynz
+```ynz excerpt
 // entrypoint.ynz
 import { fetchUser, createUser } from `services/users`
 

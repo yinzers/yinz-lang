@@ -98,7 +98,7 @@ There is no body-level syntax for these three modes — they exist only in signa
 
 Once a function takes ownership via `give`, you can't use the value anymore. The compiler catches this:
 
-```ynz
+```ynz error
 shape Data {
   values: Array<Int>
 }
@@ -123,7 +123,7 @@ function entrypoint() -> Nothing {
 
 A loop runs its body again and again, so a value given away on one pass is gone on the next. The compiler refuses it:
 
-```ynz
+```ynz error
 function consume(give rows: Array<Int>) -> Nothing {
   print(rows.count())
 }
@@ -162,7 +162,7 @@ function entrypoint() -> Nothing {
 
 When only some paths reassign, the compiler refuses the read:
 
-```ynz
+```ynz error
 function consume(give rows: Array<Int>) -> Nothing {
   print(rows.count())
 }
@@ -185,7 +185,7 @@ After an `if` or a loop, `rows` is usable again only if every arm assigned it (a
 
 Putting a list, a map or a shape into a place hands it over, just like giving it to a function. That covers `bucket.add(rows)`, `bucket[0] = rows`, `player.items = rows`, a list or shape built from named values (`[rows, more]`) and `let moved = rows`. The place owns the value from then on, and reading `rows` afterwards is an error:
 
-```ynz
+```ynz error
 let rows: Array<Int> = [1, 2, 3]
 let bucket: Array<Array<Int>> = []
 bucket.add(rows)
@@ -210,7 +210,7 @@ print(kept.count())
 
 If you read the list after the loop, each row still belongs to the list, so the compiler asks for a copy:
 
-```ynz
+```ynz error
 let matrix: Array<Array<Int>> = [[1, 2], [3, 4], [5, 6]]
 let kept: Array<Array<Int>> = []
 for (row in matrix) {
@@ -228,7 +228,7 @@ print(matrix.count())
 
 A `const` binding can only be shared (read). The compiler refuses to pass a `const` value to a function that asks for `lend` or `give`:
 
-```ynz
+```ynz error
 shape Player {
   name: String
   health: Int
@@ -312,7 +312,7 @@ For a shape that holds arrays or maps inside it, `.copy()` copies the shape's ow
 
 Some things cannot be copied, and Yinz says so while you build rather than handing you back the same thing and letting you find out later:
 
-```ynz
+```ynz error
 let orders: Channel<Int> = Channel<Int>(4)
 let secondLine = orders.copy()
 // COMPILE ERROR: `.copy()` cannot make a separate `Channel<Int>` value — a channel is the line two tasks talk over, not a value you hold.

@@ -113,7 +113,7 @@ bob=85
 
 The compiler can't know before the program runs whether an array has an item at a given position. Destructuring would skip the check that each position exists. Loop with a single name and read the fields directly, or use `.get()`:
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let pairs: Array<Array<Int>> = [[1, 2], [3, 4]]
   for ([first, second] in pairs) {
