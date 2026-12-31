@@ -343,10 +343,10 @@ const STRING_GRAPHEME_AT_OUT_OF_RANGE: RuntimeError = RuntimeError {
     name: "string graphemeAt out of range",
     raising_expression: "readAt(seed)",
     seed: "9",
-    message_start: "string read out of range (index 9, length 4) at ",
+    message_start: "string read out of range (index 9, length 5) at ",
     helper_functions: "
 function readAt(position: Int) -> Int {
-  let word: String = `café`
+  let word: String = `cafés`
   let letter = word.graphemeAt(position)
   return position + letter.byteCount()
 }
