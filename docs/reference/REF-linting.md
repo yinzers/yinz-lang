@@ -204,6 +204,91 @@ function entrypoint() -> Nothing {
 
 Write `Int`. See [REF-naming.md](REF-naming.md).
 
+**A type name that starts with a lowercase letter:**
+
+```ynz error
+shape player {
+  name: String
+}
+
+function entrypoint() -> Nothing {
+  let hero: player = { name: `Ana` }
+  print(hero.name)
+}
+```
+
+```
+The shape name `player` does not start with a capital letter, but the name of a type has to.
+```
+
+Write `Player`, in the declaration and everywhere it is used. The same goes for an `options` name.
+
+**A function, variable, parameter, constant or module name that starts with a capital letter:**
+
+```ynz error
+function FetchUser(name: String) -> String {
+  return name
+}
+
+function entrypoint() -> Nothing {
+  print(FetchUser(`Ana`))
+}
+```
+
+```
+The function name `FetchUser` starts with a capital letter, but only the names of types do.
+```
+
+Write `fetchUser`, in the declaration and everywhere it is used.
+
+**The same name imported twice:**
+
+```ynz error
+import { Player } from `models/game`
+import { Player } from `external/legacy`
+
+function entrypoint() -> Nothing {
+  print(`hello`)
+}
+```
+
+```
+`Player` is imported twice in this file, so a use of `Player` could mean one import or the other.
+```
+
+Give the second import another name: `import { Player as Player2 } from `external/legacy``.
+
+**A list index past the last item:**
+
+```ynz error
+function entrypoint() -> Nothing {
+  let scores: Fixed<Int> = [90, 85, 78]
+  let fourth = scores[3]
+  print(fourth.or(0))
+}
+```
+
+```
+The index 3 is past the end of this list, which holds 3 items.
+```
+
+Use an index from `0` to `2`. The compiler checks this only when the index is a number you wrote and the list's length is known when the program is compiled.
+
+**A `Number` with too many or too few digits:**
+
+```ynz error
+function entrypoint() -> Nothing {
+  let huge: Number<5000> = 0.001
+  print(huge)
+}
+```
+
+```
+`Number<5000>` asks for 5000 digits of precision, but `Number<N>` allows only 1 to 4096.
+```
+
+Write `Number<4096>`, or any whole number from 1 to 4096 that covers the digits you need.
+
 ---
 
 ## Warnings — compiles, but fix this

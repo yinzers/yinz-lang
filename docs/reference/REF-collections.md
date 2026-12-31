@@ -4,7 +4,7 @@ description: "Three ways to hold multiple values."
 tags:
   - "yinz-compiler"
 created_at: "2026-05-12"
-updated_at: "2026-11-20"
+updated_at: "2026-12-29"
 status: "active"
 author: "patrick"
 metadata:
@@ -542,9 +542,82 @@ true
 
 ## Functions you call with a dot — array only
 
-This one changes the array itself, so it only works on a list that can change size:
+These change the array itself, so they only work on a list that can change size:
 
 - `.add(item)` — add an item at the end.
+- `.remove(index)` — take the item at that position out of the array and give it to you. The items after it move up one place.
+
+### Taking an item out — `.remove(index)`
+
+`.remove(index)` gives you the item itself, not a `Maybe<T>`, and the array no longer holds it:
+
+```ynz
+function entrypoint() -> Nothing {
+  let names: Array<String> = [`Alice`, `Bob`, `Carol`]
+  let removed = names.remove(1)
+  print(removed)
+  print(names.count())
+  print(names.get(1).or(`none`))
+}
+```
+
+Output:
+
+```text
+Bob
+2
+Carol
+```
+
+The position must exist. A position past the end, or below 0, stops your task with an error that names the position and how many items the array holds. Check `.count()` first when you are not sure.
+
+A `for` loop cannot remove from the array it is walking. The loop counts how many items the array holds once, before it starts. Removing an item leaves the array one shorter and moves the items after it up one place, so the loop would skip the item after each removed one and finally reach places where no item is left. The compiler refuses it, both when the `.remove` is written in the loop and when a function the loop calls does the removing, even through other functions or a generic function.
+
+To remove while you walk, walk a copy and remove from the original:
+
+```ynz
+function entrypoint() -> Nothing {
+  let names: Array<String> = [`Alice`, `Bob`, `Carol`]
+  let namesCopy = names.copy()
+  for (name in namesCopy) {
+    if (name == `Bob`) {
+      names.remove(1)
+    }
+  }
+  print(names.count())
+}
+```
+
+Output:
+
+```text
+2
+```
+
+Here is what the refusal looks like, when the removing happens inside a function:
+
+```ynz
+function dropFirst(lend names: Array<String>) -> Nothing {
+  names.remove(0)
+}
+
+function entrypoint() -> Nothing {
+  let names: Array<String> = [`Alice`, `Bob`, `Carol`]
+  for (name in names) {
+    dropFirst(names)
+  }
+}
+```
+
+The error starts with:
+
+```text
+Error: The `for` loop over `names` calls `dropFirst(names)`, which removes an item from `names`. That changes the list the loop is still walking.
+```
+
+It then shows the walk-a-copy fix above and says why.
+
+Adding to the array inside the loop is allowed. The loop visits the items the array held when it started, and the new items are not visited.
 
 ---
 
@@ -623,7 +696,35 @@ Functions you call on a map:
 - `.get(key)` — gives a `Maybe<V>` (might not exist — see [Maybe Types](REF-maybe.md)).
 - `.set(key, value)` — add or update one key.
 - `.has(key)` — does the key exist? Gives a `Boolean`.
+- `.remove(key)` — take one entry out and give you its value as a `Maybe<V>`. Gives nothing when the key is not there.
 - `.count()` — number of entries. Gives an `Int`.
+
+### Taking an entry out — `.remove(key)`
+
+`.remove(key)` deletes the entry and gives you its value. A key that is not in the map is not an error: you get nothing back and the map stays as it was.
+
+```ynz
+function entrypoint() -> Nothing {
+  let scores: Map<String, Int> = { `alice`: 50, `bob`: 70 }
+  let removed = scores.remove(`bob`)
+  let missing = scores.remove(`zed`)
+  print(removed.or(0))
+  print(missing.exists())
+  print(scores.count())
+}
+```
+
+Output:
+
+```text
+70
+false
+1
+```
+
+The entries that are left keep the order they were added in.
+
+A `for` loop cannot remove from the map it is walking, for the same reason as on an array. The compiler refuses a `.remove` written in the loop and one made by a function the loop calls. The fix is the same: walk a copy with `.copy()` and remove from the original.
 
 **Brackets work on maps too:**
 

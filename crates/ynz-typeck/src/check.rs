@@ -40,12 +40,14 @@ mod fixed_lengths;
 
 use crate::binding_names::{decl_key, DeclKey};
 use crate::fixed_length::{close_instances, length_parameters, FixedCalls, FixedInstances};
+use crate::out_of_bounds_literal::{out_of_bounds_literal_error, IndexAccessKind};
 use crate::release_plan::{
     heap_class_of, slot_held_type, EdgeKind, HeapClass, Moved, RawEntry, ReleaseReads, TypeTables,
 };
 use crate::unbuilt_collection_methods::{
     unbuilt_collection_method, unbuilt_collection_method_diagnostic,
 };
+use crate::walked_place::ParamEffect;
 
 /// One give made while a loop body was being checked: where it happened, why the entries it
 /// reached are gone, and which entries those are. At the loop's end each is checked against the
@@ -587,6 +589,23 @@ fn literal_text(literal: &Expr, part_texts: &[String]) -> String {
 /// Source-shaped text for an expression in a diagnostic slot (`bucket.rows`, `matrix[0]`,
 /// `pick(bucket)`, `[a]`, …). Typeck has no source buffer, so this renders from the AST;
 /// it only needs to be recognizable, never byte-exact.
+struct CalleeParameters<'s> {
+    ownerships: &'s [Option<OwnershipModifier>],
+    places: &'s [Vec<crate::walked_place::WrittenPlace>],
+}
+
+fn walked_copy_name(walked: &[crate::walked_place::PlaceStep<'_>]) -> String {
+    use crate::walked_place::PlaceStep;
+    let named_by = match walked.last() {
+        Some(PlaceStep::Field(name) | PlaceStep::Root(name)) => Some(*name),
+        _ => match walked.first() {
+            Some(PlaceStep::Root(name)) => Some(*name),
+            _ => None,
+        },
+    };
+    named_by.map_or_else(|| "walkedCopy".to_string(), |name| format!("{name}Copy"))
+}
+
 fn expr_source_text(expr: &Expr) -> String {
     match expr {
         Expr::Ident(n, _) => n.clone(),
@@ -1271,6 +1290,7 @@ fn check_one_pass(
         current_fn_suspends: false,
         current_fn_reassigned_names: HashSet::new(),
         promoted_array_lengths: HashMap::new(),
+        promoted_array_names: HashSet::new(),
         may_pause_after_promotion: crate::cpu_hosts::may_pause_after_promotion(
             module,
             sig_table,
@@ -1455,6 +1475,7 @@ pub fn check_with_kernel_mode(
         current_fn_suspends: false,
         current_fn_reassigned_names: HashSet::new(),
         promoted_array_lengths: HashMap::new(),
+        promoted_array_names: HashSet::new(),
         may_pause_after_promotion: HashSet::new(),
         bg_inferred: HashMap::new(),
         arc_loop_hoists: HashMap::new(),
@@ -1990,6 +2011,7 @@ struct Checker<'b> {
     current_fn_suspends: bool,
     current_fn_reassigned_names: HashSet<String>,
     promoted_array_lengths: HashMap<(usize, usize), usize>,
+    promoted_array_names: HashSet<String>,
     /// The functions that may be state machines although they do not suspend: CPU-promotion
     /// candidates and their callers (`queries::may_pause_after_promotion`).
     may_pause_after_promotion: HashSet<String>,
@@ -2261,7 +2283,12 @@ impl<'b> Checker<'b> {
 
         self.current_fn_reassigned_names.clear();
         collect_reassigned_names(&f.body.stmts, &mut self.current_fn_reassigned_names);
-        self.promoted_array_lengths = crate::array_promotion::promoted_array_lets(&f.body)
+        let promoted_lets = crate::array_promotion::promoted_array_lets(&f.body);
+        self.promoted_array_names = promoted_lets
+            .iter()
+            .map(|promoted| promoted.name.clone())
+            .collect();
+        self.promoted_array_lengths = promoted_lets
             .into_iter()
             .map(|promoted| {
                 (
@@ -2885,6 +2912,7 @@ impl<'b> Checker<'b> {
     /// analysis at P3a — the generic signature is trusted; codegen verifies per-instantiation.
     fn check_generic_function_body(&mut self, f: &FunctionDecl) {
         self.promoted_array_lengths.clear();
+        self.promoted_array_names.clear();
         self.binding_names.begin_function(&f.span);
         self.transfers.begin_function(&f.name);
         self.release.begin_function(&f.name, &f.body.span);
@@ -5317,6 +5345,7 @@ impl<'b> Checker<'b> {
         self.check_stmts(&body.stmts);
         // After the body, so the receiver types of its method calls are known.
         self.check_walked_list_kept(var, iter, &iter_ty, body);
+        self.check_walked_collection_not_removed_from(var, iter, &iter_ty, body);
         self.end_loop_body(loop_mark, None, body);
         self.end_branch_arm(body);
         self.scope.pop();
@@ -5356,9 +5385,13 @@ impl<'b> Checker<'b> {
                 (span.clone(), format!("assigns `{released}`"), released)
             },
         );
-        let Some((span, write, released)) =
-            direct_write.or_else(|| self.call_freeing_walked_list(body, &walked))
-        else {
+        let call_write = || {
+            let (span, call_text, released) =
+                self.call_changing_walked_collection(body, &walked, ParamEffect::Assigns)?;
+            let write = format!("calls `{call_text}`, which assigns `{released}`");
+            Some((span, write, released))
+        };
+        let Some((span, write, released)) = direct_write.or_else(call_write) else {
             return;
         };
         let walked_text = expr_source_text(iter);
@@ -5367,14 +5400,7 @@ impl<'b> Checker<'b> {
             Type::String => "string",
             _ => "list",
         };
-        let copy_name = match walked.last() {
-            Some(crate::walked_place::PlaceStep::Field(name))
-            | Some(crate::walked_place::PlaceStep::Root(name)) => format!("{name}Copy"),
-            _ => match walked.first() {
-                Some(crate::walked_place::PlaceStep::Root(name)) => format!("{name}Copy"),
-                _ => "walkedCopy".to_string(),
-            },
-        };
+        let copy_name = walked_copy_name(&walked);
         self.diags.push(registry_diag(
             span,
             DiagnosticKind::WalkedListWrittenInLoop,
@@ -5389,13 +5415,44 @@ impl<'b> Checker<'b> {
         ));
     }
 
-    /// The first call in `body` that passes the walked root, or a prefix of the walked place, to a
-    /// parameter whose function writes the walked place or a prefix of it: where the call is, how
-    /// the diagnostic words it, and the place it writes. A callee the call form cannot name (a
-    /// generic one, a method of another receiver type) is not a user function here and is skipped.
-    ///
-    /// O(size of the body * path length * written places) time.
-    fn call_freeing_walked_list(
+    fn check_walked_collection_not_removed_from(
+        &mut self,
+        loop_variable: &str,
+        iter: &Expr,
+        iter_ty: &Type,
+        body: &Block,
+    ) {
+        let walked_kind = match iter_ty {
+            Type::BuiltinArray { .. } => "list",
+            Type::BuiltinMap { .. } => "map",
+            _ => return,
+        };
+        let Some(walked) = crate::walked_place::walked_place_steps(iter) else {
+            return;
+        };
+        let Some((call_span, call_text, removed_from)) = self
+            .removal_from_walked_collection(body, &walked)
+            .or_else(|| self.call_changing_walked_collection(body, &walked, ParamEffect::Removes))
+        else {
+            return;
+        };
+        let walked_text = expr_source_text(iter);
+        let copy_name = walked_copy_name(&walked);
+        self.diags.push(registry_diag(
+            call_span,
+            DiagnosticKind::WalkedCollectionRemovedFromInLoop,
+            &[
+                ("loopVariable", loop_variable),
+                ("walked", walked_text.as_str()),
+                ("walkedKind", walked_kind),
+                ("call", call_text.as_str()),
+                ("removedFrom", removed_from.as_str()),
+                ("copyName", copy_name.as_str()),
+            ],
+        ));
+    }
+
+    fn removal_from_walked_collection(
         &self,
         body: &Block,
         walked: &[crate::walked_place::PlaceStep<'_>],
@@ -5403,41 +5460,137 @@ impl<'b> Checker<'b> {
         let mut found = None;
         for stmt in &body.stmts {
             crate::walked_place::visit_calls_in_stmt(stmt, &mut |site| {
+                if found.is_some() || !site.is_method_form || site.callee != "remove" {
+                    return;
+                }
+                let receiver = site.arguments[0];
+                let receiver_span = receiver.span();
+                let on_a_collection = matches!(
+                    self.expr_types
+                        .get(&(receiver_span.start, receiver_span.end)),
+                    Some(Type::BuiltinArray { .. } | Type::BuiltinMap { .. })
+                );
+                let Some(removed) = crate::walked_place::place_steps(receiver) else {
+                    return;
+                };
+                if on_a_collection
+                    && crate::walked_place::removal_shortens_walked_collection(&removed, walked)
+                {
+                    found = Some((
+                        site.call.span().clone(),
+                        expr_source_text(site.call),
+                        crate::walked_place::place_text(&removed),
+                    ));
+                }
+            });
+            if found.is_some() {
+                break;
+            }
+        }
+        found
+    }
+
+    fn callee_effects_on_parameters(
+        &self,
+        callee: &str,
+        argument_count: usize,
+        method_receiver_type: Option<&Type>,
+        effect: ParamEffect,
+    ) -> Option<CalleeParameters<'_>> {
+        if let Some(sig) = self.sig_table.fns.get(callee) {
+            let receiver_fits = method_receiver_type.map_or(true, |ty| ty == &sig.params[0].1);
+            if sig.params.len() != argument_count || !receiver_fits {
+                return None;
+            }
+            let places = match effect {
+                ParamEffect::Assigns => &sig.written_param_places,
+                ParamEffect::Removes => &sig.removed_param_places,
+            };
+            return Some(CalleeParameters {
+                ownerships: &sig.param_ownerships,
+                places,
+            });
+        }
+        let generic = self.generic_fn_table.fns.get(callee)?;
+        let receiver_fits = method_receiver_type.map_or(true, |ty| {
+            crate::generics::parameter_type_accepts(&generic.params[0].1, ty)
+        });
+        if generic.params.len() != argument_count || !receiver_fits {
+            return None;
+        }
+        let places = match effect {
+            ParamEffect::Assigns => &generic.written_param_places,
+            ParamEffect::Removes => &generic.removed_param_places,
+        };
+        Some(CalleeParameters {
+            ownerships: &generic.param_ownerships,
+            places,
+        })
+    }
+
+    /// The first call in `body` that passes the walked root, or a prefix of the walked place, to a
+    /// parameter whose function (a generic one too) has `effect` on the walked place or a prefix
+    /// of it: where the call is, how it reads in a diagnostic, and the place it changes.
+    ///
+    /// O(size of the body * path length * places) time.
+    fn call_changing_walked_collection(
+        &self,
+        body: &Block,
+        walked: &[crate::walked_place::PlaceStep<'_>],
+        effect: ParamEffect,
+    ) -> Option<(SourceSpan, String, String)> {
+        let mut found = None;
+        for stmt in &body.stmts {
+            crate::walked_place::visit_calls_in_stmt(stmt, &mut |site| {
                 if found.is_some() {
                     return;
                 }
-                let Some(sig) = self.sig_table.fns.get(site.callee) else {
+                let receiver_type = if site.is_method_form {
+                    let receiver_span = site.arguments[0].span();
+                    let Some(receiver_type) = self
+                        .expr_types
+                        .get(&(receiver_span.start, receiver_span.end))
+                    else {
+                        return;
+                    };
+                    Some(receiver_type)
+                } else {
+                    None
+                };
+                let Some(callee) = self.callee_effects_on_parameters(
+                    site.callee,
+                    site.arguments.len(),
+                    receiver_type,
+                    effect,
+                ) else {
                     return;
                 };
-                if sig.params.len() != site.arguments.len() {
-                    return;
-                }
-                if site.is_method_form {
-                    let receiver_span = site.arguments[0].span();
-                    let receiver_ty = self
-                        .expr_types
-                        .get(&(receiver_span.start, receiver_span.end));
-                    if receiver_ty != Some(&sig.params[0].1) {
-                        return;
-                    }
-                }
                 for (position, argument) in site.arguments.iter().enumerate() {
-                    let Some(through_parameter) = sig.written_param_places.get(position) else {
+                    let Some(through_parameter) = callee.places.get(position) else {
                         continue;
                     };
-                    let written_places = crate::walked_place::places_written_by_call(
+                    let changed_places = crate::walked_place::places_written_by_call(
                         argument,
-                        sig.param_ownerships.get(position).and_then(Option::as_ref),
+                        callee.ownerships.get(position).and_then(Option::as_ref),
                         through_parameter,
                     );
-                    for written in written_places {
-                        if crate::walked_place::write_frees_walked_list(&written, walked, false) {
-                            let released = crate::walked_place::place_text(&written);
-                            let write = format!(
-                                "calls `{}`, which assigns `{released}`",
-                                expr_source_text(site.call)
-                            );
-                            found = Some((site.call.span().clone(), write, released));
+                    for changed in changed_places {
+                        let hits_walked = match effect {
+                            ParamEffect::Assigns => crate::walked_place::write_frees_walked_list(
+                                &changed, walked, false,
+                            ),
+                            ParamEffect::Removes => {
+                                crate::walked_place::removal_shortens_walked_collection(
+                                    &changed, walked,
+                                )
+                            }
+                        };
+                        if hits_walked {
+                            found = Some((
+                                site.call.span().clone(),
+                                expr_source_text(site.call),
+                                crate::walked_place::place_text(&changed),
+                            ));
                             return;
                         }
                     }
@@ -5908,6 +6061,15 @@ impl<'b> Checker<'b> {
             } => {
                 let recv_ty = self.infer_expr(receiver, None);
                 let _idx_ty = self.infer_expr(index, Some(&Type::Int));
+                if let Some(diagnostic) = out_of_bounds_literal_error(
+                    &recv_ty,
+                    receiver,
+                    index,
+                    IndexAccessKind::Read,
+                    &self.promoted_array_names,
+                ) {
+                    self.diags.push(diagnostic);
+                }
                 match &recv_ty {
                     Type::BuiltinArray { elem } | Type::BuiltinFixed { elem, .. } => Type::Maybe {
                         inner: elem.clone(),
@@ -12220,6 +12382,15 @@ impl<'b> Checker<'b> {
 
         let recv_ty = self.infer_expr(receiver, None);
         let _idx_ty = self.infer_expr(index, Some(&Type::Int));
+        if let Some(diagnostic) = out_of_bounds_literal_error(
+            &recv_ty,
+            receiver,
+            index,
+            IndexAccessKind::Write,
+            &self.promoted_array_names,
+        ) {
+            self.diags.push(diagnostic);
+        }
         match &recv_ty {
             Type::BuiltinArray { elem } => {
                 let expected = elem.as_ref().clone();

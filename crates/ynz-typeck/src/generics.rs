@@ -61,6 +61,48 @@ pub fn unify_param(param_ty: &Type, arg_ty: &Type, subst: &mut Substitution) -> 
     }
 }
 
+pub fn parameter_type_accepts(parameter: &Type, argument: &Type) -> bool {
+    match (parameter, argument) {
+        (Type::TypeParam { .. }, _) => true,
+        (Type::BuiltinArray { elem: wanted }, Type::BuiltinArray { elem: given })
+        | (Type::Maybe { inner: wanted }, Type::Maybe { inner: given })
+        | (Type::BuiltinChannel { elem: wanted }, Type::BuiltinChannel { elem: given }) => {
+            parameter_type_accepts(wanted, given)
+        }
+        (
+            Type::BuiltinMap {
+                key: wanted_key,
+                val: wanted_val,
+            },
+            Type::BuiltinMap {
+                key: given_key,
+                val: given_val,
+            },
+        ) => {
+            parameter_type_accepts(wanted_key, given_key)
+                && parameter_type_accepts(wanted_val, given_val)
+        }
+        (
+            Type::Generic {
+                name: wanted_name,
+                args: wanted_args,
+            },
+            Type::Generic {
+                name: given_name,
+                args: given_args,
+            },
+        ) => {
+            wanted_name == given_name
+                && wanted_args.len() == given_args.len()
+                && wanted_args
+                    .iter()
+                    .zip(given_args)
+                    .all(|(wanted, given)| parameter_type_accepts(wanted, given))
+        }
+        (wanted, given) => wanted == given,
+    }
+}
+
 /// Recursively apply `subst` to `ty`, replacing `TypeParam` leaves with concrete types.
 pub fn apply_substitution(ty: &Type, subst: &Substitution) -> Type {
     let apply = |inner: &Type| Box::new(apply_substitution(inner, subst));
@@ -265,6 +307,8 @@ pub struct GenericFnSig {
     pub ret: Type,
     pub decl_span: SourceSpan,
     pub suspends: bool,
+    pub written_param_places: Vec<Vec<crate::walked_place::WrittenPlace>>,
+    pub removed_param_places: Vec<Vec<crate::walked_place::WrittenPlace>>,
 }
 
 /// All generic function signatures collected from a module.

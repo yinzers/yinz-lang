@@ -3,6 +3,7 @@ mod bucket;
 pub mod builtin_type_names;
 pub mod deferred_feature;
 mod diagnostic;
+pub mod lint_rule;
 mod render;
 mod span;
 
