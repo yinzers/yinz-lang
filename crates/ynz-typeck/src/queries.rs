@@ -927,7 +927,15 @@ pub fn int_range_query(
     if check_out.diagnostics.has_errors() {
         return Arc::new(crate::int_ranges::IntRangeFacts::default());
     }
-    Arc::new(crate::int_ranges::analyze_module(&check_out.typed_module))
+    let layout = layout_decisions_query(db, source);
+    let promotion = cpu_promotion_query(db, source);
+    Arc::new(crate::int_ranges::analyze_module(
+        &check_out.typed_module,
+        &crate::int_ranges::ModuleContext {
+            layout: &layout,
+            pausing_functions: &promotion.pausing,
+        },
+    ))
 }
 
 pub fn soa_layout_lints(

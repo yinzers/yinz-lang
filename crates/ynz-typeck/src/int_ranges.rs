@@ -7,6 +7,8 @@ use ynz_ast::nodes::{
 use ynz_diagnostics::SourceSpan;
 
 use crate::check::TypedModule;
+use crate::int_loop_batching::{batched_loops_of_function, BatchedLoop, BatchingInputs};
+use crate::soa::LayoutDecisions;
 use crate::types::Type;
 
 const INT_LOW: i128 = i64::MIN as i128;
@@ -14,7 +16,7 @@ const INT_HIGH: i128 = i64::MAX as i128;
 const MAX_LOOP_DEPTH: usize = 3;
 const MAX_WIDENING_PASSES: usize = 4;
 
-type SpanKey = (usize, usize);
+pub(crate) type SpanKey = (usize, usize);
 type State = HashMap<String, Interval>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,6 +144,7 @@ pub struct FunctionProofs {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IntRangeFacts {
     proven_operations: HashSet<SpanKey>,
+    batched_loops: HashMap<SpanKey, BatchedLoop>,
     pub functions_taught_by_loop_limit: Vec<FunctionProofs>,
 }
 
@@ -154,9 +157,24 @@ impl IntRangeFacts {
     pub fn proven_count(&self) -> usize {
         self.proven_operations.len()
     }
+
+    pub fn batched_loop(&self, loop_span: &SourceSpan) -> Option<&BatchedLoop> {
+        self.batched_loops.get(&(loop_span.start, loop_span.end))
+    }
+
+    pub fn batched_loops_in_source_order(&self) -> Vec<&BatchedLoop> {
+        let mut loops: Vec<&BatchedLoop> = self.batched_loops.values().collect();
+        loops.sort_by_key(|batched| batched.header_start);
+        loops
+    }
 }
 
-pub fn analyze_module(typed: &TypedModule) -> IntRangeFacts {
+pub struct ModuleContext<'a> {
+    pub layout: &'a LayoutDecisions,
+    pub pausing_functions: &'a HashSet<String>,
+}
+
+pub fn analyze_module(typed: &TypedModule, context: &ModuleContext) -> IntRangeFacts {
     let Ok(renamed) = typed.binding_names.apply(&typed.module) else {
         return IntRangeFacts::default();
     };
@@ -169,6 +187,15 @@ pub fn analyze_module(typed: &TypedModule) -> IntRangeFacts {
             continue;
         }
         let proven = analyze_function(function, &typed.expr_types, BoundMode::Every);
+        facts.batched_loops.extend(batched_loops_of_function(
+            function,
+            &BatchingInputs {
+                expr_types: &typed.expr_types,
+                layout: context.layout,
+                pausing_functions: context.pausing_functions,
+                proven_operations: &proven,
+            },
+        ));
         if proven.is_empty() {
             continue;
         }
@@ -240,9 +267,9 @@ enum LoopKind<'tree> {
     },
 }
 
-struct AccumulatorTerm<'tree> {
-    is_subtracted: bool,
-    term: &'tree Expr,
+pub struct AccumulatorTerm<'tree> {
+    pub is_subtracted: bool,
+    pub term: &'tree Expr,
 }
 
 struct IncrementCollection {
@@ -353,7 +380,7 @@ fn collect_assignments<'tree>(
     }
 }
 
-fn mentions_name(expr: &Expr, name: &str) -> bool {
+pub(crate) fn mentions_name(expr: &Expr, name: &str) -> bool {
     let mut found = false;
     visit_children(expr, &mut |child| {
         if mentions_name(child, name) {
@@ -425,7 +452,7 @@ fn visit_children<'tree>(expr: &'tree Expr, visit: &mut impl FnMut(&'tree Expr))
     }
 }
 
-fn accumulator_spine<'tree>(
+pub fn accumulator_spine<'tree>(
     value: &'tree Expr,
     target: &str,
     terms: &mut Vec<AccumulatorTerm<'tree>>,

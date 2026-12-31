@@ -57,6 +57,7 @@ pub mod generics;
 pub mod heap_moves;
 pub mod independence;
 pub mod inlay_hint_passes;
+pub mod int_loop_batching;
 pub mod int_ranges;
 pub mod intrinsics;
 pub mod lint;

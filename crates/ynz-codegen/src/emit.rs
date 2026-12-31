@@ -33,6 +33,7 @@ use ynz_ast::nodes::{
 use ynz_numerics; // parse(s: &str) -> Option<u128>
 use ynz_typeck::generics::Substitution;
 use ynz_typeck::independence::{cpu_arg_class, CpuArgClass};
+use ynz_typeck::int_loop_batching::BatchedLoop;
 use ynz_typeck::CpuHosts;
 use ynz_typeck::{
     build_effective_suspend_set, crossing_local_names_with_cpu_spike,
@@ -44,6 +45,8 @@ use ynz_typeck::{
     FixedLength, GenericFnTable, MonomorphizationTable, ShapeTable, SignatureTable, Type,
     TypedModule,
 };
+
+mod int_loop_batching;
 
 use crate::{
     artifact::{sha256, CompiledArtifact},
@@ -14640,7 +14643,7 @@ fn lower_sm_for<'ctx, 'g>(
     // via the WaitInsideLoop guard before this point. Fall back to non-SM lowering
     // (which will panic if it hits a wait, surfacing the bug cleanly).
     // Typeck hands no loop of a suspending function its rows over (`loop_hands_rows_over`).
-    lower_stmt_for(cg, var, iter, body, false)
+    lower_stmt_for(cg, var, iter, body, false, None)
 }
 
 /// Emit state-machine codegen for a multi-case `if` (`Stmt::Match`) with a `wait`
@@ -21373,7 +21376,8 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                 .loop_row_handovers
                 .is_handover_loop(var_span.start, var_span.end);
             let hoisted = begin_arc_loop_hoists(cg, span)?;
-            let r = lower_stmt_for(cg, var, iter, body, hands_rows_over);
+            let batched = cg.int_ranges.batched_loop(span).cloned();
+            let r = lower_stmt_for(cg, var, iter, body, hands_rows_over, batched);
             if r.is_ok() {
                 end_arc_loop_hoists(cg, &hoisted)?;
             }
@@ -21821,6 +21825,7 @@ fn lower_array_for<'ctx>(
     hands_rows_over: bool,
     iter_ty: &Type,
     elem: Type,
+    batched_body: Option<&int_loop_batching::BatchedBody<'ctx>>,
 ) -> Result<(), String> {
     // v0.3-M5 P5: SoA receiver → gather at the same choke point. `.count`
     // stays the honest header read (len == cap, D3), so only the element
@@ -21905,7 +21910,15 @@ fn lower_array_for<'ctx>(
 
     let open_copies = cg.open_loop_copies.len();
     cg.open_loop_copy(&owned_elem, &elem);
-    lower_block_stmts(cg, body)?;
+    match batched_body {
+        Some(batched_body) => {
+            int_loop_batching::lower_batched_statements(cg, body, batched_body)?;
+            if !is_block_terminated(cg) {
+                cg.release_at_block_end(body)?;
+            }
+        }
+        None => lower_block_stmts(cg, body)?,
+    }
     cg.open_loop_copies.truncate(open_copies);
 
     if !is_block_terminated(cg) {
@@ -21943,8 +21956,14 @@ fn lower_stmt_for<'ctx>(
     iter: &Expr,
     body: &ynz_ast::nodes::Block,
     hands_rows_over: bool,
+    batched: Option<BatchedLoop>,
 ) -> Result<(), String> {
     let iter_ty = cg.expr_type(iter);
+    if batched.is_some() && !matches!(iter_ty, Type::BuiltinArray { .. }) {
+        return Err(format!(
+            "codegen: the loop over `{var}` is marked as one checked once after the loop, but it does not walk an array"
+        ));
+    }
 
     // M7 P4c: string iteration — `for (c in s)` where s: string.
     // Index-based: count code points, then loop 0..count calling ynz_string_codepoint_at.
@@ -22115,15 +22134,20 @@ fn lower_stmt_for<'ctx>(
 
     // Array iteration: `for (x in arr)` where arr: array<T>.
     if let Type::BuiltinArray { elem } = &iter_ty {
-        return lower_array_for(
-            cg,
-            var,
-            iter,
-            body,
-            hands_rows_over,
-            &iter_ty,
-            elem.as_ref().clone(),
-        );
+        let elem = elem.as_ref().clone();
+        if let Some(batched) = batched {
+            return int_loop_batching::lower_batched_for(
+                cg,
+                var,
+                iter,
+                body,
+                hands_rows_over,
+                &iter_ty,
+                elem,
+                &batched,
+            );
+        }
+        return lower_array_for(cg, var, iter, body, hands_rows_over, &iter_ty, elem, None);
     }
 
     // Fixed array iteration: `for (x in arr)` where arr: fixed<T>.
