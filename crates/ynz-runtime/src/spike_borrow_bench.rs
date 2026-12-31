@@ -42,8 +42,10 @@ fn nanoseconds_per_group(borrowed_word: *const u8, scoped: i32) -> f64 {
 }
 
 #[test]
-#[ignore]
 fn spike_group_start_cost_by_borrowed_element_count() {
+    if std::env::var("YNZ_SPIKE_BENCH").is_err() {
+        return;
+    }
     ynz_rt_init();
     let text = heap_string_with_count(b"alpha-a-fairly-long-shared-string-over-23-bytes-7", 49);
     println!(
@@ -61,5 +63,30 @@ fn spike_group_start_cost_by_borrowed_element_count() {
         println!("borrowed Array<String> of {elements:>6}: main {:10.0} ns/group   frozen {:10.0} ns/group",
             nanoseconds_per_group(array as *const u8, 1),
             nanoseconds_per_group(array as *const u8, 1 | (2 << 1)));
+    }
+}
+
+#[test]
+fn spike_crossing_exclusive_scan_cost() {
+    if std::env::var("YNZ_SPIKE_BENCH").is_err() {
+        return;
+    }
+    for elements in [10usize, 1000, 100_000] {
+        let array = unsafe { ynz_array_new(8) };
+        for _ in 0..elements {
+            let element =
+                heap_string_with_count(b"alpha-a-fairly-long-shared-string-over-23-bytes-7", 49);
+            unsafe { ynz_array_push(array, &element as *const *const u8 as *const u8) };
+        }
+        let mut best = f64::MAX;
+        for _trial in 0..21 {
+            let started = Instant::now();
+            unsafe { ynz_array_string_make_exclusive(array) };
+            best = best.min(started.elapsed().as_nanos() as f64);
+        }
+        println!(
+            "make_exclusive scan of {elements:>6} exclusive strings: {best:10.0} ns total, {:.2} ns/element",
+            best / elements as f64
+        );
     }
 }

@@ -199,6 +199,8 @@ pub struct RuntimeDecls<'ctx> {
     // borrowed string. ABI: (ptr) → ptr
     pub ynz_string_clone: FunctionValue<'ctx>,
     pub ynz_string_mark_shared: FunctionValue<'ctx>,
+    pub ynz_array_string_make_exclusive: FunctionValue<'ctx>,
+    pub ynz_map_make_exclusive_strings: FunctionValue<'ctx>,
     pub ynz_string_deep_copy: FunctionValue<'ctx>,
     pub ynz_string_freeze: FunctionValue<'ctx>,
     pub ynz_array_string_freeze: FunctionValue<'ctx>,
@@ -813,6 +815,19 @@ impl<'ctx> RuntimeDecls<'ctx> {
                 module,
                 "ynz_string_mark_shared",
                 ptr.fn_type(&[ptr.into()], false),
+            ),
+            ynz_array_string_make_exclusive: declare_fn(
+                module,
+                "ynz_array_string_make_exclusive",
+                ctx.void_type().fn_type(&[ptr.into()], false),
+            ),
+            ynz_map_make_exclusive_strings: declare_fn(
+                module,
+                "ynz_map_make_exclusive_strings",
+                ctx.void_type().fn_type(
+                    &[ptr.into(), ctx.i32_type().into(), ctx.i32_type().into()],
+                    false,
+                ),
             ),
             ynz_string_freeze: declare_fn(
                 module,

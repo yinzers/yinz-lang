@@ -996,17 +996,46 @@ pub unsafe extern "C" fn ynz_string_clone(string: *const u8) -> *const u8 {
     if word == ynz_abi::STATIC_STRING_HEADER {
         return string;
     }
-    if word >= STRING_FROZEN_UNIT {
+    if word >= STRING_FROZEN_UNIT || ON_BORROW_WORKER.with(std::cell::Cell::get) {
         return unsafe { clone_frozen_string(string, reference_count) };
     }
     reference_count.store(word + 1, Ordering::Relaxed);
     string
 }
 
+thread_local! {
+    static ON_BORROW_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn borrow_worker_rule_is_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("YNZ_BORROW_MODE").is_ok_and(|mode| mode == "thread"))
+}
+
+pub(crate) struct BorrowWorkerRole {
+    previous: bool,
+}
+
+impl BorrowWorkerRole {
+    pub(crate) fn enter() -> BorrowWorkerRole {
+        BorrowWorkerRole {
+            previous: ON_BORROW_WORKER.with(|flag| flag.replace(true)),
+        }
+    }
+}
+
+impl Drop for BorrowWorkerRole {
+    fn drop(&mut self) {
+        ON_BORROW_WORKER.with(|flag| flag.set(self.previous));
+    }
+}
+
 #[cold]
 #[inline(never)]
 unsafe fn clone_frozen_string(string: *const u8, reference_count: &AtomicU64) -> *const u8 {
-    if frozen_clone_shares_by_atomic_count() {
+    if reference_count.load(Ordering::Relaxed) >= STRING_FROZEN_UNIT
+        && frozen_clone_shares_by_atomic_count()
+    {
         reference_count.fetch_add(1, Ordering::Relaxed);
         return string;
     }
@@ -1065,13 +1094,65 @@ pub unsafe extern "C" fn ynz_string_mark_shared(string: *const u8) -> *const u8 
         .sub(ynz_abi::STRING_CAPACITY_BACK_OFFSET as usize)
         .cast::<AtomicU64>();
     let word = reference_count.load(Ordering::Relaxed);
-    if word & STRING_COUNT_MASK <= 1 {
+    if word == ynz_abi::STATIC_STRING_HEADER || word & STRING_COUNT_MASK <= 1 {
         return string;
     }
     let bytes = std::ffi::CStr::from_ptr(string as *const i8).to_bytes();
     let fresh = heap_string_with_count(bytes, string_code_point_count(string));
-    reference_count.store(word - 1, Ordering::Relaxed);
+    if word >= STRING_FROZEN_UNIT {
+        reference_count.fetch_sub(1, Ordering::Release);
+    } else {
+        reference_count.store(word - 1, Ordering::Relaxed);
+    }
     fresh
+}
+
+/// # Safety
+/// `array` must be null or a live array whose items are string pointers the caller owns.
+#[no_mangle]
+pub unsafe extern "C" fn ynz_array_string_make_exclusive(array: *const YnzArray) {
+    if array.is_null() {
+        return;
+    }
+    for index in 0..(*array).len as usize {
+        let slot = (*array).data.add(index * 8) as *mut *const u8;
+        *slot = ynz_string_mark_shared(*slot);
+    }
+}
+
+/// # Safety
+/// `map` must be null or a live map whose keys (when `keys` is non-zero) and values (when
+/// `values` is non-zero) are string pointers the caller owns.
+#[no_mangle]
+pub unsafe extern "C" fn ynz_map_make_exclusive_strings(map: *mut YnzMap, keys: i32, values: i32) {
+    if map.is_null() {
+        return;
+    }
+    let mut renamed_keys: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
+    for slot in 0..(*map).capacity as usize {
+        let control = *(*map).ctrl.add(slot);
+        if control == CTRL_EMPTY || control == CTRL_DELETED {
+            continue;
+        }
+        if keys != 0 {
+            let old_key = *(*map).keys.add(slot);
+            let new_key = ynz_string_mark_shared(old_key as *const u8) as i64;
+            *(*map).keys.add(slot) = new_key;
+            renamed_keys.insert(old_key, new_key);
+        }
+        if values != 0 {
+            let value_slot = val_slot(map, slot) as *mut *const u8;
+            *value_slot = ynz_string_mark_shared(*value_slot);
+        }
+    }
+    if keys != 0 {
+        for position in 0..(*map).count as usize {
+            let entry = (*map).insert_order.add(position);
+            if let Some(new_key) = renamed_keys.get(&*entry) {
+                *entry = *new_key;
+            }
+        }
+    }
 }
 
 /// Read the current heap-string alloc count. Zero when counter not enabled.

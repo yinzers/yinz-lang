@@ -20097,6 +20097,7 @@ fn emit_conduit_suspend_point<'ctx, 'g>(
         let lowered_value = lower_expr(cg, arg)?;
         // The channel owns what it carries: a borrowed string is copied, a movable one is sent.
         let mut sent_value = own_string_for_store(cg, lowered_value, &arg_ty, "conduit_send_str")?;
+        emit_make_exclusive_in_place(cg, sent_value, &arg_ty)?;
         if is_string_like(&cg.resolve_type(&arg_ty)) && sent_value.is_pointer_value() {
             sent_value = cg
                 .builder
@@ -26303,6 +26304,7 @@ fn prepare_bg_arg_for_ctx<'ctx>(
             }
         );
         if let Some(free) = sole_holder_transfer_free_kind(cg, &resolved, minted_here) {
+            emit_make_exclusive_in_place(cg, val, &resolved)?;
             return Ok((val, free));
         }
     }
@@ -26373,6 +26375,7 @@ fn prepare_bg_arg_for_ctx<'ctx>(
                 "a piece of another value that spawn_arg_refusal refuses reached the background \
                  hand-over arm; typeck must have refused it"
             );
+            emit_make_exclusive_in_place(cg, val, &resolved)?;
             return Ok((val, BgArgFreeKind::None));
         }
     }
@@ -30336,6 +30339,9 @@ fn emit_owned_copy<'ctx>(
                             "",
                         )
                         .map_err(|err| format!("{site} map string clone: {err}"))?;
+                    if cg.crossing_string_copy.get() != 0 {
+                        emit_make_exclusive_in_place(cg, cloned, &resolved)?;
+                    }
                 }
             }
             // A value that is itself heap (an array, a map, a `maybe` cell, a shape owning heap, a
@@ -30381,6 +30387,43 @@ fn emit_owned_copy<'ctx>(
             ynz_typeck::types::type_name(&resolved)
         )),
     }
+}
+
+fn emit_make_exclusive_in_place<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    container: BasicValueEnum<'ctx>,
+    container_ty: &Type,
+) -> Result<(), String> {
+    if !container.is_pointer_value() {
+        return Ok(());
+    }
+    match cg.resolve_type(container_ty) {
+        Type::BuiltinArray { elem } if is_string_like(&cg.resolve_type(&elem)) => {
+            cg.builder
+                .build_call(
+                    cg.rt.ynz_array_string_make_exclusive,
+                    &[container.into()],
+                    "",
+                )
+                .map_err(|err| format!("make exclusive array: {err}"))?;
+        }
+        Type::BuiltinMap { key, val } => {
+            let keys = is_string_like(&cg.resolve_type(&key));
+            let values = is_string_like(&cg.resolve_type(&val));
+            if keys || values {
+                let flag = |on: bool| cg.i32().const_int(on as u64, false);
+                cg.builder
+                    .build_call(
+                        cg.rt.ynz_map_make_exclusive_strings,
+                        &[container.into(), flag(keys).into(), flag(values).into()],
+                        "",
+                    )
+                    .map_err(|err| format!("make exclusive map: {err}"))?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// A `background` argument whose task is the SOLE holder needs no second copy — IF the value

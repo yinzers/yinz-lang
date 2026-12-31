@@ -1942,6 +1942,8 @@ pub unsafe extern "C" fn ynz_rt_spawn_blocking_joinable(
 
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _in_task = TaskScope::enter();
+            let _borrow_worker = (scoped != 0 && crate::borrow_worker_rule_is_on())
+                .then(crate::BorrowWorkerRole::enter);
             fn_ptr(ctx_for_call)
         }));
         match result {
@@ -2158,6 +2160,9 @@ unsafe impl Send for FrozenBorrows {}
 impl FrozenBorrows {
     unsafe fn freeze(ctx_ptr: *mut u8, scoped: i32) -> FrozenBorrows {
         let mut borrowed = Vec::new();
+        if crate::borrow_worker_rule_is_on() {
+            return FrozenBorrows { borrowed };
+        }
         let mut kinds = scoped >> 1;
         let mut word_index = 0;
         while kinds != 0 {
