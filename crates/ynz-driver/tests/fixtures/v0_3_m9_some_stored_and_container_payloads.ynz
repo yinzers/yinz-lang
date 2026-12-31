@@ -1,0 +1,41 @@
+shape Word {
+  text: String
+}
+
+shape Holder {
+  word: Maybe<Word>
+  label: Maybe<String>
+}
+
+function wrapRow(give row: Array<Int>) -> Maybe<Array<Int>> {
+  return some(row)
+}
+
+function wrapTable(give table: Map<Int, Int>) -> Maybe<Map<Int, Int>> {
+  return some(table)
+}
+
+function entrypoint() -> Nothing {
+  let row: Array<Int> = [1, 2, 3]
+  let wrappedRow = wrapRow(row)
+  if (wrappedRow.exists()) {
+    print(wrappedRow.value.count())
+  }
+  let table: Map<Int, Int> = { 1: 10 }
+  let wrappedTable = wrapTable(table)
+  if (wrappedTable.exists()) {
+    print(wrappedTable.value.count())
+  }
+  let direct = some([4, 5])
+  if (direct.exists()) {
+    print(direct.value.count())
+  }
+  let holder: Holder = { word: some({ text: `inner` }), label: some(`tag`) }
+  let word = holder.word
+  if (word.exists()) {
+    print(word.value.text)
+  }
+  print(holder.label.or(`none`))
+  holder.label = some(`changed`)
+  print(holder.label.or(`none`))
+}

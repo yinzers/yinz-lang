@@ -6022,7 +6022,7 @@ impl<'b> Checker<'b> {
         let ty = match expr {
             Expr::StringLit(_, _) => Type::String,
             Expr::Ident(name, span) => self.resolve_ident(name, span),
-            Expr::Call(call) => self.check_call(call),
+            Expr::Call(call) => self.check_call(call, hint),
             Expr::Error(span) => {
                 self.expr_types.insert((span.start, span.end), Type::Error);
                 return Type::Error;
@@ -7664,7 +7664,7 @@ impl<'b> Checker<'b> {
         Type::Error
     }
 
-    fn check_call(&mut self, call: &CallExpr) -> Type {
+    fn check_call(&mut self, call: &CallExpr, hint: Option<&Type>) -> Type {
         let callee_name = match &call.callee {
             Expr::Ident(name, _) => name.clone(),
             _ => {
@@ -7808,6 +7808,12 @@ impl<'b> Checker<'b> {
             // construction. A built-in generic constructor (like the `range(...)` free fn), NOT a
             // user function and NOT a `[[keyword]]` (P0 Lock 9). The suspending `.send()`/
             // `.receive()` method surface is Phase 2 (FRAGO 004) — Phase 1 ships only construction.
+            "some"
+                if !self.sig_table.fns.contains_key("some")
+                    && !self.generic_fn_table.fns.contains_key("some") =>
+            {
+                self.check_some_call(call, hint)
+            }
             "Channel" => self.check_channel_construction(call),
             // `channel<Int>(8)`: the constructor is a type now, so the old lowercase spelling gets
             // the same teaching error as any other built-in type name.
@@ -8521,6 +8527,72 @@ impl<'b> Checker<'b> {
             return Type::Error;
         }
         Type::Nothing
+    }
+
+    fn check_some_call(&mut self, call: &CallExpr, hint: Option<&Type>) -> Type {
+        let [value] = call.args.as_slice() else {
+            self.diags.push(Diagnostic::error(
+                call.span.clone(),
+                format!(
+                    "`some` takes exactly one value, but {} were given.",
+                    call.args.len()
+                ),
+                "Write `some(value)` with the one value you want to put inside a `Maybe`, e.g. `some(items[0])`.",
+                "`some` turns one value into a `Maybe`, so there is exactly one value to put inside it.",
+            ));
+            for arg in &call.args {
+                self.infer_expr(arg, None);
+            }
+            return Type::Error;
+        };
+        let value_hint = match hint {
+            Some(Type::Maybe { inner }) => Some(inner.as_ref()),
+            _ => None,
+        };
+        let value_ty = self.infer_expr(value, value_hint);
+        match &value_ty {
+            Type::Error => return Type::Error,
+            Type::Maybe { .. } => {
+                self.diags.push(Diagnostic::error(
+                    value.span().clone(),
+                    format!("`some` turns a plain value into a `Maybe`, but `{}` is already a `{}`.", expr_source_text(value), type_name(&value_ty)),
+                    format!("Use `{}` as it is. If you want the value inside it, check `.exists()` and read `.value`.", expr_source_text(value)),
+                    "A `Maybe` already says \"a value, or none\". Putting it inside another `Maybe` would make a \"maybe a maybe\", and `.value` would then hand back one more `Maybe` to open.",
+                ));
+                return Type::Error;
+            }
+            Type::Nothing => {
+                self.diags.push(Diagnostic::error(
+                    value.span().clone(),
+                    format!("`some` needs a value to put inside a `Maybe`, but `{}` has no value (`Nothing`).", expr_source_text(value)),
+                    "Pass a value, e.g. `some(5)`. For no value, write `none`.",
+                    "`Nothing` means the line produces no value, so there is nothing for the `Maybe` to hold.",
+                ));
+                return Type::Error;
+            }
+            Type::Range { .. }
+            | Type::Dynamic { .. }
+            | Type::BuiltinFixed { .. }
+            | Type::MapEntry { .. }
+            | Type::BuiltinChannel { .. }
+            | Type::BackgroundHandle { .. }
+            | Type::Union { .. }
+            | Type::ErrorsCapable { .. } => {
+                self.diags.push(Diagnostic::error(
+                    value.span().clone(),
+                    format!("`some` cannot put `{}`, a `{}`, inside a `Maybe`.", expr_source_text(value), type_name(&value_ty)),
+                    "`some` takes an `Int`, `Float`, `Boolean`, `String`, `Number`, options value, shape, `Array` or `Map`. Pass one of those, or return the value without a `Maybe`.",
+                    "A `Maybe` has no safe way to own this kind of value, so the compiler refuses it here instead of building a `Maybe` that would leak the value or free it twice.",
+                ));
+                return Type::Error;
+            }
+            _ => {}
+        }
+        let written = expr_source_text(value);
+        self.store_value(value, &format!("`some({written})`"), "some({value})");
+        Type::Maybe {
+            inner: Box::new(value_ty),
+        }
     }
 
     fn check_range_call(&mut self, call: &CallExpr) -> Type {

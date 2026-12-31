@@ -227,6 +227,39 @@ Output:
 30
 ```
 
+A list gives you the item itself, not a `Maybe`. To loop over a list a shape holds, turn each item into a `Maybe` with `some`:
+
+```ynz
+shape Playlist {
+  songIds: Array<Int>
+  hidden position: Int = 0
+}
+
+function next(lend self: Playlist) -> Maybe<Int> {
+  if (self.position >= self.songIds.count()) {
+    return none
+  }
+  let song = some(self.songIds[self.position])
+  self.position = self.position + 1
+  return song
+}
+
+function entrypoint() -> Nothing {
+  let playlist: Playlist = { songIds: [11, 12, 13] }
+  for (song in playlist) {
+    print(song)
+  }
+}
+```
+
+Output:
+
+```text
+11
+12
+13
+```
+
 A shape with no `next` function cannot be looped over:
 
 ```ynz
