@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ynz_ast::nodes::Expr;
 use ynz_diagnostics::Diagnostic;
@@ -15,9 +15,14 @@ pub(crate) enum IndexAccessKind {
 
 pub(crate) fn out_of_bounds_literal_error(
     receiver_type: &Type,
+    receiver: &Expr,
     index: &Expr,
     access: IndexAccessKind,
+    promoted_array_names: &HashSet<String>,
 ) -> Option<Diagnostic> {
+    if matches!(receiver, Expr::Ident(name, _) if promoted_array_names.contains(name)) {
+        return None;
+    }
     let Type::BuiltinFixed { size, .. } = receiver_type else {
         return None;
     };
