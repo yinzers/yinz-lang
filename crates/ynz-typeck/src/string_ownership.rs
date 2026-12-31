@@ -530,7 +530,7 @@ pub fn is_user_call(
             }
         }
         Expr::Call(call) => {
-            matches!(&call.callee, Expr::Ident(name, _) if callable_fns.contains(name))
+            matches!(&call.callee, Expr::Ident(name, _) if name == "some" || callable_fns.contains(name))
         }
         _ => false,
     }

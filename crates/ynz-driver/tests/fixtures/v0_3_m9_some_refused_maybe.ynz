@@ -1,0 +1,5 @@
+function entrypoint() -> Nothing {
+  let found: Maybe<Int> = none
+  let again = some(found)
+  print(again.exists())
+}

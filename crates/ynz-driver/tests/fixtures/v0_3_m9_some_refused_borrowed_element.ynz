@@ -1,0 +1,10 @@
+shape Word {
+  text: String
+  length: Int
+}
+
+function entrypoint() -> Nothing {
+  let words: Array<Word> = [{ text: `hi`, length: 2 }]
+  let borrowed = some(words[0])
+  print(borrowed.exists())
+}
