@@ -51,6 +51,7 @@ mod int_loop_batching;
 use crate::{
     artifact::{sha256, CompiledArtifact},
     function_symbols, io_group_slots,
+    loop_unroll_hint::ask_for_two_turns_per_pass,
     runtime_decls::RuntimeDecls,
     shape_types::{emit_shape_types, ShapeLlvmTypes, UnionLayout, UNION_NONE_TAG},
     state_machine,
@@ -14601,7 +14602,11 @@ fn lower_sm_for<'ctx, 'g>(
     // via the WaitInsideLoop guard before this point. Fall back to non-SM lowering
     // (which will panic if it hits a wait, surfacing the bug cleanly).
     // Typeck hands no loop of a suspending function its rows over (`loop_hands_rows_over`).
-    lower_stmt_for(cg, var, iter, body, false, None)
+    let options = LoopOptions {
+        hands_rows_over: false,
+        unroll_by_two: false,
+    };
+    lower_stmt_for(cg, var, iter, body, options, None)
 }
 
 /// Emit state-machine codegen for a multi-case `if` (`Stmt::Match`) with a `wait`
@@ -21307,7 +21312,8 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
             let locals_snapshot = cg.locals.clone();
             cg.sm_scope_depth += 1;
             let hoisted = begin_arc_loop_hoists(cg, span)?;
-            let r = lower_stmt_while(cg, cond, body);
+            let unroll_by_two = cg.int_ranges.unrolled_loop(span).is_some();
+            let r = lower_stmt_while(cg, cond, body, unroll_by_two);
             if r.is_ok() {
                 end_arc_loop_hoists(cg, &hoisted)?;
             }
@@ -21335,7 +21341,12 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                 .is_handover_loop(var_span.start, var_span.end);
             let hoisted = begin_arc_loop_hoists(cg, span)?;
             let batched = cg.int_ranges.batched_loop(span).cloned();
-            let r = lower_stmt_for(cg, var, iter, body, hands_rows_over, batched);
+            let unroll_by_two = cg.int_ranges.unrolled_loop(span).is_some();
+            let options = LoopOptions {
+                hands_rows_over,
+                unroll_by_two,
+            };
+            let r = lower_stmt_for(cg, var, iter, body, options, batched);
             if r.is_ok() {
                 end_arc_loop_hoists(cg, &hoisted)?;
             }
@@ -21740,10 +21751,35 @@ fn match_cmp<'ctx>(
     }
 }
 
+#[derive(Clone, Copy)]
+struct LoopOptions {
+    hands_rows_over: bool,
+    unroll_by_two: bool,
+}
+
+const LOOP_WITHOUT_BACK_EDGE: &str =
+    "codegen: a loop marked to run two turns per pass has no back edge to mark";
+
+fn branch_back_to_loop_header<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    header_bb: BasicBlock<'ctx>,
+    unroll_by_two: bool,
+) -> Result<(), String> {
+    let back_edge = cg
+        .builder
+        .build_unconditional_branch(header_bb)
+        .map_err(|e| format!("{e}"))?;
+    if unroll_by_two {
+        ask_for_two_turns_per_pass(cg.ctx, back_edge)?;
+    }
+    Ok(())
+}
+
 fn lower_stmt_while<'ctx>(
     cg: &mut Cg<'ctx, '_>,
     cond: &Expr,
     body: &ynz_ast::nodes::Block,
+    unroll_by_two: bool,
 ) -> Result<(), String> {
     let header_bb = cg.append_block("while_header");
     let body_bb = cg.append_block("while_body");
@@ -21769,9 +21805,9 @@ fn lower_stmt_while<'ctx>(
     lower_block_stmts(cg, body)?;
     if !is_block_terminated(cg) {
         cg.loop_stack_restore(&loop_sp)?;
-        cg.builder
-            .build_unconditional_branch(header_bb)
-            .map_err(|e| format!("{e}"))?;
+        branch_back_to_loop_header(cg, header_bb, unroll_by_two)?;
+    } else if unroll_by_two {
+        return Err(LOOP_WITHOUT_BACK_EDGE.to_string());
     }
 
     cg.builder.position_at_end(exit_bb);
@@ -21784,7 +21820,7 @@ fn lower_array_for<'ctx>(
     var: &str,
     iter: &Expr,
     body: &ynz_ast::nodes::Block,
-    hands_rows_over: bool,
+    options: LoopOptions,
     iter_ty: &Type,
     batched_body: Option<&int_loop_batching::BatchedBody<'ctx>>,
 ) -> Result<(), String> {
@@ -21802,7 +21838,7 @@ fn lower_array_for<'ctx>(
     // whose loop hands a row over (`soa.rs` `ScanState::whole_value_use`), so a loop over one
     // that typeck recorded only reads its rows, and walks them as an ordinary loop. A read
     // recorded as a hand-over of such a loop fails loudly in `take_handover_row`.
-    let hands_rows_over = hands_rows_over && soa_info.is_none();
+    let hands_rows_over = options.hands_rows_over && soa_info.is_none();
     let arr_ptr = lower_expr(cg, iter)?.into_pointer_value();
     let cnt = cg.inline_array_count(arr_ptr, "for_cnt")?;
 
@@ -21900,9 +21936,9 @@ fn lower_array_for<'ctx>(
             .build_store(i_slot, next_i)
             .map_err(|e| format!("{e}"))?;
         cg.loop_stack_restore(&loop_sp)?;
-        cg.builder
-            .build_unconditional_branch(cond_bb)
-            .map_err(|e| format!("{e}"))?;
+        branch_back_to_loop_header(cg, cond_bb, options.unroll_by_two)?;
+    } else if options.unroll_by_two {
+        return Err(LOOP_WITHOUT_BACK_EDGE.to_string());
     }
 
     cg.locals.remove(var);
@@ -21922,10 +21958,18 @@ fn lower_stmt_for<'ctx>(
     var: &str,
     iter: &Expr,
     body: &ynz_ast::nodes::Block,
-    hands_rows_over: bool,
+    options: LoopOptions,
     batched: Option<BatchedLoop>,
 ) -> Result<(), String> {
+    let hands_rows_over = options.hands_rows_over;
     let iter_ty = cg.expr_type(iter);
+    if options.unroll_by_two
+        && (batched.is_some() || !matches!(iter_ty, Type::BuiltinArray { .. } | Type::Range { .. }))
+    {
+        return Err(format!(
+            "codegen: the loop over `{var}` is marked to run two turns per pass, but it is not a plain array or range loop"
+        ));
+    }
     if batched.is_some() && !matches!(iter_ty, Type::BuiltinArray { .. }) {
         return Err(format!(
             "codegen: the loop over `{var}` is marked as one checked once after the loop, but it does not walk an array"
@@ -22107,12 +22151,12 @@ fn lower_stmt_for<'ctx>(
                 var,
                 iter,
                 body,
-                hands_rows_over,
+                options.hands_rows_over,
                 &iter_ty,
                 &batched,
             );
         }
-        return lower_array_for(cg, var, iter, body, hands_rows_over, &iter_ty, None);
+        return lower_array_for(cg, var, iter, body, options, &iter_ty, None);
     }
 
     // Fixed array iteration: `for (x in arr)` where arr: fixed<T>.
@@ -22429,9 +22473,9 @@ fn lower_stmt_for<'ctx>(
             .build_store(counter_slot, ctr_next)
             .map_err(|e| format!("{e}"))?;
         cg.loop_stack_restore(&loop_sp)?;
-        cg.builder
-            .build_unconditional_branch(header_bb)
-            .map_err(|e| format!("{e}"))?;
+        branch_back_to_loop_header(cg, header_bb, options.unroll_by_two)?;
+    } else if options.unroll_by_two {
+        return Err(LOOP_WITHOUT_BACK_EDGE.to_string());
     }
 
     cg.builder.position_at_end(exit_bb);

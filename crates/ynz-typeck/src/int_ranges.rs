@@ -8,6 +8,7 @@ use ynz_diagnostics::SourceSpan;
 
 use crate::check::TypedModule;
 use crate::int_loop_batching::{batched_loops_of_function, BatchedLoop, BatchingInputs};
+use crate::loop_unroll::{unrolled_loops_of_function, UnrollInputs, UnrolledLoop};
 use crate::soa::LayoutDecisions;
 use crate::types::Type;
 
@@ -145,6 +146,7 @@ pub struct FunctionProofs {
 pub struct IntRangeFacts {
     proven_operations: HashSet<SpanKey>,
     batched_loops: HashMap<SpanKey, BatchedLoop>,
+    unrolled_loops: HashMap<SpanKey, UnrolledLoop>,
     pub functions_taught_by_loop_limit: Vec<FunctionProofs>,
 }
 
@@ -167,6 +169,16 @@ impl IntRangeFacts {
         loops.sort_by_key(|batched| batched.header_start);
         loops
     }
+
+    pub fn unrolled_loop(&self, loop_span: &SourceSpan) -> Option<&UnrolledLoop> {
+        self.unrolled_loops.get(&(loop_span.start, loop_span.end))
+    }
+
+    pub fn unrolled_loops_in_source_order(&self) -> Vec<&UnrolledLoop> {
+        let mut loops: Vec<&UnrolledLoop> = self.unrolled_loops.values().collect();
+        loops.sort_by_key(|unrolled| unrolled.header_start);
+        loops
+    }
 }
 
 pub struct ModuleContext<'a> {
@@ -186,8 +198,9 @@ pub fn analyze_module(typed: &TypedModule, context: &ModuleContext) -> IntRangeF
         if !function.generics.is_empty() {
             continue;
         }
-        let proven = analyze_function(function, &typed.expr_types, BoundMode::Every);
-        facts.batched_loops.extend(batched_loops_of_function(
+        let outcome = analyze_function(function, &typed.expr_types, BoundMode::Every);
+        let proven = outcome.proven;
+        let batched = batched_loops_of_function(
             function,
             &BatchingInputs {
                 expr_types: &typed.expr_types,
@@ -195,13 +208,24 @@ pub fn analyze_module(typed: &TypedModule, context: &ModuleContext) -> IntRangeF
                 pausing_functions: context.pausing_functions,
                 proven_operations: &proven,
             },
+        );
+        let batched_spans: HashSet<SpanKey> = batched.iter().map(|(span, _)| *span).collect();
+        facts.unrolled_loops.extend(unrolled_loops_of_function(
+            function,
+            &UnrollInputs {
+                expr_types: &typed.expr_types,
+                pausing_functions: context.pausing_functions,
+                batched_loops: &batched_spans,
+                trip_bounds: &outcome.trip_bounds,
+            },
         ));
+        facts.batched_loops.extend(batched);
         if proven.is_empty() {
             continue;
         }
-        let without_bounds = analyze_function(function, &typed.expr_types, BoundMode::Off);
+        let without_bounds = analyze_function(function, &typed.expr_types, BoundMode::Off).proven;
         let with_known_limits =
-            analyze_function(function, &typed.expr_types, BoundMode::KnownLimitOnly);
+            analyze_function(function, &typed.expr_types, BoundMode::KnownLimitOnly).proven;
         let taught: Vec<SpanKey> = with_known_limits
             .difference(&without_bounds)
             .copied()
@@ -234,26 +258,35 @@ struct TripBound {
     limit_is_known_exactly: bool,
 }
 
+struct FunctionOutcome {
+    proven: HashSet<SpanKey>,
+    trip_bounds: HashMap<SpanKey, u128>,
+}
+
 fn analyze_function(
     function: &FunctionDecl,
     expr_types: &HashMap<SpanKey, Type>,
     bound_mode: BoundMode,
-) -> HashSet<SpanKey> {
+) -> FunctionOutcome {
     let mut analysis = FunctionAnalysis {
         expr_types,
         bound_mode,
         recording: true,
         proven: HashSet::new(),
         refuted: HashSet::new(),
+        trip_bounds: HashMap::new(),
         collecting: None,
         loop_depth: 0,
     };
     analysis.block(&function.body, State::new());
-    analysis
-        .proven
-        .difference(&analysis.refuted)
-        .copied()
-        .collect()
+    FunctionOutcome {
+        proven: analysis
+            .proven
+            .difference(&analysis.refuted)
+            .copied()
+            .collect(),
+        trip_bounds: analysis.trip_bounds,
+    }
 }
 
 enum LoopKind<'tree> {
@@ -289,6 +322,7 @@ struct FunctionAnalysis<'tree> {
     recording: bool,
     proven: HashSet<SpanKey>,
     refuted: HashSet<SpanKey>,
+    trip_bounds: HashMap<SpanKey, u128>,
     collecting: Option<IncrementCollection>,
     loop_depth: usize,
 }
@@ -658,13 +692,20 @@ impl FunctionAnalysis<'_> {
                 }
                 result
             }
-            Stmt::While { cond, body, .. } => {
-                self.run_loop(&LoopKind::While { condition: cond }, body, state)
+            Stmt::While { cond, body, span } => {
+                let kind = LoopKind::While { condition: cond };
+                self.record_trip_bound(span, &kind, body, &state);
+                self.run_loop(&kind, body, state)
             }
             Stmt::For {
-                var, iter, body, ..
+                var,
+                iter,
+                body,
+                span,
+                ..
             } => {
                 let kind = self.counted_loop_kind(var, iter, &state);
+                self.record_trip_bound(span, &kind, body, &state);
                 self.run_loop(&kind, body, state)
             }
             Stmt::Return { value, .. } => {
@@ -689,6 +730,21 @@ impl FunctionAnalysis<'_> {
                 self.eval(value, &state);
                 Some(state)
             }
+        }
+    }
+
+    fn record_trip_bound(
+        &mut self,
+        loop_span: &SourceSpan,
+        kind: &LoopKind<'_>,
+        body: &Block,
+        entry: &State,
+    ) {
+        if !self.recording {
+            return;
+        }
+        if let Some(bound) = self.trip_bound(kind, body, entry) {
+            self.trip_bounds.insert(span_key(loop_span), bound.trips);
         }
     }
 
