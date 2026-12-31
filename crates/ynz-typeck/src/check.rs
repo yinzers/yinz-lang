@@ -743,6 +743,7 @@ fn record_string_moves_of(
     binding_names: &crate::binding_names::BindingNames,
     local_fns: &HashSet<String>,
     imported_fns: &HashSet<String>,
+    suspension: crate::non_owned_reads::SuspensionFacts<'_>,
     ownership: &crate::effective_ownership::EffectiveOwnershipReport,
 ) -> (
     crate::string_ownership::StringMoves,
@@ -755,8 +756,38 @@ fn record_string_moves_of(
         binding_names,
         &callable,
         imported_fns,
+        suspension,
         ownership,
     )
+}
+
+fn cpu_supported_callees_if_spiking(
+    module: &Module,
+    sig_table: &SignatureTable,
+    ownership: &crate::effective_ownership::EffectiveOwnershipReport,
+    spiking_is_off: bool,
+) -> HashSet<String> {
+    if spiking_is_off {
+        HashSet::new()
+    } else {
+        crate::independence::cpu_supported_callees(module, sig_table, ownership)
+    }
+}
+
+fn suspending_fn_names(
+    sig_table: &SignatureTable,
+    generic_fn_table: &GenericFnTable,
+    may_pause_after_promotion: &HashSet<String>,
+) -> HashSet<String> {
+    let plain = sig_table.fns.iter();
+    let generic = generic_fn_table.fns.iter();
+    plain
+        .map(|(name, sig)| (name, sig.suspends))
+        .chain(generic.map(|(name, sig)| (name, sig.suspends)))
+        .filter(|(_, suspends)| *suspends)
+        .map(|(name, _)| name.clone())
+        .chain(may_pause_after_promotion.iter().cloned())
+        .collect()
 }
 
 /// The record of the temporaries of `module` (`crate::temporaries`), for the finished check.
@@ -1333,6 +1364,20 @@ fn check_one_pass(
         &binding_names,
         &checker.local_fn_names,
         checker.imported_fn_names,
+        crate::non_owned_reads::SuspensionFacts {
+            suspending_fns: &suspending_fn_names(
+                checker.sig_table,
+                checker.generic_fn_table,
+                &checker.may_pause_after_promotion,
+            ),
+            cpu_supported_callees: &cpu_supported_callees_if_spiking(
+                module,
+                checker.sig_table,
+                checker.ownership,
+                checker.kernel_mode || checker.no_auto_parallel,
+            ),
+            back_edge_yield_fns: &checker.back_edge_yield_admitted,
+        },
         checker.ownership,
     );
     let transfers = checker.transfers.finish(&binding_names, &non_owned_reads);
@@ -1513,6 +1558,20 @@ pub fn check_with_kernel_mode(
         &binding_names,
         &checker.local_fn_names,
         checker.imported_fn_names,
+        crate::non_owned_reads::SuspensionFacts {
+            suspending_fns: &suspending_fn_names(
+                checker.sig_table,
+                checker.generic_fn_table,
+                &checker.may_pause_after_promotion,
+            ),
+            cpu_supported_callees: &cpu_supported_callees_if_spiking(
+                module,
+                checker.sig_table,
+                checker.ownership,
+                checker.kernel_mode || checker.no_auto_parallel,
+            ),
+            back_edge_yield_fns: &checker.back_edge_yield_admitted,
+        },
         checker.ownership,
     );
     let transfers = checker.transfers.finish(&binding_names, &non_owned_reads);
@@ -16162,7 +16221,7 @@ fn stmt_is_cpu_spike_member(
 /// crossing and treat the two member binds as result-bindings (safe across their own join).
 ///
 /// Time: O(n) where n = stmts length  Space: O(1).
-fn cpu_spike_pair_first_index(
+pub(crate) fn cpu_spike_pair_first_index(
     stmts: &[Stmt],
     suspending: &std::collections::HashSet<&str>,
     cpu_supported: &std::collections::HashSet<&str>,
@@ -17606,10 +17665,29 @@ fn is_suspending_call(
     c: &ynz_ast::nodes::CallExpr,
     suspending: &std::collections::HashSet<&str>,
 ) -> bool {
-    if let Some(name) = call_name(c) {
-        return suspending.contains(name.as_str()) || is_base_suspension_intrinsic(name.as_str());
+    call_suspends(c, &|name| suspending.contains(name))
+}
+
+fn call_suspends(c: &ynz_ast::nodes::CallExpr, callee_suspends: &dyn Fn(&str) -> bool) -> bool {
+    match call_name(c) {
+        Some(name) => callee_suspends(name.as_str()) || is_base_suspension_intrinsic(name.as_str()),
+        None => false,
     }
-    false
+}
+
+pub(crate) fn expr_is_suspension_point(
+    expr: &Expr,
+    expr_types: &HashMap<(usize, usize), Type>,
+    callee_suspends: &dyn Fn(&str) -> bool,
+) -> bool {
+    match expr {
+        Expr::Wait(..) | Expr::Background(..) => true,
+        Expr::Call(call) => call_suspends(call, callee_suspends),
+        other => {
+            expr_is_conduit_suspend(other, expr_types)
+                || expr_is_ufcs_suspending_call(other, expr_types, callee_suspends)
+        }
+    }
 }
 
 /// Extract the function name from a `CallExpr`'s callee, if it's a bare `Ident`.

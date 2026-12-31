@@ -1,0 +1,19 @@
+shape Holder {
+  items: Array<Int>
+}
+
+function eat(holder: Holder, results: Channel<Int>) -> Nothing {
+  results.send(holder.items.count())
+}
+
+function entrypoint() -> Nothing {
+  let results: Channel<Int> = Channel<Int>(4)
+  let holder: Holder = { items: [1, 2, 3] }
+  background eat(holder, results)
+  let first = holder.items
+  let got = results.receive()
+  if (got.exists()) {
+    print(`sent ${got.value}`)
+  }
+  print(`first ${first.count()}`)
+}

@@ -265,7 +265,7 @@
 39 crates/ynz-typeck/src/lib.rs
 24 crates/ynz-typeck/src/loop_row_handover.rs
 371 crates/ynz-typeck/src/may_block.rs
-243 crates/ynz-typeck/src/non_owned_reads.rs
+242 crates/ynz-typeck/src/non_owned_reads.rs
 36 crates/ynz-typeck/src/options_table.rs
 221 crates/ynz-typeck/src/owned_copy.rs
 267 crates/ynz-typeck/src/queries.rs

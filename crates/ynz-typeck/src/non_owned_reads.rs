@@ -36,9 +36,9 @@
 //!   including a `lend` of the root; for a loop variable: anywhere in the body, including
 //!   through a `lend` callee). A parameter the function only reads
 //!   (`EffectiveOwnership::Reads`, a `share` parameter) satisfies (b) for the whole body;
-//! * (c) no `wait` or `background` lies in a binding's live range. Codegen adds the calls that
-//!   suspend without a `wait`: a binding that crosses a suspension (`sm_crossing_*`, the one
-//!   authoritative set) is never a view.
+//! * (c) no suspension point lies in a binding's live range: a `wait`, a `background`, a call, a
+//!   channel send or receive, a dot-call, a CPU pair's join or a loop's back-edge yield that
+//!   suspends (`check::expr_is_suspension_point`); codegen copies any binding that crosses one.
 //!
 //! Anything else judged is a [`ReadVerdict::MustCopy`].
 //!
@@ -71,6 +71,13 @@ use crate::effective_ownership::{
 };
 use crate::string_ownership::{self, children};
 use crate::types::{is_bignum, Type};
+
+#[derive(Clone, Copy)]
+pub struct SuspensionFacts<'a> {
+    pub suspending_fns: &'a HashSet<String>,
+    pub cpu_supported_callees: &'a HashSet<String>,
+    pub back_edge_yield_fns: &'a HashSet<String>,
+}
 
 /// What a non-owned read does with the place it reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -341,6 +348,7 @@ pub(crate) struct ReadTracker<'a> {
     names: &'a BindingNames,
     ownership: &'a EffectiveOwnershipReport,
     imported_fn_names: &'a HashSet<String>,
+    suspension: SuspensionFacts<'a>,
     expr_types: &'a HashMap<(usize, usize), Type>,
     parameters: HashSet<DeclKey>,
     /// The local functions, for `provenance`.
@@ -359,6 +367,7 @@ impl<'a> ReadTracker<'a> {
         names: &'a BindingNames,
         ownership: &'a EffectiveOwnershipReport,
         imported_fn_names: &'a HashSet<String>,
+        suspension: SuspensionFacts<'a>,
         expr_types: &'a HashMap<(usize, usize), Type>,
     ) -> Self {
         let local_fn_names = ownership.local_fn_names();
@@ -367,6 +376,7 @@ impl<'a> ReadTracker<'a> {
             names,
             ownership,
             imported_fn_names,
+            suspension,
             expr_types,
             local_fn_names,
             callable_fns,
@@ -1046,6 +1056,23 @@ impl<'a> ReadTracker<'a> {
     /// `mentioned` lets of these expressions say which readers are live. Disqualify every live
     /// reader that is written, escapes, or whose root may change here, and every one live across
     /// a `wait` or `background`.
+    pub(crate) fn evaluate_suspension(&mut self, live: &HashSet<DeclKey>) {
+        for candidate in &mut self.candidates {
+            let holder_is_live = candidate
+                .holder()
+                .is_some_and(|holder| live.contains(holder));
+            if candidate.viable && candidate.suspension_breaks() && holder_is_live {
+                candidate.viable = false;
+            }
+        }
+    }
+
+    fn suspends(&self, expr: &Expr) -> bool {
+        crate::check::expr_is_suspension_point(expr, self.expr_types, &|callee| {
+            self.suspension.suspending_fns.contains(callee)
+        }) || children(expr).into_iter().any(|child| self.suspends(child))
+    }
+
     pub(crate) fn evaluate(
         &mut self,
         exprs: &[&Expr],
@@ -1068,7 +1095,7 @@ impl<'a> ReadTracker<'a> {
                 .map(|root| root.key.clone())
                 .collect();
             let disqualified = exprs.iter().any(|expr| {
-                (suspension_breaks && suspends(expr))
+                (suspension_breaks && self.suspends(expr))
                     || self.changes(expr, &holder)
                     || roots.iter().any(|root| self.changes(expr, root))
             });
@@ -1259,10 +1286,4 @@ fn place_root(expr: &Expr) -> Option<&Expr> {
         }
         _ => None,
     }
-}
-
-/// True when `expr` holds a `wait` or `background`: a suspension point.
-fn suspends(expr: &Expr) -> bool {
-    matches!(expr, Expr::Wait(..) | Expr::Background(..))
-        || children(expr).into_iter().any(suspends)
 }
