@@ -21824,9 +21824,14 @@ fn lower_array_for<'ctx>(
     body: &ynz_ast::nodes::Block,
     hands_rows_over: bool,
     iter_ty: &Type,
-    elem: Type,
     batched_body: Option<&int_loop_batching::BatchedBody<'ctx>>,
 ) -> Result<(), String> {
+    let Type::BuiltinArray { elem } = iter_ty else {
+        return Err(
+            "codegen: lower_array_for was given a loop that does not walk an array".to_string(),
+        );
+    };
+    let elem = elem.as_ref().clone();
     // v0.3-M5 P5: SoA receiver → gather at the same choke point. `.count`
     // stays the honest header read (len == cap, D3), so only the element
     // read below changes.
@@ -21851,7 +21856,7 @@ fn lower_array_for<'ctx>(
     // R2 / ledger row 439: release each iteration's allocas (see loop_stack_save).
     let loop_sp = cg.loop_stack_save()?;
     let held_before = cg.loop_held.len();
-    cg.begin_loop_held(iter, body, arr_ptr, &iter_ty)?;
+    cg.begin_loop_held(iter, body, arr_ptr, iter_ty)?;
     cg.builder
         .build_unconditional_branch(cond_bb)
         .map_err(|e| format!("{e}"))?;
@@ -22133,8 +22138,7 @@ fn lower_stmt_for<'ctx>(
     }
 
     // Array iteration: `for (x in arr)` where arr: array<T>.
-    if let Type::BuiltinArray { elem } = &iter_ty {
-        let elem = elem.as_ref().clone();
+    if matches!(iter_ty, Type::BuiltinArray { .. }) {
         if let Some(batched) = batched {
             return int_loop_batching::lower_batched_for(
                 cg,
@@ -22143,11 +22147,10 @@ fn lower_stmt_for<'ctx>(
                 body,
                 hands_rows_over,
                 &iter_ty,
-                elem,
                 &batched,
             );
         }
-        return lower_array_for(cg, var, iter, body, hands_rows_over, &iter_ty, elem, None);
+        return lower_array_for(cg, var, iter, body, hands_rows_over, &iter_ty, None);
     }
 
     // Fixed array iteration: `for (x in arr)` where arr: fixed<T>.

@@ -153,7 +153,6 @@ fn proof_before_loop<'ctx>(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn lower_batched_for<'ctx>(
     cg: &mut Cg<'ctx, '_>,
     var: &str,
@@ -161,7 +160,6 @@ pub(super) fn lower_batched_for<'ctx>(
     body: &Block,
     hands_rows_over: bool,
     iter_ty: &Type,
-    elem: Type,
     batched: &BatchedLoop,
 ) -> Result<(), String> {
     if cg.soa_expr_info(iter).is_none() {
@@ -224,7 +222,6 @@ pub(super) fn lower_batched_for<'ctx>(
         body,
         hands_rows_over,
         iter_ty,
-        elem.clone(),
         Some(&fast_body),
     )?;
     let seen = built(
@@ -268,7 +265,7 @@ pub(super) fn lower_batched_for<'ctx>(
         cg.builder.build_store(budget_slot, budget_before),
         "budget restore",
     )?;
-    lower_array_for(cg, var, iter, body, hands_rows_over, iter_ty, elem, None)?;
+    lower_array_for(cg, var, iter, body, hands_rows_over, iter_ty, None)?;
     built(
         cg.builder.build_unconditional_branch(done_bb),
         "replay exit",
