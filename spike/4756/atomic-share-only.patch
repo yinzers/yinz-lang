@@ -1,0 +1,50 @@
+diff -ru a/crates/ynz-runtime/src/lib.rs b/crates/ynz-runtime/src/lib.rs
+--- a/crates/ynz-runtime/src/lib.rs
++++ b/crates/ynz-runtime/src/lib.rs
+@@ -913,7 +913,7 @@
+     let count_word = allocation
+         .add(header_bytes - ynz_abi::STRING_COUNT_BACK_OFFSET as usize)
+         .cast::<u64>();
+-    capacity_word.write(size as u64);
++    capacity_word.write(1);
+     count_word.write(code_point_count);
+     allocation.add(header_bytes)
+ }
+@@ -941,14 +941,18 @@
+     }
+     let header_bytes = ynz_abi::STRING_HEADER_BYTES as usize;
+     let allocation = string.sub(header_bytes);
+-    let byte_capacity = string
++    let reference_count = &*string
+         .sub(ynz_abi::STRING_CAPACITY_BACK_OFFSET as usize)
+-        .cast::<u64>()
+-        .read();
+-    if byte_capacity == ynz_abi::STATIC_STRING_HEADER {
++        .cast::<AtomicU64>();
++    if reference_count.load(Ordering::Relaxed) == ynz_abi::STATIC_STRING_HEADER {
+         return;
+     }
++    if reference_count.fetch_sub(1, Ordering::Release) != 1 {
++        return;
++    }
++    std::sync::atomic::fence(Ordering::Acquire);
+     if alloc_counter_enabled() {
++        let byte_capacity = std::ffi::CStr::from_ptr(string as *const i8).to_bytes().len() as u64 + 1;
+         YNZ_STRING_FREE_COUNT.fetch_add(1, Ordering::Relaxed);
+         YNZ_STRING_FREE_BYTES.fetch_add(byte_capacity, Ordering::Relaxed);
+     }
+@@ -970,8 +974,12 @@
+     if string.is_null() {
+         return string;
+     }
+-    let bytes = unsafe { std::ffi::CStr::from_ptr(string as *const i8) }.to_bytes();
+-    heap_string_with_count(bytes, string_code_point_count(string))
++    let reference_count = unsafe { &*string.sub(ynz_abi::STRING_CAPACITY_BACK_OFFSET as usize).cast::<AtomicU64>() };
++    if reference_count.load(Ordering::Relaxed) == ynz_abi::STATIC_STRING_HEADER {
++        return string;
++    }
++    reference_count.fetch_add(1, Ordering::Relaxed);
++    string
+ }
+ 
+ /// Read the current heap-string alloc count. Zero when counter not enabled.

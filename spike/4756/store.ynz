@@ -1,0 +1,16 @@
+shape Holder {
+  label: String
+}
+
+function entrypoint() -> Nothing {
+  let source: String = `a-fairly-long-source-string-over-23-bytes`.toUpperCase()
+  let holder: Holder = { label: `x` }
+  let total: Int = 0
+  let i: Int = 0
+  while (i < 5000000) {
+    holder.label = source
+    total = total + holder.label.count()
+    i = i + 1
+  }
+  print(total)
+}

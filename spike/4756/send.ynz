@@ -1,0 +1,23 @@
+function consumer(wire: Channel<String>, rounds: Int) -> Int {
+  let total: Int = 0
+  let i: Int = 0
+  while (i < rounds) {
+    let got = wire.receive()
+    total = total + got.or(``).count()
+    i = i + 1
+  }
+  return total
+}
+
+function entrypoint() -> Nothing {
+  let wire: Channel<String> = Channel<String>(64)
+  let source: String = `a-fairly-long-source-string-over-23-bytes`.toUpperCase()
+  background consumer(wire, 1000000)
+  let i: Int = 0
+  while (i < 1000000) {
+    wire.send(source)
+    i = i + 1
+  }
+  wait sleep(10)
+  print(`done`)
+}

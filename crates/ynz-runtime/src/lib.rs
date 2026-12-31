@@ -913,7 +913,7 @@ unsafe fn heap_string_buffer(size: usize, code_point_count: u64) -> *mut u8 {
     let count_word = allocation
         .add(header_bytes - ynz_abi::STRING_COUNT_BACK_OFFSET as usize)
         .cast::<u64>();
-    capacity_word.write(size as u64);
+    capacity_word.write(1);
     count_word.write(code_point_count);
     allocation.add(header_bytes)
 }
@@ -941,14 +941,29 @@ pub unsafe extern "C" fn ynz_string_release(string: *const u8) {
     }
     let header_bytes = ynz_abi::STRING_HEADER_BYTES as usize;
     let allocation = string.sub(header_bytes);
-    let byte_capacity = string
+    let reference_count = &*string
         .sub(ynz_abi::STRING_CAPACITY_BACK_OFFSET as usize)
-        .cast::<u64>()
-        .read();
-    if byte_capacity == ynz_abi::STATIC_STRING_HEADER {
+        .cast::<AtomicU64>();
+    let word = reference_count.load(Ordering::Relaxed);
+    if word == ynz_abi::STATIC_STRING_HEADER {
         return;
     }
+    if word & STRING_SHARED_FLAG != 0 {
+        if reference_count.fetch_sub(1, Ordering::Release) & !STRING_SHARED_FLAG != 1 {
+            return;
+        }
+        std::sync::atomic::fence(Ordering::Acquire);
+    } else {
+        reference_count.store(word - 1, Ordering::Relaxed);
+        if word != 1 {
+            return;
+        }
+    }
     if alloc_counter_enabled() {
+        let byte_capacity = std::ffi::CStr::from_ptr(string as *const i8)
+            .to_bytes()
+            .len() as u64
+            + 1;
         YNZ_STRING_FREE_COUNT.fetch_add(1, Ordering::Relaxed);
         YNZ_STRING_FREE_BYTES.fetch_add(byte_capacity, Ordering::Relaxed);
     }
@@ -970,8 +985,43 @@ pub unsafe extern "C" fn ynz_string_clone(string: *const u8) -> *const u8 {
     if string.is_null() {
         return string;
     }
-    let bytes = unsafe { std::ffi::CStr::from_ptr(string as *const i8) }.to_bytes();
-    heap_string_with_count(bytes, string_code_point_count(string))
+    let reference_count = unsafe {
+        &*string
+            .sub(ynz_abi::STRING_CAPACITY_BACK_OFFSET as usize)
+            .cast::<AtomicU64>()
+    };
+    let word = reference_count.load(Ordering::Relaxed);
+    if word == ynz_abi::STATIC_STRING_HEADER {
+        return string;
+    }
+    if word & STRING_SHARED_FLAG != 0 {
+        reference_count.fetch_add(1, Ordering::Relaxed);
+    } else {
+        reference_count.store(word + 1, Ordering::Relaxed);
+    }
+    string
+}
+
+const STRING_SHARED_FLAG: u64 = 1 << 63;
+
+/// # Safety
+/// `string` must be null or a valid string pointer.
+#[no_mangle]
+pub unsafe extern "C" fn ynz_string_mark_shared(string: *const u8) -> *const u8 {
+    if string.is_null() {
+        return string;
+    }
+    let reference_count = &*string
+        .sub(ynz_abi::STRING_CAPACITY_BACK_OFFSET as usize)
+        .cast::<AtomicU64>();
+    let word = reference_count.load(Ordering::Relaxed);
+    if word <= 1 {
+        return string;
+    }
+    let bytes = std::ffi::CStr::from_ptr(string as *const i8).to_bytes();
+    let fresh = heap_string_with_count(bytes, string_code_point_count(string));
+    reference_count.store(word - 1, Ordering::Relaxed);
+    fresh
 }
 
 /// Read the current heap-string alloc count. Zero when counter not enabled.

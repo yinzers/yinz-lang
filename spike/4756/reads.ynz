@@ -1,0 +1,13 @@
+function entrypoint() -> Nothing {
+  let text: String = `the quick brown fox jumps over the lazy dog`.toUpperCase()
+  let total: Int = 0
+  let i: Int = 0
+  while (i < 20000000) {
+    total = total + text.count() + text.byteAt(i % 40).or(0)
+    if (text.contains(`LAZY`)) {
+      total = total + 1
+    }
+    i = i + 1
+  }
+  print(total)
+}

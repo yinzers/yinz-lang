@@ -198,6 +198,7 @@ pub struct RuntimeDecls<'ctx> {
     // C3b: copy a string into a fresh heap string the caller owns — the copy a store makes of a
     // borrowed string. ABI: (ptr) → ptr
     pub ynz_string_clone: FunctionValue<'ctx>,
+    pub ynz_string_mark_shared: FunctionValue<'ctx>,
 
     // C3b: give a just-cloned map strings of its own (keys and/or values).
     // ABI: (map: ptr, clone_keys: i32, clone_values: i32) → void
@@ -802,6 +803,11 @@ impl<'ctx> RuntimeDecls<'ctx> {
             ynz_string_clone: declare_fn(
                 module,
                 "ynz_string_clone",
+                ptr.fn_type(&[ptr.into()], false),
+            ),
+            ynz_string_mark_shared: declare_fn(
+                module,
+                "ynz_string_mark_shared",
                 ptr.fn_type(&[ptr.into()], false),
             ),
             ynz_array_release: declare_fn(

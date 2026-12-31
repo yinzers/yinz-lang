@@ -1,0 +1,132 @@
+diff --git a/crates/ynz-codegen/src/emit.rs b/crates/ynz-codegen/src/emit.rs
+index b5b29f8..a90ab1b 100644
+--- a/crates/ynz-codegen/src/emit.rs
++++ b/crates/ynz-codegen/src/emit.rs
+@@ -19934,6 +19934,11 @@ fn emit_conduit_suspend_point<'ctx, 'g>(
+         let lowered_value = lower_expr(cg, arg)?;
+         // The channel owns what it carries: a borrowed string is copied, a movable one is sent.
+         let sent_value = own_string_for_store(cg, lowered_value, &arg_ty, "conduit_send_str")?;
++        if is_string_like(&cg.resolve_type(&arg_ty)) && sent_value.is_pointer_value() {
++            cg.builder
++                .build_call(cg.rt.ynz_string_mark_shared, &[sent_value.into()], "send_mark_shared")
++                .map_err(|err| format!("send mark shared: {err}"))?;
++        }
+         // fr12 (v0.3-M8 Phase 4 step 3d): a decimal128 payload lives on the sender's frame
+         // (a pointer to per-site i128 storage) and would dangle in the buffer. Mint a fresh
+         // counted 16-byte cell through the ONE `number_to_heap_cell` helper the `background`
+@@ -29895,6 +29900,11 @@ fn emit_owned_copy<'ctx>(
+         // scope-exit pass.
+         OwnedCopy::StringClone => {
+             let cloned = cg.string_clone_call(val, &format!("{site}_str"))?;
++            if matches!(mode, CopyMode::SpawnArg) {
++                cg.builder
++                    .build_call(cg.rt.ynz_string_mark_shared, &[cloned.into()], "spawn_arg_mark_shared")
++                    .map_err(|err| format!("spawn arg mark shared: {err}"))?;
++            }
+             Ok((cloned.into(), BgArgFreeKind::None))
+         }
+ 
+diff --git a/crates/ynz-codegen/src/runtime_decls.rs b/crates/ynz-codegen/src/runtime_decls.rs
+index d624361..4b414ff 100644
+--- a/crates/ynz-codegen/src/runtime_decls.rs
++++ b/crates/ynz-codegen/src/runtime_decls.rs
+@@ -198,6 +198,7 @@ pub struct RuntimeDecls<'ctx> {
+     // C3b: copy a string into a fresh heap string the caller owns — the copy a store makes of a
+     // borrowed string. ABI: (ptr) → ptr
+     pub ynz_string_clone: FunctionValue<'ctx>,
++    pub ynz_string_mark_shared: FunctionValue<'ctx>,
+ 
+     // C3b: give a just-cloned map strings of its own (keys and/or values).
+     // ABI: (map: ptr, clone_keys: i32, clone_values: i32) → void
+@@ -804,6 +805,11 @@ impl<'ctx> RuntimeDecls<'ctx> {
+                 "ynz_string_clone",
+                 ptr.fn_type(&[ptr.into()], false),
+             ),
++            ynz_string_mark_shared: declare_fn(
++                module,
++                "ynz_string_mark_shared",
++                void.fn_type(&[ptr.into()], false),
++            ),
+             ynz_array_release: declare_fn(
+                 module,
+                 "ynz_array_release",
+diff --git a/crates/ynz-runtime/src/lib.rs b/crates/ynz-runtime/src/lib.rs
+index dbf152d..2b974e0 100644
+--- a/crates/ynz-runtime/src/lib.rs
++++ b/crates/ynz-runtime/src/lib.rs
+@@ -913,7 +913,7 @@ unsafe fn heap_string_buffer(size: usize, code_point_count: u64) -> *mut u8 {
+     let count_word = allocation
+         .add(header_bytes - ynz_abi::STRING_COUNT_BACK_OFFSET as usize)
+         .cast::<u64>();
+-    capacity_word.write(size as u64);
++    capacity_word.write(1);
+     count_word.write(code_point_count);
+     allocation.add(header_bytes)
+ }
+@@ -941,14 +941,26 @@ pub unsafe extern "C" fn ynz_string_release(string: *const u8) {
+     }
+     let header_bytes = ynz_abi::STRING_HEADER_BYTES as usize;
+     let allocation = string.sub(header_bytes);
+-    let byte_capacity = string
++    let reference_count = &*string
+         .sub(ynz_abi::STRING_CAPACITY_BACK_OFFSET as usize)
+-        .cast::<u64>()
+-        .read();
+-    if byte_capacity == ynz_abi::STATIC_STRING_HEADER {
++        .cast::<AtomicU64>();
++    let word = reference_count.load(Ordering::Relaxed);
++    if word == ynz_abi::STATIC_STRING_HEADER {
+         return;
+     }
++    if word & STRING_SHARED_FLAG != 0 {
++        if reference_count.fetch_sub(1, Ordering::Release) & !STRING_SHARED_FLAG != 1 {
++            return;
++        }
++        std::sync::atomic::fence(Ordering::Acquire);
++    } else {
++        reference_count.store(word - 1, Ordering::Relaxed);
++        if word != 1 {
++            return;
++        }
++    }
+     if alloc_counter_enabled() {
++        let byte_capacity = std::ffi::CStr::from_ptr(string as *const i8).to_bytes().len() as u64 + 1;
+         YNZ_STRING_FREE_COUNT.fetch_add(1, Ordering::Relaxed);
+         YNZ_STRING_FREE_BYTES.fetch_add(byte_capacity, Ordering::Relaxed);
+     }
+@@ -970,8 +982,33 @@ pub unsafe extern "C" fn ynz_string_clone(string: *const u8) -> *const u8 {
+     if string.is_null() {
+         return string;
+     }
+-    let bytes = unsafe { std::ffi::CStr::from_ptr(string as *const i8) }.to_bytes();
+-    heap_string_with_count(bytes, string_code_point_count(string))
++    let reference_count = unsafe { &*string.sub(ynz_abi::STRING_CAPACITY_BACK_OFFSET as usize).cast::<AtomicU64>() };
++    let word = reference_count.load(Ordering::Relaxed);
++    if word == ynz_abi::STATIC_STRING_HEADER {
++        return string;
++    }
++    if word & STRING_SHARED_FLAG != 0 {
++        reference_count.fetch_add(1, Ordering::Relaxed);
++    } else {
++        reference_count.store(word + 1, Ordering::Relaxed);
++    }
++    string
++}
++
++const STRING_SHARED_FLAG: u64 = 1 << 63;
++
++/// # Safety
++/// `string` must be null or a valid string pointer.
++#[no_mangle]
++pub unsafe extern "C" fn ynz_string_mark_shared(string: *const u8) {
++    if string.is_null() {
++        return;
++    }
++    let reference_count = &*string.sub(ynz_abi::STRING_CAPACITY_BACK_OFFSET as usize).cast::<AtomicU64>();
++    if reference_count.load(Ordering::Relaxed) == ynz_abi::STATIC_STRING_HEADER {
++        return;
++    }
++    reference_count.fetch_or(STRING_SHARED_FLAG, Ordering::Release);
+ }
+ 
+ /// Read the current heap-string alloc count. Zero when counter not enabled.

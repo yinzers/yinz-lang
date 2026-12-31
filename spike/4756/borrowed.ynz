@@ -1,0 +1,28 @@
+shape Player {
+  name: String
+}
+
+function nameOf(player: Player) -> String {
+  return player.name
+}
+
+function work(shared: String) -> Int {
+  let player: Player = { name: shared }
+  let total: Int = 0
+  let i: Int = 0
+  while (i < 3000000) {
+    let got: String = nameOf(player)
+    total = total + got.count()
+    i = i + 1
+  }
+  return total
+}
+
+function entrypoint() -> Nothing {
+  let shared: String = `a-fairly-long-shared-string-over-23-bytes`.toUpperCase()
+  let first: Int = work(shared)
+  let second: Int = work(shared)
+  let third: Int = work(shared)
+  let fourth: Int = work(shared)
+  print(first + second + third + fourth)
+}

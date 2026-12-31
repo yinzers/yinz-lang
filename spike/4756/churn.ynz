@@ -1,0 +1,10 @@
+function entrypoint() -> Nothing {
+  let total: Int = 0
+  let i: Int = 0
+  while (i < 5000000) {
+    let made: String = `abc-${i}-padding-to-pass-twenty-three-bytes`
+    total = total + made.count()
+    i = i + 1
+  }
+  print(total)
+}

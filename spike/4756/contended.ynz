@@ -1,0 +1,36 @@
+shape Player {
+  name: String
+}
+
+function nameOf(player: Player) -> String {
+  return player.name
+}
+
+function worker(done: Channel<Int>, shared: String) -> Nothing {
+  let player: Player = { name: shared }
+  let total: Int = 0
+  let i: Int = 0
+  while (i < 2000000) {
+    let got: String = nameOf(player)
+    total = total + got.count()
+    i = i + 1
+  }
+  done.send(total)
+}
+
+function entrypoint() -> Nothing {
+  let done: Channel<Int> = Channel<Int>(8)
+  let shared: String = `a-fairly-long-shared-string-over-23-bytes`.toUpperCase()
+  background worker(done, shared)
+  background worker(done, shared)
+  background worker(done, shared)
+  background worker(done, shared)
+  let sum: Int = 0
+  let received: Int = 0
+  while (received < 4) {
+    let got = done.receive()
+    sum = sum + got.or(0)
+    received = received + 1
+  }
+  print(sum)
+}

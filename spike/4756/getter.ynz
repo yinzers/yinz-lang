@@ -1,0 +1,20 @@
+shape Player {
+  name: String
+  score: Int
+}
+
+function nameOf(player: Player) -> String {
+  return player.name
+}
+
+function entrypoint() -> Nothing {
+  let player: Player = { name: `a-fairly-long-player-name-over-23-bytes`.toUpperCase(), score: 1 }
+  let total: Int = 0
+  let i: Int = 0
+  while (i < 5000000) {
+    let got: String = nameOf(player)
+    total = total + got.count()
+    i = i + 1
+  }
+  print(total)
+}

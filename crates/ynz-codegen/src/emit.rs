@@ -19933,7 +19933,20 @@ fn emit_conduit_suspend_point<'ctx, 'g>(
         let arg_ty = cg.expr_type(arg);
         let lowered_value = lower_expr(cg, arg)?;
         // The channel owns what it carries: a borrowed string is copied, a movable one is sent.
-        let sent_value = own_string_for_store(cg, lowered_value, &arg_ty, "conduit_send_str")?;
+        let mut sent_value = own_string_for_store(cg, lowered_value, &arg_ty, "conduit_send_str")?;
+        if is_string_like(&cg.resolve_type(&arg_ty)) && sent_value.is_pointer_value() {
+            sent_value = cg
+                .builder
+                .build_call(
+                    cg.rt.ynz_string_mark_shared,
+                    &[sent_value.into()],
+                    "send_exclusive",
+                )
+                .map_err(|err| format!("send exclusive: {err}"))?
+                .try_as_basic_value()
+                .basic()
+                .ok_or("send exclusive: void")?;
+        }
         // fr12 (v0.3-M8 Phase 4 step 3d): a decimal128 payload lives on the sender's frame
         // (a pointer to per-site i128 storage) and would dangle in the buffer. Mint a fresh
         // counted 16-byte cell through the ONE `number_to_heap_cell` helper the `background`
@@ -29894,7 +29907,21 @@ fn emit_owned_copy<'ctx>(
         // released by its owner: the spawn ladder's release glue, a store's container, or the
         // scope-exit pass.
         OwnedCopy::StringClone => {
-            let cloned = cg.string_clone_call(val, &format!("{site}_str"))?;
+            let mut cloned = cg.string_clone_call(val, &format!("{site}_str"))?;
+            if matches!(mode, CopyMode::SpawnArg) {
+                cloned = cg
+                    .builder
+                    .build_call(
+                        cg.rt.ynz_string_mark_shared,
+                        &[cloned.into()],
+                        "spawn_arg_exclusive",
+                    )
+                    .map_err(|err| format!("spawn arg exclusive: {err}"))?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or("spawn arg exclusive: void")?
+                    .into_pointer_value();
+            }
             Ok((cloned.into(), BgArgFreeKind::None))
         }
 
