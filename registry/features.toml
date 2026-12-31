@@ -3204,6 +3204,16 @@ why_template = "A fixed-size list never has to grow, so it is cheaper to create 
 since = "v0.4"
 design_doc = "docs/internal/implementation/IMP-collections.md"
 
+[[lint_rule]]
+name = "string-appended-in-place"
+severity = "suggestion"
+description = "A `let` text value that a loop grows with ``name = `${name}...` ``, which the compiler already grows in place instead of copying everything written so far on every pass."
+what_template = "`{name}` is grown by adding to its end inside a loop, and the compiler adds each new piece to the string it already has instead of building a new string on every pass."
+what_instead_template = "Keep writing every change to `{name}` with the string first, as in `{written_line}`, and give it no other value after it is created."
+why_template = "Building a new string on every pass copies everything written so far, so a loop of n passes copies about n times n bytes. Growing the one string copies each piece once. The compiler can only do this while every change to `{name}` starts with `${{{name}}}`: another value, or a change that does not start with the string itself, brings the slow copy back."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-strings.md"
+
 # v0.3-M9 C1h (card #433): `Fixed<T, N>` in function signatures. A `Fixed` list costs what Rust's
 # `[T; N]` costs, so its length is a compile-time number. Six refusals; each text is rendered by
 # the emit sites in check.rs through `registry_diag`. Slot names are per template below.

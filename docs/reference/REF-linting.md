@@ -505,6 +505,24 @@ Copying 72 bytes into a background task (the compiler chose to copy because the 
 
 Restructure the code so the value is not read after the `background` call, and the compiler hands it to the task without copying it.
 
+**A string that a loop grows.** The rule `string-appended-in-place` fires on a `let` string that a loop grows with a line that starts with the string itself. The compiler adds each new piece to the string you already have, instead of building a new string on every pass:
+
+```ynz
+function entrypoint() -> Nothing {
+  let text = ``
+  for (index in range(0, 100)) {
+    text = `${text}${index},`
+  }
+  print(text)
+}
+```
+
+```
+`text` is grown by adding to its end inside a loop, and the compiler adds each new piece to the string it already has instead of building a new string on every pass.
+```
+
+Nothing needs to change. To keep this speed, write every change to the string with the string first, and give it no other value after it is created. A change that puts the new text in front, or gives the string another value, builds a new string on every pass, and the rule stays silent.
+
 **Blocking sleep.** The rule `prefer-yielding-sleep` fires on `sleepBlocking` in programs that have a scheduler:
 
 ```ynz

@@ -197,7 +197,7 @@ Both offsets are `ynz-abi` constants (`STRING_CAPACITY_BACK_OFFSET`, `STRING_COU
 | string builder (`${}`, debug text), finalized | the builder sums as it appends: `ynz_string_builder_append_string` adds a Yinz string's header count, `ynz_int_append`/`ynz_float_append`/`ynz_decimal_append` add their ASCII length, and `ynz_string_builder_append_text` (a compiler fragment with no header) scans. Interpolation literals and debug fragments are static strings, so they take the header path |
 | every other producer (from-static, `heap_string_from_bytes`, so toUpperCase, trim, substring, replace, split, grapheme_at) | one scan of the bytes: count the bytes that are not UTF-8 continuation bytes, which the compiler vectorizes |
 
-The count is final when the string exists. No runtime string entry edits a string in place (each returns a new string or a non-string value), so nothing updates it.
+The count is final when the string exists. No runtime string entry edits a string in place (each returns a new string or a non-string value), so nothing updates it, with one exception: `ynz_string_append` (see "Strings Grown in Place by a Loop"), which adds the new text's count to the count word it keeps.
 
 ### Why written at creation, not cached on first read
 

@@ -16,6 +16,7 @@ use crate::{
 pub struct LintAnalyses<'a> {
     pub effective_ownership: &'a EffectiveOwnershipReport,
     pub suspends_set: &'a HashSet<String>,
+    pub state_machine_functions: &'a HashSet<String>,
     pub layout: &'a LayoutDecisions,
     pub int_ranges: &'a IntRangeFacts,
     pub references: &'a ReferenceIndex,

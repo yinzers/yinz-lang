@@ -2,6 +2,7 @@ use ynz_ast::nodes::{Block, Expr, FunctionDecl, Stmt, Type};
 use ynz_diagnostics::SourceSpan;
 
 use crate::array_promotion::{promoted_array_lets_of_function, PromotedArrayLet};
+use crate::string_append::{promoted_string_appends_of_function, PromotedStringAppend};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NodeKind {
@@ -156,6 +157,10 @@ pub struct FunctionDefNode<'a> {
 impl FunctionDefNode<'_> {
     pub fn promoted_array_lets(&self) -> Vec<PromotedArrayLet> {
         promoted_array_lets_of_function(self.declaration)
+    }
+
+    pub fn promoted_string_appends(&self) -> Vec<PromotedStringAppend> {
+        promoted_string_appends_of_function(self.declaration)
     }
 }
 

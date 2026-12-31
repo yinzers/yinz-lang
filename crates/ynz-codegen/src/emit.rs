@@ -47,6 +47,7 @@ use ynz_typeck::{
 };
 
 mod int_loop_batching;
+mod string_append;
 
 use crate::{
     artifact::{sha256, CompiledArtifact},
@@ -2637,6 +2638,8 @@ struct Cg<'ctx, 'g> {
     // `number` (not a `maybe`, which arrives in an owned cell): the completion's 16-byte buffer belongs to the handle, which frees it when it
     // drops). The scope exit drops only their error object, never the ok word.
     ec_borrowed_ok: HashSet<String>,
+    string_append_sites: string_append::StringAppendSites,
+    string_length_words: HashMap<PointerValue<'ctx>, PointerValue<'ctx>>,
 }
 
 impl<'ctx, 'g> Cg<'ctx, 'g> {
@@ -9034,6 +9037,7 @@ fn lower_function<'ctx, 'g>(
         sig_table,
         m3d_spike,
     );
+    cg.string_append_sites = string_append::StringAppendSites::of_function(f);
     cg.length_subst = lengths;
     cg.instance_lengths = version
         .map(|version| version.lengths.clone())
@@ -9433,6 +9437,8 @@ fn plain_cg<'ctx, 'g>(
         string_take_cells: HashMap::new(),
         string_take_ec_words: HashMap::new(),
         ec_borrowed_ok: HashSet::new(),
+        string_append_sites: string_append::StringAppendSites::default(),
+        string_length_words: HashMap::new(),
     }
 }
 
@@ -9943,6 +9949,8 @@ fn lower_function_with_waits<'ctx, 'g>(
         string_take_cells: HashMap::new(),
         string_take_ec_words: HashMap::new(),
         ec_borrowed_ok: HashSet::new(),
+        string_append_sites: string_append::StringAppendSites::default(),
+        string_length_words: HashMap::new(),
     };
 
     // Step 1 — Emit allocas in the entry block (sm_entry). LLVM SSA requires all allocas
@@ -21180,6 +21188,9 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                 cg.errors_capable_locals.insert(name.clone());
                 cg.ec_original_slots.insert(name.clone(), slot);
             }
+            if cg.string_append_sites.is_let_site(span) && matches!(val_ty, Type::String) {
+                string_append::start_byte_length_word(cg, slot, name)?;
+            }
         }
 
         Stmt::Assign {
@@ -21195,6 +21206,11 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
             let slot = cg
                 .reload_slot(target)
                 .ok_or_else(|| format!("undefined `{target}` in codegen"))?;
+            if cg.string_append_sites.is_append_site(span)
+                && string_append::lower_append(cg, target, value, slot)?
+            {
+                return Ok(());
+            }
             let ty = cg.expr_type(value);
             let val = lower_expr(cg, value)?;
             if cg.locals.get(target.as_str()).copied() != Some(slot) {
