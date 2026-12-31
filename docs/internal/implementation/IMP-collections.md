@@ -685,6 +685,33 @@ So: `Array → Set` is a real promotion (arrays are heap and variable-size alrea
 
 ---
 
+## Auto-promotion: `Map<K, V>` → `shape` (static keys; card #4447)
+
+**Decision**: a `Map<String, V>` built from a literal and used only through its literal keys is stored as one slot per key in a fixed block, and each read is a constant offset. This is the case the four-tier table above sends to perfect hashing ("`Map<String, T>` literal with all-static keys"): when every read names its key in the source, the perfect-hash index is itself a compile-time constant, so the slot needs no hashing at all. Perfect hashing stays designed for the case where a static-key map is read with a key held in a variable. Doc says A (perfect hash, ~3 instructions); this does B (a constant offset, no hash) for literal-key reads only, because the key's slot is known when the program is compiled.
+
+**Which code qualifies** (`promoted_static_key_maps`, one AST walk per function in `ynz-typeck`, beside `array_promotion.rs`; codegen, the hint and the lint all read it):
+
+- `let name: Map<String, V> = { `a`: x, `b`: y }`: a map literal with at least one entry, every key a distinct plain backtick string that is a legal shape field name (lowercase, no space, not a keyword, not a method name of the shape), and `V` one of `Int`, `Float` or `Boolean` (a value that owns no heap; strings and shapes later, as for `Array` → `Fixed`).
+- A non-generic function.
+- Every use of `name` is one of: `name[`key`]` or `name.get(`key`)` where `key` is a string literal, `name[`key`] = v` or `name.set(`key`, v)` where `key` is one of the literal's keys, `name.has(`key`)`, `name.count()`. Reading a literal key the map does not hold is allowed (it is `none`, known when compiling). Any other use keeps the `Map`: a key that is a variable, a write to a key the literal lacks (that grows the map), `for`, `.keys()`, `.values()`, passing or returning the map, reassigning it.
+
+**What codegen emits instead**: a stack block of one slot per key, in literal order. `name[`a`]` and `name.get(`a`)` build the `Maybe` holding the slot's value with no lookup; a literal key the map lacks gives `none`; `name.has` and `name.count()` are constants; a write is a store. The program prints and fails exactly as before; a `Map` iterates in insertion order and the promoted map is never iterated.
+
+**Teaching surface** (Auto-Promotion checklist):
+- A stricter or faster form the compiler can prove fits: yes.
+- Surfaces: codegen promotion, muted Replacement hint `map_to_shape_promotion` on the `Map` keyword of the annotation, and the Tier 3 lint `prefer-shape-when-static-keys`. A shape is typeable, so the hint applies (Auto-Promotion: the typeable criterion is the same for `Array` → `Fixed` and `let` → `const`). The rewrite action and the lint's WHAT INSTEAD give the same edits.
+- The lint and the hint read `promoted_static_key_maps`, so they cannot fire where the compiler did not promote.
+- WHAT INSTEAD, written for the user's own names: a `shape` with one field per key (one per line), the `let` as `let scores: Scores = { alice: 90 }`, and "write `scores.alice` where you wrote `` scores[`alice`] ``". A shape field is a plain value, so `.or(...)` on the read goes too. A test applies this text to the source and builds it.
+- WHY: a shape field sits at a fixed place in memory, so reading it is one step, while a map looks the key up each time; your keys never change, so the shape gives the same answers faster.
+- The teaching error when the proof fails: none. The `Map` is correct and keeps its lookup; the lint stays silent.
+- Overrides: force the shape on a map the proof rejects: omitted, a map used with a variable key cannot be a shape, and `Map` or `shape` in the source already expresses the choice. Force the `Map` on a promoted one: omitted, writing a `shape` is how the user opts for the same speed explicitly, and no observable difference exists.
+
+**Compile-time cost**: one walk over each function body, O(statements + expressions), no query and no whole-program work.
+
+**Tests the build carries**: a promoted map prints what the unpromoted build prints for present, absent and updated keys; each disqualifying use keeps the `Map` and fires nothing; the lint fires on exactly the promoted lets; the text of the lint, applied to the source, builds and prints the same values.
+
+---
+
 ## String Methods: `.byteAt()`, `.graphemeAt()`
 
 Default indexing on strings (`.get(n)` / `s[n]`) is by **Unicode code point**. Two escape valves exist for explicit access modes:

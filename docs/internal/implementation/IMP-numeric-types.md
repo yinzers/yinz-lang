@@ -251,3 +251,18 @@ Per the auto-promotion design checklist:
 - `crates/ynz-typeck/tests/int_loop_batching_qualify.rs`: each decline in "Which loops qualify" and "Not handled".
 - `crates/ynz-typeck/tests/int_loop_batching_lints.rs` and `crates/ynz-codegen/tests/int_lint_consumer_seam.rs`: the lint text, one lint per loop, and delivery through `codegen_query`.
 - `crates/ynz-driver/benches/sweep/sweep.sh`, interleaved in one session, reports ratios against main: `soa_physics_large` faster, nothing else slower beyond noise, outputs identical.
+
+---
+
+## `Number` Counters Held as `Int` (deferred; card #4447)
+
+Deferred: no codegen promotion and no lint `prefer-int-when-whole-number` (the old `use-int-for-whole-numbers`) ship in v0.4. Trigger: the range analysis (`int_ranges.rs`) tracks a `Number` binding and gives a loop over a list a trip bound. Tested on card #4447: a `Number` counter costs about 24 times an `Int` counter on the same loop, so the form is worth having once it can be proven.
+
+**What would qualify**: a `let name: Number = 0.0` (an `Int` literal is not accepted by a `Number`, so a whole `Number` is written with `.0`) whose every write is a whole-number literal or `name = name + 1.0` / `name - 1.0`, and whose range the analysis proves inside `Int`. `Number` does not overflow below 10^34 and `Int` stops the task past 9.2 x 10^18, so only a proof of range keeps the program's behavior.
+
+**Why it is not built**:
+- The proof does not exist. `int_range_query` tracks `Int` only ("Not tracked: ... `Number`"), and it proves a counter only under a loop whose limit is a number or a never-changed `let`; a loop over a list or a `.count()` is the full `Int` range. A `Number` counter in a loop over a list, the common shape, would never qualify.
+- A proof that needs the typed module cannot feed the checker's promotion hook, which runs before typing (`promoted_array_lets` is a plain walk for that reason). The promotion would need a second pass over the module for the functions that have a candidate.
+- The explicit `Int` form prints differently: `print` of a `Number` writes `150000000.0`, of an `Int` `150000000`. A promoted binding would have to convert at every print and call, and the lint's rewrite would change the program's output, so the lint would not teach the form the compiler emitted.
+
+**When built**, the surfaces are codegen promotion, a muted Replacement hint on the `Number` keyword (an `Int` annotation is typeable) and the Tier 3 lint, all reading one plan function.
