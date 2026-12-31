@@ -26,6 +26,8 @@ Two keywords and one type are the whole toolkit:
 
 The compiler maps which line needs which value. Lines that don't need each other run at the same time. A line that needs a value waits for it automatically.
 
+In the examples, `sleep(10)` stands in for slow work such as a network call. The number is in milliseconds: `sleep(10)` pauses for 10 milliseconds, and 1000 milliseconds make one second.
+
 ```ynz
 function fetchCurrentUser() -> Int {
   sleep(10)
@@ -623,7 +625,7 @@ function entrypoint() -> Nothing {
 }
 ```
 
-If you want the task to finish, keep its handle alive until you have what you need, for example by calling `h.receive()`. A fire-and-forget `background worker()` has no handle, so nothing stops it: it runs until it ends or until `entrypoint` returns.
+If you want the task to finish, keep its handle alive until you have what you need, for example by calling `h.receive()`. A fire-and-forget `background worker()` has no handle, so nothing stops it while `entrypoint` runs. Today the program stops it, with no message, when `entrypoint` returns. That is why the `background` example above ends with `sleep(50)`. Planned but not built yet: the program will wait for the task after `entrypoint` returns, so it always finishes.
 
 ---
 

@@ -170,6 +170,40 @@ Error: `some` turns a plain value into a `Maybe`, but `nickname` is already a `M
 
 ---
 
+## `Maybe`, `none` and `Nothing`
+
+Three words, three different things:
+
+- `Maybe<T>` is a type: a `T` that might not exist.
+- `none` is the value a `Maybe` holds when nothing is there.
+- `Nothing` is what a function says when it gives no value back at all.
+
+```ynz
+function findNickname(share nicknames: Map<String, String>, name: String) -> Maybe<String> {
+  return nicknames.get(name)
+}
+
+function announce(share message: String) -> Nothing {
+  print(message)
+}
+
+function entrypoint() -> Nothing {
+  let nicknames: Map<String, String> = { `Patrick`: `Pat` }
+  let found = findNickname(nicknames, `Ana`)
+  announce(found.or(`no nickname`))
+}
+```
+
+Output:
+
+```text
+no nickname
+```
+
+`findNickname` gives back a `Maybe<String>`, which here holds `none`. `announce` gives back `Nothing`: there is no value to be `none`. A function marked `errors` is a third thing again, a function that can fail (see [Error Handling](REF-errors.md)).
+
+---
+
 ## Accessing a `Maybe` value
 
 Three ways:

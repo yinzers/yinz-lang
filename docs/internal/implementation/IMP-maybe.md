@@ -30,6 +30,22 @@ See [`docs/reference/REF-maybe.md`](../../reference/REF-maybe.md) for the user-f
 
 ---
 
+## Three ideas, three words
+
+Each idea about "no value" has exactly one word. None folds into another.
+
+| Idea | The one word | Meaning |
+|---|---|---|
+| A value that might not exist | `Maybe<T>` | The type. "No value" is a normal outcome. |
+| The absent value | `none` | What a `Maybe<T>` holds when nothing is there. |
+| A function that gives nothing back | `Nothing` | `-> Nothing`: the function returns no value at all, so there is nothing to be `none`. |
+
+`Nothing` is not `none`. `-> Maybe<Int>` returns a value that may be `none`; `-> Nothing` returns no value. Absence (`Maybe<T>`) and failure (`errors`) are also two ideas, so they keep two vocabularies: `.exists()`, `.value` and `.or(default)` for a `Maybe`; `.failed()`, `.message` and `.or(default)` for an `errors` result (see [`IMP-errors.md`](IMP-errors.md)).
+
+Text a user reads (docs, diagnostics, hovers) names the type `Maybe<T>` or says "a value that might not exist". It never says "optional" or "nullable".
+
+---
+
 ## `Maybe<T>` is a type-system primitive
 
 `Maybe<T>` is the return type of `.get()` on a `Map<K, V>` and a `String`, so it belongs to the generics engine and not to the narrowing features (unions, `options`, `is Type`). `Map<String, Int>.get(key)` returns `Maybe<Int>`, and a missing key gives `none`, not a runtime panic. A list read (`Array<T>`, `Fixed<T>`) does not give a `Maybe`: it gives the item itself and stops the task on a position that holds no item (Chief's ruling, option B).
