@@ -147,7 +147,7 @@ Ana
 
 A value that is already a `Maybe` does not go inside another `Maybe`:
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let nickname: Maybe<String> = none
   let again = some(nickname)
