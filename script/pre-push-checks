@@ -5,7 +5,7 @@
 # Run by script/git-hooks/pre-push; run alone with: script/pre-push-checks
 set -uo pipefail
 repo_root="$(git rev-parse --show-toplevel)"
-cd "${repo_root}"
+cd "${repo_root}" || exit 1
 
 base_remote="${PRE_PUSH_BASE_REMOTE:-origin}"
 base_branch="${PRE_PUSH_BASE_BRANCH:-main}"
