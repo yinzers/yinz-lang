@@ -2,26 +2,16 @@ use std::collections::HashMap;
 
 use ynz_diagnostics::SourceSpan;
 
-use crate::lint::{
-    context::LintContext,
-    node::{LintNode, NodeKind},
-    pass::LintPass,
-};
+use crate::lint::{context::LintContext, node::LintNode, pass::node_lint_pass};
 
 const UNUSED_VARIABLES: &str = "unused-variables";
 
 pub(super) struct UnusedVariables;
 
-impl LintPass for UnusedVariables {
-    fn rule(&self) -> &'static str {
-        UNUSED_VARIABLES
-    }
+node_lint_pass!(UnusedVariables, UNUSED_VARIABLES, [LetBinding] => visit_node);
 
-    fn interested_in(&self) -> &'static [NodeKind] {
-        &[NodeKind::LetBinding]
-    }
-
-    fn visit(&self, context: &LintContext, node: &LintNode) {
+impl UnusedVariables {
+    fn visit_node(&self, context: &LintContext, node: &LintNode) {
         let LintNode::LetBinding(binding) = node else {
             return;
         };

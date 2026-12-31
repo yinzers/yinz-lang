@@ -29,3 +29,27 @@ impl<Pass: FunctionLintPass> LintPass for Pass {
         }
     }
 }
+
+macro_rules! node_lint_pass {
+    ($pass:ty, $rule:expr, [$($variant:ident),+ $(,)?] => $visit_node:ident) => {
+        impl $crate::lint::pass::LintPass for $pass {
+            fn rule(&self) -> &'static str {
+                $rule
+            }
+
+            fn interested_in(&self) -> &'static [$crate::lint::node::NodeKind] {
+                &[$($crate::lint::node::NodeKind::$variant),+]
+            }
+
+            fn visit(
+                &self,
+                ctx: &$crate::lint::context::LintContext,
+                node: &$crate::lint::node::LintNode,
+            ) {
+                self.$visit_node(ctx, node);
+            }
+        }
+    };
+}
+
+pub(crate) use node_lint_pass;
