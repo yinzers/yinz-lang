@@ -8,9 +8,15 @@ An example teaches one idea in the smallest realistic code, and shows the result
 
 **Real**
 
-- **Use only operations that build with `ynz build`, or operations the example itself defines.** Why: readers copy examples, and an operation that does not build teaches a feature that does not exist.
+- **Outside the blocks the doc-example test builds (the `ynz` blocks in `docs/` outside `docs/internal`), use only operations that build with `ynz build`, or operations the example itself defines.** That covers `ynz excerpt` blocks and examples in diagnostics, rules, plans and `docs/internal`. Why: readers copy examples, and an operation that does not build teaches a feature that does not exist.
 - **Use realistic names** (`Player`, `score`, `health`), not `foo`, `bar` or `x`. Why: real names show what the code is for.
 - **Show one idea per example.** Why: a second idea hides the first.
+
+**Fence markers (docs)**
+
+- **Tag a full example that builds as `ynz`.** Any other marker than `ynz error` and `ynz excerpt` fails the test. Why: the test builds every `ynz` block, so a wrong example fails it.
+- **Tag an example that shows a mistake `ynz error`, and show the compiler's headline on the page.** Why: the test requires the block to fail to build and the headline to appear, and users will meet that headline.
+- **Tag a piece of a program that cannot build alone `ynz excerpt`, and never a full example.** Why: the test skips excerpts, so a full example tagged as one escapes the build check.
 
 **Shows the outcome**
 
