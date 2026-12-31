@@ -307,11 +307,10 @@ function entrypoint() -> Nothing {
   background sendWelcomeEmail(7)
   background logAnalytics(3)
   // the function carries on right away — these tasks run on their own
-  sleep(50)
 }
 ```
 
-Each task runs on its own. If it fails, it has to deal with the failure itself. The caller never waits and never sees the result. This suits small, non-critical tasks such as sending an email or logging.
+Each task runs on its own. If it fails, it has to deal with the failure itself. The caller never waits and never sees the result. When `entrypoint` returns, the program waits for every task that has no handle to finish before it exits, so the output above always prints in full. This suits small, non-critical tasks such as sending an email or logging.
 
 **Long-running — keep the handle so you can talk to the task:**
 
@@ -625,7 +624,7 @@ function entrypoint() -> Nothing {
 }
 ```
 
-If you want the task to finish, keep its handle alive until you have what you need, for example by calling `h.receive()`. A fire-and-forget `background worker()` has no handle, so nothing stops it while `entrypoint` runs. Today the program stops it, with no message, when `entrypoint` returns. That is why the `background` example above ends with `sleep(50)`. Planned but not built yet: the program will wait for the task after `entrypoint` returns, so it always finishes.
+If you want the task to finish, keep its handle alive until you have what you need, for example by calling `h.receive()`. A fire-and-forget `background worker()` has no handle, so nothing stops it: when `entrypoint` returns, the program waits for it to finish before it exits. A task that never ends keeps the program running, like any loop that never ends. To say "do not wait for this task", keep its handle: `entrypoint` lets go of its handles when it returns, which stops their tasks. A program that stops because of a runtime error does not wait.
 
 ---
 
@@ -678,7 +677,6 @@ function report(scores: Array<Int>, count: Int) -> Nothing {
 function entrypoint() -> Nothing {
   let scores: Array<Int> = [70, 80, 90]
   background report(scores, addBonus(scores))
-  sleep(50)
 }
 ```
 
@@ -742,7 +740,6 @@ function entrypoint() -> Nothing {
   let event: WebhookEvent = { id: 1, kind: `push` }
   let status = handleWebhook(event)
   print(status.toString())
-  sleep(50)
 }
 ```
 
@@ -768,7 +765,6 @@ function entrypoint() -> Nothing {
   let event: WebhookEvent = { id: 1, kind: `push` }
   let status = handleWebhook(event)
   print(status.toString())
-  sleep(50)
 }
 ```
 
