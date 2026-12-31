@@ -1,6 +1,6 @@
 ---
 name: Yinz Vocabulary Protocol
-description: "Applies when writing or reviewing Yinz docs, diagnostics or design text: the official user-facing terms and the banned legacy ones."
+description: 'Applies when writing or reviewing Yinz docs, diagnostics or design text: the official user-facing terms and the banned legacy ones.'
 trigger: relevance
 ---
 
@@ -8,28 +8,28 @@ Use these terms in user docs, design docs (IMP docs included), diagnostics and c
 
 The banned legacy words are the `[[banned_jargon]]` entries in `registry/features.toml`; do not copy that list into text. The word "type" is fine in prose (a keyword ban applies only to `type Foo { }` as a declaration). Why: the registry is the one list, and the compiler enforces it.
 
-| Concept | Yinz term | Not |
-|---|---|---|
-| Declare a data structure | `shape` | type, struct, class, interface |
-| An instance of a shape | value ("a Player") | object, instance, struct |
-| Key-value collection | `Map<K, V>` | dictionary, HashMap, object |
-| Growable list | `Array<T>` | Vec, `list` as a type name |
-| Stack list, size set at creation | `Fixed<T>` | static array, stack array |
-| Enum replacement | `options` | enum |
-| Non-instantiable base | `base shape` | abstract class |
-| Contract | `follows` | implements |
-| A-or-B type | `union`, written `\|` | sum type, variant |
-| Maybe-absent value | `Maybe<T>` | Optional, Option, nullable |
-| Absent value | `none` | null, undefined, nil |
-| No return value | `Nothing` | void, unit |
-| Function declaration | `function` | fn, func, def |
-| Implementing type / instance | `Self` / `self` | this |
-| Borrow or transfer | `share`, `lend`, `give` in signatures only | &T, &mut T, move |
-| Copy / freeze a value | `.copy()` / `.freeze()` | clone |
-| Fallible function | `errors` keyword | Result, throws, exceptions |
-| Type narrowing | `is` | typeof, instanceof |
-| Wait point / spawn task | `wait` / `background` | await, async, go, thread |
-| Block compiler safety | `verified { }` | unsafe |
+| Concept                          | Yinz term                                  | Not                            |
+| -------------------------------- | ------------------------------------------ | ------------------------------ |
+| Declare a data structure         | `shape`                                    | type, struct, class, interface |
+| An instance of a shape           | value ("a Player")                         | object, instance, struct       |
+| Key-value collection             | `Map<K, V>`                                | dictionary, HashMap, object    |
+| Growable list                    | `Array<T>`                                 | Vec, `list` as a type name     |
+| Stack list, size set at creation | `Fixed<T>`                                 | static array, stack array      |
+| Enum replacement                 | `options`                                  | enum                           |
+| Non-instantiable base            | `base shape`                               | abstract class                 |
+| Contract                         | `follows`                                  | implements                     |
+| A-or-B type                      | `union`, written `or`                      | sum type, variant              |
+| Maybe-absent value               | `Maybe<T>`                                 | Optional, Option, nullable     |
+| Absent value                     | `none`                                     | null, undefined, nil           |
+| No return value                  | `Nothing`                                  | void, unit                     |
+| Function declaration             | `function`                                 | fn, func, def                  |
+| Implementing type / instance     | `Self` / `self`                            | this                           |
+| Borrow or transfer               | `share`, `lend`, `give` in signatures only | &T, &mut T, move               |
+| Copy / freeze a value            | `.copy()` / `.freeze()`                    | clone                          |
+| Fallible function                | `errors` keyword                           | Result, throws, exceptions     |
+| Type narrowing                   | `is`                                       | typeof, instanceof             |
+| Wait point / spawn task          | `wait` / `background`                      | await, async, go, thread       |
+| Block compiler safety            | `verified { }`                             | unsafe                         |
 
 Distinctions that cause mistakes:
 
