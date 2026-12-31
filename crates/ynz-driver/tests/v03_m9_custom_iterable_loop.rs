@@ -1,0 +1,33 @@
+mod support;
+
+use support::assert_fixture_balanced_and_asan_clean as assert_balanced;
+
+#[test]
+fn medium_loop_over_a_map_get_iterable_of_strings_leaks_each_item() {
+    assert_balanced("v0_4713_iter_map_string.ynz", "ann\nbo\ncy\n");
+}
+
+#[test]
+fn medium_loop_over_a_map_get_iterable_of_shapes_leaks_each_item() {
+    assert_balanced("v0_4713_iter_map_shape.ynz", "hi\n2\nthere\n5\n");
+}
+
+#[test]
+fn medium_loop_over_a_map_get_iterable_of_ints_stays_balanced() {
+    assert_balanced("v0_4713_iter_map_int.ynz", "50\n40\n30\n");
+}
+
+#[test]
+fn medium_loop_over_a_some_list_iterable_of_strings_leaks_each_item() {
+    assert_balanced("v0_4713_iter_list_string.ynz", "ann\nbo\ncy\nabc\n");
+}
+
+#[test]
+fn medium_loop_over_a_some_list_iterable_of_shapes_leaks_each_item() {
+    assert_balanced("v0_4713_iter_list_shape.ynz", "hi\n2\nthere\n5\n");
+}
+
+#[test]
+fn medium_return_of_a_shape_item_from_inside_a_custom_iterable_loop_leaks_or_double_frees() {
+    assert_balanced("v0_4713_iter_return_inside_loop.ynz", "long\n");
+}

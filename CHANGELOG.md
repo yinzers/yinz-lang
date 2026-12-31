@@ -30,6 +30,7 @@
 ### Fixed
 
 - A `sleep(ms)` statement written without `wait` now pauses for `ms` milliseconds, as the concurrency reference says it does. Before, it returned at once and leaked 8 bytes. `wait sleep(ms)` is unchanged.
+- A `for` loop over your own iterable whose `next` returns a `Maybe` of a `String` or a shape now frees each item. Before, the loop treated every item as an `Int`, so a `Map.get` or `some(...)` iterable leaked one string per item.
 
 ## [0.3.4] — 2026-11-19 — M8 Concurrency Completion + M9 Concurrency Foundations
 
