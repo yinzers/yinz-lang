@@ -68,7 +68,7 @@ The lowering functions `lower_array_method`, `lower_fixed_method` and `lower_map
 |---|---|---|
 | `Array<T>` | `count`, `add`, `get`, `first`, `last`, `set`, `contains`, `remove`, `copy`, `freeze` | `removeFirst`, `removeLast`, `clear`, `sort`, `sortFast`, `sortStrict`, `filter`, `unique`, `limit`, `map`, `concat`, `append`, `prepend`, `find` (refused) |
 | `Fixed<T>` | `count`, `get`, `first`, `last`, `set`, `copy`, `freeze` | `contains`, `concat`, `append`, `prepend`, `filter`, `sort`, `sortFast`, `sortStrict`, `unique`, `limit`, `find` (refused); `map` (not in the registry, so a call is an unknown method) |
-| `Map<K, V>` | `count`, `has`, `get`, `set`, `remove`, `keys`, `values` | `clear`, `find`, `entries` (refused); `update`, `filter`, `sort` (not in the registry, so a call is an unknown method) |
+| `Map<K, V>` | `count`, `has`, `get`, `set`, `remove`, `keys`, `values` (`has` is renamed `contains`, designed, not built) | `clear`, `find`, `entries` (refused); `update`, `filter`, `sort` (not in the registry, so a call is an unknown method) |
 
 Array methods that change the array (so only `Array<T>` has them):
 

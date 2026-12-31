@@ -1,0 +1,24 @@
+shape Roster {
+  names: Map<Int, String>
+  hidden position: Int = 0
+}
+
+function next(lend self: Roster) -> Maybe<String> {
+  if (self.position >= self.names.count()) {
+    return none
+  }
+  let result = self.names.get(self.position)
+  self.position = self.position + 1
+  return result
+}
+
+function entrypoint() -> Nothing {
+  let roster: Roster = { names: { 0: `ann`, 1: `bo`, 2: `cy` } }
+  for (name in roster) {
+    print(name)
+  }
+  let empty: Roster = { names: {} }
+  for (name in empty) {
+    print(name)
+  }
+}
