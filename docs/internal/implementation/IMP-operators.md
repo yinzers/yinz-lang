@@ -117,7 +117,7 @@ The boolean operators are the words `and`, `or` and `not`. `&&`, `||` and `!` ar
 
 **Why words**: Golden Rule 12 (most intuitive syntax): Python already spells boolean logic this way, so the form is not invented, and a first-time reader reads `not banned` as English where `!banned` reads as emphasis and `||` as two letter Ls.
 
-**`|` stays for unions**: Golden Rule 5's one symbol exception. `|` is a union type in type position (`shape Shape = Circle | Square`) and bitwise OR in an expression; it is never boolean OR.
+**`or` also joins types, and `|` is only the bit operation.** In type position `or` writes a union type (`shape Shape = Circle or Square`, [`IMP-unions.md`](IMP-unions.md)); in an expression `|` is bitwise OR and never boolean OR. After `is Type`, an `or` followed by a capitalised type name joins the type list; every other `or` is the boolean word.
 
 ### Keywords
 

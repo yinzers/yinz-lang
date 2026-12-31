@@ -133,7 +133,7 @@ if (status) {
 }
 ```
 
-When the scrutinee is a union of two options types (`OptionsA | OptionsB`), the bare `OptionName` arm form is rejected; the user must use the qualified `is OptionsA.variantName =>` form, or refactor to nested multi-cases.
+When the scrutinee is a union of two options types (`OptionsA or OptionsB`), the bare `OptionName` arm form is rejected; the user must use the qualified `is OptionsA.variantName =>` form, or refactor to nested multi-cases.
 
 ---
 
@@ -158,7 +158,7 @@ Symmetric with single-variant union rejection (`shape S = A` is also an error).
 
 ## `options` vs union types — Design Rationale
 
-| | `options` | Union (`\|`) |
+| | `options` | Union (`or`) |
 |---|---|---|
 | Variants have different data shapes? | No — all variants are just labels | Yes — each variant is a distinct shape |
 | Payload at runtime | None (tag is the whole value) | Yes (tag + payload) |
