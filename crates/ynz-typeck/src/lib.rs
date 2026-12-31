@@ -38,12 +38,14 @@
 //! - `builtins` — built-in shape type helper (`Frame`, `SourceLoc`).
 //! - `types` — the [`Type`] enum: all types the type checker knows.
 
+pub mod array_promotion;
 pub mod ast_offset;
 pub mod binding_names;
 pub mod builtins;
 pub mod check;
 pub mod cpu_admission;
 pub mod cpu_hosts;
+mod duplicate_import_name;
 pub mod effective_ownership;
 pub mod errors_fields;
 pub mod exports;
@@ -63,6 +65,7 @@ pub mod loop_row_handover;
 pub mod may_block;
 pub mod non_owned_reads;
 pub mod options_table;
+mod out_of_bounds_literal;
 pub mod owned_copy;
 pub mod queries;
 pub mod release_plan;
@@ -81,6 +84,7 @@ pub mod transfer_record;
 pub mod type_at_offset;
 pub mod type_variant_sampler;
 pub mod types;
+pub mod unbuilt_collection_methods;
 pub mod walked_place;
 
 pub use check::{

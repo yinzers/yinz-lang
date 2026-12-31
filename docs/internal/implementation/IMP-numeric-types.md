@@ -99,6 +99,8 @@ Standard double precision. Same as JS `Number`, Rust `f64`, C `double`. Hardware
 
 **Why binary float still has rounding errors** (and why we keep them): `Float` is the IEEE 754 binary representation by design. The errors are a property of the format, not bugs. Users opt in to `Float` precisely when they want hardware-speed and accept the rounding (graphics, physics, ML). The errors must reproduce IEEE behavior exactly — if Rust's `f64` says `0.1 + 0.2 = 0.30000000000000004`, ours must say the same.
 
+**Converting to `Number`:** `Float.toNumber()` writes the shortest decimal text that reads back as the same f64 (Rust's `{x:e}`, so `0.1` gives `0.1` and `0.1 + 0.2` gives `0.30000000000000004`) and parses it as decimal128. A f64 has at most 17 significant digits in that form, so it always fits the 34 digits of a `Number`, and the exponent range of decimal128 covers every finite f64. Negative zero becomes `0`. NaN and infinity have no decimal128 value the user can use, so the conversion raises a task-isolated runtime error with the call site's file:line:column instead of returning a quiet NaN. The result stays a plain `Number` (no `Maybe`), the same loud stop as division by zero. The conversion allocates nothing.
+
 **Sized variants (`f32`):** Deferred to v2+ — see `docs/reference/REF-mvp-scope.md#v2--deferred-features`.
 
 ---

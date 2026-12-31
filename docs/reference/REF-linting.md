@@ -204,6 +204,91 @@ function entrypoint() -> Nothing {
 
 Write `Int`. See [REF-naming.md](REF-naming.md).
 
+**A type name that starts with a lowercase letter:**
+
+```ynz error
+shape player {
+  name: String
+}
+
+function entrypoint() -> Nothing {
+  let hero: player = { name: `Ana` }
+  print(hero.name)
+}
+```
+
+```
+The shape name `player` does not start with a capital letter, but the name of a type has to.
+```
+
+Write `Player`, in the declaration and everywhere it is used. The same goes for an `options` name.
+
+**A function, variable, parameter, constant or module name that starts with a capital letter:**
+
+```ynz error
+function FetchUser(name: String) -> String {
+  return name
+}
+
+function entrypoint() -> Nothing {
+  print(FetchUser(`Ana`))
+}
+```
+
+```
+The function name `FetchUser` starts with a capital letter, but only the names of types do.
+```
+
+Write `fetchUser`, in the declaration and everywhere it is used.
+
+**The same name imported twice:**
+
+```ynz error
+import { Player } from `models/game`
+import { Player } from `external/legacy`
+
+function entrypoint() -> Nothing {
+  print(`hello`)
+}
+```
+
+```
+`Player` is imported twice in this file, so a use of `Player` could mean one import or the other.
+```
+
+Give the second import another name: `import { Player as Player2 } from `external/legacy``.
+
+**A list index past the last item:**
+
+```ynz error
+function entrypoint() -> Nothing {
+  let scores: Fixed<Int> = [90, 85, 78]
+  let fourth = scores[3]
+  print(fourth.or(0))
+}
+```
+
+```
+The index 3 is past the end of this list, which holds 3 items.
+```
+
+Use an index from `0` to `2`. The compiler checks this only when the index is a number you wrote and the list's length is known when the program is compiled.
+
+**A `Number` with too many or too few digits:**
+
+```ynz error
+function entrypoint() -> Nothing {
+  let huge: Number<5000> = 0.001
+  print(huge)
+}
+```
+
+```
+`Number<5000>` asks for 5000 digits of precision, but `Number<N>` allows only 1 to 4096.
+```
+
+Write `Number<4096>`, or any whole number from 1 to 4096 that covers the digits you need.
+
 ---
 
 ## Warnings — compiles, but fix this
@@ -255,6 +340,103 @@ function entrypoint() -> Nothing {
 
 Remove the name from the import, or use it.
 
+**Unused variable:**
+
+```ynz
+function entrypoint() -> Nothing {
+  let leftover = 5
+  print(`done`)
+}
+```
+
+```
+`leftover` is created here, but nothing ever reads its value.
+```
+
+Delete the line. When the value comes from a call, such as `let result = fetch()`, keep just `fetch()`, because the call still has to run.
+
+**Unused function:**
+
+```ynz
+function neverCalled() -> Int {
+  return 1
+}
+
+function entrypoint() -> Nothing {
+  print(`done`)
+}
+```
+
+```
+`neverCalled` is never called in this file, and it is not exported, so no other file can call it.
+```
+
+Delete the function, call it, or write `export` before it if other files should use it. `entrypoint`, and functions that a contract names, are never reported.
+
+**Unused shape or options:**
+
+```ynz
+shape Leftover {
+  size: Int
+}
+
+function entrypoint() -> Nothing {
+  print(`done`)
+}
+```
+
+```
+The shape `Leftover` is never used in this file, and it is not exported, so no other file can use it.
+```
+
+Delete it, use it, or write `export` before it if other files should use it.
+
+**Unused function parameter:**
+
+```ynz
+function addUp(first: Int, second: Int, ignored: Int) -> Int {
+  return first + second
+}
+
+function entrypoint() -> Nothing {
+  let total = addUp(1, 2, 3)
+  print(total.toString())
+}
+```
+
+```
+`ignored` is a parameter of `addUp`, but `addUp` never reads it.
+```
+
+Remove the parameter from the function and from every call. Exported functions, functions that a contract names, and `self` are never reported, because other code depends on their parameter lists.
+
+**Unused `follows`:**
+
+```ynz
+shape Greeter {
+  greet(share self) -> String
+}
+
+shape English follows Greeter {
+  name: String
+}
+
+function greet(share self: English) -> String {
+  return self.name
+}
+
+function entrypoint() -> Nothing {
+  let english: English = { name: `hi` }
+  print(english.name)
+}
+```
+
+```
+`English` says it follows `Greeter`, but nothing in this file uses `English` as a `Greeter`.
+```
+
+Delete `follows Greeter`, or use the contract: call `greet`, or take a `dynamic Greeter` parameter. An exported shape is never reported, because other files may use it.
+
 **A banned keyword:**
 
 ```ynz
@@ -274,9 +456,22 @@ The compiler warns each time the word appears, then reads it as an ordinary name
 
 ## Suggestions — informational, the build still succeeds
 
-Suggestions are informational. The IDE shows all of them as hints. `ynz build` prints the ones that come from a lint rule as `SUGGESTION:` lines, and the build still succeeds. The hint about an `Array` that could be `Fixed`, or a `let` that could be `const`, shows in the IDE only.
+Suggestions are informational. The IDE shows all of them as hints. `ynz build` prints the ones that come from a lint rule as `SUGGESTION:` lines, and the build still succeeds. The hint about a `let` that could be `const` shows in the IDE only.
 
-**An array that never grows, and a variable that never changes.** When nothing grows an `Array<T>` after it is created, the compiler stores it as `Fixed<T>`. When nothing reassigns a `let`, the compiler treats it as `const`. The IDE underlines the `Array` or the `let` you wrote with a dotted line. Hover for the explanation. The lightbulb action rewrites the word for you. See [REF-ide-hints.md](REF-ide-hints.md).
+**An array that never grows, and a variable that never changes.** When a function only reads, counts, writes the items of or loops over an `Array<T>` of `Int`, `Float` or `Boolean` that it creates from a list like `[1, 2, 3]`, and never grows it or passes it on, the compiler stores it as `Fixed<T>`. When nothing reassigns a `let`, the compiler treats it as `const`. The IDE underlines the `Array` or the `let` you wrote with a dotted line. Hover for the explanation. The lightbulb action rewrites the word for you. See [REF-ide-hints.md](REF-ide-hints.md). For the `Array`, the rule `prefer-fixed-when-immutable` also prints a suggestion that says the same thing and shows what to write:
+
+```ynz
+function entrypoint() -> Nothing {
+  let scores: Array<Int> = [10, 20, 30]
+  print(scores[1].or(0))
+}
+```
+
+```
+Write `Fixed` instead of `Array` in the annotation: `scores: Fixed<Int>`. If you do need to add items later, keep `Array`.
+```
+
+The rule fires only where the compiler already stores the list as `Fixed<T>`, so it never asks you to give up a list that grows.
 
 **Blocking sleep.** The rule `prefer-yielding-sleep` fires on `sleepBlocking` in programs that have a scheduler:
 

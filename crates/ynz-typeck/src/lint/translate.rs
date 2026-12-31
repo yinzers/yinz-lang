@@ -50,6 +50,7 @@ fn function_def(function: &FunctionDecl) -> FunctionDefNode<'_> {
         parameters: function.params.iter().map(parameter).collect(),
         can_fail: function.errors_capable,
         is_exported: function.is_exported,
+        declaration: function,
         body: BlockRef(&function.body),
         span: &function.span,
     }
@@ -106,12 +107,17 @@ fn import_node(import: &ImportDecl) -> ImportNode<'_> {
                 })
                 .collect(),
             namespace_name: None,
+            namespace_name_span: None,
             span: &import.span,
         },
-        ImportKind::Namespace { local_name, .. } => ImportNode {
+        ImportKind::Namespace {
+            local_name,
+            local_name_span,
+        } => ImportNode {
             source: &import.source,
             names: Vec::new(),
             namespace_name: Some(local_name),
+            namespace_name_span: Some(local_name_span),
             span: &import.span,
         },
     }

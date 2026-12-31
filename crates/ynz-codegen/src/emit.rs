@@ -3538,47 +3538,20 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         }
     }
 
-    /// Gather the FULL element at `idx` from the field segments into `out`
-    /// (the same shape-struct out buffer the AoS get path fills). Returns the
-    /// i64 has-flag with EXACT `ynz_array_get` OOB parity: flag 0 + `out`
-    /// zeroed (memset) on miss. The HIT path also memset-zeroes `out` before
-    /// the per-field stores so inter-field/tail struct padding bytes are
-    /// deterministically zero (a fresh-buffer byte image, never stale stack
-    /// garbage a raw-byte consumer — memcmp, byte-hash — could observe).
-    /// Bounds: `idx u< cap` — two's-complement
-    /// equivalent of the runtime's `idx < 0 || idx >= len` check (len == cap).
-    fn soa_gather_into(
+    fn soa_gather_hit_fields(
         &self,
         info: &SoaArrayInfo<'ctx>,
-        arr: PointerValue<'ctx>,
+        data: PointerValue<'ctx>,
         idx: inkwell::values::IntValue<'ctx>,
         out: PointerValue<'ctx>,
         site: &str,
-    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+    ) -> Result<(), String> {
         let struct_ty = self.shape_types.get(&info.shape_name).ok_or_else(|| {
             format!(
                 "soa gather: LLVM type for shape `{}` missing",
                 info.shape_name
             )
         })?;
-        let data = self.soa_data_ptr(arr, site)?;
-        let cap_c = self.i64().const_int(info.cap, false);
-        let in_bounds = self
-            .builder
-            .build_int_compare(IntPredicate::ULT, idx, cap_c, &format!("{site}_soa_ib"))
-            .map_err(|e| format!("soa gather cmp: {e}"))?;
-        let flag = self
-            .builder
-            .build_int_z_extend(in_bounds, self.i64(), &format!("{site}_soa_flag"))
-            .map_err(|e| format!("soa gather flag: {e}"))?;
-        let hit_bb = self.append_block(&format!("{site}_soa_hit"));
-        let oob_bb = self.append_block(&format!("{site}_soa_oob"));
-        let cont_bb = self.append_block(&format!("{site}_soa_cont"));
-        self.builder
-            .build_conditional_branch(in_bounds, hit_bb, oob_bb)
-            .map_err(|e| format!("soa gather br: {e}"))?;
-
-        self.builder.position_at_end(hit_bb);
         self.builder
             .build_memset(
                 out,
@@ -3601,6 +3574,58 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
                 .build_store(dst, v)
                 .map_err(|e| format!("soa gather store: {e}"))?;
         }
+        Ok(())
+    }
+
+    fn soa_gather_loop_element_into(
+        &self,
+        info: &SoaArrayInfo<'ctx>,
+        arr: PointerValue<'ctx>,
+        idx: inkwell::values::IntValue<'ctx>,
+        out: PointerValue<'ctx>,
+        site: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        let data = self.soa_data_ptr(arr, site)?;
+        self.soa_gather_hit_fields(info, data, idx, out, site)?;
+        Ok(self.i64().const_int(1, false))
+    }
+
+    /// Gather the FULL element at `idx` from the field segments into `out`
+    /// (the same shape-struct out buffer the AoS get path fills). Returns the
+    /// i64 has-flag with EXACT `ynz_array_get` OOB parity: flag 0 + `out`
+    /// zeroed (memset) on miss. The HIT path also memset-zeroes `out` before
+    /// the per-field stores so inter-field/tail struct padding bytes are
+    /// deterministically zero (a fresh-buffer byte image, never stale stack
+    /// garbage a raw-byte consumer — memcmp, byte-hash — could observe).
+    /// Bounds: `idx u< cap` — two's-complement
+    /// equivalent of the runtime's `idx < 0 || idx >= len` check (len == cap).
+    fn soa_gather_into(
+        &self,
+        info: &SoaArrayInfo<'ctx>,
+        arr: PointerValue<'ctx>,
+        idx: inkwell::values::IntValue<'ctx>,
+        out: PointerValue<'ctx>,
+        site: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        let data = self.soa_data_ptr(arr, site)?;
+        let cap_c = self.i64().const_int(info.cap, false);
+        let in_bounds = self
+            .builder
+            .build_int_compare(IntPredicate::ULT, idx, cap_c, &format!("{site}_soa_ib"))
+            .map_err(|e| format!("soa gather cmp: {e}"))?;
+        let flag = self
+            .builder
+            .build_int_z_extend(in_bounds, self.i64(), &format!("{site}_soa_flag"))
+            .map_err(|e| format!("soa gather flag: {e}"))?;
+        let hit_bb = self.append_block(&format!("{site}_soa_hit"));
+        let oob_bb = self.append_block(&format!("{site}_soa_oob"));
+        let cont_bb = self.append_block(&format!("{site}_soa_cont"));
+        self.builder
+            .build_conditional_branch(in_bounds, hit_bb, oob_bb)
+            .map_err(|e| format!("soa gather br: {e}"))?;
+
+        self.builder.position_at_end(hit_bb);
+        self.soa_gather_hit_fields(info, data, idx, out, site)?;
         self.builder
             .build_unconditional_branch(cont_bb)
             .map_err(|e| format!("{e}"))?;
@@ -3936,13 +3961,14 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         idx: inkwell::values::IntValue<'ctx>,
         soa: Option<&SoaArrayInfo<'ctx>>,
         source_offset: usize,
+        raise_with: FunctionValue<'ctx>,
         site: &str,
     ) -> Result<(), String> {
         let count = match soa {
             Some(info) => self.i64().const_int(info.cap, false),
             None => self.inline_array_count(arr, &format!("{site}_bound"))?,
         };
-        self.raise_unless_position_below_count(idx, count, source_offset, site)
+        self.raise_unless_position_below_count(idx, count, source_offset, raise_with, site)
     }
 
     fn raise_unless_fixed_position_exists(
@@ -3959,7 +3985,8 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         {
             return Ok(());
         }
-        self.raise_unless_position_below_count(idx, count, source_offset, site)
+        let raise_with = self.rt.panic_array_write_out_of_range;
+        self.raise_unless_position_below_count(idx, count, source_offset, raise_with, site)
     }
 
     fn raise_unless_position_below_count(
@@ -3967,6 +3994,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         idx: inkwell::values::IntValue<'ctx>,
         count: inkwell::values::IntValue<'ctx>,
         source_offset: usize,
+        raise_with: FunctionValue<'ctx>,
         site: &str,
     ) -> Result<(), String> {
         let position_exists = self
@@ -3989,7 +4017,7 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
             self.i32().const_int(column, false).into(),
         ];
         self.call_that_may_raise(
-            self.rt.panic_array_write_out_of_range,
+            raise_with,
             &raise_arguments,
             &Vec::new(),
             &format!("{site}_raise"),
@@ -4179,6 +4207,21 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         self.inline_array_get(arr, idx, out, elem_ty, elem_size, site)
     }
 
+    fn loop_elem_get_into(
+        &self,
+        arr: PointerValue<'ctx>,
+        idx: inkwell::values::IntValue<'ctx>,
+        out: PointerValue<'ctx>,
+        elem_ty: &Type,
+        site: &str,
+        soa: Option<&SoaArrayInfo<'ctx>>,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        if let Some(info) = soa {
+            return self.soa_gather_loop_element_into(info, arr, idx, out, site);
+        }
+        self.array_elem_get_into(arr, idx, out, elem_ty, site, None)
+    }
+
     fn inline_array_count(
         &self,
         arr: PointerValue<'ctx>,
@@ -4345,6 +4388,25 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         let flag = self.array_elem_get_into(arr, idx, out, elem_ty, site, soa)?;
         let bits = self.array_elem_bits_from_out(out, elem_ty, site)?;
         self.build_maybe_envelope(flag, bits, site)
+    }
+
+    fn array_elem_remove(
+        &self,
+        arr: PointerValue<'ctx>,
+        idx: inkwell::values::IntValue<'ctx>,
+        elem_ty: &Type,
+        site: &str,
+    ) -> Result<BasicValueEnum<'ctx>, String> {
+        let out = self.array_elem_out_buffer(elem_ty, site)?;
+        self.builder
+            .build_call(
+                self.rt.ynz_array_remove,
+                &[arr.into(), idx.into(), out.into()],
+                "",
+            )
+            .map_err(|err| format!("{site}: {err}"))?;
+        let bits = self.array_elem_bits_from_out(out, elem_ty, site)?;
+        self.i64_bits_to(bits, elem_ty)
     }
 
     /// The ONE shape byte-size lookup for the get-side ownership copies below —
@@ -8334,6 +8396,69 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         let flag = self.map_val_get_into(map, key, kind, out, site)?;
         let bits = self.array_elem_bits_from_out(out, val_ty, site)?;
         self.build_maybe_envelope(flag, bits, site)
+    }
+
+    fn map_val_remove_into(
+        &self,
+        map: PointerValue<'ctx>,
+        key: inkwell::values::BasicMetadataValueEnum<'ctx>,
+        kind: MapKeyKind,
+        out: PointerValue<'ctx>,
+        site: &str,
+    ) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        match kind {
+            MapKeyKind::String => {
+                let key_glue = self
+                    .rt
+                    .ynz_string_release
+                    .as_global_value()
+                    .as_pointer_value();
+                self.call_int(
+                    self.rt.ynz_map_remove_str,
+                    &[map.into(), key, out.into(), key_glue.into()],
+                    site,
+                )
+            }
+            MapKeyKind::Number => self.call_int(
+                self.rt.ynz_map_remove_decimal,
+                &[map.into(), key, out.into()],
+                site,
+            ),
+            MapKeyKind::Int => {
+                self.call_int(self.rt.ynz_map_remove, &[map.into(), key, out.into()], site)
+            }
+        }
+    }
+
+    fn map_val_remove_maybe(
+        &self,
+        map: PointerValue<'ctx>,
+        key: inkwell::values::BasicMetadataValueEnum<'ctx>,
+        kind: MapKeyKind,
+        val_ty: &Type,
+        site: &str,
+    ) -> Result<PointerValue<'ctx>, String> {
+        let out = self.array_elem_out_buffer(val_ty, site)?;
+        let flag = self.map_val_remove_into(map, key, kind, out, site)?;
+        let bits = self.array_elem_bits_from_out(out, val_ty, site)?;
+        let held_bits = if matches!(self.resolve_type(val_ty), Type::Shape { .. })
+            || self.is_inline_decimal(val_ty)
+        {
+            self.maybe_payload_stable_bits(
+                flag,
+                bits,
+                val_ty,
+                site,
+                PayloadCopy {
+                    heap: true,
+                    moved: true,
+                    take: false,
+                },
+            )?
+        } else {
+            bits
+        };
+        self.build_maybe_envelope(flag, held_bits, site)
     }
 
     /// Read the entry at insertion-order `pos` (the ONLY ynz_map_iter_get /
@@ -14053,7 +14178,7 @@ fn lower_sm_for<'ctx, 'g>(
             let dest_ptr = cg.embed_dest(var, var_slot)?;
             // SoA shape-embed: the gather honors the SAME out-pointer contract —
             // element bytes land DIRECTLY in the frame region.
-            let _flag = cg.array_elem_get_into(
+            let _flag = cg.loop_elem_get_into(
                 arr_cur,
                 idx_cur,
                 dest_ptr,
@@ -14071,7 +14196,7 @@ fn lower_sm_for<'ctx, 'g>(
             }
         } else {
             let out = cg.array_elem_out_buffer(&elem, "sm_a_get")?;
-            let _flag = cg.array_elem_get_into(
+            let _flag = cg.loop_elem_get_into(
                 arr_cur,
                 idx_cur,
                 out,
@@ -21284,6 +21409,7 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                     idx_val,
                     soa_info.as_ref(),
                     span.start,
+                    cg.rt.panic_array_write_out_of_range,
                     "arr_set",
                 )?;
                 Some((idx_val, soa_info))
@@ -21927,7 +22053,7 @@ fn lower_stmt_for<'ctx>(
         // from the buffer, so the reuse is invisible to them.
         let out = cg.array_elem_out_buffer(&elem, "for_get")?;
         let _flag =
-            cg.array_elem_get_into(arr_ptr, i, out, &elem, "for_get_call", soa_info.as_ref())?;
+            cg.loop_elem_get_into(arr_ptr, i, out, &elem, "for_get_call", soa_info.as_ref())?;
         let elem_val = cg.array_elem_from_out(out, &elem, "for_get")?;
         // The loop variable points at the element when nothing in the body writes the iterated
         // place (typeck's `non_owned_reads`); otherwise it owns a copy, released after its
@@ -22777,7 +22903,7 @@ fn lower_stmt_return<'ctx>(
                             // A `maybe` a Yinz function returned or a string `get` built owns its payload:
                             // the return passes it on, as the plain return does, instead of orphaning it.
                             let takes_a_fresh_payload =
-                                cg.is_user_call(expr) || is_fresh_maybe_string_call(cg, expr);
+                                cg.is_user_call(expr) || is_fresh_maybe_call(cg, expr);
                             let stable_bits = cg.maybe_payload_stable_bits(
                                 flag,
                                 bits,
@@ -23111,7 +23237,7 @@ fn lower_stmt_return<'ctx>(
                     // nothing else holds it: the return passes that payload on instead of copying
                     // it and orphaning the first.
                     let takes_a_fresh_payload =
-                        cg.is_user_call(expr) || is_fresh_maybe_string_call(cg, expr);
+                        cg.is_user_call(expr) || is_fresh_maybe_call(cg, expr);
                     let stable_bits = if minted {
                         cg.free_minted_maybe_cell(env_ptr, "ret_maybe")?;
                         bits
@@ -23391,7 +23517,7 @@ fn remember_fresh_payload_maybe<'ctx>(
     val: BasicValueEnum<'ctx>,
 ) {
     if val.is_pointer_value()
-        && (cg.is_user_call(expr) || is_fresh_maybe_string_call(cg, expr))
+        && (cg.is_user_call(expr) || is_fresh_maybe_call(cg, expr))
         && matches!(
             cg.resolve_type(&cg.expr_type(expr)),
             Type::Maybe { ref inner } if matches!(
@@ -23842,12 +23968,12 @@ fn release_owned_read<'ctx>(
     Ok(())
 }
 
-/// True when `expr` is `string.get(i)` or `string.graphemeAt(i)`: a `maybe<string>` whose string is a
-/// fresh allocation (`ynz_typeck::builtins::builtin_method_returns_fresh_maybe_string`), which a
+/// True when `expr` is `string.get(i)`, `string.graphemeAt(i)` or `map.remove(key)`: a `maybe` whose
+/// payload nobody else holds (`ynz_typeck::builtins::builtin_method_returns_fresh_maybe`), which a
 /// binding takes the way it takes a `maybe` a Yinz function returned.
-fn is_fresh_maybe_string_call(cg: &Cg<'_, '_>, expr: &Expr) -> bool {
+fn is_fresh_maybe_call(cg: &Cg<'_, '_>, expr: &Expr) -> bool {
     matches!(expr, Expr::MethodCall { receiver, method, .. }
-        if ynz_typeck::builtins::builtin_method_returns_fresh_maybe_string(&cg.expr_type(receiver), method))
+        if ynz_typeck::builtins::builtin_method_returns_fresh_maybe(&cg.expr_type(receiver), method))
 }
 
 /// Store the value of `expr` into the binding slot `slot` of `name`: an array or map goes through
@@ -23915,6 +24041,7 @@ fn store_binding_of_read_into<'ctx>(
                     .minted_maybe_copies
                     .contains(&(envelope.as_value_ref() as usize))
                 || cg.is_user_call(expr)
+                || is_fresh_maybe_call(cg, expr)
                 || cg.moves_element_out(expr);
             let owned = cg.maybe_to_owned(envelope, &inner, name)?;
             if !moved {
@@ -23932,7 +24059,7 @@ fn store_binding_of_read_into<'ctx>(
             matches!(inner, Type::String | Type::Shape { .. }) || cg.is_inline_decimal(&inner);
         if owns_payload
             && val.is_pointer_value()
-            && (cg.is_user_call(expr) || is_fresh_maybe_string_call(cg, expr))
+            && (cg.is_user_call(expr) || is_fresh_maybe_call(cg, expr))
         {
             let owned = cg.maybe_to_owned_taking(val.into_pointer_value(), &inner, name)?;
             return store(cg, owned.into(), ty, slot);
@@ -24990,6 +25117,15 @@ fn lower_expr_node<'ctx>(
                     // dispatch point — threaded into every method lowering.
                     let soa_info = cg.soa_expr_info(receiver);
                     let takes_out = cg.moves_element_out(expr);
+                    if method == "remove" {
+                        return lower_array_remove(
+                            cg,
+                            recv_val.into_pointer_value(),
+                            &elem,
+                            args,
+                            expr.span().start,
+                        );
+                    }
                     if method == "set" {
                         return lower_array_set(
                             cg,
@@ -25088,7 +25224,7 @@ fn lower_expr_node<'ctx>(
                         let arg_val = lower_expr(cg, &args[0])?;
                         lower_method_call_1arg(cg, recv_val, &recv_ty, method, arg_val)
                     } else {
-                        lower_method_call(cg, recv_val, &recv_ty, method)
+                        lower_method_call(cg, recv_val, &recv_ty, method, expr.span().start)
                     }
                 }
             }
@@ -36420,11 +36556,32 @@ fn lower_array_set<'ctx>(
     call_offset: usize,
 ) -> Result<BasicValueEnum<'ctx>, String> {
     let idx = lower_expr(cg, &args[0])?.into_int_value();
-    cg.raise_unless_array_position_exists(arr, idx, soa.as_ref(), call_offset, "arr_set_m")?;
+    let raise_with = cg.rt.panic_array_write_out_of_range;
+    cg.raise_unless_array_position_exists(
+        arr,
+        idx,
+        soa.as_ref(),
+        call_offset,
+        raise_with,
+        "arr_set_m",
+    )?;
     let val = lower_expr(cg, &args[1])?;
     let elem_ty = cg.expr_type(&args[1]);
     cg.array_elem_set(arr, idx, val, &elem_ty, "arr_set_m", soa.as_ref())?;
     Ok(cg.i64().const_zero().into())
+}
+
+fn lower_array_remove<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    arr: PointerValue<'ctx>,
+    elem: &Type,
+    args: &[Expr],
+    call_offset: usize,
+) -> Result<BasicValueEnum<'ctx>, String> {
+    let idx = lower_expr(cg, &args[0])?.into_int_value();
+    let raise_with = cg.rt.panic_array_remove_out_of_range;
+    cg.raise_unless_array_position_exists(arr, idx, None, call_offset, raise_with, "arr_remove")?;
+    cg.array_elem_remove(arr, idx, elem, "arr_remove")
 }
 
 fn lower_array_method<'ctx>(
@@ -37311,6 +37468,13 @@ fn lower_map_method<'ctx>(
             cg.map_val_set(map, key_operand, key_kind, val_val, val_ty, "ms")?;
             Ok(cg.i64().const_zero().into())
         }
+        "remove" => {
+            let key_val = lower_expr(cg, &args[0])?;
+            let key_expr_ty = cg.expr_type(&args[0]);
+            let key_operand = cg.map_key_operand(key_val, &key_expr_ty, key_kind)?;
+            let removed = cg.map_val_remove_maybe(map, key_operand, key_kind, val_ty, "mrm")?;
+            Ok(removed.into())
+        }
         other => Err(format!("map method `{other}` not yet lowered in P4b")),
     }
 }
@@ -38072,6 +38236,7 @@ fn lower_method_call<'ctx>(
     recv: BasicValueEnum<'ctx>,
     recv_ty: &Type,
     method: &str,
+    call_offset: usize,
 ) -> Result<BasicValueEnum<'ctx>, String> {
     match (recv_ty, method) {
         (Type::Int, "toNumber") => {
@@ -38097,9 +38262,20 @@ fn lower_method_call<'ctx>(
                 .builder
                 .build_alloca(cg.i128(), "f2n")
                 .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_call(cg.rt.decimal_from_float, &[recv.into(), out.into()], "")
-                .map_err(|e| format!("{e}"))?;
+            let (line, column) = line_and_column(&cg.globals.source_text, call_offset);
+            let arguments: [BasicValueEnum<'ctx>; 5] = [
+                recv,
+                out.into(),
+                cg.globals.source_file.as_pointer_value().into(),
+                cg.i32().const_int(line, false).into(),
+                cg.i32().const_int(column, false).into(),
+            ];
+            cg.call_that_may_raise(
+                cg.rt.decimal_from_float,
+                &arguments,
+                &Vec::new(),
+                "float_to_number",
+            )?;
             Ok(out.into())
         }
         (Type::Float, "toString") => to_c_string(cg, recv, &Type::Float).map(|p| p.into()),
@@ -39185,7 +39361,7 @@ mod errors_capable_release_tests {
         static OUTCOME: RefCell<Option<Result<bool, String>>> = const { RefCell::new(None) };
     }
 
-    const PROGRAM: &str = "shape Tag {\n  name: String\n  id: Int\n}\nfunction entrypoint() -> Nothing {\n  print(`x`)\n}\n";
+    const PROGRAM: &str = "export shape Tag {\n  name: String\n  id: Int\n}\nfunction entrypoint() -> Nothing {\n  print(`x`)\n}\n";
 
     fn probe(cg: &Cg<'_, '_>) {
         let payload = PAYLOAD

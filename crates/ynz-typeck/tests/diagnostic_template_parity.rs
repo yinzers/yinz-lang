@@ -67,7 +67,6 @@ const HAND_WRITTEN_RATCHET: &[&str] = &[
     "MissingReturn",
     "BannedKeyword",
     "BannedJargon",
-    "UnusedImport",
 ];
 
 fn check_rs_source() -> String {
@@ -1694,9 +1693,10 @@ fn fixed_return_length_unknown_is_rendered_from_the_registry() {
     assert_rendered(
         DiagnosticKind::FixedReturnLengthUnknown,
         "function frozen() -> Fixed<Int> {\n\
-           let items: Fixed<Int> = [1, 2]\n\
-           let longer = items.append(3)\n\
-           return longer\n\
+           return other()\n\
+         }\n\
+         function other() -> Fixed<Int> {\n\
+           return frozen()\n\
          }\n\
          function entrypoint() -> Nothing { print(1) }",
         &[
@@ -1704,8 +1704,7 @@ fn fixed_return_length_unknown_is_rendered_from_the_registry() {
             (
                 "reason",
                 "a `return` gives a list whose length is not known, for example one that comes \
-                 from a shape field, from `filter`, or from a function whose own length cannot \
-                 be worked out",
+                 from a shape field or from a function whose own length cannot be worked out",
             ),
             ("element", "Int"),
         ],
@@ -2079,4 +2078,246 @@ fn walked_list_written_in_loop_names_a_string_walk_a_string_suggestion_compiles(
         "letter in textCopy",
         "let textCopy = holder.text.copy()",
     ));
+}
+
+fn walked_array_remove_program(loop_header: &str, before_loop: &str) -> String {
+    format!(
+        "function entrypoint() -> Nothing {{\n\
+           let names: Array<String> = [`Alice`, `Bob`, `Carol`]\n\
+           {before_loop}\n\
+           for ({loop_header}) {{\n\
+             names.remove(0)\n\
+             print(name)\n\
+           }}\n\
+         }}"
+    )
+}
+
+#[test]
+fn low_array_remove_inside_a_loop_over_the_same_array_is_refused_with_the_registry_text_or_skips_items_silently(
+) {
+    assert_rendered(
+        DiagnosticKind::WalkedCollectionRemovedFromInLoop,
+        &walked_array_remove_program("name in names", ""),
+        &[
+            ("loopVariable", "name"),
+            ("walked", "names"),
+            ("walkedKind", "list"),
+            ("call", "names.remove(0)"),
+            ("removedFrom", "names"),
+            ("copyName", "namesCopy"),
+        ],
+    );
+}
+
+#[test]
+fn low_array_remove_suggestion_walk_a_copy_does_not_compile_or_refuses_removing_from_another_place()
+{
+    assert_compiles(&walked_array_remove_program(
+        "name in namesCopy",
+        "let namesCopy = names.copy()",
+    ));
+}
+
+fn walked_map_remove_program(loop_header: &str, before_loop: &str) -> String {
+    format!(
+        "shape Holder {{ table: Map<String, Int> }}\n\
+         function entrypoint() -> Nothing {{\n\
+           let holder: Holder = {{ table: {{ `p`: 1, `q`: 2 }} }}\n\
+           {before_loop}\n\
+           for ({loop_header}) {{\n\
+             if (entry.value > 1) {{\n\
+               holder.table.remove(entry.key)\n\
+             }}\n\
+           }}\n\
+         }}"
+    )
+}
+
+#[test]
+fn low_map_remove_inside_a_loop_over_the_same_map_field_is_refused_with_the_registry_text_or_skips_entries_silently(
+) {
+    assert_rendered(
+        DiagnosticKind::WalkedCollectionRemovedFromInLoop,
+        &walked_map_remove_program("entry in holder.table", ""),
+        &[
+            ("loopVariable", "entry"),
+            ("walked", "holder.table"),
+            ("walkedKind", "map"),
+            ("call", "holder.table.remove(entry.key)"),
+            ("removedFrom", "holder.table"),
+            ("copyName", "tableCopy"),
+        ],
+    );
+}
+
+#[test]
+fn low_map_remove_suggestion_walk_a_copy_does_not_compile_or_refuses_removing_from_another_place() {
+    assert_compiles(&walked_map_remove_program(
+        "entry in tableCopy",
+        "let tableCopy = holder.table.copy()",
+    ));
+}
+
+fn walked_removal_through_helper_program(
+    helper: &str,
+    call: &str,
+    loop_header: &str,
+    before_loop: &str,
+) -> String {
+    format!(
+        "{helper}\n\
+         function entrypoint() -> Nothing {{\n\
+           let names: Array<String> = [`Alice`, `Bob`, `Carol`]\n\
+           {before_loop}\n\
+           for ({loop_header}) {{\n\
+             {call}\n\
+             print(name)\n\
+           }}\n\
+         }}"
+    )
+}
+
+const REMOVING_HELPER: &str =
+    "function dropFirst(lend names: Array<String>) -> Nothing { names.remove(0) }";
+const REMOVING_GENERIC_HELPER: &str =
+    "function dropFirst<T>(lend items: Array<T>) -> Nothing { items.remove(0) }";
+const FORWARDING_HELPER: &str =
+    "function dropFirst(lend names: Array<String>) -> Nothing { names.remove(0) }\n\
+     function dropTwice(lend names: Array<String>) -> Nothing { dropFirst(names) }";
+
+#[test]
+fn high_helper_removing_from_the_walked_list_is_refused_with_the_registry_text_or_skips_items_silently(
+) {
+    assert_rendered(
+        DiagnosticKind::WalkedCollectionRemovedFromInLoop,
+        &walked_removal_through_helper_program(
+            REMOVING_HELPER,
+            "dropFirst(names)",
+            "name in names",
+            "",
+        ),
+        &[
+            ("loopVariable", "name"),
+            ("walked", "names"),
+            ("walkedKind", "list"),
+            ("call", "dropFirst(names)"),
+            ("removedFrom", "names"),
+            ("copyName", "namesCopy"),
+        ],
+    );
+}
+
+#[test]
+fn high_generic_helper_removing_from_the_walked_list_is_refused_or_skips_items_silently() {
+    assert_rendered(
+        DiagnosticKind::WalkedCollectionRemovedFromInLoop,
+        &walked_removal_through_helper_program(
+            REMOVING_GENERIC_HELPER,
+            "dropFirst<String>(names)",
+            "name in names",
+            "",
+        ),
+        &[
+            ("loopVariable", "name"),
+            ("walked", "names"),
+            ("walkedKind", "list"),
+            ("call", "dropFirst(names)"),
+            ("removedFrom", "names"),
+            ("copyName", "namesCopy"),
+        ],
+    );
+}
+
+#[test]
+fn high_helper_calling_a_removing_helper_is_refused_or_skips_items_silently() {
+    assert_rendered(
+        DiagnosticKind::WalkedCollectionRemovedFromInLoop,
+        &walked_removal_through_helper_program(
+            FORWARDING_HELPER,
+            "dropTwice(names)",
+            "name in names",
+            "",
+        ),
+        &[
+            ("loopVariable", "name"),
+            ("walked", "names"),
+            ("walkedKind", "list"),
+            ("call", "dropTwice(names)"),
+            ("removedFrom", "names"),
+            ("copyName", "namesCopy"),
+        ],
+    );
+}
+
+#[test]
+fn high_removal_suggestion_for_a_helper_does_not_compile_or_refuses_removing_from_another_place() {
+    assert_compiles(&walked_removal_through_helper_program(
+        REMOVING_GENERIC_HELPER,
+        "dropFirst<String>(names)",
+        "name in namesCopy",
+        "let namesCopy = names.copy()",
+    ));
+}
+
+#[test]
+fn high_helper_adding_to_the_walked_list_is_refused_though_the_loop_walks_the_original_count() {
+    let adding_helper =
+        "function grow<T>(lend items: Array<T>, give extra: T) -> Nothing { items.add(extra) }";
+    assert_compiles(&walked_removal_through_helper_program(
+        adding_helper,
+        "grow(names, name.copy())",
+        "name in names",
+        "",
+    ));
+}
+
+#[test]
+fn high_removal_from_a_list_that_holds_the_walked_list_is_refused_or_frees_the_walked_list() {
+    let source = "function entrypoint() -> Nothing {\n\
+           let grid: Array<Array<Int>> = [[1, 2], [3, 4]]\n\
+           for (cell in grid[0].or([])) {\n\
+             grid.remove(0)\n\
+             print(cell)\n\
+           }\n\
+         }";
+    assert_rendered(
+        DiagnosticKind::WalkedCollectionRemovedFromInLoop,
+        source,
+        &[
+            ("loopVariable", "cell"),
+            ("walked", "grid[0].or([])"),
+            ("walkedKind", "list"),
+            ("call", "grid.remove(0)"),
+            ("removedFrom", "grid"),
+            ("copyName", "gridCopy"),
+        ],
+    );
+}
+
+#[test]
+fn high_generic_helper_assigning_the_walked_list_is_refused_or_frees_the_list_being_read() {
+    let source = "function reset<T>(lend items: Array<T>, give fresh: Array<T>) -> Nothing { items = fresh }\n\
+         function entrypoint() -> Nothing {\n\
+           let names: Array<String> = [`Alice`, `Bob`]\n\
+           for (name in names) {\n\
+             reset(names, [`Zed`])\n\
+             print(name)\n\
+           }\n\
+         }";
+    assert_rendered(
+        DiagnosticKind::WalkedListWrittenInLoop,
+        source,
+        &[
+            ("loopVariable", "name"),
+            ("walked", "names"),
+            ("walkedKind", "list"),
+            (
+                "write",
+                "calls `reset(names, [`Zed`])`, which assigns `names`",
+            ),
+            ("released", "names"),
+            ("copyName", "namesCopy"),
+        ],
+    );
 }
