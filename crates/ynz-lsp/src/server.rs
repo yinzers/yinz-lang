@@ -799,11 +799,17 @@ fn run_and_publish_diagnostics(
 
     let check_output = ynz_typeck::queries::check_query(&state.db, sf);
     let lints = ynz_typeck::lint_query(&state.db, sf);
+    let project_lints = state.project_lints();
     let encoding = state.encoding;
 
     // Group diagnostics by their span.file (the file where the error physically lives).
     let mut by_file: HashMap<String, Vec<lsp_types::Diagnostic>> = HashMap::new();
-    for d in check_output.diagnostics.iter().chain(lints.iter()) {
+    for d in check_output
+        .diagnostics
+        .iter()
+        .chain(lints.iter())
+        .chain(project_lints.iter())
+    {
         let file_uri = path_to_uri(&d.span.file);
         let file_uri = file_uri.as_ref().unwrap_or(uri); // fall back to editing file
 

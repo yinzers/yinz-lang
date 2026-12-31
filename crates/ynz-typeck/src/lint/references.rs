@@ -360,3 +360,9 @@ impl Collector {
         }
     }
 }
+
+pub(super) fn names_in_type(ty: &Type) -> Vec<String> {
+    let mut mentions = TypeMentions::default();
+    mentions_in_type(ty, &mut mentions);
+    mentions.names.into_iter().map(str::to_string).collect()
+}

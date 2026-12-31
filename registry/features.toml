@@ -3103,8 +3103,8 @@ why_template = "A call to `{function}` passes {count} values by position, and tw
 since = "v0.4"
 design_doc = "docs/internal/implementation/IMP-linting.md"
 
-# v0.4 Tier 2 "unused" warnings (card #4356). `unused-exports` is not here: it needs the
-# whole project, and its place in v0.4 waits on Chief (IMP-linting.md "v0.4 Rule Audit").
+# v0.4 Tier 2 "unused" warnings (card #4356). `unused-exports` needs the whole project, so it
+# has no LintPass: `project_lint` reports it (IMP-linting.md "v0.4 Rule Audit").
 [[lint_rule]]
 name = "unused-imports"
 severity = "warning"
@@ -3142,6 +3142,16 @@ description = "A shape or options declaration that is not exported and is never 
 what_template = "The {kind} `{name}` is never used in this file, and it is not exported, so no other file can use it."
 what_instead_template = "Delete `{name}`, use it where a value of it was meant to go, or write `export` before it if other files should use it."
 why_template = "No value of `{name}` is ever made or named anywhere, so it only adds something to read and to keep in step with the code around it."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "unused-exports"
+severity = "warning"
+description = "An exported function, shape, options or constant that no other file in the project imports, in a project that has an `entrypoint`."
+what_template = "The {kind} `{name}` is exported, but no other file in this project uses it."
+what_instead_template = "Remove the word `export` before `{name}` so only this file can use it, delete `{name}` if nothing needs it, or import it in the file that should use it.{if_only_export}"
+why_template = "This project has an `entrypoint`, so it is a program, not a library: only its own files can import `{name}`, and none of them does. An export that nobody imports suggests to readers that something depends on it, so they hesitate to change or remove it."
 since = "v0.4"
 design_doc = "docs/internal/implementation/IMP-linting.md"
 

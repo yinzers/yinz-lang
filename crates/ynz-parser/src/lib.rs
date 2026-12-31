@@ -34,7 +34,7 @@ pub mod trivia;
 pub mod type_positions;
 pub use parser::infix_bp;
 
-pub use db::{BuildMode, BuildModeFlags, CompilerDb, SourceFile, SourceFileRegistry};
+pub use db::{BuildMode, BuildModeFlags, CompilerDb, ProjectFiles, SourceFile, SourceFileRegistry};
 pub use lexer::{is_ident_byte, lex_with_trivia};
 pub use queries::{lex_query, parse_query, LexOutput, ParseOutput};
 pub use token::{Spanned, Token};
