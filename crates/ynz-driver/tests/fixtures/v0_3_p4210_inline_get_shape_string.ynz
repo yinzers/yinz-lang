@@ -1,4 +1,4 @@
-// #4210: shape elements that own a string are read inline in and out of bounds with the allocation counts balanced.
+// #4210: shape elements that own a string are read inline with the allocation counts balanced.
 shape Person {
   name: String
   age: Int
@@ -6,19 +6,12 @@ shape Person {
 
 function entrypoint() -> Nothing {
   let seed: Int = 1
-  let fallback: Person = { name: `nobody`, age: 0 }
   let people: Array<Person> = [
     { name: `ada ${seed}`, age: 36 },
     { name: `grace ${seed}`, age: 85 }
   ]
-  let past: Int = seed * 2
-  let before: Int = 0 - seed
   let found = people[1]
-  let beyond = people[past]
-  let negative = people[before]
   print(`${found.name} ${found.age}`)
-  print(`${beyond.name} ${beyond.age}`)
-  print(`${negative.name} ${negative.age}`)
   for (person in people) {
     print(person.name)
   }

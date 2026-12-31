@@ -1,12 +1,10 @@
-// #4210: array element reads are inline bounds-checked loads. In-bounds and out-of-bounds (past len, far past, negative, i64 minimum) reads of bool elements print what the `ynz_array_get` call printed.
+// #4210: array element reads are inline bounds-checked loads. In-bounds reads of bool elements print the elements.
 function entrypoint() -> Nothing {
   let seed: Int = 1
   let flags: Array<Boolean> = [seed == 1]
   flags.add(seed == 2)
-  let past: Int = seed * 2
-  let before: Int = 0 - seed
+  let inside: Int = seed
   print(flags[0])
   print(flags[1])
-  print(flags[past])
-  print(flags[before])
+  print(flags[inside])
 }

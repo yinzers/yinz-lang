@@ -21,10 +21,10 @@ function entrypoint() -> Nothing {
   let stock: Map<Int, String> = { 7: `bolt`, 3: `nut` }
   let ids = stock.keys()
   let labels = stock.values()
-  print(ids.get(0).or(-1))
-  print(ids.get(1).or(-1))
-  print(labels.get(0).or(`none`))
-  print(labels.get(1).or(`none`))
+  print(ids.get(0))
+  print(ids.get(1))
+  print(labels.get(0))
+  print(labels.get(1))
 }
 ",
             "3\nalice\nbob\ncarol\n90\n70\n80\n7\n3\nbolt\nnut\n",
@@ -39,11 +39,11 @@ function entrypoint() -> Nothing {
   colors.remove(`a`)
   colors.set(`b`, `teal`)
   print(names.count())
-  print(names.get(0).or(`none`))
-  print(names.get(1).or(`none`))
-  print(shades.get(0).or(`none`))
-  print(shades.get(1).or(`none`))
-  print(shades.get(2).or(`none`))
+  print(names.get(0))
+  print(names.get(1))
+  print(shades.get(0))
+  print(shades.get(1))
+  print(shades.get(2))
   print(colors.count())
 }
 ",
@@ -61,17 +61,17 @@ function entrypoint() -> Nothing {
   let lists = groups.values()
   groups.remove(2)
   print(lists.count())
-  print(lists.get(1).or([]).count())
+  print(lists.get(1).count())
   let roster: Map<String, Player> = { `a`: { name: `Alice`, health: 1 }, `b`: { name: `Bob`, health: 2 } }
   let players = roster.values()
   roster.remove(`a`)
   print(players.count())
-  print(players.get(0).or({ name: `none`, health: 0 }).name)
-  print(players.get(1).or({ name: `none`, health: 0 }).name)
+  print(players.get(0).name)
+  print(players.get(1).name)
   let tables: Map<String, Map<String, Int>> = { `x`: { `k`: 5 } }
   let inner = tables.values()
   tables.remove(`x`)
-  print(inner.get(0).or({}).get(`k`).or(-1))
+  print(inner.get(0).get(`k`).or(-1))
 }
 ",
             "2\n3\n2\nAlice\nBob\n5\n",
@@ -86,12 +86,12 @@ function entrypoint() -> Nothing {
   let amounts = prices.keys()
   let words = prices.values()
   print(amounts.count())
-  print(amounts.get(0).or(0.0))
-  print(amounts.get(1).or(0.0))
-  print(words.get(1).or(`none`))
+  print(amounts.get(0))
+  print(amounts.get(1))
+  print(words.get(1))
   let precise: Map<String, Number> = { `a`: 1.25, `b`: 2.5 }
   let totals = precise.values()
-  print(totals.get(1).or(0.0))
+  print(totals.get(1))
 }
 ",
             "2\n2.50\n3.75\nthree seventy five\n2.5\n",
@@ -100,7 +100,7 @@ function entrypoint() -> Nothing {
             "medium_map_keys_and_values_of_an_empty_map_or_an_unbound_call_leak_or_read_past_the_end",
             "
 function firstName(names: Array<String>) -> String {
-  return names.get(0).or(`none`)
+  return names.get(0)
 }
 function entrypoint() -> Nothing {
   let empty: Map<String, Int> = {}

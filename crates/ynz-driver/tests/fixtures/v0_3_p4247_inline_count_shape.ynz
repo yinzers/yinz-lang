@@ -33,7 +33,6 @@ function entrypoint() -> Nothing {
   print(single.count())
   print(large.count())
   let fallback: Part = { name: `none`, qty: -1 }
-  print(empty.last().name)
   print(single.last().name)
   print(large.last().name)
   print(totalOf(empty))

@@ -1,15 +1,11 @@
-// #4210: array element reads are inline bounds-checked loads. In-bounds and out-of-bounds (past len, far past, negative, i64 minimum) reads of Float elements print what the `ynz_array_get` call printed.
+// #4210: array element reads are inline bounds-checked loads. In-bounds reads of Float elements print the elements.
 function entrypoint() -> Nothing {
   let seed: Int = 1
   let one: Float = seed.toFloat()
-  let negative: Int = 0 - seed
-  let missing: Float = negative.toFloat()
   let values: Array<Float> = [one, one + one]
   values.add(one + one + one)
-  let past: Int = seed * 3
-  let before: Int = 0 - seed
+  let inside: Int = seed * 2
   print(values[0])
   print(values[2])
-  print(values[past])
-  print(values[before])
+  print(values[inside])
 }

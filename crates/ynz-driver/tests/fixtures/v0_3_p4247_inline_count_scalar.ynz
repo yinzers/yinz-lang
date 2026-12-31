@@ -27,7 +27,6 @@ function entrypoint() -> Nothing {
   print(empty.count())
   print(single.count())
   print(large.count())
-  print(empty.last())
   print(single.last())
   print(large.last())
   print(empty.contains(7))

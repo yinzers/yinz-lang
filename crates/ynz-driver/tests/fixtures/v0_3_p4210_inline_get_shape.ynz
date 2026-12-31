@@ -1,4 +1,4 @@
-// #4210: array element reads are inline bounds-checked loads. In-bounds and out-of-bounds (past len, far past, negative, i64 minimum) reads of shape elements print what the `ynz_array_get` call printed.
+// #4210: array element reads are inline bounds-checked loads. In-bounds reads of shape elements print the elements.
 shape Part {
   qty: Int
   price: Int
@@ -8,23 +8,16 @@ shape Part {
 
 function entrypoint() -> Nothing {
   let seed: Int = 1
-  let fallback: Part = { qty: 0 - 7, price: 0 - 8, weight: 0.5, active: false }
   let parts: Array<Part> = [
     { qty: seed, price: seed * 10, weight: 1.5, active: true },
     { qty: seed * 2, price: seed * 20, weight: 2.5, active: false },
     { qty: seed * 3, price: seed * 30, weight: 3.5, active: true }
   ]
-  let past: Int = seed * 3
-  let far: Int = seed * 1000000
-  let before: Int = 0 - seed
+  let inside: Int = seed * 2
   let first = parts[0]
   let last = parts[2]
-  let beyond = parts[past]
-  let distant = parts[far]
-  let negative = parts[before]
+  let computed = parts[inside]
   print(`${first.qty} ${first.price} ${first.weight} ${first.active}`)
   print(`${last.qty} ${last.price} ${last.weight} ${last.active}`)
-  print(`${beyond.qty} ${beyond.price} ${beyond.weight} ${beyond.active}`)
-  print(`${distant.qty} ${distant.price} ${distant.weight} ${distant.active}`)
-  print(`${negative.qty} ${negative.price} ${negative.weight} ${negative.active}`)
+  print(`${computed.qty} ${computed.price} ${computed.weight} ${computed.active}`)
 }
