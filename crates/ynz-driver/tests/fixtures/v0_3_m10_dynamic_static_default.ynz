@@ -1,0 +1,17 @@
+shape Speaker {
+  speak(share self) -> Int
+}
+
+shape Cat follows Speaker {
+  lives: Int
+  name: String
+}
+
+function speak(share self: Cat) -> Int {
+  return self.lives
+}
+
+function entrypoint() -> Nothing {
+  let tom: Cat = { lives: 9, name: `tom` }
+  print(`${tom.speak()}`)
+}

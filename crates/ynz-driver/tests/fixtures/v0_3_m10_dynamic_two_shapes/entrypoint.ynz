@@ -1,0 +1,22 @@
+import { Speaker } from `speaker`
+import { Cat } from `cat`
+import { Dog } from `dog`
+
+function introduce(speaker: dynamic Speaker) -> Nothing {
+  print(`${speaker.speak()}`)
+  print(speaker.label(`hello `))
+}
+
+function entrypoint() -> Nothing {
+  let tom: Cat = { lives: 9, name: `tom` }
+  let rex: Dog = { barks: 3, name: `rex` }
+  introduce(tom)
+  introduce(rex)
+  let crowd: Array<dynamic Speaker> = []
+  crowd.add(tom)
+  crowd.add(rex)
+  print(`${crowd.count()}`)
+  for (item in crowd) {
+    print(item.label(`crowd `))
+  }
+}

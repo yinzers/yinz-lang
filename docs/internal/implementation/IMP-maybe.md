@@ -50,7 +50,7 @@ The lowering is chosen per concrete T at monomorphization time. The decision is 
 | `Array<U>` (heap array header) | Null-pointer | `*Array<U>` (null = none) | Pointer = discriminator |
 | `Map<K, V>` (heap map header) | Null-pointer | `*Map<K, V>` | Same as `Array<U>` |
 | `Pair<A, B>` and other generic shapes with no pointer field | Tagged union | `struct { i1 has_value, Pair<A, B> value }` | No pointer to repurpose; explicit tag required |
-| `dynamic Foo` (fat pointer: data + vtable) | Null-pointer on DATA slot | `struct { *T data, *Vtable vt }` (data == null → none) | Data-pointer is the natural sentinel; vtable ignored when none |
+| `dynamic Foo` (pointer to a `{ data, table }` pair; not built, see [`IMP-type-system.md`](IMP-type-system.md)) | Null-pointer | `*Pair` (null = none) | A `dynamic` value is one pointer to its pair, so null is the sentinel; `Maybe<dynamic Foo>` is refused until built |
 | `String` (heap-allocated UTF-8 bytes) | Null-pointer | `*String` (null = none) | Same as heap shape pointer |
 | `Maybe<Maybe<T>>` (nested) | **REJECTED at typeck** — compile error | — | Nested maybe forces a 2-bit tag; almost always a code smell. Compile error suggests flattening. |
 | All other generic-shape instantiations | Tagged union | `struct { i1 has_value, ShapeT value }` | Default — safe but slightly more memory than null-pointer when applicable |

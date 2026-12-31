@@ -7,8 +7,8 @@
 //
 // The free-fn gate at check.rs checks `current_fn_suspends` before emitting the
 // can't-infer error. Because relay() is non-suspending, the gate must NOT fire.
-// Typeck must pass clean; any failure here must be a codegen error (dynamic dispatch
-// codegen is deferred to M4 P4), never a can't-infer typeck error.
+// Typeck must pass clean, and the whole program builds (dynamic dispatch
+// codegen is lowered), never with a can't-infer typeck error.
 //
 // This guards the check.rs free-fn gate against an R2-style over-fire where
 // dropping the current_fn_suspends guard would cause non-suspending callers to

@@ -25,6 +25,7 @@ source $HOME/.cargo/env
 | **M6** | ✅ shipped | `options`, union types (`\|`), `Maybe<T>`, `is` narrowing |
 | **M7** | ✅ shipped | full Unicode strings, interpolation, `errors` keyword + cascades, `Iterable<T>` / `FallibleIterable<T>` |
 | **M8** | ✅ shipped | modules (`import`/`export`), doc comments (`///`), `sensitive`, `wait`/`background` concurrency keywords, bignum `Number<N>` for N > 34 |
+| **v0.3-M10** | ✅ shipped | calls through `dynamic Contract`: two shapes from two files follow the imported `Announceable` contract and share one `Array<dynamic Announceable>` (`services/homerun.ynz`, `services/pierogirace.ynz`) |
 
 ## Deferred features (placeholders in source)
 

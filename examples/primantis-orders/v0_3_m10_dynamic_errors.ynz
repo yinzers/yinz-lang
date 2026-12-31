@@ -1,0 +1,95 @@
+shape Speaker {
+  speak(share self) -> Int
+}
+
+shape Ranked {
+  beats(share self, share other: Self) -> Boolean
+}
+
+shape Closer {
+  close(give self) -> Nothing
+}
+
+shape Cat follows Speaker, Ranked, Closer {
+  lives: Int
+}
+
+shape Rock {
+  weight: Int
+}
+
+function speak(share self: Cat) -> Int {
+  return self.lives
+}
+
+function beats(share self: Cat, share other: Cat) -> Boolean {
+  return self.lives > other.lives
+}
+
+function close(give self: Cat) -> Nothing {
+  print(`closed`)
+}
+
+shape Kennel {
+  resident: dynamic Speaker
+}
+
+function compareBoth(first: dynamic Ranked) -> Nothing {
+  print(`compared`)
+}
+
+function closeIt(item: dynamic Closer) -> Nothing {
+  print(`closing`)
+}
+
+function pickOne(cat: Cat) -> dynamic Speaker {
+  return cat
+}
+
+function maybeOne(held: Maybe<dynamic Speaker>) -> Nothing {
+  print(`maybe`)
+}
+
+function keyedOne(held: Map<String, dynamic Speaker>) -> Nothing {
+  print(`keyed`)
+}
+
+function eitherOne(held: dynamic Speaker | Int) -> Nothing {
+  print(`either`)
+}
+
+function queueOne(held: Channel<dynamic Speaker>) -> Nothing {
+  print(`queued`)
+}
+
+function giveAway(give item: dynamic Speaker) -> Nothing {
+  print(`given`)
+}
+
+function keepTwice(item: dynamic Speaker) -> Nothing {
+  let again = item
+  print(`${again.speak()}`)
+}
+
+function rockToSpeaker(give rock: Rock) -> Nothing {
+  let heard: dynamic Speaker = rock
+  print(`${heard.speak()}`)
+}
+
+function readAt(crowd: Array<dynamic Speaker>) -> Nothing {
+  print(`${crowd[0].speak()}`)
+}
+
+function firstOf(crowd: Array<dynamic Speaker>) -> Nothing {
+  let found = crowd.first()
+  print(`found`)
+}
+
+function pausing(item: dynamic Speaker) -> Nothing {
+  sleep(10)
+  print(`${item.speak()}`)
+}
+
+function entrypoint() -> Nothing {
+  print(`gallery`)
+}
