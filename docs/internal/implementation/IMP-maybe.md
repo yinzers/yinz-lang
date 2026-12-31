@@ -50,7 +50,7 @@ Text a user reads (docs, diagnostics, hovers) names the type `Maybe<T>` or says 
 
 `Maybe<T>` is the return type of `.get()` on a `Map<K, V>` and a `String`, so it belongs to the generics engine and not to the narrowing features (unions, `options`, `is Type`). `Map<String, Int>.get(key)` returns `Maybe<Int>`, and a missing key gives `none`, not a runtime panic. A list read (`Array<T>`, `Fixed<T>`) does not give a `Maybe`: it gives the item itself and stops the task on a position that holds no item (Chief's ruling, option B).
 
-`Maybe<T>` and `T | none` are designed to be one type (the union form rewritten to `Maybe<T>` at type resolution, so there is one encoding). **Built today:** `T | none` stays a plain union (`ast_type_to_type` in `crates/ynz-typeck/src/check.rs` does not rewrite it), so only write `Maybe<T>` where the lowering table below must apply.
+`Maybe<T>` and `T or Nothing` are designed to be one type (the union form rewritten to `Maybe<T>` at type resolution, so there is one encoding). **Built today:** `T or Nothing` stays a plain union (`ast_type_to_type` in `crates/ynz-typeck/src/check.rs` does not rewrite it), so only write `Maybe<T>` where the lowering table below must apply.
 
 ---
 
