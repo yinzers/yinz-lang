@@ -1,3 +1,4 @@
+mod int_loop_checks_batched;
 mod int_overflow_checks_removed;
 mod long_parameter_list;
 mod naming_case;
@@ -16,6 +17,7 @@ use super::{context::LintAnalyses, pass::LintPass};
 pub fn builtin_passes() -> Vec<Box<dyn LintPass>> {
     vec![
         Box::new(long_parameter_list::LongParameterList),
+        Box::new(int_loop_checks_batched::IntLoopChecksBatched),
         Box::new(int_overflow_checks_removed::IntOverflowChecksRemoved),
         Box::new(prefer_fixed_when_immutable::PreferFixedWhenImmutable),
         Box::new(unused_imports::UnusedImports),

@@ -237,6 +237,7 @@ Rows marked *pending Chief* are proposals that wait for Chief's confirmation; th
 | `single-letter-variables` | missing | ships; fires only when a name can be taken from the initializer |
 | `magic-numbers` | missing | ships; exempts `const` initializers and literal data |
 | `duplicate-code` | missing | ships per file: structurally equal functions after renaming locals, above a minimum size |
+| `int-loop-checks-batched` | One per loop that codegen checks for overflow once after the loop (a pure `Int` accumulation `for` loop over a struct-of-arrays list, found by `int_loop_batching.rs`). Codegen promotion plus lint, no IDE hint (no typeable form). A `LintPass` in `lint/passes/` reading the loop facts through `LintAnalyses.int_ranges`. See [`IMP-numeric-types.md`](IMP-numeric-types.md) "`Int` Accumulation Loops: One Batched Overflow Check" |
 | `debug-prints-in-production` | missing | not in v0.4: the `log` module ships in v0.11, which names the rule `prefer-log-over-print` (pending Chief) |
 | `large-background-copy` | warnings, `check.rs` (explicit `.copy()` and compiler-chosen copy) | ships as a warning (the code's tier); register existing sites (pending Chief) |
 

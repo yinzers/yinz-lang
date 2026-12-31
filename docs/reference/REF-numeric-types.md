@@ -196,6 +196,17 @@ function entrypoint() -> Nothing {
 
 This prints `3997`. Here `total` can never get near `Int.max`, so none of the three additions is checked. If `reps` is only known while the program runs, such as a function parameter, the additions that use it keep their check. The program prints the same output and stops with the same error either way. The suggestion `int-overflow-checks-removed` tells you when a loop limit you wrote made this possible. There is nothing to change.
 
+A loop that adds up fields of a long list keeps every check too, but the compiler may check once after the loop instead of on every addition:
+
+```ynz
+let total = 0
+for (player in players) {
+  total = total + player.gold + player.level
+}
+```
+
+If any sum would have gone too big, you get the same error on the same line as with a check on every addition. The suggestion `int-loop-checks-batched` tells you when this happens. There is nothing to change; keep the body of the loop to additions and subtractions to keep the speed.
+
 ---
 
 ## When to use which

@@ -10,6 +10,7 @@ use crate::{
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BatchedLoop {
+    pub array_name: String,
     pub accumulators: Vec<String>,
     pub terms_per_iteration: u64,
     pub function_name_start: usize,
@@ -147,6 +148,7 @@ fn qualifying_loop(
     }
 
     Some(BatchedLoop {
+        array_name: array_name.clone(),
         accumulators,
         terms_per_iteration,
         function_name_start: function.name_span.start,
