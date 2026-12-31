@@ -337,7 +337,6 @@ r1_producers_high_case! {
     a_string_character_read_frees_the_string_it_built => {
         assert_strings_balanced_and_clean("c7r1_string_get", STRING_CHARACTER_READS, "111\n");
     }
-    // case: Bug (High: leak): a plain string a character read built was stored in an array literal, `add` or a shape field, returned, reassigned or given, and each of those copied it again or freed it twice.
     a_string_character_read_stored_returned_or_given_is_owned_once => {
         assert_strings_balanced_and_clean(
             "c7r1_string_get_handed_over",
