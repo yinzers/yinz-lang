@@ -19,13 +19,34 @@ User spec: [`docs/reference/REF-errors.md`](../../reference/REF-errors.md)
 
 ## `errors` Keyword — No try/catch, No Result Types
 
-No try/catch. No Result types. No `?` operator. Functions that can fail declare `errors` after their return type. Auto-propagation in `errors` functions. Compile-time enforcement in non-errors functions.
+No try/catch. No Result types. No `?` operator. Functions that can fail declare `errors` after their return type. Auto-propagation in `errors` functions. Compile-time enforcement in non-errors functions, a dropped result included (see "An Ignored Failure Does Not Compile").
 
 Decided: try/catch, Result types and the `?` operator rejected.
 
 **Why `errors` works**: Keeps the contract at the function boundary with zero boilerplate inside `errors` functions. Auto-propagation handles the common case (let failures cascade to the caller). Explicit handling is required when the function doesn't auto-propagate, enforced at compile time.
 
-**`Maybe` vs `errors`**: Distinct concepts. `Maybe<T>` = value might not exist (absence, not failure). `-> T errors` = function might fail (failure with a message and call trace). A function can have both: `-> Maybe<User> errors` means "might fail AND might not find a user."
+**`Maybe` vs `errors`**: Distinct concepts. `Maybe<T>` = value might not exist (absence, not failure). `-> T errors` = function might fail (failure with a message and call trace). A function can have both: `-> Maybe<User> errors` means "might fail AND might not find a user." The three words around absence stay three ideas (`Maybe<T>`, `none`, `Nothing`); see [`IMP-maybe.md`](IMP-maybe.md) "Three ideas, three words".
+
+---
+
+## An Ignored Failure Does Not Compile (designed, not built)
+
+A failure is handled, passed up to the caller, or given a fallback. It is never dropped. Golden Rule 2: "No silent runtime failure."
+
+| Where the call sits | A call to an `errors` function whose result is… | What happens |
+|---|---|---|
+| Plain function | checked (`.failed()`) or given a fallback (`.or(default)`) | compiles |
+| Plain function | a bare statement, or bound by a `let` that is never read | **compile error** |
+| `errors` function | a bare statement | the failure goes up to the caller, as a bare `send` does today |
+| `errors` function | bound by a `let` that is never read | **compile error**: no later use exists to carry the failure up |
+
+The error follows the three-part teaching format and names the three ways to handle the failure: mark the function `errors`, give a fallback, or check `.failed()`.
+
+**What ships today:** the checker refuses an `errors` result only where its success value is used (printed, or passed as an argument). The `Stmt::Expr` arm of `check_stmts` in `crates/ynz-typeck/src/check.rs` runs `infer_expr` on a bare call and records an exit edge only for a channel `send` in an `errors` function, so a bare call in a plain function compiles with no diagnostic, and an unused `let` compiles with only the `unused-variables` warning, whose advice (delete `let unused =`) leaves a bare call. A bare `send` on a closed channel in a plain function is the same hole.
+
+**Not decided here:** the word for a deliberate discard (a failure the caller knowingly drops, such as a `send` to a channel that may be closed). Until Chief confirms that word, the design names none: a caller handles the failure, passes it up or gives a fallback.
+
+**Cost:** compile time only. One check per function body, incremental per function through the same flow facts as `.failed()`. No runtime part, so it works in `--kernel`. The emitted code does not change. A `Maybe` result left unread stays legal: absence is a normal outcome, not a failure.
 
 ---
 
