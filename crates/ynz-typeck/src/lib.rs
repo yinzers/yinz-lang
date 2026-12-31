@@ -120,7 +120,7 @@ pub use inlay_hint_passes::{
     ParallelGroupHint, PromotionHint, PromotionKind, TypeHint, WaitPointHint,
 };
 pub use intrinsics::PrimitiveIntrinsicTable;
-pub use lint::{builtin_dispatch, lint_query};
+pub use lint::{builtin_dispatch, lint_query, project_lint_query, PROJECT_LINT_RULES};
 pub use lints::{effective_severity, lint_diagnostic, severity_for_registry_value};
 pub use may_block::suspends_set_for_test as may_block_suspends_set;
 pub use queries::{

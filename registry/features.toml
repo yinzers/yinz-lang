@@ -3099,8 +3099,8 @@ why_template = "A call to `{function}` passes {count} values by position, and tw
 since = "v0.4"
 design_doc = "docs/internal/implementation/IMP-linting.md"
 
-# v0.4 Tier 2 "unused" warnings (card #4356). `unused-exports` is not here: it needs the
-# whole project, and its place in v0.4 waits on Chief (IMP-linting.md "v0.4 Rule Audit").
+# v0.4 Tier 2 "unused" warnings (card #4356, #4447). `unused-exports` reads every file of the
+# project, so it is reported by `project_lint_query`, not by a per-file pass.
 [[lint_rule]]
 name = "unused-imports"
 severity = "warning"
@@ -3108,6 +3108,16 @@ description = "A name brought in with `import` that nothing in the file uses."
 what_template = "`{name}` is imported but never used."
 what_instead_template = "Remove `{name}` from the import list, or use it somewhere in this file."
 why_template = "Unused imports add noise — every import signals to readers that this file depends on that symbol."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "unused-exports"
+severity = "warning"
+description = "A function, shape or options type marked `export` that no other file in the project imports, re-exports or reaches through a namespace import."
+what_template = "`{name}` is marked `export`, but no other file in this project imports it."
+what_instead_template = "Remove `export` from `{name}` if only this file uses it, delete `{name}` if nothing uses it, or import it in the file that needs it."
+why_template = "`export` tells readers that other files depend on `{name}`, so every reader has to wonder where. An `export` that nothing imports points at nothing."
 since = "v0.4"
 design_doc = "docs/internal/implementation/IMP-linting.md"
 

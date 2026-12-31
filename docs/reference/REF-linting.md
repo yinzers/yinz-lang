@@ -437,6 +437,20 @@ function entrypoint() -> Nothing {
 
 Delete `follows Greeter`, or use the contract: call `greet`, or take a `dynamic Greeter` parameter. An exported shape is never reported, because other files may use it.
 
+**Unused export:**
+
+```ynz
+export function helper() -> Int {
+  return 1
+}
+```
+
+```
+`helper` is marked `export`, but no other file in this project imports it.
+```
+
+Remove `export` if only this file uses it, delete the function if nothing uses it, or import it in the file that needs it. Importing the module as a namespace, re-exporting the name, or naming it in the signature of an export that is used all count as using it. The rule runs when you build a project (a folder with a `yinz.toml`) whose files include the `entrypoint` function. A library has no `entrypoint`, so its exports are never reported, and neither is a single file built on its own.
+
 **A banned keyword:**
 
 ```ynz
@@ -522,6 +536,25 @@ function entrypoint() -> Nothing {
 ```
 
 Nothing needs to change. To keep this speed, write every change to the string with the string first, and give it no other value after it is created. A change that puts the new text in front, or gives the string another value, builds a new string on every pass, and the rule stays silent.
+
+**A map that only its written keys use.** The rule `prefer-shape-when-static-keys` fires on a `Map<String, V>` of `Int`, `Float` or `Boolean` that you build from a list of keys like `{ `alice`: 90 }`, when the function reads it only as `scores[`alice`].or(0)` or `scores.get(`alice`).or(0)` and writes it only as `scores[`alice`] = 95` or `scores.set(`alice`, 95)`, always with a key from that list. The compiler stores such a map as one fixed place per key, so each read is one step instead of a lookup. The IDE underlines the `Map` you wrote, and the lightbulb action *Write a shape instead of a Map* declares the shape, types the variable with it and rewrites every read and write:
+
+```ynz
+function entrypoint() -> Nothing {
+  let scores: Map<String, Int> = { `alice`: 90, `bob`: 85 }
+  scores[`bob`] = 88
+  print(scores[`alice`].or(0))
+}
+```
+
+```
+Declare a `shape` with one field per key, `shape Scores {
+  alice: Int
+  bob: Int
+}`, write the binding as `let scores: Scores = { alice: 90, bob: 85 }`, and write each key as a field: `scores[`bob`] = 88` becomes `scores.bob = 88`. If you need keys that change while the program runs, keep `Map`.
+```
+
+The rule stays silent when the map is read with a key held in a variable, counted, looped over, passed to a function, given a new value, or written with a key that is not in the list, because then the `Map` does work a shape cannot do.
 
 **Blocking sleep.** The rule `prefer-yielding-sleep` fires on `sleepBlocking` in programs that have a scheduler:
 

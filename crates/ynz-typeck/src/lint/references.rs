@@ -116,6 +116,37 @@ fn mentions_in_type<'a>(ty: &'a Type, mentions: &mut TypeMentions<'a>) {
     }
 }
 
+pub(super) fn names_in_signature_of(item: &Item) -> Vec<String> {
+    let mut mentions = TypeMentions::default();
+    match item {
+        Item::Function(function) => {
+            for parameter in &function.params {
+                mentions_in_type(&parameter.ty, &mut mentions);
+            }
+            mentions_in_type(&function.return_type, &mut mentions);
+        }
+        Item::ShapeDecl(shape) => {
+            if let Some((parent, _)) = &shape.extends {
+                mentions.names.push(parent);
+            }
+            for field in &shape.fields {
+                mentions_in_type(&field.ty, &mut mentions);
+            }
+            for signature in &shape.contract_sigs {
+                for parameter in &signature.params {
+                    mentions_in_type(&parameter.ty, &mut mentions);
+                }
+                mentions_in_type(&signature.return_type, &mut mentions);
+            }
+            if let Some(alias) = &shape.alias_ty {
+                mentions_in_type(alias, &mut mentions);
+            }
+        }
+        Item::OptionsDecl(_) | Item::ConstDecl(_) | Item::ImportDecl(_) | Item::ReExport(_) => {}
+    }
+    mentions.names.into_iter().map(str::to_string).collect()
+}
+
 fn contains_call(expr: &Expr) -> bool {
     matches!(
         expr,
