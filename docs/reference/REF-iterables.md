@@ -198,7 +198,7 @@ Declare a shape, with its data fields and any `hidden` fields it needs to rememb
 
 ```ynz
 shape Scoreboard {
-  scores: Array<Int>
+  scores: Map<Int, Int>
   hidden position: Int = 0
 }
 
@@ -212,7 +212,7 @@ function next(lend self: Scoreboard) -> Maybe<Int> {
 }
 
 function entrypoint() -> Nothing {
-  let board: Scoreboard = { scores: [50, 40, 30] }
+  let board: Scoreboard = { scores: { 0: 50, 1: 40, 2: 30 } }
   for (score in board) {
     print(score)    // 50, 40, 30
   }

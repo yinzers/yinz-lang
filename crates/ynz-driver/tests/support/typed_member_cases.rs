@@ -228,8 +228,8 @@ const ARRAY_RESULT: TypedMemberCase = TypedMemberCase {
     setup: "",
     calls: &["member(3)", "member(5)"],
     shows: &[
-        "  print({r}[0].or(0).toString())\n  print({r}[2].or(0).toString())\n",
-        "  print({r}[0].or(0).toString())\n  print({r}[1].or(0).toString())\n",
+        "  print({r}[0].toString())\n  print({r}[2].toString())\n",
+        "  print({r}[0].toString())\n  print({r}[1].toString())\n",
     ],
     expected: "411208\n411211\n693323\n5\n",
     timed_iterations: STEADY_TIMED_MEMBER_ITERATIONS,
@@ -344,8 +344,8 @@ const FIXED_ERRORS_RESULT: TypedMemberCase = TypedMemberCase {
     setup: "  let fallback: Fixed<Int> = [0, 0, 0]\n",
     calls: &["member(3)", "member(5)"],
     shows: &[
-        "  print({r}.or(fallback)[0].or(0).toString())\n",
-        "  print({r}.or(fallback)[0].or(0).toString())\n  print({r}.or(fallback)[1].or(0).toString())\n",
+        "  print({r}.or(fallback)[0].toString())\n",
+        "  print({r}.or(fallback)[0].toString())\n  print({r}.or(fallback)[1].toString())\n",
     ],
     expected: "411208\n693323\n5\n",
     timed_iterations: STEADY_TIMED_MEMBER_ITERATIONS,
