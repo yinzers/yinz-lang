@@ -250,7 +250,7 @@ Every function, a `background` task's included, releases its heap locals at ever
 - No new keyword or marker. `auto-promotion.md` "Overrides": existing syntax already expresses the opt-out for a suspending task, and no real use case needs another.
 
 **Consequences**:
-- A task that never ends keeps the program running, like any endless loop the user wrote. That is not a failure. Handles for CPU-bound tasks stay their own registry item (`background-handle-nonsuspending-callee`), so an endless CPU task has no way to be stopped yet.
+- A task that never ends keeps the program running, like any endless loop the user wrote. That is not a failure. A handle-less `background` task that is deadlocked (it can never wake) also keeps the program from exiting, with no message; detection is tracked in card #4807. Handles for CPU-bound tasks stay their own registry item (`background-handle-nonsuspending-callee`), so an endless CPU task has no way to be stopped yet.
 - The 5-second cut-off for fire-and-forget CPU tasks is gone.
 
 **Language Design checks**:

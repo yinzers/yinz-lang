@@ -12,12 +12,7 @@ pub(crate) struct LiveTaskGuard;
 
 impl LiveTaskGuard {
     pub(crate) fn admit() -> Option<Self> {
-        STATE
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |state| {
-                (state & CLOSED == 0).then_some(state + 1)
-            })
-            .ok()
-            .map(|_| Self)
+        replace_state(|state| (state & CLOSED == 0).then_some(state + 1)).then_some(Self)
     }
 }
 
@@ -35,11 +30,8 @@ pub(crate) fn wait_for_all_then_close() {
     let mut held = lock_ignoring_poison(&WAKE_LOCK);
     EXIT_WAIT_IS_BLOCKED.store(true, Ordering::SeqCst);
     loop {
-        let closed_with_no_live_tasks = STATE
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |state| {
-                (state & !CLOSED == 0).then_some(CLOSED)
-            })
-            .is_ok();
+        let closed_with_no_live_tasks =
+            replace_state(|state| (state & !CLOSED == 0).then_some(CLOSED));
         if closed_with_no_live_tasks {
             EXIT_WAIT_IS_BLOCKED.store(false, Ordering::SeqCst);
             return;
@@ -52,6 +44,20 @@ pub(crate) fn wait_for_all_then_close() {
 
 pub(crate) fn reopen() {
     STATE.fetch_and(!CLOSED, Ordering::SeqCst);
+}
+
+fn replace_state(next_state: impl Fn(usize) -> Option<usize>) -> bool {
+    let mut observed = STATE.load(Ordering::SeqCst);
+    loop {
+        let Some(replacement) = next_state(observed) else {
+            return false;
+        };
+        match STATE.compare_exchange_weak(observed, replacement, Ordering::SeqCst, Ordering::SeqCst)
+        {
+            Ok(_) => return true,
+            Err(current) => observed = current,
+        }
+    }
 }
 
 fn lock_ignoring_poison(lock: &Mutex<()>) -> std::sync::MutexGuard<'_, ()> {
