@@ -1,7 +1,9 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use ynz_ast::nodes::{BinOpKind, Block, Expr, UnaryOpKind};
+use ynz_ast::nodes::{BinOpKind, Block, Expr, MatchArm, Stmt, UnaryOpKind};
+use ynz_diagnostics::SourceSpan;
 
+use crate::binding_names::DeclKey;
 use crate::return_paths::analyze_return_paths;
 use crate::types::Type;
 
@@ -9,6 +11,95 @@ use crate::types::Type;
 pub enum VariantFact {
     OneOf(BTreeSet<String>),
     NoneOf(BTreeSet<String>),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Held {
+    #[default]
+    Declared,
+    Variant {
+        name: String,
+        since: Option<SourceSpan>,
+    },
+}
+
+impl Held {
+    pub fn after_check(variant: &str) -> Self {
+        Self::Variant {
+            name: variant.to_string(),
+            since: None,
+        }
+    }
+
+    pub fn after_assignment(declared: &Type, assigned: &Type, assignment: &SourceSpan) -> Self {
+        let (Some(view), Type::Shape { name }) = (UnionView::of(declared), assigned) else {
+            return Self::Declared;
+        };
+        if view.shape_variants.contains(name) {
+            Self::Variant {
+                name: name.clone(),
+                since: Some(assignment.clone()),
+            }
+        } else {
+            Self::Declared
+        }
+    }
+
+    pub fn variant_name(&self) -> Option<&str> {
+        match self {
+            Self::Declared => None,
+            Self::Variant { name, .. } => Some(name),
+        }
+    }
+
+    pub fn joined<'path>(
+        entry: &Self,
+        paths_reaching_the_join: impl IntoIterator<Item = &'path Self>,
+    ) -> Self {
+        if paths_reaching_the_join
+            .into_iter()
+            .all(|path| path == entry)
+        {
+            entry.clone()
+        } else {
+            Self::Declared
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UnionFlow {
+    pub assigned_variant: HashSet<(usize, usize)>,
+    pub widened_before: HashMap<(usize, usize), Vec<DeclKey>>,
+    pub widened_after: HashMap<(usize, usize), Vec<DeclKey>>,
+}
+
+pub fn assigned_names(block: &Block) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    collect_assigned_names(&block.stmts, &mut names);
+    names
+}
+
+fn collect_assigned_names(stmts: &[Stmt], names: &mut BTreeSet<String>) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Assign { target, .. } => {
+                names.insert(target.clone());
+            }
+            Stmt::If { body, .. } | Stmt::While { body, .. } | Stmt::For { body, .. } => {
+                collect_assigned_names(&body.stmts, names);
+            }
+            Stmt::Match { arms, else_arm, .. } => {
+                for MatchArm { body, .. } in arms {
+                    collect_assigned_names(&body.stmts, names);
+                }
+                if let Some(else_body) = else_arm {
+                    collect_assigned_names(&else_body.stmts, names);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -268,7 +359,6 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use ynz_ast::nodes::TypePath;
-    use ynz_diagnostics::SourceSpan;
 
     const BINDINGS: [&str; 2] = ["a", "b"];
     const VARIANTS: [&str; 3] = ["Circle", "Square", "Triangle"];
@@ -472,6 +562,81 @@ mod tests {
         assert!(positive
             .narrowed_variants(|_| Some(view(&["Square", "Triangle"], false)))
             .is_empty());
+    }
+
+    fn figure_union() -> Type {
+        Type::Union {
+            variants: vec![
+                Type::Shape {
+                    name: "Circle".into(),
+                },
+                Type::Shape {
+                    name: "Square".into(),
+                },
+            ],
+        }
+    }
+
+    fn held_square_since(assignment: &SourceSpan) -> Held {
+        Held::Variant {
+            name: "Square".into(),
+            since: Some(assignment.clone()),
+        }
+    }
+
+    #[test]
+    fn high_a_variant_value_assigned_into_its_union_is_known_as_that_variant_from_there() {
+        let assignment = SourceSpan::new("narrow-test", 3, 9);
+        let square = Type::Shape {
+            name: "Square".into(),
+        };
+        assert_eq!(
+            Held::after_assignment(&figure_union(), &square, &assignment),
+            held_square_since(&assignment)
+        );
+    }
+
+    #[test]
+    fn high_a_union_value_or_a_foreign_shape_assigned_into_a_union_leaves_the_declared_union() {
+        let assignment = SourceSpan::new("narrow-test", 3, 9);
+        let triangle = Type::Shape {
+            name: "Triangle".into(),
+        };
+        assert_eq!(
+            Held::after_assignment(&figure_union(), &figure_union(), &assignment),
+            Held::Declared
+        );
+        assert_eq!(
+            Held::after_assignment(&figure_union(), &triangle, &assignment),
+            Held::Declared
+        );
+        assert_eq!(
+            Held::after_assignment(&Type::Int, &Type::Int, &assignment),
+            Held::Declared
+        );
+    }
+
+    #[test]
+    fn high_a_join_keeps_what_held_before_only_when_every_path_still_holds_it() {
+        let before = Held::after_check("Circle");
+        let assigned = held_square_since(&SourceSpan::new("narrow-test", 3, 9));
+        assert_eq!(Held::joined(&before, [&before, &before]), before);
+        assert_eq!(Held::joined(&before, [&before, &assigned]), Held::Declared);
+        assert_eq!(
+            Held::joined(&Held::Declared, [&assigned, &assigned]),
+            Held::Declared,
+            "a join never proves a variant that did not hold before the branch"
+        );
+    }
+
+    #[test]
+    fn high_a_loop_body_that_assigns_in_a_nested_block_names_the_binding_for_the_loop_head() {
+        let body = ynz_parser_block(
+            "let a = 1\n  if (a > 0) {\n    fig = other\n  }\n  while (a > 0) {\n    inner = other\n  }\n  for (i in range(0, 2)) {\n    looped = other\n  }",
+        );
+        let names: Vec<String> = assigned_names(&body).into_iter().collect();
+        assert_eq!(names, vec!["fig", "inner", "looped"]);
+        assert!(assigned_names(&ynz_parser_block("let a = 1")).is_empty());
     }
 
     fn ynz_parser_block(statement: &str) -> Block {

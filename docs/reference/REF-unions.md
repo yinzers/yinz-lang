@@ -163,7 +163,7 @@ if (figure is Circle && figure.radius > 4.0) {
 
 The right side of `||` knows the opposite: in `!(figure is Square) || figure.side > 2.0`, the `figure.side` part runs only when `figure` is a `Square`.
 
-While the compiler knows the type, you can give the value a new one, but you cannot read it again before the check ends: after `figure = other` inside `if (figure is Circle) { ... }`, `other` could be a `Square`, so `figure.radius` is an error. Make the change the last thing you do with `figure` in the check, or put the new value in a new variable. An assignment inside a loop in the check is an error too.
+After you store a value in `figure`, the compiler knows what `figure` holds from that line on. Store a plain `Square` and `figure` is a `Square` there, so `figure.side` works and `figure.radius` is an error that marks the assignment. Store a `Circle | Square` value and `figure` is a `Circle | Square` again, so you check it before reading a field. This also holds inside a loop: if any pass of the loop stores a new value, `figure` is a `Circle | Square` at the top of the loop and after it, and you check it again there. After an `if` or `match` in which one path stored a new value, `figure` is a `Circle | Square` too. If `figure` shouldn't change, declare it with `const`, so it can't be replaced.
 
 `is` narrows only when the check alone decides the type. `figure is Circle || other is Circle` does not, because either side could be the one that is true, so `figure.radius` is still refused inside it.
 

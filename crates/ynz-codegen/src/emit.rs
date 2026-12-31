@@ -5278,6 +5278,94 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         }
     }
 
+    fn union_flow_widen_before(
+        &mut self,
+        statement: &ynz_diagnostics::SourceSpan,
+    ) -> Result<(), String> {
+        let key = (statement.start, statement.end);
+        let Some(bindings) = self.typed.union_flow.widened_before.get(&key).cloned() else {
+            return Ok(());
+        };
+        self.return_unions_to_envelope(&bindings)
+    }
+
+    fn union_flow_widen_after(
+        &mut self,
+        statement: &ynz_diagnostics::SourceSpan,
+    ) -> Result<(), String> {
+        let key = (statement.start, statement.end);
+        let Some(bindings) = self.typed.union_flow.widened_after.get(&key).cloned() else {
+            return Ok(());
+        };
+        self.return_unions_to_envelope(&bindings)
+    }
+
+    fn return_unions_to_envelope(
+        &mut self,
+        bindings: &[ynz_typeck::binding_names::DeclKey],
+    ) -> Result<(), String> {
+        for declaration in bindings {
+            let name = self
+                .typed
+                .binding_names
+                .codegen_name(declaration)
+                .ok_or_else(|| {
+                    format!(
+                        "union flow: no codegen name for binding `{}`",
+                        declaration.2
+                    )
+                })?
+                .to_string();
+            let outer_slot = self
+                .live_narrowings()
+                .rev()
+                .find(|entry| entry.name == name)
+                .map(|entry| entry.outer_slot)
+                .ok_or_else(|| {
+                    format!("union flow: `{name}` is recorded as a known variant but has no narrowing here")
+                })?;
+            self.locals.insert(name, outer_slot);
+        }
+        Ok(())
+    }
+
+    fn union_flow_after_assignment(
+        &mut self,
+        statement: &ynz_diagnostics::SourceSpan,
+        target: &str,
+        target_span: &ynz_diagnostics::SourceSpan,
+        outer_slot: PointerValue<'ctx>,
+    ) -> Result<(), String> {
+        if !self
+            .typed
+            .union_flow
+            .assigned_variant
+            .contains(&(statement.start, statement.end))
+        {
+            return Ok(());
+        }
+        let existing = self
+            .narrowed_unions
+            .iter()
+            .rev()
+            .find(|entry| entry.name == target)
+            .map(|entry| (entry.scrutinee.clone(), entry.narrowed_slot));
+        let Some((scrutinee, narrowed_slot)) = existing else {
+            let scrutinee = Expr::Ident(target.to_string(), target_span.clone());
+            self.locals.insert(target.to_string(), outer_slot);
+            let envelope = lower_expr(self, &scrutinee)?.into_pointer_value();
+            self.narrow_union_local_to_variant(&scrutinee, envelope, "assigned_variant")?;
+            return Ok(());
+        };
+        let envelope =
+            self.lower_narrowed_envelope(target, &scrutinee, outer_slot, narrowed_slot)?;
+        let payload = self.union_payload_ptr(envelope, "assigned_variant")?;
+        self.builder
+            .build_store(narrowed_slot, payload)
+            .map_err(|err| format!("assigned_variant: store payload: {err}"))?;
+        Ok(())
+    }
+
     fn live_narrowings(&self) -> impl DoubleEndedIterator<Item = &NarrowedUnion<'ctx>> {
         self.narrowed_unions
             .iter()
@@ -13125,7 +13213,7 @@ fn flush_crossing_local_if_needed<'ctx>(
             continue;
         };
         let slot_idx = cg.sm_crossing_slot_indices[slot_pos];
-        if let Some(&alloca) = cg.locals.get(name) {
+        if let Some(alloca) = cg.reload_slot(name) {
             flush_var_slot_to_frame(cg, name, alloca, frame_ptr, slot_idx)?;
         }
     } // end for name in written_names
@@ -13513,7 +13601,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
         }
 
         // `if (cond) { ...wait/suspending_call... }` — recurse the SM walker into the branch.
-        Stmt::If { cond, body, .. } => {
+        Stmt::If { cond, body, span } => {
             let cond_val = lower_expr(cg, cond)?.into_int_value();
             let then_bb = cg.append_block("sm_if_then");
             let merge_bb = cg.append_block("sm_if_merge");
@@ -13554,6 +13642,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
                     .map_err(|e| format!("sm if then->merge: {e}"))?;
             }
             cg.builder.position_at_end(merge_bb);
+            cg.union_flow_widen_after(span)?;
             cg.narrow_after_if(cond, body, "sm_is_tail")?;
         }
 
@@ -13655,6 +13744,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
             cond, body, span, ..
         } => {
             let loop_offset = span.start;
+            cg.union_flow_widen_before(span)?;
             let locals_snapshot = cg.locals.clone();
             cg.sm_scope_depth += 1;
 
@@ -13726,6 +13816,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
 
             cg.builder.position_at_end(while_exit_bb);
             end_arc_loop_hoists(cg, &hoisted)?;
+            cg.union_flow_widen_after(span)?;
         }
 
         // `for (var in iter) { ...wait/suspending_call... }` — frame-backed for-loop.
@@ -13756,6 +13847,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
             span,
             ..
         } => {
+            cg.union_flow_widen_before(span)?;
             let locals_snapshot = cg.locals.clone();
             cg.sm_scope_depth += 1;
             let hoisted = begin_arc_loop_hoists(cg, span)?;
@@ -13783,6 +13875,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
             for (name, &outer_alloca) in &locals_snapshot {
                 cg.locals.insert(name.clone(), outer_alloca);
             }
+            cg.union_flow_widen_after(span)?;
         }
 
         // `match (scrutinee) { pat => { ...wait/suspending_call... } }` — SM match.
@@ -13802,7 +13895,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
             scrutinee,
             arms,
             else_arm,
-            ..
+            span,
         } => {
             let locals_snapshot = cg.locals.clone();
             cg.sm_scope_depth += 1;
@@ -13825,6 +13918,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
             for (name, &outer_alloca) in &locals_snapshot {
                 cg.locals.insert(name.clone(), outer_alloca);
             }
+            cg.union_flow_widen_after(span)?;
         }
 
         _ => {
@@ -21237,9 +21331,9 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
 
         Stmt::Assign {
             target,
+            target_span,
             value,
             span,
-            ..
         } => {
             // An `is` arm re-points a narrowed union binding at its variant payload; an assignment
             // replaces the whole union, so it writes (and releases) the binding's OUTER slot and
@@ -21323,9 +21417,10 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                 let replaced = cg.hold_for_walking_loops(replaced, slot)?;
                 cg.finish_assign_release(&replaced)?;
             }
+            cg.union_flow_after_assignment(span, target, target_span, slot)?;
         }
 
-        Stmt::If { cond, body, .. } => {
+        Stmt::If { cond, body, span } => {
             // Snapshot before entering the if body so we can restore every name on exit.
             // This preserves lexical scoping: crossing-local sm_entry allocas stay active
             // after the block (not replaced by a shadow binding's fresh alloca), and
@@ -21342,6 +21437,7 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                 cg.locals.insert(name.clone(), outer_alloca);
             }
             r?;
+            cg.union_flow_widen_after(span)?;
             cg.narrow_after_if(cond, body, "is_tail")?;
         }
 
@@ -21349,7 +21445,7 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
             scrutinee,
             arms,
             else_arm,
-            ..
+            span,
         } => {
             let locals_snapshot = cg.locals.clone();
             cg.sm_scope_depth += 1;
@@ -21360,9 +21456,11 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                 cg.locals.insert(name.clone(), outer_alloca);
             }
             r?;
+            cg.union_flow_widen_after(span)?;
         }
 
         Stmt::While { cond, body, span } => {
+            cg.union_flow_widen_before(span)?;
             let locals_snapshot = cg.locals.clone();
             cg.sm_scope_depth += 1;
             let hoisted = begin_arc_loop_hoists(cg, span)?;
@@ -21377,6 +21475,7 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                 cg.locals.insert(name.clone(), outer_alloca);
             }
             r?;
+            cg.union_flow_widen_after(span)?;
         }
 
         Stmt::For {
@@ -21387,6 +21486,7 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
             span,
             ..
         } => {
+            cg.union_flow_widen_before(span)?;
             let locals_snapshot = cg.locals.clone();
             cg.sm_scope_depth += 1;
             let hands_rows_over = cg
@@ -21410,6 +21510,7 @@ fn lower_stmt_body<'ctx>(cg: &mut Cg<'ctx, '_>, stmt: &Stmt) -> Result<(), Strin
                 cg.locals.insert(name.clone(), outer_alloca);
             }
             r?;
+            cg.union_flow_widen_after(span)?;
         }
 
         Stmt::Return { value, span } => {

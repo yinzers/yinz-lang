@@ -151,22 +151,89 @@ union_condition_narrowing_high_case! {
             &["until you know which type they hold", "if (value is Circle)"],
         );
     }
-    high_a_read_after_an_assignment_inside_its_is_arm_reads_the_old_payload_slot => {
-        assert_refused_with(
-            "v0_3_m9_union_assign_in_arm_refused.ynz",
-            &["was changed above", "no longer be a `Circle`"],
+    high_a_variant_assigned_to_a_narrowed_binding_reads_the_old_payload_slot_in_the_if_body_the_arm_and_the_tail => {
+        at_both_optimization_levels(|no_optimize| {
+            let program = build("v0_3_m9_union_flow_assign_narrows.ynz", no_optimize);
+            let (run, counters) = run_counted(&program);
+            assert_eq!(
+                run.stdout,
+                "circle0\n4.0\nswapped\nswapped\nagain\n6.0\narm swapped\n7.0\ntail swapped\nend\n",
+                "no_optimize={no_optimize}"
+            );
+            assert_strings_balanced("variant assigned to a narrowed binding", &counters, no_optimize);
+        });
+        assert_asan_clean_and_prints_at_both_levels(
+            "v0_3_m9_union_flow_assign_narrows.ynz",
+            "circle0\n4.0\nswapped\nswapped\nagain\n6.0\narm swapped\n7.0\ntail swapped\nend\n",
         );
     }
-    high_a_read_after_an_assignment_inside_its_is_condition_body_reads_the_old_payload_slot => {
+    high_a_read_after_a_union_assigned_to_a_narrowed_binding_reads_the_old_variant => {
         assert_refused_with(
-            "v0_3_m9_union_assign_in_if_body_refused.ynz",
-            &["was changed above", "no longer be a `Circle`"],
+            "v0_3_m9_union_flow_declared_union_refused.ynz",
+            &["values do not have fields"],
         );
     }
-    high_a_read_after_an_assignment_in_the_early_return_tail_reads_the_old_payload_slot => {
+    high_a_field_the_assigned_variant_lacks_compiles_and_reads_the_old_variants_payload => {
         assert_refused_with(
-            "v0_3_m9_union_assign_after_early_return_refused.ynz",
-            &["was changed above", "no longer be a `Circle`"],
+            "v0_3_m9_union_flow_swap_refused.ynz",
+            &[
+                "`fig` holds a `Square` since it was assigned",
+                "has no field called `radius`",
+                "`fig` became a `Square` here",
+                "declare it with `const`",
+            ],
+        );
+    }
+    high_a_reassignment_late_in_a_loop_body_leaves_the_top_of_the_next_pass_reading_the_old_variant => {
+        assert_refused_with(
+            "v0_3_m9_union_flow_back_edge_refused.ynz",
+            &["values do not have fields"],
+        );
+    }
+    high_a_reassignment_inside_a_loop_reads_the_variant_it_stored_and_leaves_the_loop_as_the_declared_union => {
+        at_both_optimization_levels(|no_optimize| {
+            let program = build("v0_3_m9_union_flow_assign_in_loops.ynz", no_optimize);
+            let (run, counters) = run_counted(&program);
+            assert_eq!(
+                run.stdout,
+                "loop0\nloop1\nloop2\nloop2\nfor0\nsquare1\nfor1\nfor2\nend\n",
+                "no_optimize={no_optimize}"
+            );
+            assert_strings_balanced("reassignment inside a loop", &counters, no_optimize);
+        });
+        assert_asan_clean_and_prints_at_both_levels(
+            "v0_3_m9_union_flow_assign_in_loops.ynz",
+            "loop0\nloop1\nloop2\nloop2\nfor0\nsquare1\nfor1\nfor2\nend\n",
+        );
+    }
+    high_a_read_after_a_loop_that_reassigns_the_binding_reads_the_variant_from_before_the_loop => {
+        assert_refused_with(
+            "v0_3_m9_union_flow_after_loop_refused.ynz",
+            &["values do not have fields"],
+        );
+    }
+    high_a_read_after_an_if_that_reassigns_on_one_path_reads_the_variant_from_before_the_if => {
+        assert_refused_with(
+            "v0_3_m9_union_flow_join_refused.ynz",
+            &["values do not have fields"],
+        );
+    }
+    high_a_match_arm_starts_from_the_state_before_the_match_not_the_state_a_sibling_arm_left => {
+        assert_asan_clean_and_prints_at_both_levels(
+            "v0_3_m9_union_flow_arms_start_from_the_same_state.ynz",
+            "6.0\n5.0\ncircle0\nend\n",
+        );
+    }
+    high_a_variant_assigned_before_a_wait_is_flushed_from_the_whole_union_slot_not_the_payload_slot => {
+        assert_asan_clean_and_prints_at_both_levels(
+            "v0_3_m9_union_flow_assign_then_wait.ynz",
+            "sm swapped\n8.0\nsm swapped\nsquare1\nend\n",
+        );
+    }
+    high_a_check_after_an_if_or_match_that_reassigns_reads_the_payload_pointer_as_the_union_envelope => {
+        assert_asan_clean_and_prints_at_both_levels(
+            "v0_3_m9_union_flow_join_rereads_the_whole_union.ynz",
+            "circle0\nsquare1\nsame\ncircle0\nsquare1\ncircle0\nsquare1\nend\n",
         );
     }
     high_an_assignment_outside_every_check_or_to_a_shadowing_binding_must_still_compile => {
@@ -178,12 +245,6 @@ union_condition_narrowing_high_case! {
                 CONDITION_READS_THE_PAYLOAD,
             );
         });
-    }
-    high_an_assignment_inside_a_loop_in_the_narrowed_region_reads_the_old_payload_slot_next_pass => {
-        assert_refused_with(
-            "v0_3_m9_union_assign_in_loop_refused.ynz",
-            &["cannot be changed inside a loop here", "checked that it is a `Circle`"],
-        );
     }
     high_an_assignment_that_is_the_last_use_in_a_narrowed_region_must_still_replace_and_release_the_union => {
         at_both_optimization_levels(|no_optimize| {

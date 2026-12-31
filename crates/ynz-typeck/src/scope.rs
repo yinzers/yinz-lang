@@ -3,6 +3,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use ynz_ast::nodes::OwnershipModifier;
 use ynz_diagnostics::SourceSpan;
 
+use crate::binding_names::DeclKey;
+use crate::narrow::Held;
 use crate::types::Type;
 
 /// Why a binding is no longer usable — the cause selects the diagnostic the consumed-read
@@ -172,6 +174,7 @@ pub struct ScopeEntry {
     pub alias_class: u64,
     /// Where the binding was declared (for "previously defined here" spans).
     pub defined_at: SourceSpan,
+    pub held: Held,
 }
 
 /// Block-scoped variable environment.
@@ -234,6 +237,7 @@ struct PathState {
     consumed_on_every_path: bool,
     origin: Origin,
     alias_class: u64,
+    held: Held,
 }
 
 impl PathState {
@@ -243,6 +247,7 @@ impl PathState {
             consumed_on_every_path: entry.consumed_on_every_path,
             origin: entry.origin.clone(),
             alias_class: entry.alias_class,
+            held: entry.held.clone(),
         }
     }
 }
@@ -513,7 +518,47 @@ impl Scope {
             entry.consumed_on_every_path = state.consumed_on_every_path;
             entry.origin = state.origin;
             entry.alias_class = state.alias_class;
+            entry.held = state.held;
         }
+    }
+
+    pub fn set_held(&mut self, name: &str, held: Held) {
+        let Some(frame_index) = self.frame_of(name) else {
+            return;
+        };
+        let Some(defined_at) = self.frames[frame_index]
+            .get(name)
+            .map(|entry| entry.defined_at.clone())
+        else {
+            return;
+        };
+        let key = entry_key(frame_index, name, &defined_at);
+        self.touch(&key);
+        if let Some(entry) = self.entry_mut(&key) {
+            entry.held = held;
+        }
+    }
+
+    pub fn swap_held_for_expression(&mut self, name: &str, held: Held) -> Option<Held> {
+        let frame_index = self.frame_of(name)?;
+        let entry = self.frames[frame_index].get_mut(name)?;
+        Some(std::mem::replace(&mut entry.held, held))
+    }
+
+    pub fn widen_held_for_loop(&mut self, assigned: &BTreeSet<String>) -> Vec<DeclKey> {
+        let mut widened = Vec::new();
+        for name in assigned {
+            let Some(entry) = self.lookup(name) else {
+                continue;
+            };
+            if entry.held == Held::Declared {
+                continue;
+            }
+            let declaration = (entry.defined_at.start, entry.defined_at.end, name.clone());
+            self.set_held(name, Held::Declared);
+            widened.push(declaration);
+        }
+        widened
     }
 
     /// Open a branch point of `kind`: an `if` body, the arms of a match, a loop body. O(1).
@@ -575,9 +620,10 @@ impl Scope {
     ///
     /// The enclosing branch points already saw each change when it was made (`touch`).
     /// O(changed entries . paths + merges . entries) time.
-    pub fn end_branches(&mut self, skip_path: bool) {
+    pub fn end_branches(&mut self, skip_path: bool) -> Vec<DeclKey> {
+        let mut widened = Vec::new();
         let Some(mut branch) = self.branches.pop() else {
-            return;
+            return widened;
         };
         let keys: Vec<EntryKey> = branch.opened.keys().cloned().collect();
         for key in keys {
@@ -625,6 +671,10 @@ impl Scope {
                 self.merge_classes(kept, class);
                 branch.rename_class(kept, class);
             }
+            let held = Held::joined(&opened.held, paths.iter().map(|path| &path.held));
+            if held != opened.held {
+                widened.push((key.2, key.3, key.1.clone()));
+            }
             self.set_path_state(
                 &key,
                 PathState {
@@ -632,9 +682,11 @@ impl Scope {
                     consumed_on_every_path,
                     origin,
                     alias_class: kept,
+                    held,
                 },
             );
         }
+        widened
     }
 
     /// Join two alias classes into one: every entry of `absorbed` moves to `kept`. Used where
