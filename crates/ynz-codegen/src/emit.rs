@@ -21813,6 +21813,126 @@ fn lower_stmt_while<'ctx>(
     Ok(())
 }
 
+fn lower_array_for<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    var: &str,
+    iter: &Expr,
+    body: &ynz_ast::nodes::Block,
+    hands_rows_over: bool,
+    iter_ty: &Type,
+    elem: Type,
+) -> Result<(), String> {
+    // v0.3-M5 P5: SoA receiver → gather at the same choke point. `.count`
+    // stays the honest header read (len == cap, D3), so only the element
+    // read below changes.
+    let soa_info = cg.soa_expr_info(iter);
+    // A struct-of-arrays list has no row cell to take: the candidate walk declines a list
+    // whose loop hands a row over (`soa.rs` `ScanState::whole_value_use`), so a loop over one
+    // that typeck recorded only reads its rows, and walks them as an ordinary loop. A read
+    // recorded as a hand-over of such a loop fails loudly in `take_handover_row`.
+    let hands_rows_over = hands_rows_over && soa_info.is_none();
+    let arr_ptr = lower_expr(cg, iter)?.into_pointer_value();
+    let cnt = cg.inline_array_count(arr_ptr, "for_cnt")?;
+
+    let i_slot = cg.alloca_in_entry_llvm(cg.i64(), "for_i")?;
+    cg.builder
+        .build_store(i_slot, cg.i64().const_zero())
+        .map_err(|e| format!("{e}"))?;
+
+    let cond_bb = cg.append_block("for_cond");
+    let body_bb = cg.append_block("for_body");
+    let after_bb = cg.append_block("for_after");
+
+    // R2 / ledger row 439: release each iteration's allocas (see loop_stack_save).
+    let loop_sp = cg.loop_stack_save()?;
+    let held_before = cg.loop_held.len();
+    cg.begin_loop_held(iter, body, arr_ptr, &iter_ty)?;
+    cg.builder
+        .build_unconditional_branch(cond_bb)
+        .map_err(|e| format!("{e}"))?;
+
+    cg.builder.position_at_end(cond_bb);
+    emit_loop_preempt(cg)?;
+    let i = cg
+        .builder
+        .build_load(cg.i64(), i_slot, "i")
+        .map_err(|e| format!("{e}"))?
+        .into_int_value();
+    let cmp = cg
+        .builder
+        .build_int_compare(IntPredicate::SLT, i, cnt, "for_lt")
+        .map_err(|e| format!("{e}"))?;
+    cg.builder
+        .build_conditional_branch(cmp, body_bb, after_bb)
+        .map_err(|e| format!("{e}"))?;
+
+    cg.builder.position_at_end(body_bb);
+    // Element read via the by-value choke point. The out buffer is a per-site
+    // ENTRY-BLOCK alloca REUSED across iterations: for shape elements the loop
+    // var ALIASES that buffer, so its bytes are valid for exactly one
+    // iteration (mutating the loop var still never writes back into the
+    // array). Escape safety is owned by the binding funnel, not by this loop:
+    // any `let`/assignment that carries the element out of the iteration
+    // copies its bytes into variable-owned storage (store_binding — the
+    // get-side ownership contract on array_elem_out_buffer; tripwire
+    // fixtures m5_p2_byval_*escape*). Non-shape elements are loaded by value
+    // from the buffer, so the reuse is invisible to them.
+    let out = cg.array_elem_out_buffer(&elem, "for_get")?;
+    let _flag = cg.loop_elem_get_into(arr_ptr, i, out, &elem, "for_get_call", soa_info.as_ref())?;
+    let elem_val = cg.array_elem_from_out(out, &elem, "for_get")?;
+    // The loop variable points at the element when nothing in the body writes the iterated
+    // place (typeck's `non_owned_reads`); otherwise it owns a copy, released after its
+    // iteration.
+    let owned_elem = if hands_rows_over {
+        handed_over_row(elem_val)
+    } else {
+        own_loop_element(cg, iter, elem_val, &elem, "for_elem")?
+    };
+    let elem_val = owned_elem.value;
+
+    let var_slot = cg.alloca_in_entry(&elem, var)?;
+    store(cg, elem_val, &elem, var_slot)?;
+    cg.locals.insert(var.to_string(), var_slot);
+    let outer_row = hands_rows_over.then(|| {
+        cg.handover_rows.insert(
+            var.to_string(),
+            HandoverCell::ArrayItem {
+                list: arr_ptr,
+                index: i,
+            },
+        )
+    });
+
+    let open_copies = cg.open_loop_copies.len();
+    cg.open_loop_copy(&owned_elem, &elem);
+    lower_block_stmts(cg, body)?;
+    cg.open_loop_copies.truncate(open_copies);
+
+    if !is_block_terminated(cg) {
+        if owned_elem.copied {
+            release_owned_read(cg, owned_elem.release_value(), &elem, "for_elem")?;
+        }
+        let next_i = cg
+            .builder
+            .build_int_add(i, cg.i64().const_int(1, false), "next_i")
+            .map_err(|e| format!("{e}"))?;
+        cg.builder
+            .build_store(i_slot, next_i)
+            .map_err(|e| format!("{e}"))?;
+        cg.loop_stack_restore(&loop_sp)?;
+        cg.builder
+            .build_unconditional_branch(cond_bb)
+            .map_err(|e| format!("{e}"))?;
+    }
+
+    cg.locals.remove(var);
+    end_handover_row(cg, var, outer_row);
+    cg.builder.position_at_end(after_bb);
+    cg.end_loop_held(held_before)?;
+    cg.loop_stack_end(&loop_sp)?;
+    Ok(())
+}
+
 /// `hands_rows_over`: typeck recorded this loop as one that hands its rows over
 /// (`TypedModule::loop_row_handovers`). Its variable is then a VIEW of the list's cell, whatever
 /// `non_owned_reads` says (a reader that stores the row is judged a copy, and the row is taken
@@ -21995,117 +22115,15 @@ fn lower_stmt_for<'ctx>(
 
     // Array iteration: `for (x in arr)` where arr: array<T>.
     if let Type::BuiltinArray { elem } = &iter_ty {
-        let elem = elem.as_ref().clone();
-        // v0.3-M5 P5: SoA receiver → gather at the same choke point. `.count`
-        // stays the honest header read (len == cap, D3), so only the element
-        // read below changes.
-        let soa_info = cg.soa_expr_info(iter);
-        // A struct-of-arrays list has no row cell to take: the candidate walk declines a list
-        // whose loop hands a row over (`soa.rs` `ScanState::whole_value_use`), so a loop over one
-        // that typeck recorded only reads its rows, and walks them as an ordinary loop. A read
-        // recorded as a hand-over of such a loop fails loudly in `take_handover_row`.
-        let hands_rows_over = hands_rows_over && soa_info.is_none();
-        let arr_ptr = lower_expr(cg, iter)?.into_pointer_value();
-        let cnt = cg.inline_array_count(arr_ptr, "for_cnt")?;
-
-        let i_slot = cg.alloca_in_entry_llvm(cg.i64(), "for_i")?;
-        cg.builder
-            .build_store(i_slot, cg.i64().const_zero())
-            .map_err(|e| format!("{e}"))?;
-
-        let cond_bb = cg.append_block("for_cond");
-        let body_bb = cg.append_block("for_body");
-        let after_bb = cg.append_block("for_after");
-
-        // R2 / ledger row 439: release each iteration's allocas (see loop_stack_save).
-        let loop_sp = cg.loop_stack_save()?;
-        let held_before = cg.loop_held.len();
-        cg.begin_loop_held(iter, body, arr_ptr, &iter_ty)?;
-        cg.builder
-            .build_unconditional_branch(cond_bb)
-            .map_err(|e| format!("{e}"))?;
-
-        cg.builder.position_at_end(cond_bb);
-        emit_loop_preempt(cg)?;
-        let i = cg
-            .builder
-            .build_load(cg.i64(), i_slot, "i")
-            .map_err(|e| format!("{e}"))?
-            .into_int_value();
-        let cmp = cg
-            .builder
-            .build_int_compare(IntPredicate::SLT, i, cnt, "for_lt")
-            .map_err(|e| format!("{e}"))?;
-        cg.builder
-            .build_conditional_branch(cmp, body_bb, after_bb)
-            .map_err(|e| format!("{e}"))?;
-
-        cg.builder.position_at_end(body_bb);
-        // Element read via the by-value choke point. The out buffer is a per-site
-        // ENTRY-BLOCK alloca REUSED across iterations: for shape elements the loop
-        // var ALIASES that buffer, so its bytes are valid for exactly one
-        // iteration (mutating the loop var still never writes back into the
-        // array). Escape safety is owned by the binding funnel, not by this loop:
-        // any `let`/assignment that carries the element out of the iteration
-        // copies its bytes into variable-owned storage (store_binding — the
-        // get-side ownership contract on array_elem_out_buffer; tripwire
-        // fixtures m5_p2_byval_*escape*). Non-shape elements are loaded by value
-        // from the buffer, so the reuse is invisible to them.
-        let out = cg.array_elem_out_buffer(&elem, "for_get")?;
-        let _flag =
-            cg.loop_elem_get_into(arr_ptr, i, out, &elem, "for_get_call", soa_info.as_ref())?;
-        let elem_val = cg.array_elem_from_out(out, &elem, "for_get")?;
-        // The loop variable points at the element when nothing in the body writes the iterated
-        // place (typeck's `non_owned_reads`); otherwise it owns a copy, released after its
-        // iteration.
-        let owned_elem = if hands_rows_over {
-            handed_over_row(elem_val)
-        } else {
-            own_loop_element(cg, iter, elem_val, &elem, "for_elem")?
-        };
-        let elem_val = owned_elem.value;
-
-        let var_slot = cg.alloca_in_entry(&elem, var)?;
-        store(cg, elem_val, &elem, var_slot)?;
-        cg.locals.insert(var.to_string(), var_slot);
-        let outer_row = hands_rows_over.then(|| {
-            cg.handover_rows.insert(
-                var.to_string(),
-                HandoverCell::ArrayItem {
-                    list: arr_ptr,
-                    index: i,
-                },
-            )
-        });
-
-        let open_copies = cg.open_loop_copies.len();
-        cg.open_loop_copy(&owned_elem, &elem);
-        lower_block_stmts(cg, body)?;
-        cg.open_loop_copies.truncate(open_copies);
-
-        if !is_block_terminated(cg) {
-            if owned_elem.copied {
-                release_owned_read(cg, owned_elem.release_value(), &elem, "for_elem")?;
-            }
-            let next_i = cg
-                .builder
-                .build_int_add(i, cg.i64().const_int(1, false), "next_i")
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_store(i_slot, next_i)
-                .map_err(|e| format!("{e}"))?;
-            cg.loop_stack_restore(&loop_sp)?;
-            cg.builder
-                .build_unconditional_branch(cond_bb)
-                .map_err(|e| format!("{e}"))?;
-        }
-
-        cg.locals.remove(var);
-        end_handover_row(cg, var, outer_row);
-        cg.builder.position_at_end(after_bb);
-        cg.end_loop_held(held_before)?;
-        cg.loop_stack_end(&loop_sp)?;
-        return Ok(());
+        return lower_array_for(
+            cg,
+            var,
+            iter,
+            body,
+            hands_rows_over,
+            &iter_ty,
+            elem.as_ref().clone(),
+        );
     }
 
     // Fixed array iteration: `for (x in arr)` where arr: fixed<T>.
