@@ -734,15 +734,15 @@ function firstBag<T>(share bags: Map<Int, T>, share fallback: T) -> T {
 ";
 
 const MAYBE_CHANNEL_LIBRARY: &str =
-    "export function firstChan(share chans: Array<Channel<Int>>) -> Maybe<Channel<Int>> {
-  return chans.first()
+    "export function firstChan(share chans: Map<Int, Channel<Int>>) -> Maybe<Channel<Int>> {
+  return chans.get(0)
 }\n";
 
 const MAYBE_CHANNEL_MAIN: &str = "import { firstChan } from `lib`
 function underTest(condition: Boolean) -> Nothing {
   let held: Maybe<Channel<Int>> = none
   if (condition) {
-    let local: Array<Channel<Int>> = [Channel<Int>()]
+    let local: Map<Int, Channel<Int>> = {0: Channel<Int>()}
     held = firstChan(local)
   }
 }
@@ -777,15 +777,15 @@ function entrypoint() -> Nothing {
 ";
 
 const UNTRACEABLE_MAYBE_LIBRARY: &str =
-    "export function firstRow(share rows: Array<Array<Int>>) -> Maybe<Array<Int>> {
-  return rows.first()
+    "export function firstRow(share rows: Map<Int, Array<Int>>) -> Maybe<Array<Int>> {
+  return rows.get(0)
 }\n";
 
 const UNTRACEABLE_MAYBE_MAIN: &str = "import { firstRow } from `lib`
 function underTest(condition: Boolean) -> Int {
   let held: Maybe<Array<Int>> = none
   if (condition) {
-    let local: Array<Array<Int>> = [[1]]
+    let local: Map<Int, Array<Int>> = {0: [1]}
     held = firstRow(local)
   }
   return 1

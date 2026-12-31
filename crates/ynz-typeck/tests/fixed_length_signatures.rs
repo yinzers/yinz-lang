@@ -198,10 +198,10 @@ fixed_length_cases! {
         waiting_with("share xs: Fixed<Int>", "  for (x in xs) {\n    print(x)\n  }", "")
         => Expect::Refused(DiagnosticKind::FixedLengthMissingInTaskFunction, 1);
     a_function_built_once_is_refused_an_unsized_list_it_indexes:
-        waiting_with("share xs: Fixed<Int>", "  let first = xs[0].or(0)", "")
+        waiting_with("share xs: Fixed<Int>", "  let first = xs[0]", "")
         => Expect::Refused(DiagnosticKind::FixedLengthMissingInTaskFunction, 1);
     a_function_built_once_is_refused_an_unsized_list_it_gets_from:
-        waiting_with("share xs: Fixed<Int>", "  let first = xs.get(0).or(0)", "")
+        waiting_with("share xs: Fixed<Int>", "  let first = xs.get(0)", "")
         => Expect::Refused(DiagnosticKind::FixedLengthMissingInTaskFunction, 1);
     a_function_built_once_is_refused_an_unsized_list_it_returns:
         waiting_with("share xs: Fixed<Int>", "  let back = xs", "")

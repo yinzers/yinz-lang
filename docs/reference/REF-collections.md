@@ -728,8 +728,8 @@ function entrypoint() -> Nothing {
   let points = scores.values()
   scores.remove(`alice`)
   print(names.count())
-  print(names.get(0).or(`none`))
-  print(points.get(1).or(0))
+  print(names.get(0))
+  print(points.get(1))
 }
 ```
 
