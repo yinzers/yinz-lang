@@ -50,7 +50,7 @@ The lowering is chosen per concrete T at monomorphization time. The decision is 
 | `Array<U>` (heap array header) | Null-pointer | `*Array<U>` (null = none) | Pointer = discriminator |
 | `Map<K, V>` (heap map header) | Null-pointer | `*Map<K, V>` | Same as `Array<U>` |
 | `Pair<A, B>` and other generic shapes with no pointer field | Tagged union | `struct { i1 has_value, Pair<A, B> value }` | No pointer to repurpose; explicit tag required |
-| `dynamic Foo` (fat pointer: data + vtable) | Null-pointer on DATA slot | `struct { *T data, *Vtable vt }` (data == null → none) | Data-pointer is the natural sentinel; vtable ignored when none |
+| `dynamic Foo` (pointer to a `{ data, table }` pair; not built, see [`IMP-type-system.md`](IMP-type-system.md)) | Null-pointer | `*Pair` (null = none) | A `dynamic` value is one pointer to its pair, so null is the sentinel; `Maybe<dynamic Foo>` is refused until built |
 | `String` (heap-allocated UTF-8 bytes) | Null-pointer | `*String` (null = none) | Same as heap shape pointer |
 | `Maybe<Maybe<T>>` (nested) | **REJECTED at typeck** — compile error | — | Nested maybe forces a 2-bit tag; almost always a code smell. Compile error suggests flattening. |
 | All other generic-shape instantiations | Tagged union | `struct { i1 has_value, ShapeT value }` | Default — safe but slightly more memory than null-pointer when applicable |
@@ -132,6 +132,14 @@ Documented in fixture `crates/ynz-driver/tests/fixtures/m5_cycle_leak.ynz` with 
 `Maybe<T>` is the return type of `.get()` on `Map<K, V>` and `String`, and of `.find()` and similar searches. `.get()`, `.first()` and `.last()` on `Array<T>` and `Fixed<T>` give `T` instead. It is defined inside the compiler and needs no import, like `Array<T>`, `Fixed<T>` and `Map<K, V>`.
 
 `some(value)` constructor: `some(value)` is sugar for "wrap this value as a `Maybe<T>`." Treated like a built-in function but resolved at typeck (no actual runtime call — codegen lowers `some(x)` to the tagged-union construction or pointer-wrap directly).
+
+- **Why it exists**: a list read gives `T`, so a custom iterable over a list needs `some(self.items[self.position])` to return `Maybe<T>`.
+- **Ownership**: the value is handed to the maybe the way `list.add(value)` hands it to a list (`store_value`). A shape, list or map that is a piece of another owner needs `.copy()`; a string is copied by the store seam. The result is `Fresh`, with the payload in the form a returned maybe has (an owned string, list or map; a counted heap cell for a shape or an inline `number`), so a binding, a `return` and a store take it as they take a Yinz function's result (`string_ownership::is_user_call` names `some`).
+- **Payloads**: `Int`, `Float`, `Boolean`, options, `String`, `Number`, shapes, `Array`, `Map`. A `Maybe` is refused with a teaching error (a maybe of a maybe is not a type); ranges, `Fixed`, unions, channels, dynamic contracts and handles are refused by name.
+- **Typing**: an expected `Maybe<T>` (annotation, field) types a literal argument, so `{ word: some({ text: `inner` }) }` works.
+- **Name**: a function the program defines as `some` is the one called; the built-in applies only when none exists.
+- **Registry**: a generic `free_fn` entry (`param_types = ["T"]`, `param_ownership = ["give"]`); the scalar free-fn table skips entries naming `T`, and `check_some_call` is the one dispatch.
+- **Kernel mode and cost**: needs no runtime beyond what a shape or string payload already uses (an `Int` payload needs none); `ynz build --kernel` accepts it. Lowering is one envelope store, O(1) per call, with no new analysis.
 
 ---
 

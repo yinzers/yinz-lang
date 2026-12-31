@@ -650,6 +650,20 @@ param_types = ["Int"]
 return_type = "Nothing"
 since = "v0.3-M2"
 
+# --- free_fn: some ---
+# `some(value)` turns a plain value into a `Maybe<T>`: the way to return a value from a `next`
+# function over a list, whose reads give `T`. Resolved in typeck, no runtime call; codegen builds
+# the maybe envelope in place. Generic in `T`, so typeck dispatches it in `check_some_call`, not
+# through the scalar free-fn table (`PrimitiveIntrinsicTable` skips entries whose params name `T`).
+[[primitive_intrinsic]]
+name = "some"
+kind = "free_fn"
+param_types = ["T"]
+param_ownership = ["give"]
+return_type = "Maybe<T>"
+since = "v0.3-M9"
+doc = "Turns a value into a `Maybe`, so a function that returns `Maybe<T>` can hand back a value it just read, or built. `some(value)` gives its value away the way `list.add(value)` does: a text, shape or list that still belongs to something else needs `.copy()`. Giving it a value that is already a `Maybe` is refused."
+
 # --- methods: Int conversions ---
 [[primitive_intrinsic]]
 name = "toNumber"

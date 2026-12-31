@@ -88,6 +88,88 @@ false
 
 ---
 
+## some — turn a value into a Maybe
+
+`some(value)` turns a plain value into a `Maybe`. Use it when a function returns `Maybe<T>` and you have a `T` in hand:
+
+```ynz
+function firstWord(share words: Array<String>) -> Maybe<String> {
+  if (words.count() == 0) {
+    return none
+  }
+  return some(words[0])
+}
+
+function entrypoint() -> Nothing {
+  let words: Array<String> = [`apple`, `pear`]
+  let empty: Array<String> = []
+  print(firstWord(words).or(`nothing`))
+  print(firstWord(empty).or(`nothing`))
+}
+```
+
+Output:
+
+```text
+apple
+nothing
+```
+
+`some(value)` takes its value the way `words.add(value)` does. A text is copied for you. A shape, list or map that is still part of something else needs `.copy()`, so the `Maybe` gets a value of its own:
+
+```ynz
+shape Player {
+  name: String
+  score: Int
+}
+
+function bestPlayer(share players: Array<Player>) -> Maybe<Player> {
+  if (players.count() == 0) {
+    return none
+  }
+  return some(players[0].copy())
+}
+
+function entrypoint() -> Nothing {
+  let players: Array<Player> = [{ name: `Ana`, score: 3 }]
+  let best = bestPlayer(players)
+  if (best.exists()) {
+    print(best.value.name)
+  }
+}
+```
+
+Output:
+
+```text
+Ana
+```
+
+A value that is already a `Maybe` does not go inside another `Maybe`:
+
+```ynz
+function entrypoint() -> Nothing {
+  let nickname: Maybe<String> = none
+  let again = some(nickname)
+}
+```
+
+The compiler stops with:
+
+```text
+Error: `some` turns a plain value into a `Maybe`, but `nickname` is already a `Maybe<String>`.
+   ╭─[ main.ynz:3:20 ]
+   │
+ 3 │   let again = some(nickname)
+   │                    ────┬───
+   │                        ╰───── Use `nickname` as it is. If you want the value inside it, check `.exists()` and read `.value`.
+   │
+   │ Note: A `Maybe` already says "a value, or none". Putting it inside another `Maybe` would make a "maybe a maybe", and `.value` would then hand back one more `Maybe` to open.
+───╯
+```
+
+---
+
 ## Accessing a `Maybe` value
 
 Three ways:
@@ -208,6 +290,8 @@ Output:
 - `value.exists()` — does it have a value? Gives a `Boolean`.
 - `value.or(default)` — get the value, or the fallback if `none`. Gives a `T`.
 - `value.value` — get the value (compile error without an `exists()` check).
+
+To make a `Maybe` from a plain value, use `some(value)`.
 
 ---
 

@@ -524,13 +524,14 @@ pub fn is_user_call(
         } => {
             let span = receiver.span();
             match expr_types.get(&(span.start, span.end)) {
-                Some(Type::Shape { .. } | Type::Dynamic { .. }) => callable_fns.contains(method),
+                Some(Type::Shape { .. }) => callable_fns.contains(method),
+                Some(Type::Dynamic { .. }) => true,
                 Some(Type::BuiltinArray { .. }) => method == "remove",
                 _ => false,
             }
         }
         Expr::Call(call) => {
-            matches!(&call.callee, Expr::Ident(name, _) if callable_fns.contains(name))
+            matches!(&call.callee, Expr::Ident(name, _) if name == "some" || callable_fns.contains(name))
         }
         _ => false,
     }

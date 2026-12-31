@@ -1,0 +1,11 @@
+import { Announceable } from `services/players`
+
+/// A home run at PNC Park, announced over the PA.
+export shape HomeRun follows Announceable {
+  batter: String
+  distanceFeet: Int
+}
+
+function announce(share self: HomeRun) -> String {
+  return `${self.batter} goes deep, ${self.distanceFeet} feet!`
+}

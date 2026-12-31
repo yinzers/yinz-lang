@@ -1,0 +1,31 @@
+shape Speaker {
+  speak(share self) -> Int
+  label(share self, prefix: String) -> String
+}
+
+shape Cat follows Speaker {
+  lives: Int
+  name: String
+}
+
+function speak(share self: Cat) -> Int {
+  return self.lives
+}
+
+function label(share self: Cat, prefix: String) -> String {
+  return `${prefix}${self.name}`
+}
+
+function makeCat(name: String) -> Cat {
+  return { lives: 7, name: name }
+}
+
+function entrypoint() -> Nothing {
+  let own: Cat = { lives: 9, name: `tom` }
+  let first: dynamic Speaker = own
+  print(`${first.speak()}`)
+  print(first.label(`first:`))
+  let second: dynamic Speaker = makeCat(`kit`)
+  print(`${second.speak()}`)
+  print(second.label(`second:`))
+}
