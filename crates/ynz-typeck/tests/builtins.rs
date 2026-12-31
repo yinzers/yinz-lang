@@ -98,27 +98,27 @@ function entrypoint() -> Nothing {
 }
 "#
         => clean;
-    array_get_is_a_maybe_and_is_clean:
+    array_get_gives_the_item_and_is_clean:
         r#"
 function entrypoint() -> Nothing {
     let arr: Array<Int> = [1, 2, 3]
-    let m: Maybe<Int> = arr.get(0)
+    let item: Int = arr.get(0)
 }
 "#
         => clean;
-    array_first_is_a_maybe_and_is_clean:
+    array_first_gives_the_item_and_is_clean:
         r#"
 function entrypoint() -> Nothing {
     let arr: Array<Int> = [1, 2, 3]
-    let m: Maybe<Int> = arr.first()
+    let item: Int = arr.first()
 }
 "#
         => clean;
-    array_last_is_a_maybe_and_is_clean:
+    array_last_gives_the_item_and_is_clean:
         r#"
 function entrypoint() -> Nothing {
     let arr: Array<String> = [`a`, `b`]
-    let m: Maybe<String> = arr.last()
+    let item: String = arr.last()
 }
 "#
         => clean;
@@ -162,11 +162,11 @@ function entrypoint() -> Nothing {
 }
 "#
         => 1;
-    array_bracket_access_is_a_maybe_and_is_clean:
+    array_bracket_access_gives_the_item_and_is_clean:
         r#"
 function entrypoint() -> Nothing {
     let arr: Array<Int> = [1, 2, 3]
-    let m: Maybe<Int> = arr[0]
+    let item: Int = arr[0]
 }
 "#
         => clean;
@@ -215,11 +215,11 @@ function entrypoint() -> Nothing {
 }
 "#
         => clean;
-    fixed_get_is_a_maybe_and_is_clean:
+    fixed_get_gives_the_item_and_is_clean:
         r#"
 function entrypoint() -> Nothing {
     let f: Fixed<Int> = [1, 2, 3]
-    let m: Maybe<Int> = f.get(0)
+    let item: Int = f.get(0)
 }
 "#
         => clean;
@@ -255,11 +255,11 @@ function entrypoint() -> Nothing {
 }
 "#
         => 1;
-    fixed_bracket_access_is_a_maybe_and_is_clean:
+    fixed_bracket_access_gives_the_item_and_is_clean:
         r#"
 function entrypoint() -> Nothing {
     let f: Fixed<Int> = [1, 2, 3]
-    let m: Maybe<Int> = f[0]
+    let item: Int = f[0]
 }
 "#
         => clean;

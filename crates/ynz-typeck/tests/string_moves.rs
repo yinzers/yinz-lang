@@ -108,7 +108,7 @@ high_move_cases! {
         "the inner `keep`'s last read counted as a read of the outer one (or the reverse), moving a live string (High)";
 
     a_builtin_method_is_not_a_function_call_of_the_same_name:
-        "function or(first: String, second: String) -> String {\n  return second\n}\nfunction entrypoint() -> Nothing {\n  let names: Array<String> = [`a`]\n  let got: String = names[0].or(`none`)\n  print(got)\n}\n",
+        "function or(first: String, second: String) -> String {\n  return second\n}\nfunction entrypoint() -> Nothing {\n  let names: Map<Int, String> = {0: `a`}\n  let got: String = names[0].or(`none`)\n  print(got)\n}\n",
         [("names[0].or(`none`)", 1, false)],
         "a function that shares a built-in method's name makes the built-in's borrowed result look fresh, so a store takes an element's string without a copy and a release frees it twice (High)";
 
@@ -143,12 +143,12 @@ high_move_cases! {
         "a literal, an element, an `.or()` result or a static `Boolean` name stored without a copy: a later release frees static or shared bytes (High)";
 
     an_array_literal_element_is_not_a_move:
-        "function entrypoint() -> Nothing {\n  let names: Array<String> = [`a`]\n  print(names[0].or(`none`))\n}\n",
+        "function entrypoint() -> Nothing {\n  let names: Array<String> = [`a`]\n  print(names[0])\n}\n",
         [("`a`", 1, false)],
         "a literal, an element, an `.or()` result or a static `Boolean` name stored without a copy: a later release frees static or shared bytes (High)";
 
     an_or_result_of_an_element_is_not_a_move:
-        "function entrypoint() -> Nothing {\n  let names: Array<String> = [`a`]\n  let element: String = names[0].or(`none`)\n  print(element)\n}\n",
+        "function entrypoint() -> Nothing {\n  let names: Map<Int, String> = {0: `a`}\n  let element: String = names[0].or(`none`)\n  print(element)\n}\n",
         [("names[0].or(`none`)", 1, false)],
         "a literal, an element, an `.or()` result or a static `Boolean` name stored without a copy: a later release frees static or shared bytes (High)";
 
