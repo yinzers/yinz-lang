@@ -3,14 +3,14 @@ use ynz_diagnostics::DiagnosticKind;
 use ynz_parser::{CompilerDb, SourceFile};
 
 const INT_OVERFLOW_CHECKS_REMOVED: &str = "int-overflow-checks-removed";
+const INT_LOOP_CHECKS_BATCHED: &str = "int-loop-checks-batched";
 
 const COUNTED_LOOP: &str =
     include_str!("../../ynz-driver/tests/int_range_programs/counted_loop.ynz");
 
-#[test]
-fn medium_tier_the_overflow_check_lint_reaches_the_codegen_query_diagnostic_bucket() {
+fn lints_riding_the_codegen_query_bucket(source_text: &str, rule_id: &str) -> usize {
     let mut db = CompilerDb::default();
-    let source = SourceFile::new(&db, "program.ynz".to_string(), COUNTED_LOOP.to_string());
+    let source = SourceFile::new(&db, "program.ynz".to_string(), source_text.to_string());
     db.register_source(source);
 
     let output = codegen_query(&db, source);
@@ -20,20 +20,23 @@ fn medium_tier_the_overflow_check_lint_reaches_the_codegen_query_diagnostic_buck
         "the program must compile clean; got: {:#?}",
         output.diagnostics
     );
-    let lints = output
+    output
         .diagnostics
         .iter()
         .filter(|diagnostic| {
-            matches!(&diagnostic.kind, Some(DiagnosticKind::LintRule { rule }) if *rule == INT_OVERFLOW_CHECKS_REMOVED)
+            matches!(&diagnostic.kind, Some(DiagnosticKind::LintRule { rule }) if *rule == rule_id)
         })
-        .count();
+        .count()
+}
+
+#[test]
+fn medium_tier_the_overflow_check_lint_reaches_the_codegen_query_diagnostic_bucket() {
+    let lints = lints_riding_the_codegen_query_bucket(COUNTED_LOOP, INT_OVERFLOW_CHECKS_REMOVED);
     assert_eq!(
         lints, 1,
         "exactly one lint must ride codegen_query's bucket"
     );
 }
-
-const INT_LOOP_CHECKS_BATCHED: &str = "int-loop-checks-batched";
 
 fn batched_loop_program() -> String {
     let elements: Vec<String> = (0..70)
@@ -47,24 +50,8 @@ fn batched_loop_program() -> String {
 
 #[test]
 fn medium_tier_the_batched_loop_lint_reaches_the_codegen_query_diagnostic_bucket() {
-    let mut db = CompilerDb::default();
-    let source = SourceFile::new(&db, "program.ynz".to_string(), batched_loop_program());
-    db.register_source(source);
-
-    let output = codegen_query(&db, source);
-
-    assert!(
-        !output.diagnostics.has_errors(),
-        "the program must compile clean; got: {:#?}",
-        output.diagnostics
-    );
-    let lints = output
-        .diagnostics
-        .iter()
-        .filter(|diagnostic| {
-            matches!(&diagnostic.kind, Some(DiagnosticKind::LintRule { rule }) if *rule == INT_LOOP_CHECKS_BATCHED)
-        })
-        .count();
+    let lints =
+        lints_riding_the_codegen_query_bucket(&batched_loop_program(), INT_LOOP_CHECKS_BATCHED);
     assert_eq!(
         lints, 1,
         "exactly one lint must ride codegen_query's bucket"

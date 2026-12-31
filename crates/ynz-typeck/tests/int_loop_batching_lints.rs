@@ -1,6 +1,7 @@
-use ynz_diagnostics::{DiagnosticKind, Severity};
-use ynz_parser::{CompilerDb, SourceFile};
-use ynz_typeck::lint_query;
+mod lint_support;
+
+use lint_support::lints_for_rule;
+use ynz_diagnostics::Severity;
 
 const INT_LOOP_CHECKS_BATCHED: &str = "int-loop-checks-batched";
 const ELEMENT_COUNT: usize = 70;
@@ -29,16 +30,7 @@ function entrypoint() -> Nothing {{
 }
 
 fn batched_lints_for(source_text: &str) -> Vec<ynz_diagnostics::Diagnostic> {
-    let mut db = CompilerDb::default();
-    let source = SourceFile::new(&db, "program.ynz".to_string(), source_text.to_string());
-    db.register_source(source);
-    lint_query(&db, source)
-        .iter()
-        .filter(|lint| {
-            matches!(&lint.kind, Some(DiagnosticKind::LintRule { rule }) if *rule == INT_LOOP_CHECKS_BATCHED)
-        })
-        .cloned()
-        .collect()
+    lints_for_rule(source_text, INT_LOOP_CHECKS_BATCHED)
 }
 
 #[test]

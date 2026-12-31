@@ -1,8 +1,8 @@
 mod support;
 
 use support::{
-    at_both_optimization_levels, build_source, build_source_keeping_all_overflow_checks, run_built,
-    Built, RunOutput,
+    assert_same_run, at_both_optimization_levels, build_source,
+    build_source_keeping_all_overflow_checks, run_built, Built, RunOutput,
 };
 
 const SOA_SIZE_THRESHOLD_PLUS_SIX: usize = 70;
@@ -54,16 +54,6 @@ function entrypoint() -> Nothing {{
     }
 }
 
-fn without_temporary_directory(stderr: &str) -> String {
-    stderr
-        .split_inclusive(char::is_whitespace)
-        .map(|word| match word.find("program.ynz") {
-            Some(position) => word[position..].to_string(),
-            None => word.to_string(),
-        })
-        .collect()
-}
-
 fn ir_names_the_batched_loop(built: &Built) -> bool {
     std::fs::read_to_string(&built.ir)
         .expect("read emitted IR")
@@ -91,22 +81,7 @@ fn run_both(case: &Case) -> (RunOutput, RunOutput) {
         }
         let batched = run_built(&batched_build);
         let checked = run_built(&checked_build);
-        assert_eq!(
-            batched.stdout, checked.stdout,
-            "{}: stdout differs",
-            case.label
-        );
-        assert_eq!(
-            without_temporary_directory(&batched.stderr),
-            without_temporary_directory(&checked.stderr),
-            "{}: the panic message or source place differs",
-            case.label
-        );
-        assert_eq!(
-            batched.exit_code, checked.exit_code,
-            "{}: exit code differs",
-            case.label
-        );
+        assert_same_run(case.label, &batched, &checked);
         *outputs.lock().expect("outputs lock") = Some((batched, checked));
     });
     outputs
