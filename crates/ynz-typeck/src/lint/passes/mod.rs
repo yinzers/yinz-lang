@@ -10,6 +10,7 @@ mod max_function_length;
 mod max_nesting_depth;
 mod naming_case;
 mod prefer_fixed_when_immutable;
+mod prefer_shape_when_static_keys;
 mod single_letter_variables;
 mod source_view;
 mod string_appended_in_place;
@@ -37,6 +38,7 @@ pub fn builtin_passes() -> Vec<Box<dyn LintPass>> {
         Box::new(int_overflow_checks_removed::IntOverflowChecksRemoved),
         Box::new(loop_unrolled_by_two::LoopUnrolledByTwo),
         Box::new(prefer_fixed_when_immutable::PreferFixedWhenImmutable),
+        Box::new(prefer_shape_when_static_keys::PreferShapeWhenStaticKeys),
         Box::new(string_appended_in_place::StringAppendedInPlace),
         Box::new(unused_imports::UnusedImports),
         Box::new(unused_variables::UnusedVariables),

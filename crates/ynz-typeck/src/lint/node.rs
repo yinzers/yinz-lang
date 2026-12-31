@@ -2,6 +2,7 @@ use ynz_ast::nodes::{Block, Expr, FunctionDecl, Stmt, Type};
 use ynz_diagnostics::SourceSpan;
 
 use crate::array_promotion::{promoted_array_lets_of_function, PromotedArrayLet};
+use crate::static_key_map::{promoted_static_key_maps_of_function, PromotedStaticKeyMap};
 use crate::string_append::{promoted_string_appends_of_function, PromotedStringAppend};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -161,6 +162,10 @@ impl FunctionDefNode<'_> {
 
     pub fn promoted_string_appends(&self) -> Vec<PromotedStringAppend> {
         promoted_string_appends_of_function(self.declaration)
+    }
+
+    pub fn promoted_static_key_maps(&self) -> Vec<PromotedStaticKeyMap> {
+        promoted_static_key_maps_of_function(self.declaration)
     }
 }
 
