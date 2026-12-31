@@ -269,3 +269,62 @@ fn medium_out_of_bounds_checks_an_array_the_compiler_stores_as_fixed() {
     let program = "function entrypoint() -> Nothing {\n  let ints: Array<Int> = [4, 5, 6]\n  print(ints[9])\n  print(ints.count())\n}\n";
     assert_eq!(rule_errors(program, "out-of-bounds-literal").len(), 1);
 }
+
+macro_rules! out_of_bounds_text_case {
+    ($test_name:ident, $body:expr, $expected_errors:expr) => {
+        #[test]
+        fn $test_name() {
+            let program = format!(
+                "function entrypoint() -> Nothing {{\n  const word = `Ada`\n  let changing = `Ada`\n{}  print(`ok`)\n}}\n",
+                $body
+            );
+            let errors = rule_errors(&program, "out-of-bounds-literal");
+            assert_eq!(errors.len(), $expected_errors, "got: {errors:#?}");
+            for error in &errors {
+                assert!(error.what.contains("this string"), "got: {}", error.what);
+                assert!(
+                    error.what_instead.contains("`0` to `2`"),
+                    "got: {}",
+                    error.what_instead
+                );
+            }
+        }
+    };
+}
+
+out_of_bounds_text_case!(
+    medium_out_of_bounds_const_string_read_one_past_the_last_character,
+    "  let found = word[3]\n",
+    1
+);
+out_of_bounds_text_case!(
+    medium_out_of_bounds_string_literal_read_one_past_the_last_character,
+    "  let found = `Ada`[3]\n",
+    1
+);
+out_of_bounds_text_case!(
+    medium_out_of_bounds_const_string_read_of_the_last_character_is_fine,
+    "  let found = word[2]\n",
+    0
+);
+out_of_bounds_text_case!(
+    medium_out_of_bounds_string_in_a_let_is_not_checked_because_it_may_change,
+    "  let found = changing[3]\n",
+    0
+);
+
+#[test]
+fn medium_out_of_bounds_text_counts_characters_not_bytes() {
+    let program = "function entrypoint() -> Nothing {\n  const word = `café`\n  let found = word[3]\n  let missing = word[4]\n  print(`ok`)\n}\n";
+    let errors = rule_errors(program, "out-of-bounds-literal");
+    assert_eq!(errors.len(), 1, "got: {errors:#?}");
+    assert!(errors[0].what.contains("holds 4 characters"));
+}
+
+#[test]
+fn medium_out_of_bounds_empty_const_string_has_no_valid_index() {
+    let program = "function entrypoint() -> Nothing {\n  const nothing = ``\n  let found = nothing[0]\n  print(`ok`)\n}\n";
+    let errors = rule_errors(program, "out-of-bounds-literal");
+    assert_eq!(errors.len(), 1, "got: {errors:#?}");
+    assert!(errors[0].what_instead.contains("the string is empty"));
+}

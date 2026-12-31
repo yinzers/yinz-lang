@@ -24,30 +24,30 @@ User spec: [`docs/reference/REF-strings.md`](../../reference/REF-strings.md)
 ### `.get(n)` / `s[n]`
 
 ```
-.get(n: Int) -> Maybe<String>
+.get(n: Int) -> String
 ```
 
-Returns the code point at index `n` as a 1-character string. `none` if out of bounds. `O(n)` scan from start (UTF-8 storage). Bracket sugar `s[n]` desugars to `.get(n)`.
+Returns the code point at index `n` as a 1-character string. A position the string does not hold stops the task. `O(n)` scan from start (UTF-8 storage). Bracket sugar `s[n]` desugars to `.get(n)`.
 
 **Ownership:** `share self` — pure read, no allocation for the result (SSO inline for a 1-char result).
 
 ### `.byteAt(n)`
 
 ```
-.byteAt(n: Int) -> Maybe<Int>
+.byteAt(n: Int) -> Int
 ```
 
-Returns the raw UTF-8 byte at byte-offset `n` as an integer (0–255). `none` if out of bounds. `O(1)` direct memory access — no UTF-8 scanning.
+Returns the raw UTF-8 byte at byte-offset `n` as an integer (0–255). A position the string does not hold stops the task. `O(1)` direct memory access — no UTF-8 scanning.
 
 **Ownership:** `share self`.
 
 ### `.graphemeAt(n)`
 
 ```
-.graphemeAt(n: Int) -> Maybe<String>
+.graphemeAt(n: Int) -> String
 ```
 
-Returns the grapheme cluster at grapheme-index `n` as a string (may be multiple code points). `none` if out of bounds. Uses `unicode-segmentation` crate for cluster boundaries.
+Returns the grapheme cluster at grapheme-index `n` as a string (may be multiple code points). A position the string does not hold stops the task. Uses `unicode-segmentation` crate for cluster boundaries.
 
 **Ownership:** `share self`.
 

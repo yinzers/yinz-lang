@@ -1292,6 +1292,8 @@ fn check_one_pass(
         local_fn_names: local_fn_names(module),
         expr_types: HashMap::new(),
         list_read_bindings: HashSet::new(),
+        text_read_bindings: HashMap::new(),
+        const_text_lengths: HashMap::new(),
         diags,
         scope: Scope::new(),
         current_fn_name: String::new(),
@@ -1491,6 +1493,8 @@ pub fn check_with_kernel_mode(
         local_fn_names: local_fn_names(module),
         expr_types: HashMap::new(),
         list_read_bindings: HashSet::new(),
+        text_read_bindings: HashMap::new(),
+        const_text_lengths: HashMap::new(),
         diags,
         scope: Scope::new(),
         current_fn_name: String::new(),
@@ -1962,6 +1966,8 @@ struct Checker<'b> {
     // between functions.
     expr_types: HashMap<(usize, usize), Type>,
     list_read_bindings: HashSet<(usize, usize)>,
+    text_read_bindings: HashMap<(usize, usize), &'static str>,
+    const_text_lengths: HashMap<(usize, usize), usize>,
     diags: DiagnosticBucket,
     /// Accumulated monomorphization entries for all generic call sites in this module.
     mono_table: MonomorphizationTable,
@@ -4047,6 +4053,14 @@ impl<'b> Checker<'b> {
             self.list_read_bindings
                 .insert((name_span.start, name_span.end));
         }
+        if let Some(count_method) = self.text_position_read_count_method(value) {
+            self.text_read_bindings
+                .insert((name_span.start, name_span.end), count_method);
+        }
+        if let (true, Some(length)) = (is_const, literal_text_length(value)) {
+            self.const_text_lengths
+                .insert((name_span.start, name_span.end), length);
+        }
         self.declare_binding_of(
             name.to_string(),
             ScopeEntry {
@@ -6129,7 +6143,9 @@ impl<'b> Checker<'b> {
             } => {
                 let recv_ty = self.infer_expr(receiver, None);
                 let _idx_ty = self.infer_expr(index, Some(&Type::Int));
-                if let Some(diagnostic) = out_of_bounds_literal_error(&recv_ty, index) {
+                let text_length = self.known_text_length(receiver);
+                if let Some(diagnostic) = out_of_bounds_literal_error(&recv_ty, text_length, index)
+                {
                     self.diags.push(diagnostic);
                 }
                 match &recv_ty {
@@ -6151,10 +6167,8 @@ impl<'b> Checker<'b> {
                         );
                         Type::Maybe { inner: val.clone() }
                     }
-                    // M7 P3b: string bracket access desugars to .get(n) → maybe<string>
-                    Type::String => Type::Maybe {
-                        inner: Box::new(Type::String),
-                    },
+                    // M7 P3b: string bracket access desugars to .get(n) → string (a read past the end stops the task)
+                    Type::String => Type::String,
                     Type::Error => Type::Error,
                     other => {
                         self.diags.push(Diagnostic::error(
@@ -6975,6 +6989,63 @@ impl<'b> Checker<'b> {
             self.expr_types.get(&(span.start, span.end)).cloned()
         };
         crate::returned_containers::reads_one_list_position(value, &type_of)
+    }
+
+    fn known_text_length(&self, receiver: &Expr) -> Option<usize> {
+        match receiver {
+            Expr::Ident(name, _) => {
+                let entry = self.scope.lookup(name)?;
+                self.const_text_lengths
+                    .get(&(entry.defined_at.start, entry.defined_at.end))
+                    .copied()
+            }
+            literal => literal_text_length(literal),
+        }
+    }
+
+    fn text_position_read_count_method(&self, value: &Expr) -> Option<&'static str> {
+        if let Expr::Ident(name, _) = value {
+            let entry = self.scope.lookup(name)?;
+            return self
+                .text_read_bindings
+                .get(&(entry.defined_at.start, entry.defined_at.end))
+                .copied();
+        }
+        let is_text = |expr: &Expr| {
+            let span = expr.span();
+            matches!(
+                self.expr_types.get(&(span.start, span.end)),
+                Some(Type::String)
+            ) || matches!(
+                self.expr_types.get(&(span.start, span.end)),
+                Some(Type::Sensitive { inner }) if matches!(inner.as_ref(), Type::String)
+            )
+        };
+        match value {
+            Expr::IndexAccess { receiver, .. } if is_text(receiver) => Some("count"),
+            Expr::MethodCall {
+                receiver, method, ..
+            } if is_text(receiver) => match method.as_str() {
+                "get" => Some("count"),
+                "graphemeAt" => Some("graphemeCount"),
+                "byteAt" => Some("byteCount"),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn push_text_read_gives_value(&mut self, span: SourceSpan, used: &str, count_method: &str) {
+        self.diags.push(Diagnostic::error(
+            span,
+            format!(
+                "`.{used}` has nothing to check here: reading a position of a string gives the value itself."
+            ),
+            format!(
+                "Drop it and use the value directly. To read a position that may not exist, check it first: `if (position < text.{count_method}()) {{ ... }}`."
+            ),
+            "A string read gives the value itself and stops the task when the position is past the end, so there is never a missing value to check for or to replace.",
+        ));
     }
 
     fn push_list_read_gives_item(&mut self, span: SourceSpan, used: &str) {
@@ -9959,13 +10030,16 @@ impl<'b> Checker<'b> {
             return Type::Error;
         }
 
-        if let Some(list_read) = receiver_expr {
-            if matches!(method, "or" | "exists")
-                && !matches!(receiver_ty, Type::Maybe { .. })
-                && self.is_list_position_read(list_read)
-            {
-                self.push_list_read_gives_item(method_span.clone(), method);
-                return Type::Error;
+        if let Some(position_read) = receiver_expr {
+            if matches!(method, "or" | "exists") && !matches!(receiver_ty, Type::Maybe { .. }) {
+                if self.is_list_position_read(position_read) {
+                    self.push_list_read_gives_item(method_span.clone(), method);
+                    return Type::Error;
+                }
+                if let Some(count_method) = self.text_position_read_count_method(position_read) {
+                    self.push_text_read_gives_value(method_span.clone(), method, count_method);
+                    return Type::Error;
+                }
             }
         }
 
@@ -11578,6 +11652,12 @@ impl<'b> Checker<'b> {
                     self.push_list_read_gives_item(field_span.clone(), field);
                     return Type::Error;
                 }
+                if field == "value" {
+                    if let Some(count_method) = self.text_position_read_count_method(receiver) {
+                        self.push_text_read_gives_value(field_span.clone(), field, count_method);
+                        return Type::Error;
+                    }
+                }
                 self.diags.push(Diagnostic::error(
                     field_span.clone(),
                     format!("`{}` values do not have fields.", type_name(other)),
@@ -12505,7 +12585,7 @@ impl<'b> Checker<'b> {
 
         let recv_ty = self.infer_expr(receiver, None);
         let _idx_ty = self.infer_expr(index, Some(&Type::Int));
-        if let Some(diagnostic) = out_of_bounds_literal_error(&recv_ty, index) {
+        if let Some(diagnostic) = out_of_bounds_literal_error(&recv_ty, None, index) {
             self.diags.push(diagnostic);
         }
         match &recv_ty {
@@ -17836,6 +17916,26 @@ fn collect_anon_uses_in_module(
             Item::ImportDecl(_) | Item::OptionsDecl(_) | Item::ReExport(_) => {}
         }
     }
+}
+
+fn literal_text_length(expr: &Expr) -> Option<usize> {
+    let literal_bytes: Vec<u8> = match expr {
+        Expr::StringLit(bytes, _) => bytes.clone(),
+        Expr::InterpolatedString(parts, _) => {
+            let mut collected = Vec::new();
+            for part in parts {
+                match part {
+                    ynz_ast::nodes::StringPart::Lit(bytes, _) => collected.extend(bytes),
+                    ynz_ast::nodes::StringPart::Expr(..) => return None,
+                }
+            }
+            collected
+        }
+        _ => return None,
+    };
+    std::str::from_utf8(&literal_bytes)
+        .ok()
+        .map(|text| text.chars().count())
 }
 
 fn collect_anon_uses_in_type(

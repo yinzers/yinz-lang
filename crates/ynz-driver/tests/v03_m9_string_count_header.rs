@@ -37,7 +37,7 @@ function entrypoint() -> Nothing {{
   let padded = `  ${{literal}}  `
   let trimmed = padded.trim()
   let replaced = literal.replace(`a`, `bb`)
-  let first = literal.get(0).or(``)
+  let first = literal.get(0)
   let number = 120345
   let numberText = number.toString()
   let iterated = 0

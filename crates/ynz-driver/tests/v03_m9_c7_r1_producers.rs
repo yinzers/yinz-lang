@@ -169,15 +169,37 @@ function entrypoint() -> Nothing {
   let s: String = `hello`
   let first = s.get(0)
   let grapheme = s.graphemeAt(1)
-  let outside = s.get(100)
-  let total: Int = first.or(`z`).count() + grapheme.or(`z`).count() + outside.or(`z`).count()
-  total = total + s.get(2).or(`z`).count() + s.graphemeAt(3).or(`z`).count()
+  let total: Int = first.count() + grapheme.count()
+  total = total + s.get(2).count() + s.graphemeAt(3).count() + s.byteAt(0)
   let i: Int = 0
   while (i < 3) {
     let each = s.get(i)
-    total = total + each.or(`z`).count()
+    total = total + each.count()
     i = i + 1
   }
+  print(total)
+}
+";
+
+const STRING_CHARACTER_READS_STORED_RETURNED_GIVEN: &str = "
+shape Initial {
+  letter: String
+}
+function letterAt(share text: String, position: Int) -> String {
+  return text[position]
+}
+function letterLength(give letter: String) -> Int {
+  return letter.count()
+}
+function entrypoint() -> Nothing {
+  let s: String = `hello`
+  let letters: Array<String> = [s[0]]
+  letters.add(s.graphemeAt(1))
+  let initial: Initial = { letter: s.get(2) }
+  let picked: String = letterAt(s, 3)
+  picked = s[4]
+  let total: Int = letters.count() + initial.letter.count() + picked.count()
+  total = total + letterLength(s.get(0)) + letterAt(s, 1).count()
   print(total)
 }
 ";
@@ -250,19 +272,19 @@ function firstTag(share list: Map<Int, Tag>) -> Maybe<Tag> {
   let found = list.get(0)
   return found
 }
-function findFirst(share text: String) -> Maybe<String> {
-  return text.get(0)
+function takeFirst(lend words: Map<Int, String>) -> Maybe<String> {
+  return words.remove(0)
 }
 function eatTag(give found: Maybe<Tag>) -> Int {
   return found.or({name: `z`}).name.count()
 }
 function entrypoint() -> Nothing {
   let tags: Map<Int, Tag> = {0: {name: `n`}}
-  let text: String = `hello`
+  let text: Map<Int, String> = {0: `h`.toUpperCase(), 1: `e`.toUpperCase()}
   let boxed: Array<Maybe<Tag> > = [firstTag(tags)]
   boxed.add(firstTag(tags))
-  let words: Array<Maybe<String> > = [findFirst(text)]
-  words.add(text.get(1))
+  let words: Array<Maybe<String> > = [takeFirst(text)]
+  words.add(text.remove(1))
   let current: Maybe<Tag> = tags.get(0)
   let total: Int = eatTag(current.copy()) + eatTag(firstTag(tags))
   print(boxed.count() + words.count() + total)
@@ -313,7 +335,15 @@ r1_producers_high_case! {
     }
     // case: Bug (High: leak): `ynz_string_codepoint_at` / `ynz_string_grapheme_at` build a new string, which `let c = s.get(0)` then cloned again (the binding copies a `maybe<string>` it does not take) and a `maybe` nothing binds never freed (`let s = ...; let c = s.get(0)`: strings 3/2).
     a_string_character_read_frees_the_string_it_built => {
-        assert_strings_balanced_and_clean("c7r1_string_get", STRING_CHARACTER_READS, "8\n");
+        assert_strings_balanced_and_clean("c7r1_string_get", STRING_CHARACTER_READS, "111\n");
+    }
+    // case: Bug (High: leak): a plain string a character read built was stored in an array literal, `add` or a shape field, returned, reassigned or given, and each of those copied it again or freed it twice.
+    a_string_character_read_stored_returned_or_given_is_owned_once => {
+        assert_strings_balanced_and_clean(
+            "c7r1_string_get_handed_over",
+            STRING_CHARACTER_READS_STORED_RETURNED_GIVEN,
+            "6\n",
+        );
     }
     // case: Bug (High: leak): `shape_class` classed a shape whose only heap is a `maybe` field of a heap-free payload `NoHeap`, but a `maybe` field is a pointer to a heap envelope cell (`store_field`), so no release was planned for the shape: `let slot: Slot = { count: none }` was 2 allocs / 0 frees.
     a_shape_with_a_maybe_field_releases_the_fields_envelope_cell => {

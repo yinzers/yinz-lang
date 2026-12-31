@@ -322,7 +322,9 @@ Output:
 
 `.first()` and `.last()` work the same way: they give the item itself, and they stop your task when the list is empty. Check `.count()` first when a list may be empty.
 
-A `Map<K, V>` and a `String` read differently, because a missing key or a short word is an ordinary answer, not a mistake. `.get(key)` on a map gives a `Maybe<V>`, and `.get(position)` on a `String` gives a `Maybe<String>`. Both give `none` when there is nothing to give. See [Maybe Types](REF-maybe.md).
+A `String` reads by position the same way: `.get(position)` and brackets give the character itself, and a position past the end stops your task. See [Strings](REF-strings.md).
+
+A `Map<K, V>` reads differently, because a missing key is an ordinary answer, not a mistake. `.get(key)` on a map gives a `Maybe<V>`, which is `none` when the key is missing. See [Maybe Types](REF-maybe.md).
 
 **Brackets and `.get()` both work:** brackets are the everyday shorthand. `.get()` is the long form — use it when you want the code to say exactly what it does.
 
@@ -879,7 +881,7 @@ One rule decides whether to use `.` or `[]`:
 | `player.functionName()` | Calls a function on a shape or collection |
 | `roster[index]` | Reads by position → `T`, the item itself (shorthand for `.get(index)`) |
 | `` scores[`key`] `` | Reads by key → `Maybe<V>` (shorthand for `.get(key)`) |
-| `word[index]` | Reads one character of a string → `Maybe<String>` (shorthand for `.get(index)`) |
+| `word[index]` | Reads one character of a string → `String`, the character itself (shorthand for `.get(index)`) |
 
 Shapes and collections are different things. Using brackets on a shape fails:
 

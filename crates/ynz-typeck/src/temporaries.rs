@@ -460,7 +460,7 @@ impl Walk<'_> {
         })
     }
 
-    /// True when `expr` is `string.get(i)`, `string.graphemeAt(i)` or `map.remove(key)`: a `maybe` whose
+    /// True when `expr` is `map.remove(key)`: a `maybe` whose
     /// payload nobody else holds (`builtins::builtin_method_returns_fresh_maybe`).
     fn is_fresh_maybe(&self, expr: &Expr) -> bool {
         let Expr::MethodCall {

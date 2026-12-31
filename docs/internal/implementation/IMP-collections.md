@@ -108,7 +108,7 @@ Brackets at a value position desugar to `.get()` (read) or `.set()` (write):
 ```ynz
 let p = players[3]              // sugar for players.get(3)         → Player (stops the task if there is no item 3)
 let s = scores[`alice`]         // sugar for scores.get(`alice`)    → Maybe<Number>
-let c = name[0]                 // sugar for name.get(0)            → Maybe<String>
+let c = name[0]                 // sugar for name.get(0)            → String (stops the task if there is no character 0)
 
 players[2] = newPlayer          // sugar for players.set(2, newPlayer)
 scores[`bob`] = 75              // sugar for scores.set(`bob`, 75)
@@ -119,7 +119,7 @@ Works on: `Array<T>`, `Fixed<T>`, `Map<K,V>`, `String` (read only — strings ar
 Does NOT work on: shape values. Shapes use dot access for fields, and functions are called with dot sugar — brackets at a value position on a shape value are a compile error. This forces the visual distinction between "compile-time-known field name" (dot) and "runtime value lookup" (bracket).
 
 **Bracket sugar:**
-- On a list (`Array<T>`, `Fixed<T>`) it returns the item itself, and a position the list does not hold stops the task (Chief's ruling, option B: a position past the end is a mistake, and a `Maybe` would put an `if` on every read). On a `Map<K, V>` and a `String` it still returns a `Maybe`, because a missing key or a short word is an ordinary answer.
+- On a list (`Array<T>`, `Fixed<T>`) it returns the item itself, and a position the list does not hold stops the task (Chief's ruling, option B: a position past the end is a mistake, and a `Maybe` would put an `if` on every read). On a `String` it behaves the same way and returns the character itself (Chief's ruling on #4710: strings act exactly like lists, for the same reasons: what a newcomer would guess, and no envelope to build). On a `Map<K, V>` it still returns a `Maybe`, because a missing key is an ordinary answer.
 - `list.get(i)` and `list[i]` are one capability: both go through `lower_list_read` in codegen, with the same check and the same failure (decided: one API per capability, brackets as sugar, as for `.set()` and `Map.get`).
 - It does not conflict with type parameters: `Array<Player>` is a type (in a type annotation), `players[0]` is a value (in an expression).
 
@@ -689,8 +689,12 @@ So: `Array → Set` is a real promotion (arrays are heap and variable-size alrea
 
 Default indexing on strings (`.get(n)` / `s[n]`) is by **Unicode code point**. Two escape valves exist for explicit access modes:
 
-- `.byteAt(n)` — `Maybe<Int>` — n-th UTF-8 byte. For parsers and protocol handling.
-- `.graphemeAt(n)` — `Maybe<String>` — n-th grapheme cluster (what a human sees as "one character"). For text rendering and cursor positioning.
+- `.byteAt(n)` — `Int` — n-th UTF-8 byte. For parsers and protocol handling.
+- `.graphemeAt(n)` — `String` — n-th grapheme cluster (what a human sees as "one character"). For text rendering and cursor positioning.
+
+All three position reads (`.get(n)`, `.byteAt(n)`, `.graphemeAt(n)`) give the value itself and stop the task when the string has no such position, with `string read out of range (index, length)`; the length counts in the unit of the read (code points, bytes, graphemes). Only the search `.indexOf()` and the parses (`.toInt()`, `.toFloat()`, `.toNumber()`) keep a `Maybe`, because finding nothing is an ordinary answer. `.or()`, `.exists()` and `.value` on a position read are refused with a teaching error, as on a list read.
+
+**Out-of-bounds on a string read:** codegen calls `ynz_string_read_character`, `ynz_string_read_grapheme` or `ynz_string_read_byte` with the string, the position, the receiver's name when it is a plain variable (never the text, which may be `sensitive`) and the source position. Each runs the same scan the old `Maybe` read ran; only on a miss does it count the string and call `task_failure::raise`, so the in-range path pays no compare in generated code and no envelope. A `get` or `graphemeAt` result is a fresh one-character string (typeck's `FRESH_STRING_METHODS`), so a binding takes it and a statement that binds nothing releases it. `s[n]` lowers through the same function as `.get(n)`. The `out-of-bounds-literal` lint covers a string whose length the compiler knows: a string literal, or a local `const` bound to one, read with a literal index.
 
 Companion length methods:
 - `.count()` — code point count

@@ -297,6 +297,83 @@ const LIST_READ_ERRORS: [&RuntimeError; 8] = [
     &FIXED_NEGATIVE_GET_OUT_OF_RANGE,
 ];
 
+const STRING_BRACKET_READ_OUT_OF_RANGE: RuntimeError = RuntimeError {
+    name: "string bracket read out of range",
+    raising_expression: "readAt(seed)",
+    seed: "9",
+    message_start: "string read out of range (index 9, length 5) at ",
+    helper_functions: "
+function readAt(position: Int) -> Int {
+  let word: String = `hello`
+  let letter = word[position]
+  return position + letter.byteCount()
+}
+",
+};
+
+const STRING_GET_NEGATIVE_OUT_OF_RANGE: RuntimeError = RuntimeError {
+    name: "string get at a negative position",
+    raising_expression: "readAt(seed)",
+    seed: "0 - 1",
+    message_start: "string read out of range (index -1, length 5) at ",
+    helper_functions: "
+function readAt(position: Int) -> Int {
+  let word: String = `hello`
+  let letter = word.get(position)
+  return position + letter.byteCount()
+}
+",
+};
+
+const STRING_GET_OF_AN_EMPTY_STRING: RuntimeError = RuntimeError {
+    name: "string get of an empty string",
+    raising_expression: "readAt(seed)",
+    seed: "0",
+    message_start: "string read out of range (index 0, length 0) at ",
+    helper_functions: "
+function readAt(position: Int) -> Int {
+  let word: String = ``
+  let letter = word.get(0)
+  return position + letter.byteCount()
+}
+",
+};
+
+const STRING_GRAPHEME_AT_OUT_OF_RANGE: RuntimeError = RuntimeError {
+    name: "string graphemeAt out of range",
+    raising_expression: "readAt(seed)",
+    seed: "9",
+    message_start: "string read out of range (index 9, length 4) at ",
+    helper_functions: "
+function readAt(position: Int) -> Int {
+  let word: String = `café`
+  let letter = word.graphemeAt(position)
+  return position + letter.byteCount()
+}
+",
+};
+
+const STRING_BYTE_AT_OUT_OF_RANGE: RuntimeError = RuntimeError {
+    name: "string byteAt out of range",
+    raising_expression: "readAt(seed)",
+    seed: "9",
+    message_start: "string read out of range (index 9, length 5) at ",
+    helper_functions: "
+function readAt(position: Int) -> Int {
+  let word: String = `café`
+  return position + word.byteAt(position)
+}
+",
+};
+
+const STRING_READ_ERRORS: [&RuntimeError; 5] = [
+    &STRING_BRACKET_READ_OUT_OF_RANGE,
+    &STRING_GET_NEGATIVE_OUT_OF_RANGE,
+    &STRING_GET_OF_AN_EMPTY_STRING,
+    &STRING_GRAPHEME_AT_OUT_OF_RANGE,
+    &STRING_BYTE_AT_OUT_OF_RANGE,
+];
+
 const SOA_ARRAY_WRITE_OUT_OF_RANGE: RuntimeError = RuntimeError {
     name: "split-layout array write out of range",
     raising_expression: "",
@@ -565,6 +642,7 @@ fn every_runtime_error() -> impl Iterator<Item = &'static RuntimeError> {
     .into_iter()
     .chain(FIXED_WRITE_ERRORS)
     .chain(LIST_READ_ERRORS)
+    .chain(STRING_READ_ERRORS)
 }
 
 fn task_fails_alone_cases(
