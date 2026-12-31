@@ -49,6 +49,7 @@ pub struct RuntimeDecls<'ctx> {
     pub panic_overflow: FunctionValue<'ctx>,
     pub panic_div_by_zero: FunctionValue<'ctx>,
     pub panic_array_write_out_of_range: FunctionValue<'ctx>,
+    pub panic_array_remove_out_of_range: FunctionValue<'ctx>,
 
     // LLVM overflow intrinsics: (i64, i64) → {i64, i1}
     pub sadd_overflow: FunctionValue<'ctx>,
@@ -90,6 +91,10 @@ pub struct RuntimeDecls<'ctx> {
     pub ynz_array_set: FunctionValue<'ctx>,
     /// `ynz_array_blank_cell(arr, idx)`: zero one cell of a list whose item a hand-over took.
     pub ynz_array_blank_cell: FunctionValue<'ctx>,
+    pub ynz_array_remove: FunctionValue<'ctx>,
+    pub ynz_map_remove: FunctionValue<'ctx>,
+    pub ynz_map_remove_str: FunctionValue<'ctx>,
+    pub ynz_map_remove_decimal: FunctionValue<'ctx>,
     pub ynz_map_blank_value: FunctionValue<'ctx>,
     pub ynz_map_blank_value_str: FunctionValue<'ctx>,
     pub ynz_map_blank_value_decimal: FunctionValue<'ctx>,
@@ -477,6 +482,14 @@ impl<'ctx> RuntimeDecls<'ctx> {
                     false,
                 ),
             ),
+            panic_array_remove_out_of_range: declare_fn(
+                module,
+                "ynz_panic_array_remove_out_of_range",
+                void.fn_type(
+                    &[i64.into(), i64.into(), ptr.into(), i32.into(), i32.into()],
+                    false,
+                ),
+            ),
             sadd_overflow: declare_fn(
                 module,
                 "llvm.sadd.with.overflow.i64",
@@ -544,6 +557,26 @@ impl<'ctx> RuntimeDecls<'ctx> {
                 module,
                 "ynz_array_blank_cell",
                 void.fn_type(&[ptr.into(), i64.into()], false),
+            ),
+            ynz_array_remove: declare_fn(
+                module,
+                "ynz_array_remove",
+                void.fn_type(&[ptr.into(), i64.into(), ptr.into()], false),
+            ),
+            ynz_map_remove: declare_fn(
+                module,
+                "ynz_map_remove",
+                i64.fn_type(&[ptr.into(), i64.into(), ptr.into()], false),
+            ),
+            ynz_map_remove_str: declare_fn(
+                module,
+                "ynz_map_remove_str",
+                i64.fn_type(&[ptr.into(), ptr.into(), ptr.into(), ptr.into()], false),
+            ),
+            ynz_map_remove_decimal: declare_fn(
+                module,
+                "ynz_map_remove_decimal",
+                i64.fn_type(&[ptr.into(), ptr.into(), ptr.into()], false),
             ),
             ynz_map_blank_value: declare_fn(
                 module,

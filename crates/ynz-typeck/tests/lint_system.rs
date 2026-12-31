@@ -4,11 +4,14 @@ use ynz_diagnostics::{Diagnostic, DiagnosticKind, Severity};
 use ynz_parser::{CompilerDb, SourceFile};
 use ynz_typeck::{builtin_dispatch, lint_query, severity_for_registry_value};
 
-const LEGACY_FIRING_SITE_RULES: [&str; 4] = [
+const LEGACY_FIRING_SITE_RULES: [&str; 7] = [
     "large-background-copy",
     "cross-thread-fields-not-padded",
     "prefer-yielding-sleep",
     "array-using-soa-layout",
+    "duplicate-import-name",
+    "out-of-bounds-literal",
+    "out-of-precision-literal",
 ];
 
 fn lints_for(source: &str) -> Vec<Diagnostic> {

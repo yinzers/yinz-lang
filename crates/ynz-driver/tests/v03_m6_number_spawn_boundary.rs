@@ -171,10 +171,6 @@ int_literal_number_gate_high_case! {
     v03_m6_int_lit_number_map_bracket_key_is_teaching_error => {
         assert_int_literal_number_refused("v0_3_m6_int_literal_number_map_bracket_key.ynz");
     }
-    // case: array-remove elem
-    v03_m6_int_lit_number_array_remove_is_teaching_error => {
-        assert_int_literal_number_refused("v0_3_m6_int_literal_number_array_remove.ynz");
-    }
     // case: `let x: number = 5` store site ICE'd at codegen
     v03_m6_int_lit_number_let_store_is_teaching_error => {
         assert_int_literal_number_refused("v0_3_m6_int_literal_number_let_store.ynz");

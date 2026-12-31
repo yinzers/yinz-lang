@@ -26,6 +26,7 @@
 
 pub mod db;
 pub mod lexer;
+mod out_of_precision_literal;
 pub mod parser;
 pub mod queries;
 pub mod token;
