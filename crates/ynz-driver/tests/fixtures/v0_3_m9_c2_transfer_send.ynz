@@ -25,8 +25,8 @@ function entrypoint() -> Nothing {
   if (got.exists()) {
     let rows = got.value
     print(rows.count().toString())
-    print(rows[0].or(-1).toString())
-    print(rows[2].or(-1).toString())
+    print(rows[0].toString())
+    print(rows[2].toString())
   }
   let after = wire.receive()
   if (after.exists()) {

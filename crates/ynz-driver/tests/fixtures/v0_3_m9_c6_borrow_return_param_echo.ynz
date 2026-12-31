@@ -7,7 +7,7 @@ function echo(rows: Array<Int>) -> Array<Int> {
 function entrypoint() -> Nothing {
   let holder: Array<Array<Int>> = [[10, 20, 30]]
   let fallback: Array<Int> = []
-  let heldRows = echo(holder[0].or(fallback))
+  let heldRows = echo(holder[0])
   holder[0] = [9]
   print(heldRows.count())
 }

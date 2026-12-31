@@ -215,7 +215,7 @@ function entrypoint() -> Nothing {
   let rgb: Fixed<Int> = [255, 128, 0]
   rgb[1] = 200            // OK — size unchanged
   rgb.set(1, 100)         // same thing, longer form
-  print(rgb[1].or(0))
+  print(rgb[1])
 }
 ```
 
@@ -255,9 +255,9 @@ Output:
 
 ---
 
-## Safe access — brackets are shorthand for .get()
+## Reading by position — brackets are shorthand for .get()
 
-Reading by index uses brackets, which is shorthand for `.get()`. Both forms return `Maybe<T>` — never a bare value, so an index that is too big can't crash your program:
+Reading by position uses brackets, which is shorthand for `.get()`. On an `Array<T>` or a `Fixed<T>`, both forms give you the item itself, and both stop your task when the position holds no item:
 
 ```ynz
 shape Player {
@@ -268,49 +268,65 @@ shape Player {
 function entrypoint() -> Nothing {
   let roster: Array<Player> = [{ name: `Alice`, health: 100 }]
 
-  let thirdPlayer = roster[3]          // shorthand for roster.get(3)
-  let samePlayer = roster.get(3)       // same thing, longer form
-  // both return: Maybe<Player>
+  let firstPlayer = roster[0]          // shorthand for roster.get(0)
+  let samePlayer = roster.get(0)       // same thing, longer form
+  print(firstPlayer.name)
+  print(samePlayer.health)
+}
+```
 
-  if (thirdPlayer.exists()) {
-    print(thirdPlayer.value.name)
+Output:
+
+```text
+Alice
+100
+```
+
+A position the list does not hold (past the end, or below 0) stops your task. The message names the position, how many items the list holds, and the line of the read:
+
+```ynz
+function entrypoint() -> Nothing {
+  let scores: Array<Int> = [10, 20, 30]
+  print(scores[5])
+}
+```
+
+```text
+RUNTIME ERROR: array read out of range (index 5, count 3) at main.ynz:3:9
+
+  Check that the item exists before reading it:
+    if (position < items.count()) { let item = items[position] }
+
+  Why: Reading by position gives you the item itself, so there has to be an item at that position. Position 5 has no item, because the array holds 3 items (positions 0 to 2). Yinz stops here instead of inventing a value.
+```
+
+When you are not sure the position exists, check it first:
+
+```ynz
+function entrypoint() -> Nothing {
+  let scores: Array<Int> = [10, 20, 30]
+  let position = 5
+  if (position < scores.count()) {
+    print(scores[position])
+  } else {
+    print(0)
   }
-  print(samePlayer.exists())
 }
 ```
 
 Output:
 
 ```text
-false
+0
 ```
 
-Or give it a default, so you get a plain `Player` back:
+`.first()` and `.last()` work the same way: they give the item itself, and they stop your task when the list is empty. Check `.count()` first when a list may be empty.
 
-```ynz
-shape Player {
-  name: String
-  health: Int
-}
-
-function entrypoint() -> Nothing {
-  let roster: Array<Player> = [{ name: `Alice`, health: 100 }]
-  let defaultPlayer: Player = { name: `Guest`, health: 1 }
-  let foundPlayer = roster.get(5)                 // a maybe: the Player, or nothing
-  let player = foundPlayer.or(defaultPlayer)      // always a Player
-  print(player.name)
-}
-```
-
-Output:
-
-```text
-Guest
-```
-
-The same rule applies to all collections — `Array<T>`, `Fixed<T>`, `Map<K, V>`, and `String`. Every access that might not exist returns `Maybe`. An index past the end never crashes a read.
+A `Map<K, V>` and a `String` read differently, because a missing key or a short word is an ordinary answer, not a mistake. `.get(key)` on a map gives a `Maybe<V>`, and `.get(position)` on a `String` gives a `Maybe<String>`. Both give `none` when there is nothing to give. See [Maybe Types](REF-maybe.md).
 
 **Brackets and `.get()` both work:** brackets are the everyday shorthand. `.get()` is the long form — use it when you want the code to say exactly what it does.
+
+Inside a `background` task, only that task stops (see "When the task fails" in the concurrency reference).
 
 ---
 
@@ -331,7 +347,7 @@ function entrypoint() -> Nothing {
   roster[0] = { name: `Dana`, health: 70 }      // shorthand for roster.set(0, ...)
   scores[`alice`] = 75                          // shorthand for scores.set(`alice`, 75)
 
-  print(roster[0].or({ name: `none`, health: 0 }).name)
+  print(roster[0].name)
   print(scores[`alice`].or(0))
 }
 ```
@@ -414,7 +430,7 @@ function entrypoint() -> Nothing {
   let start: Position = { x: 1.0, y: 2.0 }
   path.add(start.copy())
   start.x = 99.0
-  print(path[0].or({ x: 0.0, y: 0.0 }).x)    // the element inside path still has x == 1.0
+  print(path[0].x)    // the element inside path still has x == 1.0
 }
 ```
 
@@ -437,7 +453,7 @@ shape Position {
 function entrypoint() -> Nothing {
   let path: Array<Position> = [{ x: 1.0, y: 2.0 }]
   path[0] = { x: 99.0, y: 2.0 }
-  print(path[0].or({ x: 0.0, y: 0.0 }).x)
+  print(path[0].x)
 }
 ```
 
@@ -453,10 +469,10 @@ Output:
 
 Write these after the collection, like `roster.count()`:
 
-- `.get(index)` — item at position. Gives a `Maybe<T>`: safe, it is `none` if the position is out of bounds.
+- `.get(index)` — item at position. Gives the item itself, and stops your task if the position holds no item.
 - `.set(index, value)` — replace the item at that position.
-- `.first()` — first item. Gives a `Maybe<T>`.
-- `.last()` — last item. Gives a `Maybe<T>`.
+- `.first()` — first item. Gives the item itself, and stops your task if the list is empty.
+- `.last()` — last item. Gives the item itself, and stops your task if the list is empty.
 - `.count()` — number of items. Gives an `Int`.
 - `.contains(value)` — is this value in the collection? Gives a `Boolean`. Works on `Array<T>`.
 
@@ -557,7 +573,7 @@ function entrypoint() -> Nothing {
   let removed = names.remove(1)
   print(removed)
   print(names.count())
-  print(names.get(1).or(`none`))
+  print(names.get(1))
 }
 ```
 
@@ -712,8 +728,8 @@ function entrypoint() -> Nothing {
   let points = scores.values()
   scores.remove(`alice`)
   print(names.count())
-  print(names.get(0).or(`none`))
-  print(points.get(1).or(0))
+  print(names.get(0))
+  print(points.get(1))
 }
 ```
 
@@ -861,7 +877,7 @@ One rule decides whether to use `.` or `[]`:
 |--------|--------------|
 | `player.fieldName` | Reads a field of a shape. The name is fixed when you write the code. |
 | `player.functionName()` | Calls a function on a shape or collection |
-| `roster[index]` | Reads by position → `Maybe<T>` (shorthand for `.get(index)`) |
+| `roster[index]` | Reads by position → `T`, the item itself (shorthand for `.get(index)`) |
 | `` scores[`key`] `` | Reads by key → `Maybe<V>` (shorthand for `.get(key)`) |
 | `word[index]` | Reads one character of a string → `Maybe<String>` (shorthand for `.get(index)`) |
 

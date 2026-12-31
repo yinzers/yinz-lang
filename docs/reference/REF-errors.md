@@ -362,8 +362,8 @@ the program keeps going
 `Maybe<String>` means the name might not exist: absence, not failure. `-> Nothing errors` means the function might fail, with a message:
 
 ```ynz
-function findPlayerName(share names: Array<String>, index: Int) -> Maybe<String> {
-  let found = names.get(index)
+function findPlayerName(share names: Map<Int, String>, number: Int) -> Maybe<String> {
+  let found = names.get(number)
   return found
 }
 
@@ -372,7 +372,7 @@ function sendScore(lend board: Channel<Int>, score: Int) -> Nothing errors {
 }
 
 function entrypoint() -> Nothing {
-  let names: Array<String> = [`Ana`, `Ben`]
+  let names: Map<Int, String> = { 1: `Ana`, 2: `Ben` }
   let missing = findPlayerName(names, 5)
   print(missing.exists())
 

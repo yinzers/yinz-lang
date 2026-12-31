@@ -264,7 +264,7 @@ Give the second import another name: `import { Player as Player2 } from `externa
 function entrypoint() -> Nothing {
   let scores: Fixed<Int> = [90, 85, 78]
   let fourth = scores[3]
-  print(fourth.or(0))
+  print(fourth)
 }
 ```
 
@@ -272,7 +272,7 @@ function entrypoint() -> Nothing {
 The index 3 is past the end of this list, which holds 3 items.
 ```
 
-Use an index from `0` to `2`. The compiler checks this only when the index is a number you wrote and the list's length is known when the program is compiled.
+Use an index from `0` to `2`. The compiler checks this only when the index is a number you wrote and the list's length is known when the program is compiled. It checks an `Array` the same way when the compiler stores it as a `Fixed` list because the `Array` never grows: reading or writing past its end would stop the program there too.
 
 **A `Number` with too many or too few digits:**
 
@@ -495,7 +495,7 @@ Suggestions are informational. The IDE shows all of them as hints. `ynz build` p
 ```ynz
 function entrypoint() -> Nothing {
   let scores: Array<Int> = [10, 20, 30]
-  print(scores[1].or(0))
+  print(scores[1])
 }
 ```
 

@@ -19,8 +19,8 @@ function entrypoint() -> Nothing {
   let fallback: Tag = { name: `none`, id: 0 }
   let value: Fixed<Tag> = [first, second]
   let twin = value.copy()
-  let firstItem: Tag = value[0].or(fallback)
-  let twinItem: Tag = twin[1].or(fallback)
+  let firstItem: Tag = value[0]
+  let twinItem: Tag = twin[1]
   print(firstItem.name)
   print(twinItem.name)
 }

@@ -17,12 +17,11 @@ function entrypoint() -> Nothing {
   let iNeg: Int = -1
   let fNeg: Float = iNeg.toFloat()
   print(vals.count())
-  print(vals[0].or(fNeg))
-  print(vals[3].or(fNeg))
-  print(vals[9].or(fNeg))
-  print(vals.get(1).or(fNeg))
-  print(vals.first().or(fNeg))
-  print(vals.last().or(fNeg))
+  print(vals[0])
+  print(vals[3])
+  print(vals.get(1))
+  print(vals.first())
+  print(vals.last())
   print(vals.contains(f30))
   let i99: Int = 99
   let f99: Float = i99.toFloat()
@@ -30,9 +29,9 @@ function entrypoint() -> Nothing {
   let i25: Int = 25
   let f25: Float = i25.toFloat()
   vals.set(1, f25)
-  print(vals[1].or(fNeg))
+  print(vals[1])
   let i35: Int = 35
   let f35: Float = i35.toFloat()
   vals[2] = f35
-  print(vals[2].or(fNeg))
+  print(vals[2])
 }

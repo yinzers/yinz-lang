@@ -177,7 +177,7 @@ fn array_to_fixed_hint_count(source: &str) -> usize {
 }
 
 const NEVER_GROWN: &str =
-    "function entrypoint() -> Nothing {\n  let nums: Array<Int> = [1, 2, 3]\n  print(nums[0].or(0))\n}\n";
+    "function entrypoint() -> Nothing {\n  let nums: Array<Int> = [1, 2, 3]\n  print(nums[0])\n}\n";
 
 macro_rules! prefer_fixed_matches_the_hint_case {
     ($($name:ident: $source:expr, $lints:expr;)+) => {
@@ -209,9 +209,9 @@ prefer_fixed_matches_the_hint_case! {
     medium_prefer_fixed_is_quiet_on_an_empty_array:
         "function entrypoint() -> Nothing {\n  let nums: Array<Int> = []\n  nums.add(1)\n}\n", 0;
     medium_prefer_fixed_is_quiet_in_a_generic_function:
-        "function firstOr<T>(share value: T) -> Int {\n  let nums: Array<Int> = [1, 2, 3]\n  return nums.first().or(0)\n}\n\nfunction entrypoint() -> Nothing {\n  print(firstOr(1))\n}\n", 0;
+        "function firstOr<T>(share value: T) -> Int {\n  let nums: Array<Int> = [1, 2, 3]\n  return nums.first()\n}\n\nfunction entrypoint() -> Nothing {\n  print(firstOr(1))\n}\n", 0;
     medium_prefer_fixed_is_quiet_on_an_array_already_written_as_fixed:
-        "function entrypoint() -> Nothing {\n  let nums: Fixed<Int> = [1, 2, 3]\n  print(nums[0].or(0))\n}\n", 0;
+        "function entrypoint() -> Nothing {\n  let nums: Fixed<Int> = [1, 2, 3]\n  print(nums[0])\n}\n", 0;
 }
 
 fn apply_suggested_annotation(source: &str, lint: &Diagnostic) -> String {

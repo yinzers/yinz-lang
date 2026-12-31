@@ -4,20 +4,20 @@
 // run together. This file locks that the compiler declines to overlap them.
 
 function lastOrNone(n: Int) -> Maybe<Int> {
-  let arr: Array<Int> = []
+  let arr: Map<Int, Int> = {}
   let i: Int = 0
   while (i < n) {
-    arr.add(i + 1)
+    arr.set(i, i + 1)
     i = i + 1
   }
   return arr.get(n - 1)
 }
 
 function lastDoubledOrNone(n: Int) -> Maybe<Int> {
-  let arr: Array<Int> = []
+  let arr: Map<Int, Int> = {}
   let i: Int = 0
   while (i < n) {
-    arr.add((i + 1) * 2)
+    arr.set(i, (i + 1) * 2)
     i = i + 1
   }
   return arr.get(n - 1)

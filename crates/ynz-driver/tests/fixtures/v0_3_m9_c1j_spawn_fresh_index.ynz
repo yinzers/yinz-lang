@@ -3,8 +3,8 @@
 // statement, and the task keeps its own copy of the element.
 // Expected output: the element, then `done`.
 
-function show(item: Maybe<String>) -> Nothing {
-  print(item.or(`?`))
+function show(item: String) -> Nothing {
+  print(item)
 }
 
 function make() -> Array<String> {

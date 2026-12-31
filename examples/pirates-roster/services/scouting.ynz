@@ -32,10 +32,8 @@ export function rankRoster(names: Array<String>, atBats: Array<Int>) -> Int {
   let aGrades: Int = 0
   let i: Int = 0
   while (i < names.count()) {
-    let foundName = names[i]
-    let name = foundName.or(`unknown`)
-    let foundAtBats = atBats[i]
-    let ab = foundAtBats.or(0)
+    let name = names[i]
+    let ab = atBats[i]
     let grade = wait fetchScoutGrade(name, ab)
     if (grade.endsWith(`A`)) {
       aGrades = aGrades + 1

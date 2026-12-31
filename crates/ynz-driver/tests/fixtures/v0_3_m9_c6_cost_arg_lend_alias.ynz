@@ -11,5 +11,5 @@ function replace(share first: Array<Int>, lend rows: Array<Array<Int>>) -> Nothi
 function entrypoint() -> Nothing {
   let rows: Array<Array<Int>> = [[1, 2, 3]]
   let fallback: Array<Int> = []
-  replace(rows[0].or(fallback), rows)
+  replace(rows[0], rows)
 }

@@ -26,13 +26,13 @@ function describe(share thing: Thing) -> String {
   return `none`
 }
 
-function slowFetch(share things: Array<Thing>, index: Int) -> Maybe<Thing> errors {
+function slowFetch(share things: Map<Int, Thing>, index: Int) -> Maybe<Thing> errors {
   wait sleep(1)
   let found = things.get(index)
   return found
 }
 
-function work(share things: Array<Thing>) -> Nothing {
+function work(share things: Map<Int, Thing>) -> Nothing {
   let slow = wait slowFetch(things, 0)
   wait sleep(1)
   let slowValue = slow.or(none)
@@ -43,8 +43,8 @@ function work(share things: Array<Thing>) -> Nothing {
 }
 
 function entrypoint() -> Nothing {
-  let things: Array<Thing> = []
+  let things: Map<Int, Thing> = {}
   let big: Big = { label: `kept`, count: 1 }
-  things.add(big)
+  things.set(0, big)
   wait work(things)
 }

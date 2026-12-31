@@ -111,7 +111,7 @@ bob=85
 
 ## No array destructuring
 
-The compiler can't know before the program runs whether an array has an item at a given position. Destructuring would skip the safe `.get()` check. Loop with a single name and read the fields directly, or use `.get()`:
+The compiler can't know before the program runs whether an array has an item at a given position. Destructuring would skip the check that each position exists. Loop with a single name and read the fields directly, or use `.get()`:
 
 ```ynz
 function entrypoint() -> Nothing {
@@ -140,14 +140,15 @@ Error: Array destructuring `[a, b]` isn't supported in `for` loop headers.
 ───╯
 ```
 
-Safe access with `.get()` returns a `Maybe`:
+Reading with `.get()` gives you the item itself, and stops your task when the position holds no item, so check the count first:
 
 ```ynz
 function entrypoint() -> Nothing {
   let items: Array<Int> = [4, 8]
-  let foundFirst = items.get(0)    // a Maybe: the item, or nothing
-  let first = foundFirst.or(0)     // a plain Int, 0 if missing
-  print(first)
+  if (items.count() > 0) {
+    let first = items.get(0)
+    print(first)
+  }
 }
 ```
 

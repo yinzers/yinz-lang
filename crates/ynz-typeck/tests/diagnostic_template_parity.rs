@@ -536,15 +536,15 @@ fn transfer_needs_copy_is_rendered_from_the_registry() {
 fn returned_piece_needs_copy_is_rendered_from_the_registry() {
     assert_rendered(
         DiagnosticKind::ReturnedPieceNeedsCopy,
-        "function fromConst() -> Maybe<Array<Int>> {\n\
+        "function fromConst() -> Array<Int> {\n\
            const rows: Array<Array<Int>> = [[1, 2, 3]]\n\
            return rows.get(0)\n\
          }\n\
-         function entrypoint() -> Nothing { print(fromConst().exists()) }",
+         function entrypoint() -> Nothing { print(fromConst().count()) }",
         &[
             ("expr", "rows.get(0)"),
             ("fn", "fromConst"),
-            ("type", "Maybe<Array<Int>>"),
+            ("type", "Array<Int>"),
             (
                 "reason",
                 "an item inside `rows`, which `fromConst` frees when it returns",
@@ -1913,7 +1913,7 @@ fn walked_list_assignment_program(loop_header: &str, before_loop: &str) -> Strin
                for ({loop_header}) {{\n\
                  let fresh: Inner = {{ rows: [[9]] }}\n\
                  outer.inner = fresh\n\
-                 total = total + row[0].or(0)\n\
+                 total = total + row[0]\n\
                }}\n\
                print(total)\n\
              }}"
@@ -1959,7 +1959,7 @@ fn walked_list_call_program(loop_header: &str, before_loop: &str) -> String {
                {before_loop}\n\
                for ({loop_header}) {{\n\
                  reset(holder)\n\
-                 total = total + row[0].or(0)\n\
+                 total = total + row[0]\n\
                }}\n\
                print(total)\n\
              }}"
@@ -2297,7 +2297,7 @@ fn high_helper_adding_to_the_walked_list_is_refused_though_the_loop_walks_the_or
 fn high_removal_from_a_list_that_holds_the_walked_list_is_refused_or_frees_the_walked_list() {
     let source = "function entrypoint() -> Nothing {\n\
            let grid: Array<Array<Int>> = [[1, 2], [3, 4]]\n\
-           for (cell in grid[0].or([])) {\n\
+           for (cell in grid[0]) {\n\
              grid.remove(0)\n\
              print(cell)\n\
            }\n\
@@ -2307,7 +2307,7 @@ fn high_removal_from_a_list_that_holds_the_walked_list_is_refused_or_frees_the_w
         source,
         &[
             ("loopVariable", "cell"),
-            ("walked", "grid[0].or([])"),
+            ("walked", "grid[0]"),
             ("walkedKind", "list"),
             ("call", "grid.remove(0)"),
             ("removedFrom", "grid"),

@@ -37,7 +37,7 @@ macro_rules! array_reading_function {
   let total = 0
   let i = 0
   while (i < 30) {
-    total = total + values[i % 3].or(0)
+    total = total + values[i % 3]
     i = i + 1
   }
   return total
@@ -250,7 +250,7 @@ fn high_a_string_float_array_member_with_three_arguments_is_admitted() {
   let total = 0
   let i = 0
   while (i < 30) {
-    total = total + values[i % 3].or(0)
+    total = total + values[i % 3]
     if (label.contains(`b`)) {
       total = total + 1
     }

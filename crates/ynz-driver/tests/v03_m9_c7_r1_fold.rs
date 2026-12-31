@@ -33,17 +33,17 @@ function describe(share thing: Thing) -> String {
   return `none`
 }
 
-function fetch(share things: Array<Thing>, index: Int) -> Maybe<Thing> {
+function fetch(share things: Map<Int, Thing>, index: Int) -> Maybe<Thing> {
   let found = things.get(index)
   return found
 }
 
 function entrypoint() -> Nothing {
-  let things: Array<Thing> = []
+  let things: Map<Int, Thing> = {}
   let tiny: Tiny = { flag: true }
-  things.add(tiny)
+  things.set(0, tiny)
   let big: Big = { label: `kept`, count: 1 }
-  things.add(big)
+  things.set(1, big)
   let index = 0
   while (index < 3) {
     let picked = fetch(things, index)
@@ -71,21 +71,21 @@ shape Big {
 }
 shape Thing = Tiny | Big
 
-function direct(share things: Array<Thing>, index: Int) -> Maybe<Thing> {
+function direct(share things: Map<Int, Thing>, index: Int) -> Maybe<Thing> {
   return things.get(index)
 }
 
-function passed(share things: Array<Thing>, index: Int) -> Maybe<Thing> {
+function passed(share things: Map<Int, Thing>, index: Int) -> Maybe<Thing> {
   let found = direct(things, index)
   return found
 }
 
 function entrypoint() -> Nothing {
-  let things: Array<Thing> = []
+  let things: Map<Int, Thing> = {}
   let tiny: Tiny = { flag: true }
-  things.add(tiny)
+  things.set(0, tiny)
   let big: Big = { label: `kept`, count: 1 }
-  things.add(big)
+  things.set(1, big)
   let index = 0
   while (index < 3) {
     let first = direct(things, index)
@@ -117,7 +117,7 @@ shape Basket {
 shape Tag {
   name: String
 }
-function firstTag(share list: Array<Tag>) -> Maybe<Tag> {
+function firstTag(share list: Map<Int, Tag>) -> Maybe<Tag> {
   let found = list.get(0)
   return found
 }
@@ -125,7 +125,7 @@ function eatTag(share basket: Basket, give found: Maybe<Tag>) -> Int {
   return found.or({name: `z`}).name.count()
 }
 function entrypoint() -> Nothing {
-  let tags: Array<Tag> = [{name: `nn`}]
+  let tags: Map<Int, Tag> = {0: {name: `nn`}}
   let current: Maybe<Tag> = tags.get(0)
   let basket: Basket = { size: 1 }
   let copied: Int = basket.eatTag(current.copy())

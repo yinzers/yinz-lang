@@ -53,7 +53,7 @@ The table and the traps below follow this list, in this order:
 | Failures | `raise ValueError("no file")`<br>`try:` … `except:` | `function load() -> String errors { }`<br>`content.failed()`, `content.or(...)` |
 | Choosing between kinds of values | `Shape = Circle \| Square`<br>`isinstance(shape, Circle)` | `shape Shape = Circle \| Square`<br>`if (shape) { is Circle => ... }` |
 | Named value sets | `class Status(Enum):`<br>`ACTIVE = 1` | `options Status { active, banned }` |
-| Collections and reading by position | `list[str]`, `dict[str, int]`<br>`scores[3]` raises `IndexError` | `Array<String>`, `Fixed<String>`, `Map<String, Int>`<br>`scores[3]` is a `Maybe<Int>` |
+| Collections and reading by position | `list[str]`, `dict[str, int]`<br>`scores[3]` raises `IndexError` | `Array<String>`, `Fixed<String>`, `Map<String, Int>`<br>`scores[3]` stops the task with an error<br>`hit_leaders[key]` is a `Maybe<Int>` |
 | Numbers | `0.1 + 0.2` is `0.30000000000000004`<br>`7 / 2` is `3.5`, `7 // 2` is `3` | `0.1 + 0.2` is `0.3`<br>`7 / 2` is `3`; `//` starts a comment |
 | Operators | `and`, `or`, `not`<br>`score += 5` | `&&`, `\|\|`, `!`<br>`score = score + 5` |
 | Branching | `if:` / `elif:` / `else:`<br>`match code:` | early `return`<br>`if (code) { 200 => ... else => ... }` |
@@ -438,7 +438,7 @@ enum Status {
 // Use `options` to declare a set of named values: `options Status { active, inactive, banned }`
 ```
 
-### Collections and reading by position: reading never raises `IndexError`
+### Collections and reading by position: a position past the end stops the task with a clear error
 
 Every Yinz type starts with a capital letter, built-in collections included:
 
@@ -448,12 +448,14 @@ Every Yinz type starts with a capital letter, built-in collections included:
 | (no direct match) | `Fixed<Int>`, size set at creation |
 | `dict[str, int]` | `Map<String, Int>` |
 
-Reading by position or by key gives a `Maybe`, so a missing item never crashes the read. Python's `scores[5]` raises `IndexError` and `hit_leaders["stargell"]` raises `KeyError`. Python's `hit_leaders.get("stargell", 0)` is the closest match to what Yinz does:
+Reading a list by position gives the item itself, and a position the list does not hold stops the task with an error that names the position, like Python's `IndexError`. Reading a map by key gives a `Maybe`, so a missing key is an ordinary answer, and Python's `hit_leaders.get("stargell", 0)` is the closest match to what Yinz does:
 
 ```
 let scores: Array<Int> = [70, 85, 92]
-let foundScore = scores[5]
-let score = foundScore.or(0)
+let score = 0
+if (scores.count() > 5) {
+  score = scores[5]
+}
 print(score)    // 0
 
 let hitLeaders: Map<String, Int> = { `clemente`: 3000, `wagner`: 3420 }
@@ -469,7 +471,7 @@ The everyday collection functions have new names:
 | `len(scores)` | `scores.count()` |
 | `scores.append(88)` | `scores.add(88)` |
 | `88 in scores` | `scores.contains(88)` |
-| `scores[-1]` | `scores.last()`, a `Maybe` |
+| `scores[-1]` | `scores.last()`, the item itself; an empty list stops the task |
 
 A value written with `{ ... }` is a single shape value, not a collection. Use `[...]` to make a collection:
 

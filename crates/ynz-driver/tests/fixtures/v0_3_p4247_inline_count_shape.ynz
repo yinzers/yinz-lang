@@ -33,9 +33,8 @@ function entrypoint() -> Nothing {
   print(single.count())
   print(large.count())
   let fallback: Part = { name: `none`, qty: -1 }
-  print(empty.last().or(fallback).name)
-  print(single.last().or(fallback).name)
-  print(large.last().or(fallback).name)
+  print(single.last().name)
+  print(large.last().name)
   print(totalOf(empty))
   print(totalOf(single))
   print(totalOf(large))
@@ -49,7 +48,7 @@ function entrypoint() -> Nothing {
   largeCopy.add({ name: `extra`, qty: 1000 })
   print(large.count())
   print(largeCopy.count())
-  print(largeCopy.last().or(fallback).name)
+  print(largeCopy.last().name)
   let emptyCopy = empty.copy()
   print(emptyCopy.count())
 }

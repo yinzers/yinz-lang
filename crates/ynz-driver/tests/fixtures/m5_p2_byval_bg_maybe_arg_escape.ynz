@@ -22,7 +22,7 @@ function entrypoint() -> Nothing {
   let a: Int = seed * 1
   let b: Int = seed * 2
   let c: Int = seed * 3
-  let nums: Array<Int> = [a, b, c]
+  let nums: Map<Int, Int> = { 0: a, 1: b, 2: c }
   let i: Int = 0
   while (i < 3) {
     let cur = nums.get(i)

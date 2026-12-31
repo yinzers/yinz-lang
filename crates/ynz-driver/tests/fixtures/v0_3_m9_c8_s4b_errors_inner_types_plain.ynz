@@ -20,7 +20,7 @@ function aShape(n: Int) -> Big errors {
   return big
 }
 function aMaybeShape(n: Int) -> Maybe<Big> errors {
-  let items: Array<Big> = [{ label: `ms${n}`, count: n }]
+  let items: Map<Int, Big> = { 0: { label: `ms${n}`, count: n } }
   let found = items.get(0)
   return found
 }
@@ -33,14 +33,14 @@ function aMixed(n: Int) -> Mixed errors {
   return text
 }
 function aMaybeString(n: Int) -> Maybe<String> errors {
-  let items: Array<String> = [`m${n}`]
+  let items: Map<Int, String> = { 0: `m${n}` }
   let found = items.get(0)
   return found
 }
 function aMaybeMixed(n: Int) -> Maybe<Mixed> errors {
   let text: Mixed = `mm${n}`
-  let items: Array<Mixed> = []
-  items.add(text)
+  let items: Map<Int, Mixed> = {}
+  items.set(0, text)
   let found = items.get(0)
   return found
 }

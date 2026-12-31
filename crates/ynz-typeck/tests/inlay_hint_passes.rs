@@ -90,7 +90,7 @@ function entrypoint() -> Nothing {
 
     array_only_read_and_written_in_place_fires:
         assert_array_to_fixed_fires(
-            "function entrypoint() -> Nothing {\n  let nums: Array<Int> = [1, 2, 3]\n  nums[0] = 7\n  nums.set(1, 8)\n  let first = nums[0].or(0)\n  for (n in nums) {\n    print(n)\n  }\n}\n"),
+            "function entrypoint() -> Nothing {\n  let nums: Array<Int> = [1, 2, 3]\n  nums[0] = 7\n  nums.set(1, 8)\n  let first = nums[0]\n  for (n in nums) {\n    print(n)\n  }\n}\n"),
         "the hint is suppressed for an array that is only read and written in place, so the promotion misses the common case";
 
     array_passed_to_a_function_is_suppressed:

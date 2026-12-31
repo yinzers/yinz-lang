@@ -246,6 +246,60 @@ pub extern "C-unwind" fn ynz_panic_array_remove_out_of_range(
     task_failure::raise(format!("{what} at {src}:{line}:{col}"));
 }
 
+const LIST_READ_BY_POSITION: i64 = 0;
+const LIST_READ_FIRST: i64 = 1;
+const LIST_READ_LAST: i64 = 2;
+
+#[no_mangle]
+pub extern "C-unwind" fn ynz_panic_list_read_out_of_range(
+    kind: i64,
+    index: i64,
+    count: i64,
+    file: *const u8,
+    line: u32,
+    col: u32,
+) -> ! {
+    let src = source_file_name(file);
+    let held = array_holds_text(count);
+    let (what, check, why) = match kind {
+        LIST_READ_FIRST => (
+            "first() of an empty array".to_owned(),
+            "if (items.count() > 0) { let item = items.first() }",
+            format!(
+                "first() gives you the first item itself, so the array needs at least one item, and {held}. \
+                 Yinz stops here instead of inventing a value."
+            ),
+        ),
+        LIST_READ_LAST => (
+            "last() of an empty array".to_owned(),
+            "if (items.count() > 0) { let item = items.last() }",
+            format!(
+                "last() gives you the last item itself, so the array needs at least one item, and {held}. \
+                 Yinz stops here instead of inventing a value."
+            ),
+        ),
+        LIST_READ_BY_POSITION => (
+            format!("array read out of range (index {index}, count {count})"),
+            "if (position < items.count()) { let item = items[position] }",
+            format!(
+                "Reading by position gives you the item itself, so there has to be an item at that \
+                 position. Position {index} has no item, because {held}. Yinz stops here instead of \
+                 inventing a value."
+            ),
+        ),
+        unknown_kind => {
+            task_failure::raise(format!("internal: unknown list read kind {unknown_kind}"))
+        }
+    };
+    eprintln!(
+        "RUNTIME ERROR: {what} at {src}:{line}:{col}\n\n  \
+         Check that the item exists before reading it:\n    \
+         {check}\n\n  \
+         Why: {why}"
+    );
+    task_failure::raise(format!("{what} at {src}:{line}:{col}"));
+}
+
 #[no_mangle]
 pub extern "C-unwind" fn ynz_panic_array_write_out_of_range(
     index: i64,

@@ -109,7 +109,8 @@ pub fn array_method_return(method: &str, elem: &Type) -> Option<Type> {
     match method {
         "remove" => Some(elem),
         "add" | "removeFirst" | "removeLast" | "clear" => Some(Type::Nothing),
-        "get" | "first" | "last" | "find" => Some(Type::Maybe {
+        "get" | "first" | "last" => Some(elem),
+        "find" => Some(Type::Maybe {
             inner: Box::new(elem),
         }),
         "set" => Some(Type::Nothing),
@@ -147,7 +148,8 @@ pub fn array_method_is_mutating(method: &str) -> bool {
 pub fn fixed_method_return(method: &str, elem: &Type) -> Option<Type> {
     let elem = elem.clone();
     match method {
-        "get" | "first" | "last" | "find" => Some(Type::Maybe {
+        "get" | "first" | "last" => Some(elem),
+        "find" => Some(Type::Maybe {
             inner: Box::new(elem),
         }),
         "set" => Some(Type::Nothing),

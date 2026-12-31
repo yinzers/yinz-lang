@@ -35,7 +35,7 @@ function countBigNames(names: Array<String>) -> Int {
   let bigNames: Int = 0
   let i: Int = 0
   while (i < names.count()) {
-    if (names[i].or(`x`).endsWith(`A`)) {
+    if (names[i].endsWith(`A`)) {
       bigNames = bigNames + 1
     }
     i = i + 1

@@ -16,5 +16,5 @@ function entrypoint() -> Nothing {
   let got = task.receive()
   let list = got.or([`x`, `y`])
   print(list.count())
-  print(list[1].or(`?`))
+  print(list[1])
 }

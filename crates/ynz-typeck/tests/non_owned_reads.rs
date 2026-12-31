@@ -153,15 +153,15 @@ high_view_cases! {
         [("wrapper.middle", 1, false), ("held.inner", 1, false)],
         "a view whose parent view is written, which changes the place both name (High)";
     an_element_view_is_not_a_view_when_the_collection_grows_while_it_is_read:
-        ELEMENT_PRELUDE, "function entrypoint() -> Nothing {\n  let first: Inner = { id: 1 }\n  let second: Inner = { id: 2 }\n  let items: Array<Inner> = [first]\n  let item = items[0]\n  items.add(second)\n  print(item.exists())\n}\n",
+        ELEMENT_PRELUDE, "function entrypoint() -> Nothing {\n  let first: Inner = { id: 1 }\n  let second: Inner = { id: 2 }\n  let items: Array<Inner> = [first]\n  let item = items[0]\n  items.add(second)\n  print(item.id)\n}\n",
         [("items[0]", 1, false)],
         "an element view read after `add` reallocated the buffer reads freed memory (High)";
     an_element_view_is_not_a_view_when_the_collection_is_passed_to_a_lend_parameter:
-        ELEMENT_PRELUDE, "function entrypoint() -> Nothing {\n  let first: Inner = { id: 1 }\n  let items: Array<Inner> = [first]\n  let item = items[0]\n  bump(items)\n  print(item.exists())\n}\n",
+        ELEMENT_PRELUDE, "function entrypoint() -> Nothing {\n  let first: Inner = { id: 1 }\n  let items: Array<Inner> = [first]\n  let item = items[0]\n  bump(items)\n  print(item.id)\n}\n",
         [("items[0]", 1, false)],
         "an element view read after a callee may write the collection (High)";
     an_element_view_is_not_a_view_when_an_element_is_replaced_while_it_is_read:
-        ELEMENT_PRELUDE, "function entrypoint() -> Nothing {\n  let first: Inner = { id: 1 }\n  let second: Inner = { id: 2 }\n  let items: Array<Inner> = [first]\n  let item = items[0]\n  items.set(0, second)\n  print(item.exists())\n}\n",
+        ELEMENT_PRELUDE, "function entrypoint() -> Nothing {\n  let first: Inner = { id: 1 }\n  let second: Inner = { id: 2 }\n  let items: Array<Inner> = [first]\n  let item = items[0]\n  items.set(0, second)\n  print(item.id)\n}\n",
         [("items[0]", 1, false)],
         "an element view read after `set` replaced the element reads the new value (High)";
 }
@@ -187,23 +187,23 @@ medium_view_cases! {
         [("outer.inner", 1, true)],
         "a view refused because it was read by a callee that only reads it (cost, Rule 6)";
     an_index_read_of_a_share_parameter_is_a_view:
-        ELEMENT_PRELUDE, "function read(share items: Array<Inner>) -> Int {\n  let item = items[0]\n  if (item.exists()) {\n    return item.value.id\n  }\n  return 0\n}\nfunction entrypoint() -> Nothing {\n  print(`x`)\n}\n",
+        ELEMENT_PRELUDE, "function read(share items: Array<Inner>) -> Int {\n  let item = items[0]\n  return item.id\n}\nfunction entrypoint() -> Nothing {\n  print(`x`)\n}\n",
         [("items[0]", 1, true)],
         "an element read copied where Rust borrows (cost, Rule 6)";
     a_get_read_of_a_share_parameter_is_a_view:
-        ELEMENT_PRELUDE, "function read(share items: Array<Inner>) -> Int {\n  let item = items.get(1)\n  if (item.exists()) {\n    return item.value.id\n  }\n  return 0\n}\nfunction entrypoint() -> Nothing {\n  print(`x`)\n}\n",
+        ELEMENT_PRELUDE, "function read(share items: Array<Inner>) -> Int {\n  let item = items.get(1)\n  return item.id\n}\nfunction entrypoint() -> Nothing {\n  print(`x`)\n}\n",
         [("items.get(1)", 1, true)],
         "an element read copied where Rust borrows (cost, Rule 6)";
     a_first_read_of_a_share_parameter_is_a_view:
-        ELEMENT_PRELUDE, "function read(share items: Array<Inner>) -> Int {\n  let item = items.first()\n  if (item.exists()) {\n    return item.value.id\n  }\n  return 0\n}\nfunction entrypoint() -> Nothing {\n  print(`x`)\n}\n",
+        ELEMENT_PRELUDE, "function read(share items: Array<Inner>) -> Int {\n  let item = items.first()\n  return item.id\n}\nfunction entrypoint() -> Nothing {\n  print(`x`)\n}\n",
         [("items.first()", 1, true)],
         "an element read copied where Rust borrows (cost, Rule 6)";
     a_last_read_of_a_share_parameter_is_a_view:
-        ELEMENT_PRELUDE, "function read(share items: Array<Inner>) -> Int {\n  let item = items.last()\n  if (item.exists()) {\n    return item.value.id\n  }\n  return 0\n}\nfunction entrypoint() -> Nothing {\n  print(`x`)\n}\n",
+        ELEMENT_PRELUDE, "function read(share items: Array<Inner>) -> Int {\n  let item = items.last()\n  return item.id\n}\nfunction entrypoint() -> Nothing {\n  print(`x`)\n}\n",
         [("items.last()", 1, true)],
         "an element read copied where Rust borrows (cost, Rule 6)";
     an_element_read_of_a_local_collection_is_a_view_until_the_collection_is_written:
-        ELEMENT_PRELUDE, "function entrypoint() -> Nothing {\n  let first: Inner = { id: 1 }\n  let items: Array<Inner> = [first]\n  let item = items[0]\n  print(item.exists())\n  let second: Inner = { id: 2 }\n  items.add(second)\n}\n",
+        ELEMENT_PRELUDE, "function entrypoint() -> Nothing {\n  let first: Inner = { id: 1 }\n  let items: Array<Inner> = [first]\n  let item = items[0]\n  print(item.id)\n  let second: Inner = { id: 2 }\n  items.add(second)\n}\n",
         [("items[0]", 1, true)],
         "a write after the view's last read ends nothing (cost)";
 }
@@ -272,16 +272,16 @@ macro_rules! medium_verdict_cases {
 
 high_verdict_cases! {
     an_argument_read_from_a_collection_another_argument_lends_is_a_copy:
-        "function replace(share first: Array<Int>, lend rows: Array<Array<Int>>) -> Int {\n  rows[0] = [9]\n  return first.count()\n}\nfunction entrypoint() -> Nothing {\n  let rows: Array<Array<Int>> = [[1, 2, 3]]\n  let fallback: Array<Int> = []\n  print(replace(rows[0].or(fallback), rows))\n}\n",
-        [("rows[0].or(fallback)", 1, COPY)],
+        "function replace(share first: Array<Int>, lend rows: Array<Array<Int>>) -> Int {\n  rows[0] = [9]\n  return first.count()\n}\nfunction entrypoint() -> Nothing {\n  let rows: Array<Array<Int>> = [[1, 2, 3]]\n  print(replace(rows[0], rows))\n}\n",
+        [("rows[0]", 2, COPY)],
         "a `share` argument that points at an item the call's `lend` argument frees (High)";
     an_argument_for_a_parameter_the_callee_may_write_is_not_judged:
-        "function change(lend rows: Array<Int>) -> Nothing {\n  rows.add(1)\n}\nfunction entrypoint() -> Nothing {\n  let rows: Array<Array<Int>> = [[1]]\n  let fallback: Array<Int> = []\n  change(rows[0].or(fallback))\n}\n",
-        [("rows[0].or(fallback)", 1, None)],
+        "function change(lend rows: Array<Int>) -> Nothing {\n  rows.add(1)\n}\nfunction entrypoint() -> Nothing {\n  let rows: Array<Array<Int>> = [[1]]\n  change(rows[0])\n}\n",
+        [("rows[0]", 1, None)],
         "an argument at a `lend` position recorded as a view, which would hand the callee a pointer into the caller's element";
     a_ufcs_receiver_read_from_a_list_another_argument_lends_is_a_copy:
-        "shape Bucket {\n  rows: Array<Int>\n  id: Int\n}\nfunction total(share bucket: Bucket, lend others: Array<Bucket>) -> Int {\n  others.set(0, { rows: [7], id: 2 })\n  return bucket.rows.count()\n}\nfunction entrypoint() -> Nothing {\n  let first: Bucket = { rows: [1], id: 1 }\n  let buckets: Array<Bucket> = [first]\n  let fallback: Bucket = { rows: [], id: 0 }\n  print(buckets[0].or(fallback).total(buckets))\n}\n",
-        [("buckets[0].or(fallback)", 1, COPY)],
+        "shape Bucket {\n  rows: Array<Int>\n  id: Int\n}\nfunction total(share bucket: Bucket, lend others: Array<Bucket>) -> Int {\n  others.set(0, { rows: [7], id: 2 })\n  return bucket.rows.count()\n}\nfunction entrypoint() -> Nothing {\n  let first: Bucket = { rows: [1], id: 1 }\n  let buckets: Array<Bucket> = [first]\n  print(buckets[0].total(buckets))\n}\n",
+        [("buckets[0]", 1, COPY)],
         "a UFCS receiver that points at an element the call's `lend` argument frees (High)";
     a_reassignment_from_a_field_nobody_writes_is_a_copy:
         "shape Bucket {\n  rows: Array<Int>\n  id: Int\n}\nfunction entrypoint() -> Nothing {\n  let bucket: Bucket = { rows: [1, 2], id: 1 }\n  let rows: Array<Int> = [1]\n  rows = bucket.rows\n  print(rows.count())\n}\n",
@@ -303,10 +303,10 @@ high_verdict_cases! {
         "function entrypoint() -> Nothing {\n  let numbers: Array<Int> = [1]\n  for (number in numbers) {\n    print(number)\n  }\n}\n",
         [("numbers", 2, None)],
         "a bits loop variable recorded as a view, which codegen would lower as a pointer";
-    a_maybe_array_element_let_is_a_copy_when_the_element_is_overwritten:
-        "function entrypoint() -> Nothing {\n  let rows: Array<Array<Int>> = [[1]]\n  let picked = rows.get(0)\n  rows[0] = [9]\n  let fallback: Array<Int> = []\n  let found = picked.or(fallback)\n  print(found.count())\n}\n",
+    a_maybe_map_value_let_is_a_copy_when_the_value_is_overwritten:
+        "function entrypoint() -> Nothing {\n  let rows: Map<Int, Array<Int>> = {0: [1]}\n  let picked = rows.get(0)\n  rows.set(0, [9])\n  let fallback: Array<Int> = []\n  let found = picked.or(fallback)\n  print(found.count())\n}\n",
         [("rows.get(0)", 1, COPY)],
-        "a `Maybe<Array>` binding that points at the element the list overwrote (High)";
+        "a `Maybe<Array>` binding that points at the value the map overwrote (High)";
     a_returned_place_read_has_no_entry_because_it_always_copies:
         "shape Bucket {\n  rows: Array<Int>\n  id: Int\n}\nfunction pick(share bucket: Bucket) -> Array<Int> {\n  return bucket.rows\n}\nfunction entrypoint() -> Nothing {\n  let bucket: Bucket = { rows: [1], id: 1 }\n  print(pick(bucket).count())\n}\n",
         [("bucket.rows", 1, None)],
@@ -317,16 +317,16 @@ high_verdict_cases! {
 // variable, loop variable across a wait, `Maybe` element) whose view must be kept.
 medium_verdict_cases! {
     arguments_of_one_collection_with_no_lend_of_it_are_views:
-        "function show(share first: Array<Int>, share second: Array<Int>) -> Int {\n  return first.count() + second.count()\n}\nfunction entrypoint() -> Nothing {\n  let rows: Array<Array<Int>> = [[1], [2, 3]]\n  let fallback: Array<Int> = []\n  print(show(rows[0].or(fallback), rows[1].or(fallback)))\n}\n",
-        [("rows[0].or(fallback)", 1, VIEW), ("rows[1].or(fallback)", 1, VIEW)],
+        "function show(share first: Array<Int>, share second: Array<Int>) -> Int {\n  return first.count() + second.count()\n}\nfunction entrypoint() -> Nothing {\n  let rows: Array<Array<Int>> = [[1], [2, 3]]\n  print(show(rows[0], rows[1]))\n}\n",
+        [("rows[0]", 1, VIEW), ("rows[1]", 1, VIEW)],
         "an argument copied although no argument of the call writes its collection (cost, Rule 6)";
     an_argument_is_a_view_when_the_other_argument_is_a_different_root:
-        "function replace(share first: Array<Int>, lend others: Array<Array<Int>>) -> Int {\n  others[0] = [9]\n  return first.count()\n}\nfunction entrypoint() -> Nothing {\n  let rows: Array<Array<Int>> = [[1, 2, 3]]\n  let others: Array<Array<Int>> = [[4]]\n  let fallback: Array<Int> = []\n  print(replace(rows[0].or(fallback), others))\n}\n",
-        [("rows[0].or(fallback)", 1, VIEW)],
+        "function replace(share first: Array<Int>, lend others: Array<Array<Int>>) -> Int {\n  others[0] = [9]\n  return first.count()\n}\nfunction entrypoint() -> Nothing {\n  let rows: Array<Array<Int>> = [[1, 2, 3]]\n  let others: Array<Array<Int>> = [[4]]\n  print(replace(rows[0], others))\n}\n",
+        [("rows[0]", 1, VIEW)],
         "an argument copied because a lend of an unrelated root was taken for a lend of its own (cost, Rule 6)";
     a_ufcs_receiver_with_no_lend_of_its_list_is_a_view:
-        "shape Bucket {\n  rows: Array<Int>\n  id: Int\n}\nfunction total(share bucket: Bucket) -> Int {\n  return bucket.rows.count()\n}\nfunction entrypoint() -> Nothing {\n  let first: Bucket = { rows: [1], id: 1 }\n  let buckets: Array<Bucket> = [first]\n  let fallback: Bucket = { rows: [], id: 0 }\n  print(buckets[0].or(fallback).total())\n}\n",
-        [("buckets[0].or(fallback)", 1, VIEW)],
+        "shape Bucket {\n  rows: Array<Int>\n  id: Int\n}\nfunction total(share bucket: Bucket) -> Int {\n  return bucket.rows.count()\n}\nfunction entrypoint() -> Nothing {\n  let first: Bucket = { rows: [1], id: 1 }\n  let buckets: Array<Bucket> = [first]\n  print(buckets[0].total())\n}\n",
+        [("buckets[0]", 1, VIEW)],
         "a UFCS receiver copied although the call writes nothing (cost, Rule 6)";
     a_map_loop_variable_is_a_view_while_the_body_never_writes_the_map:
         "function entrypoint() -> Nothing {\n  let table: Map<String, Array<Int>> = { `a`: [1] }\n  for (entry in table) {\n    print(entry.value.count())\n  }\n}\n",
@@ -340,8 +340,8 @@ medium_verdict_cases! {
         "function entrypoint() -> Nothing {\n  let rows: Array<Array<Int>> = [[1]]\n  for (row in rows) {\n    wait sleep(1)\n    print(row.count())\n  }\n}\n",
         [("rows", 2, VIEW)],
         "a loop variable copied only because the body suspends (cost, Rule 6)";
-    a_maybe_array_element_let_is_a_view_while_the_list_is_not_written:
-        "function entrypoint() -> Nothing {\n  let rows: Array<Array<Int>> = [[1]]\n  let picked = rows.get(0)\n  let fallback: Array<Int> = []\n  let found = picked.or(fallback)\n  print(found.count())\n}\n",
+    a_maybe_map_value_let_is_a_view_while_the_map_is_not_written:
+        "function entrypoint() -> Nothing {\n  let rows: Map<Int, Array<Int>> = {0: [1]}\n  let picked = rows.get(0)\n  let fallback: Array<Int> = []\n  let found = picked.or(fallback)\n  print(found.count())\n}\n",
         [("rows.get(0)", 1, VIEW)],
-        "a `Maybe<Array>` binding copying its payload although the list is never written (cost, Rule 6)";
+        "a `Maybe<Array>` binding copying its payload although the map is never written (cost, Rule 6)";
 }

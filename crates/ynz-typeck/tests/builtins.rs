@@ -98,27 +98,27 @@ function entrypoint() -> Nothing {
 }
 "#
         => clean;
-    array_get_is_a_maybe_and_is_clean:
+    array_get_gives_the_item_and_is_clean:
         r#"
 function entrypoint() -> Nothing {
     let arr: Array<Int> = [1, 2, 3]
-    let m: Maybe<Int> = arr.get(0)
+    let item: Int = arr.get(0)
 }
 "#
         => clean;
-    array_first_is_a_maybe_and_is_clean:
+    array_first_gives_the_item_and_is_clean:
         r#"
 function entrypoint() -> Nothing {
     let arr: Array<Int> = [1, 2, 3]
-    let m: Maybe<Int> = arr.first()
+    let item: Int = arr.first()
 }
 "#
         => clean;
-    array_last_is_a_maybe_and_is_clean:
+    array_last_gives_the_item_and_is_clean:
         r#"
 function entrypoint() -> Nothing {
     let arr: Array<String> = [`a`, `b`]
-    let m: Maybe<String> = arr.last()
+    let item: String = arr.last()
 }
 "#
         => clean;
@@ -162,11 +162,11 @@ function entrypoint() -> Nothing {
 }
 "#
         => 1;
-    array_bracket_access_is_a_maybe_and_is_clean:
+    array_bracket_access_gives_the_item_and_is_clean:
         r#"
 function entrypoint() -> Nothing {
     let arr: Array<Int> = [1, 2, 3]
-    let m: Maybe<Int> = arr[0]
+    let item: Int = arr[0]
 }
 "#
         => clean;
@@ -215,11 +215,11 @@ function entrypoint() -> Nothing {
 }
 "#
         => clean;
-    fixed_get_is_a_maybe_and_is_clean:
+    fixed_get_gives_the_item_and_is_clean:
         r#"
 function entrypoint() -> Nothing {
     let f: Fixed<Int> = [1, 2, 3]
-    let m: Maybe<Int> = f.get(0)
+    let item: Int = f.get(0)
 }
 "#
         => clean;
@@ -255,11 +255,11 @@ function entrypoint() -> Nothing {
 }
 "#
         => 1;
-    fixed_bracket_access_is_a_maybe_and_is_clean:
+    fixed_bracket_access_gives_the_item_and_is_clean:
         r#"
 function entrypoint() -> Nothing {
     let f: Fixed<Int> = [1, 2, 3]
-    let m: Maybe<Int> = f[0]
+    let item: Int = f[0]
 }
 "#
         => clean;
@@ -428,4 +428,59 @@ function entrypoint() -> Nothing {
 }
 "#
         => 1;
+}
+
+fn assert_list_read_gives_item_refusal(source: &str) {
+    let output = check(source);
+    let refusals: Vec<_> = output
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic
+                .what
+                .contains("reading a list position gives the item itself")
+        })
+        .collect();
+    assert_eq!(
+        refusals.len(),
+        1,
+        "Expected one list-read refusal, got: {:#?}",
+        output.diagnostics
+    );
+    assert_eq!(
+        output.diagnostics.len(),
+        1,
+        "Expected only that refusal, got: {:#?}",
+        output.diagnostics
+    );
+}
+
+macro_rules! list_read_refusal_cases {
+    ($($case:ident: $body:expr;)+) => {
+        $(
+            #[test]
+            fn $case() {
+                let source = format!(
+                    "function entrypoint() -> Nothing {{\n    let arr: Array<Int> = [1, 2, 3]\n    let position = arr.count()\n{}\n}}\n",
+                    $body
+                );
+                assert_list_read_gives_item_refusal(&source);
+            }
+        )+
+    };
+}
+
+list_read_refusal_cases! {
+    or_on_a_list_bracket_read_is_refused_because_the_read_gives_the_item: "    let item = arr[position].or(0)";
+    or_on_a_list_get_is_refused_because_the_read_gives_the_item: "    let item = arr.get(position).or(0)";
+    exists_on_a_list_first_is_refused_because_the_read_gives_the_item: "    let item = arr.first().exists()";
+    value_on_a_list_last_is_refused_because_the_read_gives_the_item: "    let item = arr.last().value";
+    or_on_a_let_holding_a_list_read_is_refused_because_the_read_gives_the_item: "    let held = arr[position]\n    let item = held.or(0)";
+}
+
+#[test]
+fn or_on_a_map_get_is_clean_because_a_missing_key_gives_nothing() {
+    assert_clean(
+        "function entrypoint() -> Nothing {\n    let table: Map<Int, Int> = {1: 2}\n    let key = table.count()\n    let item = table.get(key).or(0)\n    print(item)\n}\n",
+    );
 }

@@ -23,13 +23,13 @@ function entrypoint() -> Nothing {
   if (first.exists()) {
     let got = first.value
     count = count + 1
-    total = total + got[0].or(0)
+    total = total + got[0]
   }
   let second = rows.receive()
   if (second.exists()) {
     let got = second.value
     count = count + 1
-    total = total + got[0].or(0)
+    total = total + got[0]
   }
   print(count)
   print(total)

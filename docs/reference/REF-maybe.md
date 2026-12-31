@@ -96,8 +96,8 @@ Three ways:
 
 ```ynz
 function entrypoint() -> Nothing {
-  let nicknames: Array<String> = [`Pat`]
-  let nickname = nicknames.first()
+  let nicknames: Map<String, String> = { `Patrick`: `Pat` }
+  let nickname = nicknames.get(`Patrick`)
   if (nickname.exists()) {
     print(nickname.value)    // safe: the compiler knows there is a value inside this block
   }
@@ -130,8 +130,8 @@ Anonymous
 
 ```ynz
 function entrypoint() -> Nothing {
-  let nicknames: Array<String> = [`Pat`]
-  let nickname = nicknames.first()
+  let nicknames: Map<String, String> = { `Patrick`: `Pat` }
+  let nickname = nicknames.get(`Patrick`)
   print(nickname.value)
 }
 ```
@@ -155,13 +155,13 @@ Error: `Maybe.value` requires you to first check `m.exists()`.
 ## In function signatures
 
 ```ynz
-function firstScore(share scores: Array<Int>) -> Maybe<Int> {
-  return scores.first()    // .first() returns Maybe<T>
+function scoreOf(share scores: Map<String, Int>, name: String) -> Maybe<Int> {
+  return scores.get(name)    // .get(key) returns Maybe<V>
 }
 
 function entrypoint() -> Nothing {
-  let scores: Array<Int> = [3, 5, 7]
-  let best = firstScore(scores)
+  let scores: Map<String, Int> = { `Ana`: 3, `Raj`: 5 }
+  let best = scoreOf(scores, `Ana`)
   print(best.or(0))
 }
 ```
@@ -175,13 +175,13 @@ Output:
 The caller must handle the `Maybe`:
 
 ```ynz
-function firstScore(share scores: Array<Int>) -> Maybe<Int> {
-  return scores.first()
+function scoreOf(share scores: Map<String, Int>, name: String) -> Maybe<Int> {
+  return scores.get(name)
 }
 
 function entrypoint() -> Nothing {
-  let scores: Array<Int> = [3, 5, 7]
-  let best = firstScore(scores)
+  let scores: Map<String, Int> = { `Ana`: 3, `Raj`: 5 }
+  let best = scoreOf(scores, `Ana`)
 
   // Choice 1 — use a fallback
   let bestOrZero = best.or(0)
@@ -216,17 +216,16 @@ Output:
 After an early return, the compiler also knows `.value` is safe. You don't need to put the rest of your code inside the `if` block:
 
 ```ynz
-function firstOr(share nums: Array<Int>) -> Int {
-  let r = nums.first()               // Maybe<Int>
+function scoreOr(share scores: Map<String, Int>, name: String) -> Int {
+  let r = scores.get(name)           // Maybe<Int>
   if (!r.exists()) { return -1 }     // leaves the function — below this line r must have a value
   return r.value                     // safe: you only get here if r.exists() was true
 }
 
 function entrypoint() -> Nothing {
-  let empty: Array<Int> = []
-  let scores: Array<Int> = [3, 5, 7]
-  print(firstOr(empty))
-  print(firstOr(scores))
+  let scores: Map<String, Int> = { `Ana`: 3, `Raj`: 5 }
+  print(scoreOr(scores, `Mia`))
+  print(scoreOr(scores, `Ana`))
 }
 ```
 

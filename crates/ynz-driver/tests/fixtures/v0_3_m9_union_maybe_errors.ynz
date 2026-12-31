@@ -25,12 +25,12 @@ function describe(share thing: Thing) -> String {
   return `none`
 }
 
-function fetch(share things: Array<Thing>, index: Int) -> Maybe<Thing> errors {
+function fetch(share things: Map<Int, Thing>, index: Int) -> Maybe<Thing> errors {
   let found = things.get(index)
   return found
 }
 
-function slowFetch(share things: Array<Thing>, index: Int) -> Maybe<Thing> errors {
+function slowFetch(share things: Map<Int, Thing>, index: Int) -> Maybe<Thing> errors {
   wait sleep(1)
   let found = things.get(index)
   return found
@@ -42,11 +42,11 @@ function clobber(depth: Int) -> Int {
 }
 
 function entrypoint() -> Nothing {
-  let things: Array<Thing> = []
+  let things: Map<Int, Thing> = {}
   let big: Big = { label: `kept`, count: 1 }
-  things.add(big)
+  things.set(0, big)
   let tiny: Tiny = { flag: true }
-  things.add(tiny)
+  things.set(1, tiny)
   let index = 0
   while (index < 3) {
     let picked = fetch(things, index)

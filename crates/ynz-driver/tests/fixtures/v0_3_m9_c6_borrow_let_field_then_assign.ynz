@@ -10,5 +10,5 @@ function entrypoint() -> Nothing {
   let heldRows = bucket.rows
   bucket.rows = [9]
   print(heldRows.count())
-  print(heldRows[0].or(-1))
+  print(heldRows[0])
 }

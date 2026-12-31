@@ -1,8 +1,8 @@
 // Card #2029: `return rows[0]` and `return table[1]` take the element out of the list or map the
-// function owns, like `get`. A missing index is `none`.
-// Expected output: `3`, `3`, `false`.
+// function owns, like `get`. A list read gives the row itself; a map read gives a `Maybe`.
+// Expected output: `3`, `3`.
 
-function rowAt() -> Maybe<Array<Int>> {
+function rowAt() -> Array<Int> {
   let rows: Array<Array<Int>> = [[1, 2, 3]]
   return rows[0]
 }
@@ -13,15 +13,8 @@ function innerAt() -> Maybe<Map<Int, Int>> {
   return table[1]
 }
 
-function missingAt() -> Maybe<Array<Int>> {
-  let rows: Array<Array<Int>> = [[1, 2, 3]]
-  return rows[4]
-}
-
 function entrypoint() -> Nothing {
-  let fallback: Array<Int> = []
-  print(rowAt().or(fallback).count())
+  print(rowAt().count())
   let emptyMap: Map<Int, Int> = {}
   print(innerAt().or(emptyMap).get(2).or(0))
-  print(missingAt().exists())
 }

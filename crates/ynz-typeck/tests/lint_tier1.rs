@@ -265,8 +265,7 @@ fn medium_precision_suggested_number_builds() {
 }
 
 #[test]
-fn medium_out_of_bounds_ignores_an_array_the_compiler_stores_as_fixed() {
-    let program = "function entrypoint() -> Nothing {\n  let ints: Array<Int> = [4, 5, 6]\n  print(ints[9].or(-1))\n  print(ints.count())\n}\n";
-    assert!(rule_errors(program, "out-of-bounds-literal").is_empty());
-    assert!(builds(program));
+fn medium_out_of_bounds_checks_an_array_the_compiler_stores_as_fixed() {
+    let program = "function entrypoint() -> Nothing {\n  let ints: Array<Int> = [4, 5, 6]\n  print(ints[9])\n  print(ints.count())\n}\n";
+    assert_eq!(rule_errors(program, "out-of-bounds-literal").len(), 1);
 }

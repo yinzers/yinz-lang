@@ -13,14 +13,14 @@ shape Child extends Base {
 
 function entrypoint() -> Nothing {
   let child: Child = { id: 3, vals: [1.5, 2.25], flags: [true, false], floats: [0.5, 1.5] }
-  print(child.vals[1].or(0.0))
-  print(child.flags[0].or(false))
-  print(child.floats[1].or(0.0))
+  print(child.vals[1])
+  print(child.flags[0])
+  print(child.floats[1])
   print(child.id)
   let twin = child.copy()
   twin.vals.set(0, 9.5)
-  print(twin.vals[0].or(0.0))
-  print(child.vals[0].or(0.0))
+  print(twin.vals[0])
+  print(child.vals[0])
   let total: Number = 0.0
   for (v in child.vals) {
     total = total + v

@@ -24,10 +24,10 @@ function entrypoint() -> Nothing {
   let none3: Fixed<Int> = [0, 0, 0]
   let list = got.or(none3)
   print(list.count())
-  print(list[2].or(-1))
+  print(list[2])
   let gotSecond = second.receive()
   let none2: Fixed<Int> = [0, 0]
   let listSecond = gotSecond.or(none2)
   print(listSecond.count())
-  print(listSecond[1].or(-1))
+  print(listSecond[1])
 }

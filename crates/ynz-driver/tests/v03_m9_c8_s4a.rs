@@ -43,7 +43,7 @@ function later(value: Int) -> Int {
   return value
 }
 
-function firstName(names: Array<String>) -> Maybe<String> {
+function firstName(names: Map<Int, String>) -> Maybe<String> {
   return names.get(0)
 }
 ";
@@ -194,7 +194,7 @@ function entrypoint() -> Nothing {{
     let source = format!(
         "{NAMES}
 function entrypoint() -> Nothing {{
-  let names: Array<String> = [`a-${{1}}`, `b-${{2}}`]
+  let names: Map<Int, String> = {{0: `a-${{1}}`, 1: `b-${{2}}`}}
   let found: Maybe<String> = names.get(0)
   print(found.or(`none`))
   wait sleep(1)
@@ -208,7 +208,7 @@ function entrypoint() -> Nothing {{
     let source = format!(
         "{NAMES}
 function entrypoint() -> Nothing {{
-  let names: Array<String> = [`a-${{1}}`, `b-${{2}}`]
+  let names: Map<Int, String> = {{0: `a-${{1}}`, 1: `b-${{2}}`}}
   let length: Int = wait later(firstName(names).or(`none`).count())
   print(length)
 }}
@@ -341,7 +341,7 @@ function entrypoint() -> Nothing {{
     let source = format!(
         "{CREW}
 function entrypoint() -> Nothing {{
-  let crews: Array<Crew> = [{{ name: `ab`.toUpperCase(), size: 3 }}, {{ name: `cd`.toUpperCase(), size: 4 }}]
+  let crews: Map<Int, Crew> = {{0: {{ name: `ab`.toUpperCase(), size: 3 }}, 1: {{ name: `cd`.toUpperCase(), size: 4 }}}}
   let found: Maybe<Crew> = crews.get(0)
   found = crews.get(1)
   let fallback: Crew = {{ name: `zz`.toUpperCase(), size: 0 }}
@@ -362,7 +362,7 @@ function consume(give name: Maybe<String>) -> Int {
 }
 
 function entrypoint() -> Nothing {
-  let names: Array<String> = [`a-${1}`, `b-${2}`]
+  let names: Map<Int, String> = {0: `a-${1}`, 1: `b-${2}`}
   let found: Maybe<String> = names.get(0)
   let flag: Int = `1`.toInt().or(0)
   if (flag == 1) {
@@ -464,18 +464,18 @@ function entrypoint() -> Nothing {{
     maybe_of_a_union_local_crossing_a_wait_is_released_and_reassigned => {
     let source = format!(
         "{THINGS}
-function slowFetch(share things: Array<Thing>, index: Int) -> Maybe<Thing> {{
+function slowFetch(share things: Map<Int, Thing>, index: Int) -> Maybe<Thing> {{
   wait sleep(1)
   let found = things.get(index)
   return found
 }}
 
 function entrypoint() -> Nothing {{
-  let things: Array<Thing> = []
+  let things: Map<Int, Thing> = {{}}
   let tiny: Tiny = {{ flag: true }}
-  things.add(tiny)
+  things.set(0, tiny)
   let big: Big = {{ label: `ab`.toUpperCase(), count: 3 }}
-  things.add(big)
+  things.set(1, big)
   let found: Maybe<Thing> = things.get(0)
   found = things.get(1)
   if (found.exists()) {{

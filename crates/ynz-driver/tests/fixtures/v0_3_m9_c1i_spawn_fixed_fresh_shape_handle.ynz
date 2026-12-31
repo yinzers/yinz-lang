@@ -10,7 +10,7 @@ shape Part {
 function crunch(xs: Fixed<Part, 2>) -> Nothing {
   wait sleep(1)
   let nobody: Part = { name: `none` }
-  let first: Part = xs[0].or(nobody)
+  let first: Part = xs[0]
   print(xs.count())
   print(first.name)
 }

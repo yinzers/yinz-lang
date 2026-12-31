@@ -6,7 +6,7 @@ use support::{
 
 const NEVER_GROWN_PROGRAM: &str = "function entrypoint() -> Nothing {
   let nums: Array<Int> = [1, 2, 3]
-  print(nums[2].or(0))
+  print(nums[2])
 }
 ";
 
@@ -20,18 +20,17 @@ const MIXED_USES_PROGRAM: &str = "function entrypoint() -> Nothing {
   }
   print(total)
   print(ints.count())
-  print(ints.first().or(-1))
-  print(ints.last().or(-1))
-  print(ints[9].or(-1))
+  print(ints.first())
+  print(ints.last())
   let floats: Array<Float> = [1.5, 2.5]
-  print(floats[1].or(0.0))
+  print(floats[1])
   let flags: Array<Boolean> = [true, false, true]
-  print(flags[1].or(true))
+  print(flags[1])
   print(flags.count())
   let turn: Int = 0
   while (turn < 3) {
     let inner: Array<Int> = [turn, turn + 1, turn + 2]
-    print(inner[2].or(-1))
+    print(inner[2])
     turn = turn + 1
   }
   let grown: Array<Int> = [1]
@@ -40,7 +39,7 @@ const MIXED_USES_PROGRAM: &str = "function entrypoint() -> Nothing {
 }
 ";
 
-const MIXED_USES_OUTPUT: &str = "114\n3\n4\n60\n-1\n2.5\nfalse\n3\n2\n3\n4\n2\n";
+const MIXED_USES_OUTPUT: &str = "114\n3\n4\n60\n2.5\nfalse\n3\n2\n3\n4\n2\n";
 
 fn array_constructions_in_ir(program: &str, label: &str) -> usize {
     let built = build_source(program, label, true);

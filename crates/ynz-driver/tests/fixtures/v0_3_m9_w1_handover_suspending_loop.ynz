@@ -15,7 +15,7 @@ function collect(done: Channel<Int>) -> Nothing {
   }
   let total = 0
   for (row in kept) {
-    total = total + row[0].or(0)
+    total = total + row[0]
   }
   done.send(kept.count())
   done.send(total)

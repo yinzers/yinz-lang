@@ -9,7 +9,7 @@ shape SliceIter {
 }
 
 function next(lend self: SliceIter) -> Maybe<Int> {
-  let items: Fixed<Int> = [10, 20, 30]
+  let items: Map<Int, Int> = { 0: 10, 1: 20, 2: 30 }
   if (self.pos >= self.max) {
     return none
   }

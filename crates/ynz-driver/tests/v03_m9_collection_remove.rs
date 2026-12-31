@@ -12,9 +12,9 @@ function entrypoint() -> Nothing {
   let second = roster.remove(1)
   print(second)
   print(roster.count())
-  print(roster.get(0).or(-1))
-  print(roster.get(1).or(-1))
-  print(roster.get(2).or(-1))
+  print(roster.get(0))
+  print(roster.get(1))
+  print(roster.get(2))
   let last = roster.remove(2)
   print(last)
   let first = roster.remove(0)
@@ -33,8 +33,8 @@ function entrypoint() -> Nothing {
   print(taken)
   names.remove(0)
   print(names.count())
-  print(names.get(0).or(`none`))
-  print(names.get(1).or(`none`))
+  print(names.get(0))
+  print(names.get(1))
 }
 ",
             "Bob\n2\nCarol\nDave\n",
@@ -52,7 +52,7 @@ function entrypoint() -> Nothing {
   print(removed.name)
   roster.remove(0)
   print(roster.count())
-  print(roster.get(0).or({ name: `none`, health: 0 }).name)
+  print(roster.get(0).name)
 }
 ",
             "Bob\n1\nCarol\n",
@@ -89,13 +89,13 @@ function entrypoint() -> Nothing {
   bench.add(roster.remove(1))
   let first = takeFirst(roster)
   print(first.name)
-  print(bench.get(0).or(first).name)
+  print(bench.get(0).name)
   print(roster.count())
   let names: Array<String> = [`x`, `y`]
   let others: Array<String> = []
   others.add(names.remove(0))
   print(takeName(names))
-  print(others.get(0).or(`none`))
+  print(others.get(0))
   print(`${names.count()}`)
 }
 ",

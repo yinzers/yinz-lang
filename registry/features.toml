@@ -2268,24 +2268,27 @@ name = "get"
 kind = "method_1arg"
 receiver_type = "Array"
 param_types = ["Int"]
-return_type = "Maybe<T>"
+return_type = "T"
 since = "M4"
+doc = "Gives the item at that position, the item itself and not a `Maybe`. A position the list does not hold (past the end, or below 0) stops your task with an error that names the position and how many items the list holds, so check `.count()` first when you are not sure."
 
 [[primitive_intrinsic]]
 name = "first"
 kind = "method"
 receiver_type = "Array"
 param_types = []
-return_type = "Maybe<T>"
+return_type = "T"
 since = "M4"
+doc = "Gives the first item itself, not a `Maybe`. An empty list stops your task with an error, so check `.count()` first when the list may be empty."
 
 [[primitive_intrinsic]]
 name = "last"
 kind = "method"
 receiver_type = "Array"
 param_types = []
-return_type = "Maybe<T>"
+return_type = "T"
 since = "M4"
+doc = "Gives the last item itself, not a `Maybe`. An empty list stops your task with an error, so check `.count()` first when the list may be empty."
 
 [[primitive_intrinsic]]
 name = "count"
@@ -2530,24 +2533,27 @@ name = "get"
 kind = "method_1arg"
 receiver_type = "Fixed"
 param_types = ["Int"]
-return_type = "Maybe<T>"
+return_type = "T"
 since = "M4"
+doc = "Gives the item at that position, the item itself and not a `Maybe`. A position the list does not hold (past the end, or below 0) stops your task with an error that names the position and how many items the list holds, so check `.count()` first when you are not sure."
 
 [[primitive_intrinsic]]
 name = "first"
 kind = "method"
 receiver_type = "Fixed"
 param_types = []
-return_type = "Maybe<T>"
+return_type = "T"
 since = "M4"
+doc = "Gives the first item itself, not a `Maybe`. An empty list stops your task with an error, so check `.count()` first when the list may be empty."
 
 [[primitive_intrinsic]]
 name = "last"
 kind = "method"
 receiver_type = "Fixed"
 param_types = []
-return_type = "Maybe<T>"
+return_type = "T"
 since = "M4"
+doc = "Gives the last item itself, not a `Maybe`. An empty list stops your task with an error, so check `.count()` first when the list may be empty."
 
 [[primitive_intrinsic]]
 name = "count"
@@ -3401,7 +3407,7 @@ severity = "error"
 description = "A `Fixed` list read or written with a literal index that is past its last item."
 what_template = "The index {index} is past the end of this list, which holds {length} items."
 what_instead_template = "Use an index inside the list: {valid_indexes}."
-why_template = "The list holds exactly {length} items and the compiler can see that none of them is number {index}, so this access can never find an item: {consequence}."
+why_template = "The list holds exactly {length} items and the compiler can see that none of them is number {index}, so this access can never find an item, and a read or a write of it stops the program."
 since = "v0.4"
 design_doc = "docs/internal/implementation/IMP-collections.md"
 

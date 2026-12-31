@@ -17,7 +17,7 @@ function walk(start: Holder) -> Int {
     if (pass == 2) {
       holder.rows = [[7]]
     }
-    total = total + row[0].or(0)
+    total = total + row[0]
     if (total > 4) {
       return total
     }

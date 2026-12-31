@@ -6,27 +6,26 @@ function makeRows() -> Array<Array<Int>> {
   return [[1, 2, 3], [4]]
 }
 
-function fromLocal() -> Maybe<Array<Int>> {
+function fromLocal() -> Array<Int> {
   let row: Array<Int> = [1, 2, 3]
   let rows: Array<Array<Int>> = [row]
   let picked = rows.get(0)
   return picked
 }
 
-function fromGiven(give rows: Array<Array<Int>>) -> Maybe<Array<Int>> {
+function fromGiven(give rows: Array<Array<Int>>) -> Array<Int> {
   let picked = rows.get(0)
   return picked
 }
 
-function fromTemporary() -> Maybe<Array<Int>> {
+function fromTemporary() -> Array<Int> {
   let picked = makeRows().get(1)
   return picked
 }
 
 function entrypoint() -> Nothing {
-  let fallback: Array<Int> = []
-  print(fromLocal().or(fallback).count())
+  print(fromLocal().count())
   let rows: Array<Array<Int>> = [[1, 2, 3]]
-  print(fromGiven(rows).or(fallback).count())
-  print(fromTemporary().or(fallback).count())
+  print(fromGiven(rows).count())
+  print(fromTemporary().count())
 }

@@ -115,14 +115,12 @@ function entrypoint() -> Nothing {
   let battingAverages: Array<Int> = [317, 282, 295]
   battingAverages.add(308)
   print(battingAverages.count())
-  let foundFirstAverage = battingAverages[0]            // a maybe: the average, or nothing
-  let firstAverage = foundFirstAverage.or(-1)           // a plain int, -1 if missing
+  let firstAverage = battingAverages[0]                 // the item itself; a position past the end stops the task
   print(firstAverage)
   // Fixed<T>: stack-allocated, size locked — three retired Pirates numbers
   let retiredNumbers: Fixed<Int> = [1, 4, 8]
   print(retiredNumbers.count())
-  let foundRetiredNumber = retiredNumbers[2]
-  let retiredNumber = foundRetiredNumber.or(-1)
+  let retiredNumber = retiredNumbers[2]
   print(retiredNumber)
   // Maybe<T>: absence without null
   let nextHitter: Maybe<Int> = none
@@ -412,11 +410,10 @@ function classifyRoster(decision: RosterDecision) -> String {
 }
 
 function firstOrDefault(share nums: Array<Int>) -> Int {
-  let r = nums.first()
-  if (!r.exists()) {
+  if (nums.count() == 0) {
     return -1
   }
-  return r.value
+  return nums.first()
 }
 
 // ────── M7: strings, errors, iterables ──────
@@ -436,10 +433,10 @@ shape InningClock {
 // next: standalone function satisfying the Iterable<int> protocol for InningClock.
 // Returns the next out count or none when the inning is over.
 function next(lend self: InningClock) -> Maybe<Int> {
+  let outs: Map<Int, Int> = { 0: 3, 1: 2, 2: 1 }
   if (self.current >= self.startOuts) {
     return none
   }
-  let outs: Fixed<Int> = [3, 2, 1]
   let result = outs.get(self.current)
   self.current = self.current + 1
   return result
@@ -1501,19 +1498,17 @@ function m5_soa_demo() -> Nothing {
     { x: 0.0, y: 0.0, vx: 7.2, vy: 22.4, ship: `Fort Pitt` }, { x: 0.0, y: 0.0, vx: 7.25, vy: 22.5, ship: `Duquesne` },
     { x: 0.0, y: 0.0, vx: 7.3, vy: 22.6, ship: `Allegheny Queen` }, { x: 0.0, y: 0.0, vx: 7.35, vy: 22.7, ship: `Mon Wharf` }
   ]
-  let grounded: Cannonball = { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, ship: `dry dock` }
   let gravity: Number = 0.25
   let heightSum: Number = 0.0
   let step: Int = 0
   while (step < 64) {
-    // Physics step: read each ball out by value (`volley[i]` returns
-    // `Maybe<Cannonball>`; `.or(grounded)` unwraps it), write the advanced
+    // Physics step: read each ball out by value (`volley[i]` gives the
+    // ball itself, and a position past the end stops the task), write the advanced
     // ball back. Element mutation keeps the per-field layout — only growth
     // (`.add`) or letting the array escape this function would turn it off.
     let i: Int = 0
     while (i < 128) {
-      let foundBall = volley[i]
-      let b = foundBall.or(grounded)
+      let b = volley[i]
       volley[i] = { x: b.x + b.vx, y: b.y + b.vy, vx: b.vx, vy: b.vy - gravity, ship: b.ship }
       i = i + 1
     }
@@ -1541,8 +1536,7 @@ function m5_soa_demo() -> Nothing {
   // Cold field read AFTER the loops: `ship` never appears in a loop over
   // `volley`, so reading it off a copied-out element leaves the hot-field
   // set at x/y — the layout decision is unaffected.
-  let foundLead = volley[0]
-  let lead = foundLead.or(grounded)
+  let lead = volley[0]
   print(`  lead ball fired from: ${lead.ship}`)
   print(`  lead ball final height:`)
   print(lead.y)
@@ -1594,21 +1588,14 @@ function m5_soa_demo() -> Nothing {
   // still the captain's, and the quartermaster's edit silently landed in the
   // captain's book. Nothing warned you.
   let foreHold: Array<Int> = [12, 8, 3]
-  // Putting `foreHold` in the manifest hands it over: the manifest holds the hold now, so
-  // the lookups below name an empty hold as their "nothing there" answer instead.
-  let noHold: Array<Int> = []
   let captainsManifest: Array<Array<Int>> = [foreHold]
   let quartermastersManifest: Array<Array<Int>> = captainsManifest.copy()
-  let foundQuartermastersFore = quartermastersManifest[0]
-  let quartermastersFore: Array<Int> = foundQuartermastersFore.or(noHold)
+  let quartermastersFore: Array<Int> = quartermastersManifest[0]
   quartermastersFore.set(0, 99)
-  let foundCaptainsFore = captainsManifest[0]
-  let captainsFore: Array<Int> = foundCaptainsFore.or(noHold)
-  let foundCaptainsFirstCrate = captainsFore[0]
-  let captainsFirstCrate = foundCaptainsFirstCrate.or(-1)
+  let captainsFore: Array<Int> = captainsManifest[0]
+  let captainsFirstCrate = captainsFore[0]
   print(`  captain's fore hold, first crate: ${captainsFirstCrate.toString()}`)
-  let foundQuartermastersFirstCrate = quartermastersFore[0]
-  let quartermastersFirstCrate = foundQuartermastersFirstCrate.or(-1)
+  let quartermastersFirstCrate = quartermastersFore[0]
   print(`  quartermaster's fore hold, first crate: ${quartermastersFirstCrate.toString()}`)
 
   // The same rule at a fixed-size list: `Fixed<T>` holds its items in one block
@@ -1616,11 +1603,9 @@ function m5_soa_demo() -> Nothing {
   let watchBell: Fixed<Int> = [4, 8, 12]
   let sparebell: Fixed<Int> = watchBell.copy()
   sparebell.set(0, 1)
-  let foundWatchFirstBell = watchBell[0]
-  let watchFirstBell = foundWatchFirstBell.or(-1)
+  let watchFirstBell = watchBell[0]
   print(`  ship's bell, first watch: ${watchFirstBell.toString()}`)
-  let foundSpareFirstBell = sparebell[0]
-  let spareFirstBell = foundSpareFirstBell.or(-1)
+  let spareFirstBell = sparebell[0]
   print(`  spare bell, first watch: ${spareFirstBell.toString()}`)
 
   // And where a separate copy could not mean anything, `.copy()` refuses at

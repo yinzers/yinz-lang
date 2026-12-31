@@ -6,7 +6,7 @@ import { firstRow } from `helpers`
 function pick(condition: Boolean) -> Int {
   let held: Maybe<Array<Int>> = none
   if (condition) {
-    let local: Array<Array<Int>> = [[1, 2]]
+    let local: Map<Int, Array<Int>> = {0: [1, 2]}
     held = firstRow(local)
   }
   return held.or([0]).count()

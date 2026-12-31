@@ -10,8 +10,8 @@ function entrypoint() -> Nothing {
   let numbers: Fixed<Int> = [1, 2, 3]
   let slowInts = slow.or(numbers)
   print(slowInts.count())
-  print(slowInts[2].or(-1))
+  print(slowInts[2])
   let quickInts = quick.or(numbers)
   print(quickInts.count())
-  print(quickInts[2].or(-1))
+  print(quickInts[2])
 }

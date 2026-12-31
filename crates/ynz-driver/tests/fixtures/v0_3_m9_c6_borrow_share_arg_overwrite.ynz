@@ -7,5 +7,5 @@ function both(share name: String, lend items: Array<String>) -> Nothing {
 }
 function entrypoint() -> Nothing {
   let items: Array<String> = [`a-${1}`]
-  both(items[0].or(`none`), items)
+  both(items[0], items)
 }
