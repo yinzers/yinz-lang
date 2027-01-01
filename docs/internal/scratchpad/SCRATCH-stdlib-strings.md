@@ -27,9 +27,9 @@ User spec: [`docs/reference/REF-strings.md`](../../reference/REF-strings.md)
 .get(n: Int) -> String
 ```
 
-Returns the code point at index `n` as a 1-character string. A position the string does not hold stops the task. `O(n)` scan from start (UTF-8 storage). Bracket sugar `s[n]` desugars to `.get(n)`.
+Returns the code point at index `n` as a 1-character string that reads the source's bytes in place (no copy). A position the string does not hold stops the task. `O(n)` scan from start (UTF-8 storage). Bracket sugar `s[n]` desugars to `.get(n)`.
 
-**Ownership:** `share self` — pure read, no allocation for the result (SSO inline for a 1-char result).
+**Ownership:** reads `self` — pure read, no allocation: the result is a view of `self`. It is valid while `self` is; `.copy()` makes an owned String.
 
 ### `.byteAt(n)`
 
@@ -39,7 +39,7 @@ Returns the code point at index `n` as a 1-character string. A position the stri
 
 Returns the raw UTF-8 byte at byte-offset `n` as an integer (0–255). A position the string does not hold stops the task. `O(1)` direct memory access — no UTF-8 scanning.
 
-**Ownership:** `share self`.
+**Ownership:** reads `self`.
 
 ### `.graphemeAt(n)`
 
@@ -47,9 +47,9 @@ Returns the raw UTF-8 byte at byte-offset `n` as an integer (0–255). A positio
 .graphemeAt(n: Int) -> String
 ```
 
-Returns the grapheme cluster at grapheme-index `n` as a string (may be multiple code points). A position the string does not hold stops the task. Uses `unicode-segmentation` crate for cluster boundaries.
+Returns the grapheme cluster at grapheme-index `n` as a string that reads the source's bytes in place (may be multiple code points). A position the string does not hold stops the task. Uses `unicode-segmentation` crate for cluster boundaries.
 
-**Ownership:** `share self`.
+**Ownership:** reads `self` — the result is a view of `self`; `.copy()` makes an owned String.
 
 ---
 
@@ -91,7 +91,7 @@ Number of grapheme clusters. `O(n)` via `unicode-segmentation`.
 
 Returns `true` if `substr` appears anywhere in `self`. For patterns ≥ 16 bytes, uses SIMD-accelerated `memchr::memmem`. For patterns ≤ 15 bytes, uses scalar scan. Pure read. No allocation. `stdlib-design.md`: a plain-read name does no I/O.
 
-**Ownership:** `share self, share substr`.
+**Ownership:** reads `self` and `substr`.
 
 ### `.indexOf(substr)`
 
@@ -101,7 +101,7 @@ Returns `true` if `substr` appears anywhere in `self`. For patterns ≥ 16 bytes
 
 Returns the byte-offset of the first occurrence of `substr`, or `none`. Same SIMD/scalar dispatch as `.contains`.
 
-**Ownership:** `share self, share substr`.
+**Ownership:** reads `self` and `substr`.
 
 ### `.startsWith(prefix)`
 
@@ -145,7 +145,7 @@ Locale-invariant Unicode case folding (lowercase). Result `is_nfc_known = false`
 .substring(start: Int, end: Int) -> String
 ```
 
-Returns a new string containing code points `[start, end)`. `start` and `end` are code-point indices. Bounds-clamped (no panic; clamped result may be empty). Allocates if result > 23 bytes; SSO inline otherwise. Result `is_nfc_known = true` if source was NFC-known AND boundaries are code-point boundaries.
+Returns the code points `[start, end)` as a string that reads the source's bytes in place (no copy, no allocation). `start` and `end` are code-point indices. A position the string does not hold stops the task, like `.get` (no silent clamping). `.copy()` makes an owned String. Result `is_nfc_known = true` if source was NFC-known AND boundaries are code-point boundaries.
 
 ### `.trim()`
 
@@ -153,7 +153,7 @@ Returns a new string containing code points `[start, end)`. `start` and `end` ar
 .trim() -> String
 ```
 
-Returns a new string with leading and trailing Unicode whitespace removed. Byte-level for ASCII whitespace (fast path); full Unicode for non-ASCII whitespace. Result `is_nfc_known = true` if source was NFC-known.
+Returns the source with leading and trailing Unicode whitespace removed, as a string that reads the source's bytes in place (no copy). `.copy()` makes an owned String. Byte-level for ASCII whitespace (fast path); full Unicode for non-ASCII whitespace. Result `is_nfc_known = true` if source was NFC-known.
 
 ### `.split(separator)`
 
@@ -161,7 +161,7 @@ Returns a new string with leading and trailing Unicode whitespace removed. Byte-
 .split(separator: String) -> Array<String>
 ```
 
-Splits `self` on every occurrence of `separator`. Returns an `Array<String>`. Empty separator is a compile error. Each piece: `is_nfc_known = true` if source was NFC-known.
+Splits `self` on every occurrence of `separator`. Returns an `Array<String>` whose pieces each read the source's bytes in place (no text is copied; only the array is allocated). `.copy()` on a piece makes an owned String. Empty separator is a compile error. Each piece: `is_nfc_known = true` if source was NFC-known.
 
 ### `.replace(old, new)`
 
@@ -178,12 +178,12 @@ Replaces all occurrences of `old` with `new`. Returns a new string. `is_nfc_know
 ### For-loop over string
 
 ```ynz
-for c in `café` {
+for (c in `café`) {
   // c is a 1-character string (one code point per step)
 }
 ```
 
-Uses `StringCodePointIter` wrapper shape. Default = code points. For grapheme iteration, use `.graphemes()` — deferred to v0.5+.
+Uses the `StringCodePointIter` shape. Default = code points. Grapheme iteration (`.graphemes()`) is not designed yet.
 
 ---
 
@@ -191,7 +191,7 @@ Uses `StringCodePointIter` wrapper shape. Default = code points. For grapheme it
 
 | Symbol | Purpose |
 |---|---|
-| `ynz_string_concat(a, b) -> YnzString` | Concatenation; returns 24-byte struct |
+| `ynz_string_concat(a, b) -> YnzString` | Concatenation; returns a 24-byte string value |
 | `ynz_string_eq(a, b) -> bool` | NFC-aware equality (replaces M1's byte-eq) |
 | `ynz_string_codepoint_at(s, n) -> {tag, value}` | Code point access (UTF-8 walk) |
 | `ynz_string_grapheme_at(s, n) -> YnzString` | Grapheme access (unicode-segmentation) |
@@ -208,6 +208,6 @@ Uses `StringCodePointIter` wrapper shape. Default = code points. For grapheme it
 ## Cross-References
 
 - [`docs/reference/REF-strings.md`](../../reference/REF-strings.md) — user-facing surface (audience: someone who has never programmed)
-- [`docs/internal/implementation/IMP-strings.md`](../implementation/IMP-strings.md) — SSO layout, NFC propagation table, SIMD crate selection
+- [`docs/internal/implementation/IMP-strings.md`](../implementation/IMP-strings.md) — SSO layout, NFC flag table, SIMD crate selection
 - [`docs/internal/implementation/IMP-collections.md`](../implementation/IMP-collections.md) — bracket sugar (`s[n]` → `.get(n)`), shared indexing API design
 - `crates/ynz-runtime/src/lib.rs` — implementation of runtime symbols above
