@@ -912,7 +912,7 @@ name = "get"
 kind = "method_1arg"
 receiver_type = "String"
 param_types = ["Int"]
-return_type = "Maybe<String>"
+return_type = "String"
 since = "M3"
 
 [[primitive_intrinsic]]
@@ -920,7 +920,7 @@ name = "graphemeAt"
 kind = "method_1arg"
 receiver_type = "String"
 param_types = ["Int"]
-return_type = "Maybe<String>"
+return_type = "String"
 since = "M3"
 
 [[primitive_intrinsic]]
@@ -928,7 +928,7 @@ name = "byteAt"
 kind = "method_1arg"
 receiver_type = "String"
 param_types = ["Int"]
-return_type = "Maybe<Int>"
+return_type = "Int"
 since = "M3"
 
 [[primitive_intrinsic]]
@@ -3542,10 +3542,10 @@ design_doc = "docs/internal/implementation/IMP-modules.md"
 [[lint_rule]]
 name = "out-of-bounds-literal"
 severity = "error"
-description = "A `Fixed` list read or written with a literal index that is past its last item."
-what_template = "The index {index} is past the end of this list, which holds {length} items."
-what_instead_template = "Use an index inside the list: {valid_indexes}."
-why_template = "The list holds exactly {length} items and the compiler can see that none of them is number {index}, so this access can never find an item, and a read or a write of it stops the program."
+description = "A `Fixed` list, or a string whose length is known when the program is compiled, read or written with a literal index that is past its last item or character."
+what_template = "The index {index} is past the end of this {container}, which holds {length} {units}."
+what_instead_template = "Use an index inside the {container}: {valid_indexes}."
+why_template = "The {container} holds exactly {length} {units} and the compiler can see that none of them is number {index}, so this access can never find {one_unit}, and a read or a write of it stops the program."
 since = "v0.4"
 design_doc = "docs/internal/implementation/IMP-collections.md"
 

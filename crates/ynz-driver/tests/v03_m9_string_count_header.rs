@@ -16,6 +16,11 @@ const TEXTS: [(&str, &str); 7] = [
 ];
 
 fn count_program(text: &str) -> String {
+    let first_letter = if text.is_empty() {
+        "``"
+    } else {
+        "literal.get(0)"
+    };
     format!(
         "
 function sumCounts(label: String, reps: Int) -> Int {{
@@ -37,7 +42,7 @@ function entrypoint() -> Nothing {{
   let padded = `  ${{literal}}  `
   let trimmed = padded.trim()
   let replaced = literal.replace(`a`, `bb`)
-  let first = literal.get(0).or(``)
+  let first = {first_letter}
   let number = 120345
   let numberText = number.toString()
   let iterated = 0

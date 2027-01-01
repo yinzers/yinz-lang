@@ -141,7 +141,7 @@ The stores that take the rule: a `let`/`const` binding and an assignment, a shap
 
 | An expression is | When | Store |
 |---|---|---|
-| Fresh | an interpolation with a `${}` part; `toUpperCase`, `toLowerCase`, `trim`, `substring`, `replace`; `Int`, `Float` and `Number` `.toString()`; `.copy()`; a call to a Yinz function | move |
+| Fresh | an interpolation with a `${}` part; `toUpperCase`, `toLowerCase`, `trim`, `substring`, `replace`, `get`, `graphemeAt` and `s[n]` (each builds a new one-character string); `Int`, `Float` and `Number` `.toString()`; `.copy()`; a call to a Yinz function | move |
 | The last use of its binding | a `let`/`const` string read once, with no mention of the binding on any path after it | move |
 | Borrowed | a literal or pure-text backtick string, `boolean.toString()` (static bytes); an element, field, map value or parameter read; an `.or()` result; a loop cell; a read of a binding that is used again | owned copy |
 

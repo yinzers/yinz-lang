@@ -146,8 +146,15 @@ struct Recorder<'a> {
 }
 
 /// Names of the string methods that always build a new string (never return the receiver).
-const FRESH_STRING_METHODS: &[&str] =
-    &["toUpperCase", "toLowerCase", "trim", "substring", "replace"];
+const FRESH_STRING_METHODS: &[&str] = &[
+    "toUpperCase",
+    "toLowerCase",
+    "trim",
+    "substring",
+    "replace",
+    "get",
+    "graphemeAt",
+];
 
 impl Recorder<'_> {
     fn function(&mut self, function: &FunctionDecl) {
@@ -568,6 +575,7 @@ pub(crate) fn is_fresh_string_expr(
             }
             _ => false,
         },
+        Expr::IndexAccess { receiver, .. } => matches!(type_of(receiver), Some(Type::String)),
         Expr::PostfixOp {
             op: PostfixOpKind::Copy,
             ..

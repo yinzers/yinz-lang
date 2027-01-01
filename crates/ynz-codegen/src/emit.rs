@@ -2447,7 +2447,7 @@ struct Cg<'ctx, 'g> {
     // owns its cell and payload as they are (`maybe_to_owned_dest`) instead of copying them again and
     // orphaning the first copy.
     minted_maybe_copies: std::collections::HashSet<usize>,
-    // The envelopes of a `maybe` a Yinz function returned or a string `get` built (`lower_expr`), keyed by
+    // The envelopes of a `maybe` a Yinz function returned or a `map.remove` took out (`lower_expr`), keyed by
     // the LLVM value: each owns its payload (a string clone, a shape or number cell) and nothing else
     // holds it, so a persist takes the payload instead of copying it and orphaning the first
     // (`maybe_to_owned_dest`).
@@ -23206,7 +23206,7 @@ fn lower_stmt_return<'ctx>(
                             let env_ptr = val.into_pointer_value();
                             let (flag, bits) = cg.load_maybe_env_pair(env_ptr, "sm_ret_maybe")?;
                             let moved = cg.is_moved_cells(env_ptr);
-                            // A `maybe` a Yinz function returned or a string `get` built owns its payload:
+                            // A `maybe` a Yinz function returned or a `map.remove` took out owns its payload:
                             // the return passes it on, as the plain return does, instead of orphaning it.
                             let takes_a_fresh_payload =
                                 cg.is_user_call(expr) || is_fresh_maybe_call(cg, expr);
@@ -23539,7 +23539,7 @@ fn lower_stmt_return<'ctx>(
                         .minted_maybe_copies
                         .contains(&(env_ptr.as_value_ref() as usize));
                     let moved = cg.is_moved_cells(env_ptr);
-                    // A `maybe` a function returned or a string `get` built owns its payload and
+                    // A `maybe` a function returned or a `map.remove` took out owns its payload and
                     // nothing else holds it: the return passes that payload on instead of copying
                     // it and orphaning the first.
                     let takes_a_fresh_payload =
@@ -23818,7 +23818,7 @@ fn lower_expr<'ctx>(cg: &mut Cg<'ctx, '_>, expr: &Expr) -> Result<BasicValueEnum
     Ok(view)
 }
 
-/// A `maybe` a Yinz function returned, or a string `get` built, owns its payload: a later persist
+/// A `maybe` a Yinz function returned, or a `map.remove` took out, owns its payload: a later persist
 /// takes it (`Cg::fresh_payload_maybes`), in a resume function as in a plain one.
 fn remember_fresh_payload_maybe<'ctx>(
     cg: &mut Cg<'ctx, '_>,
@@ -24309,7 +24309,7 @@ fn release_owned_read<'ctx>(
     Ok(())
 }
 
-/// True when `expr` is `string.get(i)`, `string.graphemeAt(i)` or `map.remove(key)`: a `maybe` whose
+/// True when `expr` is `map.remove(key)`: a `maybe` whose
 /// payload nobody else holds (`ynz_typeck::builtins::builtin_method_returns_fresh_maybe`), which a
 /// binding takes the way it takes a `maybe` a Yinz function returned.
 fn is_fresh_maybe_call(cg: &Cg<'_, '_>, expr: &Expr) -> bool {
@@ -25554,9 +25554,16 @@ fn lower_expr_node<'ctx>(
                     lower_errors_capable_method(cg, recv_val, &inner, method, args)
                 }
                 // M7 P4b: string methods — dispatched through the string runtime.
-                Type::String => {
-                    lower_string_method(cg, recv_val.into_pointer_value(), method, args)
-                }
+                Type::String => lower_string_method(
+                    cg,
+                    recv_val.into_pointer_value(),
+                    method,
+                    args,
+                    StringReadSite {
+                        receiver,
+                        call_offset: expr.span().start,
+                    },
+                ),
                 // M8 P4: sensitive methods.
                 // `.reveal()` → return the underlying string pointer (identity).
                 // All other methods delegate to the string runtime (same ABI).
@@ -25567,7 +25574,16 @@ fn lower_expr_node<'ctx>(
                         Ok(ptr.into())
                     } else {
                         // All string methods work on the underlying pointer.
-                        lower_string_method(cg, ptr, method, args)
+                        lower_string_method(
+                            cg,
+                            ptr,
+                            method,
+                            args,
+                            StringReadSite {
+                                receiver,
+                                call_offset: expr.span().start,
+                            },
+                        )
                     }
                 }
                 _ => {
@@ -25812,6 +25828,16 @@ fn lower_expr_node<'ctx>(
                     ListReadKind::ByPosition,
                     Some(index),
                     expr.span().start,
+                ),
+                Type::String => lower_string_position_read(
+                    cg,
+                    recv_val.into_pointer_value(),
+                    StringReadKind::Character,
+                    index,
+                    StringReadSite {
+                        receiver,
+                        call_offset: expr.span().start,
+                    },
                 ),
                 _ => Err(format!("IndexAccess on unsupported type: {:?}", recv_ty)),
             }
@@ -38384,11 +38410,63 @@ fn lower_string_to_maybe_primitive<'ctx>(
 
 // ── String method dispatch (M7 P4b) ──────────────────────────────────────────
 
+#[derive(Clone, Copy)]
+enum StringReadKind {
+    Character,
+    Grapheme,
+    Byte,
+}
+
+#[derive(Clone, Copy)]
+struct StringReadSite<'expr> {
+    receiver: &'expr Expr,
+    call_offset: usize,
+}
+
+fn lower_string_position_read<'ctx>(
+    cg: &mut Cg<'ctx, '_>,
+    text: inkwell::values::PointerValue<'ctx>,
+    kind: StringReadKind,
+    position: &Expr,
+    site: StringReadSite<'_>,
+) -> Result<BasicValueEnum<'ctx>, String> {
+    let index = lower_expr(cg, position)?.into_int_value();
+    let (reader, call_name) = match kind {
+        StringReadKind::Character => (cg.rt.ynz_string_read_character, "string_read_character"),
+        StringReadKind::Grapheme => (cg.rt.ynz_string_read_grapheme, "string_read_grapheme"),
+        StringReadKind::Byte => (cg.rt.ynz_string_read_byte, "string_read_byte"),
+    };
+    let name_pointer = match site.receiver {
+        Expr::Ident(name, _) => {
+            build_c_string_global(cg.ctx, cg.module, name, ".string.read.name").as_pointer_value()
+        }
+        _ => cg.ptr().const_null(),
+    };
+    let (line, column) = line_and_column(&cg.globals.source_text, site.call_offset);
+    let call = cg.call_that_may_raise(
+        reader,
+        &[
+            text.into(),
+            index.into(),
+            name_pointer.into(),
+            cg.globals.source_file.as_pointer_value().into(),
+            cg.i32().const_int(line, false).into(),
+            cg.i32().const_int(column, false).into(),
+        ],
+        &Vec::new(),
+        call_name,
+    )?;
+    call.try_as_basic_value()
+        .basic()
+        .ok_or_else(|| format!("{call_name} returned no value"))
+}
+
 fn lower_string_method<'ctx>(
     cg: &mut Cg<'ctx, '_>,
     s_ptr: inkwell::values::PointerValue<'ctx>,
     method: &str,
     args: &[ynz_ast::nodes::Expr],
+    read_site: StringReadSite<'_>,
 ) -> Result<BasicValueEnum<'ctx>, String> {
     match method {
         // Zero-arg methods returning a string.
@@ -38480,140 +38558,13 @@ fn lower_string_method<'ctx>(
                 .map_err(|e| format!("{e}"))?;
             Ok(b.into())
         }
-        // One-arg indexed access returning maybe<string>.
-        "get" | "graphemeAt" => {
-            let idx = lower_expr(cg, &args[0])?.into_int_value();
-            let raw_ptr = if method == "graphemeAt" {
-                cg.builder
-                    .build_call(
-                        cg.rt.ynz_string_grapheme_at,
-                        &[s_ptr.into(), idx.into()],
-                        "s_gat",
-                    )
-                    .map_err(|e| format!("{e}"))?
-                    .try_as_basic_value()
-                    .basic()
-                    .ok_or("ynz_string_grapheme_at void")?
-                    .into_pointer_value()
-            } else {
-                cg.builder
-                    .build_call(
-                        cg.rt.ynz_string_codepoint_at,
-                        &[s_ptr.into(), idx.into()],
-                        "s_cpat",
-                    )
-                    .map_err(|e| format!("{e}"))?
-                    .try_as_basic_value()
-                    .basic()
-                    .ok_or("ynz_string_codepoint_at void")?
-                    .into_pointer_value()
+        "get" | "graphemeAt" | "byteAt" => {
+            let kind = match method {
+                "get" => StringReadKind::Character,
+                "graphemeAt" => StringReadKind::Grapheme,
+                _ => StringReadKind::Byte,
             };
-            // Null pointer → none (tag=0); non-null → some (tag=1, value=ptr as i64).
-            let result_slot = cg
-                .builder
-                .build_alloca(cg.maybe_type(), "s_get_res")
-                .map_err(|e| format!("{e}"))?;
-            let is_null = cg
-                .builder
-                .build_is_null(raw_ptr, "is_null")
-                .map_err(|e| format!("{e}"))?;
-            let some_bb = cg.append_block("s_get_some");
-            let none_bb = cg.append_block("s_get_none");
-            let done_bb = cg.append_block("s_get_done");
-            cg.builder
-                .build_conditional_branch(is_null, none_bb, some_bb)
-                .map_err(|e| format!("{e}"))?;
-            cg.builder.position_at_end(none_bb);
-            let tag_ptr = cg
-                .builder
-                .build_struct_gep(cg.maybe_type(), result_slot, 0, "s_tag_n")
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_store(tag_ptr, cg.i64().const_zero())
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_unconditional_branch(done_bb)
-                .map_err(|e| format!("{e}"))?;
-            cg.builder.position_at_end(some_bb);
-            let tag_ptr2 = cg
-                .builder
-                .build_struct_gep(cg.maybe_type(), result_slot, 0, "s_tag_s")
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_store(tag_ptr2, cg.i64().const_int(1, false))
-                .map_err(|e| format!("{e}"))?;
-            let val_ptr = cg
-                .builder
-                .build_struct_gep(cg.maybe_type(), result_slot, 1, "s_val")
-                .map_err(|e| format!("{e}"))?;
-            let ptr_as_i64 = cg
-                .builder
-                .build_ptr_to_int(raw_ptr, cg.i64(), "ptr_i64")
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_store(val_ptr, ptr_as_i64)
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_unconditional_branch(done_bb)
-                .map_err(|e| format!("{e}"))?;
-            cg.builder.position_at_end(done_bb);
-            Ok(result_slot.into())
-        }
-        // One-arg: byteAt returns maybe<int>.
-        "byteAt" => {
-            let idx = lower_expr(cg, &args[0])?.into_int_value();
-            let raw = cg.call_int(
-                cg.rt.ynz_string_byte_at,
-                &[s_ptr.into(), idx.into()],
-                "s_bat",
-            )?;
-            // -1 means OOB → none; else → some(value).
-            let result_slot = cg
-                .builder
-                .build_alloca(cg.maybe_type(), "s_bat_res")
-                .map_err(|e| format!("{e}"))?;
-            let minus_one = cg.i64().const_int(u64::MAX, true); // -1 as i64
-            let is_oob = cg
-                .builder
-                .build_int_compare(inkwell::IntPredicate::EQ, raw, minus_one, "bat_oob")
-                .map_err(|e| format!("{e}"))?;
-            let some_bb = cg.append_block("bat_some");
-            let none_bb = cg.append_block("bat_none");
-            let done_bb = cg.append_block("bat_done");
-            cg.builder
-                .build_conditional_branch(is_oob, none_bb, some_bb)
-                .map_err(|e| format!("{e}"))?;
-            cg.builder.position_at_end(none_bb);
-            let tp_n = cg
-                .builder
-                .build_struct_gep(cg.maybe_type(), result_slot, 0, "bat_tn")
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_store(tp_n, cg.i64().const_zero())
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_unconditional_branch(done_bb)
-                .map_err(|e| format!("{e}"))?;
-            cg.builder.position_at_end(some_bb);
-            let tp_s = cg
-                .builder
-                .build_struct_gep(cg.maybe_type(), result_slot, 0, "bat_ts")
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_store(tp_s, cg.i64().const_int(1, false))
-                .map_err(|e| format!("{e}"))?;
-            let vp = cg
-                .builder
-                .build_struct_gep(cg.maybe_type(), result_slot, 1, "bat_v")
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_store(vp, raw)
-                .map_err(|e| format!("{e}"))?;
-            cg.builder
-                .build_unconditional_branch(done_bb)
-                .map_err(|e| format!("{e}"))?;
-            cg.builder.position_at_end(done_bb);
-            Ok(result_slot.into())
+            lower_string_position_read(cg, s_ptr, kind, &args[0], read_site)
         }
         // One-arg: indexOf returns maybe<int>.
         "indexOf" => {

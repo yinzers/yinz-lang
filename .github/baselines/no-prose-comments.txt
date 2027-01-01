@@ -3,10 +3,10 @@
 47 crates/ynz-ast/src/equality.rs
 367 crates/ynz-ast/src/nodes.rs
 18 crates/ynz-codegen/src/artifact.rs
-7334 crates/ynz-codegen/src/emit.rs
+7329 crates/ynz-codegen/src/emit.rs
 25 crates/ynz-codegen/src/lib.rs
 116 crates/ynz-codegen/src/queries.rs
-227 crates/ynz-codegen/src/runtime_decls.rs
+225 crates/ynz-codegen/src/runtime_decls.rs
 135 crates/ynz-codegen/src/shape_types.rs
 429 crates/ynz-codegen/src/state_machine.rs
 19 crates/ynz-codegen/tests/false_sharing_padding.rs
@@ -245,7 +245,7 @@
 9 crates/ynz-tmgrammar/tests/grammar_snapshot.rs
 15 crates/ynz-typeck/src/ast_offset.rs
 84 crates/ynz-typeck/src/binding_names.rs
-99 crates/ynz-typeck/src/builtins.rs
+98 crates/ynz-typeck/src/builtins.rs
 3964 crates/ynz-typeck/src/check.rs
 58 crates/ynz-typeck/src/check/fixed_lengths.rs
 265 crates/ynz-typeck/src/cpu_admission.rs

@@ -23,20 +23,15 @@ pub fn sensitive_method_return(
         "indexOf" => Type::Maybe {
             inner: Box::new(Type::Int),
         },
-        "byteAt" | "get" => Type::Maybe {
-            inner: Box::new(Type::Int),
-        },
+        "byteAt" => Type::Int,
         "count" | "byteCount" | "graphemeCount" => Type::Int,
 
         // String-returning methods — preserve sensitivity.
-        "toUpperCase" | "toLowerCase" | "trim" | "substring" | "replace" => Type::Sensitive {
-            inner: Box::new(inner.clone()),
-        },
-        "graphemeAt" => Type::Maybe {
-            inner: Box::new(Type::Sensitive {
+        "toUpperCase" | "toLowerCase" | "trim" | "substring" | "replace" | "get" | "graphemeAt" => {
+            Type::Sensitive {
                 inner: Box::new(inner.clone()),
-            }),
-        },
+            }
+        }
         "split" => Type::BuiltinArray {
             elem: Box::new(Type::Sensitive {
                 inner: Box::new(inner.clone()),
@@ -78,12 +73,8 @@ pub fn string_method_return(method: &str) -> Option<Type> {
         "startsWith" => Some(Type::Bool),
         "endsWith" => Some(Type::Bool),
         // One-arg indexed access
-        "get" | "graphemeAt" => Some(Type::Maybe {
-            inner: Box::new(Type::String),
-        }),
-        "byteAt" => Some(Type::Maybe {
-            inner: Box::new(Type::Int),
-        }),
+        "get" | "graphemeAt" => Some(Type::String),
+        "byteAt" => Some(Type::Int),
         "indexOf" => Some(Type::Maybe {
             inner: Box::new(Type::Int),
         }),
@@ -237,8 +228,7 @@ pub fn map_method_returns_fresh_array(method: &str) -> bool {
 }
 
 /// True when the built-in `method` on a `receiver` of this type returns a `maybe` whose payload is a
-/// fresh allocation nobody else holds: `string.get(index)` and `string.graphemeAt(index)` build a
-/// new string for the character, and `map.remove(key)` hands over the value it took out, unlike
+/// fresh allocation nobody else holds: `map.remove(key)` hands over the value it took out, unlike
 /// `array.get` and `map.get`, whose payload is a cell of the receiver. Such a `maybe` is held the way a
 /// `maybe` a Yinz function returned is: the binding takes the payload, and a `maybe` nothing binds
 /// frees it (`temporaries`).
@@ -246,10 +236,6 @@ pub fn map_method_returns_fresh_array(method: &str) -> bool {
 /// O(1) time.
 pub fn builtin_method_returns_fresh_maybe(receiver: &Type, method: &str) -> bool {
     match receiver {
-        Type::String => matches!(method, "get" | "graphemeAt"),
-        Type::Sensitive { inner } => {
-            matches!(inner.as_ref(), Type::String) && matches!(method, "get" | "graphemeAt")
-        }
         Type::BuiltinMap { .. } => method == "remove",
         _ => false,
     }

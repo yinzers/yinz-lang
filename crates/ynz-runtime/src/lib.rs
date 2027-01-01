@@ -303,6 +303,179 @@ pub extern "C-unwind" fn ynz_panic_list_read_out_of_range(
     task_failure::raise(format!("{what} at {src}:{line}:{col}"));
 }
 
+const STRING_READ_CHARACTER: i64 = 0;
+const STRING_READ_GRAPHEME: i64 = 1;
+const STRING_READ_BYTE: i64 = 2;
+
+fn string_holds_text(subject: &str, kind: i64, count: i64) -> String {
+    let unit = match kind {
+        STRING_READ_GRAPHEME => "grapheme",
+        STRING_READ_BYTE => "byte",
+        _ => "character",
+    };
+    match count {
+        0 => format!("{subject} is empty"),
+        1 => format!("{subject} holds 1 {unit} (position 0)"),
+        _ => format!(
+            "{subject} holds {count} {unit}s (positions 0 to {})",
+            count - 1
+        ),
+    }
+}
+
+struct StringReadSite {
+    name: *const u8,
+    file: *const u8,
+    line: u32,
+    col: u32,
+}
+
+fn string_read_text<'a>(text: *const u8) -> &'a [u8] {
+    // SAFETY: compiled code passes a valid null-terminated string.
+    unsafe { std::ffi::CStr::from_ptr(text as *const i8) }.to_bytes()
+}
+
+fn string_read_name(name: *const u8) -> Option<&'static str> {
+    if name.is_null() {
+        return None;
+    }
+    // SAFETY: compiled code passes null or a valid null-terminated name.
+    Some(unsafe { cstr_to_str(name) })
+}
+
+fn raise_string_read_out_of_range(
+    kind: i64,
+    index: i64,
+    text: *const u8,
+    site: &StringReadSite,
+) -> ! {
+    let src = source_file_name(site.file);
+    let (line, col) = (site.line, site.col);
+    let text_bytes = string_read_text(text);
+    let text_str = std::str::from_utf8(text_bytes).unwrap_or("");
+    let (count, count_method, item) = match kind {
+        STRING_READ_GRAPHEME => {
+            use unicode_segmentation::UnicodeSegmentation;
+            (
+                text_str.graphemes(true).count() as i64,
+                "graphemeCount",
+                "grapheme",
+            )
+        }
+        STRING_READ_BYTE => (text_bytes.len() as i64, "byteCount", "byte"),
+        _ => (text_str.chars().count() as i64, "count", "character"),
+    };
+    let name = string_read_name(site.name);
+    let read_name = name.map_or("the string".to_owned(), |name| format!("`{name}`"));
+    let check_name = name.unwrap_or("text");
+    let read = match kind {
+        STRING_READ_GRAPHEME => format!("{check_name}.graphemeAt(position)"),
+        STRING_READ_BYTE => format!("{check_name}.byteAt(position)"),
+        _ => format!("{check_name}[position]"),
+    };
+    let held = string_holds_text(&read_name, kind, count);
+    let what = format!("string read out of range (index {index}, length {count})");
+    eprintln!(
+        "RUNTIME ERROR: {what} at {src}:{line}:{col}\n\n  \
+         Check that the position exists before reading it:\n    \
+         if (position < {check_name}.{count_method}()) {{ let found = {read} }}\n\n  \
+         Why: Reading by position gives you the {item} itself, so there has to be one at that \
+         position. Position {index} has none, because {held}. \
+         Yinz stops here instead of inventing a value."
+    );
+    task_failure::raise(format!("{what} at {src}:{line}:{col}"));
+}
+
+fn read_character_or_raise(text: *const u8, index: i64, site: &StringReadSite) -> *const u8 {
+    // SAFETY: compiled code passes a valid null-terminated string.
+    let character = unsafe { ynz_string_codepoint_at(text, index) };
+    if character.is_null() {
+        raise_string_read_out_of_range(STRING_READ_CHARACTER, index, text, site);
+    }
+    character
+}
+
+fn read_grapheme_or_raise(text: *const u8, index: i64, site: &StringReadSite) -> *const u8 {
+    // SAFETY: compiled code passes a valid null-terminated string.
+    let grapheme = unsafe { ynz_string_grapheme_at(text, index) };
+    if grapheme.is_null() {
+        raise_string_read_out_of_range(STRING_READ_GRAPHEME, index, text, site);
+    }
+    grapheme
+}
+
+fn read_byte_or_raise(text: *const u8, index: i64, site: &StringReadSite) -> i64 {
+    // SAFETY: compiled code passes a valid null-terminated string.
+    let byte = unsafe { ynz_string_byte_at(text, index) };
+    if byte < 0 {
+        raise_string_read_out_of_range(STRING_READ_BYTE, index, text, site);
+    }
+    byte
+}
+
+#[no_mangle]
+pub extern "C-unwind" fn ynz_string_read_character(
+    text: *const u8,
+    index: i64,
+    name: *const u8,
+    file: *const u8,
+    line: u32,
+    col: u32,
+) -> *const u8 {
+    read_character_or_raise(
+        text,
+        index,
+        &StringReadSite {
+            name,
+            file,
+            line,
+            col,
+        },
+    )
+}
+
+#[no_mangle]
+pub extern "C-unwind" fn ynz_string_read_grapheme(
+    text: *const u8,
+    index: i64,
+    name: *const u8,
+    file: *const u8,
+    line: u32,
+    col: u32,
+) -> *const u8 {
+    read_grapheme_or_raise(
+        text,
+        index,
+        &StringReadSite {
+            name,
+            file,
+            line,
+            col,
+        },
+    )
+}
+
+#[no_mangle]
+pub extern "C-unwind" fn ynz_string_read_byte(
+    text: *const u8,
+    index: i64,
+    name: *const u8,
+    file: *const u8,
+    line: u32,
+    col: u32,
+) -> i64 {
+    read_byte_or_raise(
+        text,
+        index,
+        &StringReadSite {
+            name,
+            file,
+            line,
+            col,
+        },
+    )
+}
+
 #[no_mangle]
 pub extern "C-unwind" fn ynz_panic_array_write_out_of_range(
     index: i64,

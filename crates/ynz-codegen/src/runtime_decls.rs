@@ -235,8 +235,9 @@ pub struct RuntimeDecls<'ctx> {
     pub ynz_string_append: FunctionValue<'ctx>,
     // ynz_string_codepoint_at(s: ptr, n: i64) → ptr  (null = OOB)
     pub ynz_string_codepoint_at: FunctionValue<'ctx>,
-    // ynz_string_byte_at(s: ptr, n: i64) → i64  (-1 = OOB)
-    pub ynz_string_byte_at: FunctionValue<'ctx>,
+    pub ynz_string_read_character: FunctionValue<'ctx>,
+    pub ynz_string_read_grapheme: FunctionValue<'ctx>,
+    pub ynz_string_read_byte: FunctionValue<'ctx>,
     // ynz_string_contains(s: ptr, substr: ptr) → i32
     pub ynz_string_contains: FunctionValue<'ctx>,
     // ynz_string_index_of(s: ptr, substr: ptr) → i64  (-1 = not found)
@@ -255,8 +256,6 @@ pub struct RuntimeDecls<'ctx> {
     pub ynz_string_trim: FunctionValue<'ctx>,
     // ynz_string_grapheme_count(s: ptr) → i64
     pub ynz_string_grapheme_count: FunctionValue<'ctx>,
-    // ynz_string_grapheme_at(s: ptr, n: i64) → ptr  (null = OOB)
-    pub ynz_string_grapheme_at: FunctionValue<'ctx>,
     // ynz_string_split(s: ptr, sep: ptr) → *mut YnzArray
     pub ynz_string_split: FunctionValue<'ctx>,
     // ynz_string_replace(s: ptr, from: ptr, to: ptr) → ptr  (heap-alloc'd)
@@ -876,10 +875,50 @@ impl<'ctx> RuntimeDecls<'ctx> {
                 "ynz_string_codepoint_at",
                 ptr.fn_type(&[ptr.into(), i64.into()], false),
             ),
-            ynz_string_byte_at: declare_fn(
+            ynz_string_read_character: declare_fn(
                 module,
-                "ynz_string_byte_at",
-                i64.fn_type(&[ptr.into(), i64.into()], false),
+                "ynz_string_read_character",
+                ptr.fn_type(
+                    &[
+                        ptr.into(),
+                        i64.into(),
+                        ptr.into(),
+                        ptr.into(),
+                        i32.into(),
+                        i32.into(),
+                    ],
+                    false,
+                ),
+            ),
+            ynz_string_read_grapheme: declare_fn(
+                module,
+                "ynz_string_read_grapheme",
+                ptr.fn_type(
+                    &[
+                        ptr.into(),
+                        i64.into(),
+                        ptr.into(),
+                        ptr.into(),
+                        i32.into(),
+                        i32.into(),
+                    ],
+                    false,
+                ),
+            ),
+            ynz_string_read_byte: declare_fn(
+                module,
+                "ynz_string_read_byte",
+                i64.fn_type(
+                    &[
+                        ptr.into(),
+                        i64.into(),
+                        ptr.into(),
+                        ptr.into(),
+                        i32.into(),
+                        i32.into(),
+                    ],
+                    false,
+                ),
             ),
             ynz_string_contains: declare_fn(
                 module,
@@ -925,11 +964,6 @@ impl<'ctx> RuntimeDecls<'ctx> {
                 module,
                 "ynz_string_grapheme_count",
                 i64.fn_type(&[ptr.into()], false),
-            ),
-            ynz_string_grapheme_at: declare_fn(
-                module,
-                "ynz_string_grapheme_at",
-                ptr.fn_type(&[ptr.into(), i64.into()], false),
             ),
             ynz_string_split: declare_fn(
                 module,

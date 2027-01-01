@@ -1,6 +1,6 @@
 // String method typecheck (M7 P3b): each string method returns the type the program annotates,
 // interpolation accepts primitives and shapes with a standalone `toString` and rejects the rest,
-// an unknown method is an error, and bracket access is `Maybe<String>`. One table of named
+// an unknown method is an error, and bracket access is `String`. One table of named
 // cases: a case is either clean (no diagnostic) or exactly N errors.
 
 use ynz_parser::{CompilerDb, SourceFile};
@@ -118,22 +118,46 @@ string_cases! {
     let idx: Maybe<Int> = s.indexOf(`ll`)
 }"#
         => clean;
-    string_byte_at_returns_maybe_int:
+    string_byte_at_returns_int:
+        r#"function entrypoint() -> Nothing {
+    let s = `hello`
+    let b: Int = s.byteAt(2)
+}"#
+        => clean;
+    string_grapheme_at_returns_string:
+        r#"function entrypoint() -> Nothing {
+    let s = `café`
+    let g: String = s.graphemeAt(0)
+}"#
+        => clean;
+    string_get_returns_string:
+        r#"function entrypoint() -> Nothing {
+    let s = `hello`
+    let c: String = s.get(0)
+}"#
+        => clean;
+    string_get_is_not_a_maybe:
+        r#"function entrypoint() -> Nothing {
+    let s = `hello`
+    let c: Maybe<String> = s.get(0)
+}"#
+        => 1;
+    string_byte_at_is_not_a_maybe:
         r#"function entrypoint() -> Nothing {
     let s = `hello`
     let b: Maybe<Int> = s.byteAt(2)
 }"#
-        => clean;
-    string_grapheme_at_returns_maybe_string:
+        => 1;
+    sensitive_string_get_stays_sensitive_text:
         r#"function entrypoint() -> Nothing {
-    let s = `café`
-    let g: Maybe<String> = s.graphemeAt(0)
+    let secret: sensitive String = sensitive(`hunter2`)
+    let c: sensitive String = secret.get(0)
 }"#
         => clean;
-    string_get_returns_maybe_string:
+    sensitive_string_byte_at_is_an_int:
         r#"function entrypoint() -> Nothing {
-    let s = `hello`
-    let c: Maybe<String> = s.get(0)
+    let secret: sensitive String = sensitive(`hunter2`)
+    let b: Int = secret.byteAt(0)
 }"#
         => clean;
     string_substring_returns_string:
@@ -208,10 +232,10 @@ function entrypoint() -> Nothing {
     let x = s.nonExistent()
 }"#
         => 1;
-    string_bracket_access_returns_maybe_string:
+    string_bracket_access_returns_string:
         r#"function entrypoint() -> Nothing {
     let s = `hello`
-    let c: Maybe<String> = s[0]
+    let c: String = s[0]
 }"#
         => clean;
     string_to_int_still_works:

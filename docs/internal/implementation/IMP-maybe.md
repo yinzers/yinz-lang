@@ -48,7 +48,7 @@ Text a user reads (docs, diagnostics, hovers) names the type `Maybe<T>` or says 
 
 ## `Maybe<T>` is a type-system primitive
 
-`Maybe<T>` is the return type of `.get()` on a `Map<K, V>` and a `String`, so it belongs to the generics engine and not to the narrowing features (unions, `options`, `is Type`). `Map<String, Int>.get(key)` returns `Maybe<Int>`, and a missing key gives `none`, not a runtime panic. A list read (`Array<T>`, `Fixed<T>`) does not give a `Maybe`: it gives the item itself and stops the task on a position that holds no item (Chief's ruling, option B).
+`Maybe<T>` is the return type of `.get()` on a `Map<K, V>`, so it belongs to the generics engine and not to the narrowing features (unions, `options`, `is Type`). `Map<String, Int>.get(key)` returns `Maybe<Int>`, and a missing key gives `none`, not a runtime panic. A list read (`Array<T>`, `Fixed<T>`) and a string read (`.get()`, `[n]`, `.graphemeAt()`, `.byteAt()`) do not give a `Maybe`: they give the item itself and stop the task on a position that holds no item (Chief's ruling, option B, extended to strings on #4710).
 
 `Maybe<T>` and `T or Nothing` are designed to be one type (the union form rewritten to `Maybe<T>` at type resolution, so there is one encoding). **Built today:** `T or Nothing` stays a plain union (`ast_type_to_type` in `crates/ynz-typeck/src/check.rs` does not rewrite it), so only write `Maybe<T>` where the lowering table below must apply.
 
@@ -145,7 +145,7 @@ Documented in fixture `crates/ynz-driver/tests/fixtures/m5_cycle_leak.ynz` with 
 
 ## `Maybe<T>` is built into the compiler
 
-`Maybe<T>` is the return type of `.get()` on `Map<K, V>` and `String`, and of `.find()` and similar searches. `.get()`, `.first()` and `.last()` on `Array<T>` and `Fixed<T>` give `T` instead. It is defined inside the compiler and needs no import, like `Array<T>`, `Fixed<T>` and `Map<K, V>`.
+`Maybe<T>` is the return type of `.get()` on `Map<K, V>`, and of `.find()`, `.indexOf()` and similar searches. `.get()`, `.first()` and `.last()` on `Array<T>` and `Fixed<T>`, and `.get()`, `.graphemeAt()` and `.byteAt()` on `String`, give the item itself instead. It is defined inside the compiler and needs no import, like `Array<T>`, `Fixed<T>` and `Map<K, V>`.
 
 `some(value)` constructor: `some(value)` is sugar for "wrap this value as a `Maybe<T>`." Treated like a built-in function but resolved at typeck (no actual runtime call — codegen lowers `some(x)` to the tagged-union construction or pointer-wrap directly).
 
@@ -163,7 +163,7 @@ Documented in fixture `crates/ynz-driver/tests/fixtures/m5_cycle_leak.ynz` with 
 
 - [`docs/reference/REF-maybe.md`](../../reference/REF-maybe.md) — user-facing surface
 - [`docs/internal/implementation/IMP-generics.md`](IMP-generics.md) — generics engine that `Maybe<T>` is built on top of
-- [`docs/internal/implementation/IMP-collections.md`](IMP-collections.md) — collections: `Map` and `String` reads return `Maybe<T>`, list reads return `T`
+- [`docs/internal/implementation/IMP-collections.md`](IMP-collections.md) — collections: `Map` reads return `Maybe<T>`, list and string reads return the item itself
 - [`docs/reference/REF-golden-rules.md`](../../reference/REF-golden-rules.md) — Rule 2 (compile-time safety) governs the flow-sensitive `.value` check
 - [`.claude/rules/dot-postfix.md`](../../../.claude/rules/dot-postfix.md) — `.value` is access (no parens), `.exists()` and `.or()` are actions (parens)
 - [`.claude/rules/vocabulary.md`](../../../.claude/rules/vocabulary.md) — `maybe T` (user) and `Maybe<T>` (since M5 syntax-lock) terminology

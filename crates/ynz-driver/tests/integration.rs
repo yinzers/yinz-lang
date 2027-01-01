@@ -1362,18 +1362,19 @@ string_method_table_medium_case! {
     );
     assert_eq!(stdout, "0\nfalse\ntrue\ntrue\n");
     }
-    // case: string `.get()` out of bounds panics instead of returning none
-    m7_string_oob_returns_none => {
-    // WHY: M7 P5 adversarial fixture. Out-of-bounds .get() on a string must
-    // return none (not panic, not segfault, not garbage). Tests both far-OOB
-    // (index 100 on a 5-char string) and exactly-at-end (index 5 on "hello").
-    // In-bounds index 0 must return the first code point "h".
+    // case: a string `.get()` at the length returns a made-up character or `none` instead of stopping the task
+    m7_string_oob_stops_the_task => {
+    // WHY: M7 P5 adversarial fixture, rewritten for #4710. A string read gives the character
+    // itself, so a position at the length (index 5 on "hello") must stop the task with the
+    // string-read message and print nothing after it. In-bounds reads (indexes 0 and 4) must
+    // give "h" and "o" first.
     let (stdout, stderr, code) = ynz_run_stdout(&fixture("m7_string_oob.ynz"));
-    assert_eq!(
-        code, 0,
-        "m7_string_oob must compile and run; stderr:\n{stderr}"
+    assert_ne!(code, 0, "reading position 5 of a 5-character string must stop the program");
+    assert_eq!(stdout, "h\no\n");
+    assert!(
+        stderr.contains("string read out of range (index 5, length 5)"),
+        "stderr must name the index and the length; got:\n{stderr}"
     );
-    assert_eq!(stdout, "none\nnone\nh\n");
     }
 }
 

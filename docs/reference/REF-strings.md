@@ -135,20 +135,67 @@ No imports needed. `String` is available everywhere.
 
 ---
 
-## Safe indexing — .get() returns a Maybe
+## Reading one character — .get() and brackets give the character
 
-Use `.get(position)` to read one character at a position. The result is `Maybe<String>`, so a position past the end never crashes your program:
+Use `.get(position)` or brackets to read one character at a position. You get the character itself, and a position past the end stops your task with an error, so there is never a made-up value:
 
 ```ynz
-let name = `Alice`
-let first = name.get(0)         // Maybe<String> holding `A`
-let huh = name.get(100)         // Maybe<String> holding nothing (past the end, safe)
-
-if (first.exists()) {
-  print(first.value)            // A
+function entrypoint() -> Nothing {
+  let name = `Alice`
+  let first = name.get(0)
+  let sameFirst = name[0]
+  print(first)
+  print(sameFirst)
 }
-print(huh.exists())             // false
 ```
+
+Output:
+
+```text
+A
+A
+```
+
+A position the string does not hold (past the end, or below 0) stops your task. The message names the string, how many characters it holds, the position you asked for, and the line of the read:
+
+```ynz
+function entrypoint() -> Nothing {
+  let name = `Alice`
+  let letter = name[100]
+  print(letter)
+}
+```
+
+```text
+RUNTIME ERROR: string read out of range (index 100, length 5) at main.ynz:3:16
+
+  Check that the position exists before reading it:
+    if (position < name.count()) { let found = name[position] }
+
+  Why: Reading by position gives you the character itself, so there has to be one at that position. Position 100 has none, because `name` holds 5 characters (positions 0 to 4). Yinz stops here instead of inventing a value.
+```
+
+When you are not sure the position exists, check it first:
+
+```ynz
+function entrypoint() -> Nothing {
+  let name = `Alice`
+  let position = 100
+  if (position >= name.count()) {
+    print(`no such character`)
+    return
+  }
+  print(name[position])
+}
+```
+
+Output:
+
+```text
+no such character
+```
+
+Searching is different: a search can find nothing, and that is an ordinary answer, so `.indexOf()` gives a `Maybe<Int>` (see "Searching" below). `.or()` on a position read is a compile error, because there is no missing character to replace.
 
 A single character in Yinz is just a string of length 1. There is no separate `char` type.
 
@@ -200,9 +247,11 @@ By default, `.get(n)` counts by **code point**. Two more functions count differe
 
 | Function | Counts by | Returns | Use when |
 |----------|-----------|---------|----------|
-| `.get(n)` | Code point | `Maybe<String>` (1 code point) | Most text work |
-| `.byteAt(n)` | Byte (the raw numbers a file stores, 0–255) | `Maybe<Int>` | Reading file formats and network data |
-| `.graphemeAt(n)` | Grapheme (one character as a person sees it) | `Maybe<String>` (1 grapheme) | Showing text, moving a cursor, emoji |
+| `.get(n)` | Code point | `String` (1 code point) | Most text work |
+| `.byteAt(n)` | Byte (the raw numbers a file stores, 0–255) | `Int` | Reading file formats and network data |
+| `.graphemeAt(n)` | Grapheme (one character as a person sees it) | `String` (1 grapheme) | Showing text, moving a cursor, emoji |
+
+All three give the value itself and stop your task when the position is past the end. The message counts in the unit of the function you called: `.get(n)` in code points (as `.count()` does), `.byteAt(n)` in bytes (as `.byteCount()` does) and `.graphemeAt(n)` in graphemes (as `.graphemeCount()` does).
 
 A *grapheme* is what a person sees as one character. Sometimes it is built from several code points, such as a letter plus an accent mark, or an emoji family made of several people joined together.
 
@@ -223,14 +272,9 @@ print(word.byteCount())           // 6  (c, a, f, e, and 2 bytes for the accent 
 print(word.count())               // 5  (code points — the accent mark counts as its own)
 print(word.graphemeCount())       // 4  (the e and its accent count as one)
 
-let foundFirst = word.get(0)
-let first = foundFirst.or(``)                // c
-
-let foundFourth = word.get(3)
-let fourth = foundFourth.or(``)              // e     (just the e, without its accent)
-
-let foundGrapheme = word.graphemeAt(3)
-let grapheme = foundGrapheme.or(``)          // é     (the e with its accent — what a person sees)
+let first = word.get(0)                      // c
+let fourth = word.get(3)                     // e     (just the e, without its accent)
+let grapheme = word.graphemeAt(3)            // é     (the e with its accent — what a person sees)
 print(first)
 print(fourth)
 print(grapheme)
@@ -245,11 +289,8 @@ print(family.byteCount())           // 18  (emoji take many bytes)
 print(family.count())               // 5   (5 code points)
 print(family.graphemeCount())       // 1   (one character as a person sees it)
 
-let foundPerson = family.get(0)
-let person = foundPerson.or(``)              // 👨         (just the man, the first code point)
-
-let foundFamily = family.graphemeAt(0)
-let wholeFamily = foundFamily.or(``)         // 👨‍👩‍👧     (the whole family — one grapheme)
+let person = family.get(0)                   // 👨         (just the man, the first code point)
+let wholeFamily = family.graphemeAt(0)       // 👨‍👩‍👧     (the whole family — one grapheme)
 print(person)
 print(wholeFamily)
 ```
