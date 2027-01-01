@@ -3,10 +3,12 @@
 /// All operations use round-half-even (IEEE 754 default rounding mode).
 /// Special-value propagation follows IEEE 754-2008 §6.
 use super::bits::{
-    decimal_digits, decode, encode_finite, encode_infinity, round_half_even, DECIMAL_DIGITS,
+    decimal_digits, decode, encode_finite, encode_infinity, round_half_even,
+    round_half_even_by_ordering, round_half_even_sticky, D128Value, DECIMAL_DIGITS,
     MAX_COEFFICIENT, MAX_EXPONENT, MIN_EXPONENT, POW10, QUIET_NAN,
 };
 use super::wide::U256;
+use crate::special::{order_by_class, special_result, Class, ClassOrder, Operation, SpecialResult};
 
 /// Add two decimal128 values.
 pub fn add(a: u128, b: u128) -> u128 {
@@ -18,30 +20,38 @@ pub fn sub(a: u128, b: u128) -> u128 {
     add_sub(a, b, true)
 }
 
+fn class_of(value: D128Value, negative: bool) -> Class {
+    if value.is_nan() {
+        Class::NotANumber
+    } else if value.is_infinity() {
+        Class::Infinity { negative }
+    } else if value.is_zero() {
+        Class::Zero { negative }
+    } else {
+        Class::Finite { negative }
+    }
+}
+
+fn encode_special(result: SpecialResult) -> u128 {
+    match result {
+        SpecialResult::NotANumber => QUIET_NAN,
+        SpecialResult::Infinity { negative } => encode_infinity(negative),
+    }
+}
+
 /// Multiply two decimal128 values.
 pub fn mul(a: u128, b: u128) -> u128 {
     let av = decode(a);
     let bv = decode(b);
 
-    // NaN propagation: sNaN first, then qNaN
-    if av.is_nan() || bv.is_nan() {
-        return QUIET_NAN;
+    if let Some(special) = special_result(
+        Operation::Multiply,
+        class_of(av, av.sign),
+        class_of(bv, bv.sign),
+    ) {
+        return encode_special(special);
     }
 
-    // Infinity × 0 = NaN (IEEE §7.2)
-    if av.is_infinity() && bv.is_zero() {
-        return QUIET_NAN;
-    }
-    if bv.is_infinity() && av.is_zero() {
-        return QUIET_NAN;
-    }
-
-    // Infinity × finite (non-zero) or Infinity × Infinity
-    if av.is_infinity() || bv.is_infinity() {
-        return encode_infinity(av.sign ^ bv.sign);
-    }
-
-    // Both finite
     let sign = av.sign ^ bv.sign;
     if av.is_zero() || bv.is_zero() {
         return encode_finite(sign, av.exponent + bv.exponent, 0);
@@ -61,27 +71,16 @@ pub fn div(a: u128, b: u128) -> u128 {
     let av = decode(a);
     let bv = decode(b);
 
-    if av.is_nan() || bv.is_nan() {
-        return QUIET_NAN;
+    if let Some(special) = special_result(
+        Operation::Divide,
+        class_of(av, av.sign),
+        class_of(bv, bv.sign),
+    ) {
+        return encode_special(special);
     }
 
-    // Infinity / Infinity = NaN; 0 / 0 = NaN
-    if av.is_infinity() && bv.is_infinity() {
-        return QUIET_NAN;
-    }
-    if av.is_zero() && bv.is_zero() {
-        return QUIET_NAN;
-    }
-
-    if av.is_infinity() {
-        return encode_infinity(av.sign ^ bv.sign);
-    }
     if bv.is_infinity() {
         return encode_finite(av.sign ^ bv.sign, MIN_EXPONENT, 0); // finite / inf = 0
-    }
-    if bv.is_zero() {
-        // finite / 0 = infinity (IEEE §7.4 division by zero)
-        return encode_infinity(av.sign ^ bv.sign);
     }
     if av.is_zero() {
         // Clamp the preferred exponent to [MIN_EXPONENT, MAX_EXPONENT] per IEEE 754-2008.
@@ -122,46 +121,17 @@ pub fn abs(a: u128) -> u128 {
 pub fn compare(a: u128, b: u128) -> i32 {
     let av = decode(a);
     let bv = decode(b);
-
-    if av.is_nan() || bv.is_nan() {
-        return 2;
-    } // unordered
-
-    // +0 == -0
-    if av.is_zero() && bv.is_zero() {
-        return 0;
-    }
-
-    // Infinity cases
-    if av.is_infinity() && bv.is_infinity() {
-        return if av.sign == bv.sign {
-            0
-        } else if !av.sign {
-            1
-        } else {
-            -1
-        };
-    }
-    if av.is_infinity() {
-        return if av.sign { -1 } else { 1 };
-    }
-    if bv.is_infinity() {
-        return if bv.sign { 1 } else { -1 };
-    }
-
-    // Both finite
-    // Different signs
-    if av.sign != bv.sign {
-        // Negative < positive, but 0 == -0 handled above
-        return if !av.sign { 1 } else { -1 };
-    }
-
-    // Same sign — compare magnitude
-    let cmp = compare_magnitude(av.exponent, av.coefficient, bv.exponent, bv.coefficient);
-    if av.sign {
-        -cmp
-    } else {
-        cmp
+    match order_by_class(class_of(av, av.sign), class_of(bv, bv.sign)) {
+        ClassOrder::Unordered => 2,
+        ClassOrder::Decided(ordering) => ordering as i32,
+        ClassOrder::ByMagnitude { negative } => {
+            let cmp = compare_magnitude(av.exponent, av.coefficient, bv.exponent, bv.coefficient);
+            if negative {
+                -cmp
+            } else {
+                cmp
+            }
+        }
     }
 }
 
@@ -169,24 +139,15 @@ fn add_sub(a: u128, b: u128, negate_b: bool) -> u128 {
     let av = decode(a);
     let bv = decode(b);
 
-    if av.is_nan() || bv.is_nan() {
-        return QUIET_NAN;
-    }
-
     let b_sign = if negate_b { !bv.sign } else { bv.sign };
 
-    // Infinity handling
-    if av.is_infinity() || bv.is_infinity() {
-        if av.is_infinity() && bv.is_infinity() {
-            if av.sign == b_sign {
-                return a;
-            } // same-sign infinities
-            return QUIET_NAN; // inf - inf = NaN
-        }
-        if av.is_infinity() {
-            return a;
-        }
-        return encode_infinity(b_sign);
+    if let Some(special) =
+        special_result(Operation::Add, class_of(av, av.sign), class_of(bv, b_sign))
+    {
+        return match special {
+            SpecialResult::Infinity { .. } if av.is_infinity() => a,
+            other => encode_special(other),
+        };
     }
 
     // Both finite
@@ -285,6 +246,14 @@ enum TruncatedTail {
 }
 
 impl TruncatedTail {
+    fn against_half(self) -> std::cmp::Ordering {
+        match self {
+            TruncatedTail::Exact | TruncatedTail::BelowHalf => std::cmp::Ordering::Less,
+            TruncatedTail::Half => std::cmp::Ordering::Equal,
+            TruncatedTail::AboveHalf => std::cmp::Ordering::Greater,
+        }
+    }
+
     /// The class of `1 - f`, used when the tail is subtracted rather than added.
     /// `Exact` never flips (the caller branches on it before borrowing).
     fn flip(self) -> Self {
@@ -300,12 +269,7 @@ impl TruncatedTail {
 /// Round `coef + f` (where `tail` classifies f against half a unit) to the integer
 /// grid, half-even.  `coef` must already fit in 34 digits.
 fn round_tail_to_grid(coef: u128, exp: i32, tail: TruncatedTail) -> (i32, u128) {
-    let increment = match tail {
-        TruncatedTail::Exact | TruncatedTail::BelowHalf => false,
-        TruncatedTail::AboveHalf => true,
-        TruncatedTail::Half => coef % 2 != 0,
-    };
-    let rounded = coef + increment as u128;
+    let rounded = round_half_even_by_ordering(coef, tail.against_half());
     if rounded > MAX_COEFFICIENT {
         // 999…9 + 1 = 10^34 — exact shift, no re-rounding.
         (exp + 1, rounded / 10)
@@ -468,17 +432,7 @@ fn div_finite(sign: bool, a_exp: i32, a_coef: u128, b_exp: i32, b_coef: u128) ->
         let q34 = q / 10;
         let effective = d35 * b_coef + r;
         let threshold = 5 * b_coef;
-        let rounded34 = match effective.cmp(&threshold) {
-            std::cmp::Ordering::Less => q34,
-            std::cmp::Ordering::Greater => q34 + 1,
-            std::cmp::Ordering::Equal => {
-                if q34 % 2 != 0 {
-                    q34 + 1
-                } else {
-                    q34
-                }
-            }
-        };
+        let rounded34 = round_half_even_by_ordering(q34, effective.cmp(&threshold));
         (rounded34, adjusted_exp + 1) // +1: d35 was dropped
     } else {
         // q has ≤ 34 digits: standard single round
@@ -548,13 +502,7 @@ fn clamp_to_34_digits_sticky(coef: u128, exp: i32, sticky: bool) -> (i32, u128) 
     let divisor = POW10[excess as usize];
     let q = coef / divisor;
     let r = coef % divisor;
-    // Half-even on the whole dropped unit; sticky promotes an exact half to
-    // "strictly above half" (the true value carries non-zero digits below r).
-    let rounded = if sticky && r * 2 == divisor {
-        q + 1
-    } else {
-        round_half_even(q, r, divisor)
-    };
+    let rounded = round_half_even_sticky(q, r, divisor, sticky);
     // A round-up can push 999…9 (34 digits) to 10^34 — one exact shift fixes it.
     if rounded > MAX_COEFFICIENT {
         (exp + excess as i32 + 1, rounded / 10)

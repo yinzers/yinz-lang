@@ -787,28 +787,7 @@ impl<'src> Lexer<'src> {
     /// comes first. This avoids the cascade of "word is undefined" errors that
     /// result from stopping at the first `\n` and re-lexing the rest as code.
     fn lex_double_quote_error(&mut self, start: usize) {
-        self.pos += 1; // skip opening `"`
-        let mut last_was_newline = false;
-        loop {
-            if self.pos >= self.src.len() {
-                break;
-            }
-            let b = self.src[self.pos];
-            if b == b'"' {
-                self.pos += 1; // skip closing `"`
-                break;
-            }
-            if b == b'\n' {
-                if last_was_newline {
-                    // Two consecutive newlines = blank line = block boundary; stop here.
-                    break;
-                }
-                last_was_newline = true;
-            } else {
-                last_was_newline = false;
-            }
-            self.pos += 1;
-        }
+        self.skip_wrong_quoted_string(b'"', WrongQuoteRecovery::StopAtBlankLine);
         self.diags.push(Diagnostic::error(
             SourceSpan::new(self.file, start, start + 1),
             "Double-quoted strings don't exist in Yinz.",
@@ -816,24 +795,11 @@ impl<'src> Lexer<'src> {
             "Yinz has one string form — backtick-quoted strings. They always support \
              interpolation and span multiple lines without extra syntax.",
         ));
-        // Emit an empty BacktickString so the parser sees a string token and can recover.
         self.push_token(Token::BacktickString(vec![]), start, self.pos);
     }
 
-    /// Single-quoted strings are not valid Yinz syntax. Mirrors lex_double_quote_error:
-    /// consumes the whole `'...'` content for recovery, emits one teaching diagnostic,
-    /// produces an empty BacktickString token so the parser sees a string and doesn't cascade.
     fn lex_single_quote_error(&mut self, start: usize) {
-        self.pos += 1; // skip opening `'`
-        while self.pos < self.src.len()
-            && self.src[self.pos] != b'\''
-            && self.src[self.pos] != b'\n'
-        {
-            self.pos += 1;
-        }
-        if self.pos < self.src.len() && self.src[self.pos] == b'\'' {
-            self.pos += 1; // skip closing `'`
-        }
+        self.skip_wrong_quoted_string(b'\'', WrongQuoteRecovery::StopAtLineEnd);
         self.diags.push(Diagnostic::error(
             SourceSpan::new(self.file, start, self.pos),
             "Single-quoted strings don't exist in Yinz.",
@@ -842,6 +808,27 @@ impl<'src> Lexer<'src> {
              They support interpolation and span multiple lines without extra syntax.",
         ));
         self.push_token(Token::BacktickString(vec![]), start, self.pos);
+    }
+
+    fn skip_wrong_quoted_string(&mut self, quote: u8, recovery: WrongQuoteRecovery) {
+        self.pos += 1;
+        let mut last_was_newline = false;
+        while self.pos < self.src.len() {
+            let byte = self.src[self.pos];
+            if byte == quote {
+                self.pos += 1;
+                break;
+            }
+            if byte == b'\n' {
+                if recovery == WrongQuoteRecovery::StopAtLineEnd || last_was_newline {
+                    break;
+                }
+                last_was_newline = true;
+            } else {
+                last_was_newline = false;
+            }
+            self.pos += 1;
+        }
     }
 
     /// Entry point from `lex_one` — current position is at the opening `` ` ``.
@@ -992,14 +979,22 @@ impl<'src> Lexer<'src> {
     }
 
     fn lex_hex_int(&mut self, start: usize) {
-        self.pos += 2; // skip "0x" or "0X"
+        self.lex_radix_int(start, &HEX_INT_SPEC);
+    }
+
+    fn lex_binary_int(&mut self, start: usize) {
+        self.lex_radix_int(start, &BINARY_INT_SPEC);
+    }
+
+    fn lex_radix_int(&mut self, start: usize, spec: &RadixIntSpec) {
+        self.pos += 2;
         let digits_start = self.pos;
 
         if self.pos < self.src.len() && self.src[self.pos] == b'_' {
             self.diags.push(Diagnostic::error(
                 SourceSpan::new(self.file, self.pos, self.pos + 1),
                 "Numeric literals cannot start with `_`.",
-                "Use a single `_` between groups of digits: `0xDEAD_BEEF`.",
+                spec.underscore_what_instead,
                 "The `_` separator is a visual aid — it must sit between digit groups, not at the start.",
             ));
             self.skip_to_whitespace();
@@ -1009,152 +1004,87 @@ impl<'src> Lexer<'src> {
         let mut has_invalid = false;
 
         while self.pos < self.src.len() {
-            match self.src[self.pos] {
-                b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F' | b'_' => self.pos += 1,
-                b => {
-                    if b.is_ascii_alphanumeric() {
-                        let bad = self.pos;
-                        self.pos += 1;
-                        self.diags.push(Diagnostic::error(
-                            SourceSpan::new(self.file, bad, bad + 1),
-                            format!("`{}` is not a valid hex digit.", b as char),
-                            "Hex literals use digits 0–9 and letters A–F (uppercase or lowercase).",
-                            "Hex integer literals look like `0xFF` or `0xDEAD_BEEF`.",
-                        ));
-                        has_invalid = true;
-                    } else {
-                        break;
-                    }
-                }
+            let byte = self.src[self.pos];
+            if byte == b'_' || (spec.is_digit)(byte) {
+                self.pos += 1;
+            } else if byte.is_ascii_alphanumeric() {
+                let bad = self.pos;
+                self.pos += 1;
+                self.diags.push(Diagnostic::error(
+                    SourceSpan::new(self.file, bad, bad + 1),
+                    format!("`{}` is not a valid {} digit.", byte as char, spec.name),
+                    spec.invalid_digit_what_instead,
+                    spec.invalid_digit_why,
+                ));
+                has_invalid = true;
+            } else {
+                break;
             }
         }
 
         if self.pos == digits_start {
             self.diags.push(Diagnostic::error(
                 SourceSpan::new(self.file, start, self.pos),
-                "A hex literal must have at least one digit after `0x`.",
-                "Add hex digits after the `0x` prefix, e.g. `0xFF`.",
-                "Hex integer literals look like `0x2A` or `0xFF`.",
+                format!(
+                    "A {} literal must have at least one digit after `{}`.",
+                    spec.name, spec.prefix
+                ),
+                spec.empty_what_instead,
+                spec.empty_why,
             ));
             return;
         }
 
         if has_invalid {
-            return; // diagnostic already emitted; skip the token
-        }
-
-        // Invariant: lex_hex_int only advances self.pos over bytes matching
-        // b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F' | b'_', all of which are
-        // ASCII — valid single-byte UTF-8.
-        let raw = std::str::from_utf8(&self.src[digits_start..self.pos])
-            .expect("hex digit bytes are ASCII");
-
-        if let Some(err_offset) = validate_underscores(raw) {
-            let err_pos = digits_start + err_offset;
-            self.diags.push(Diagnostic::error(
-                SourceSpan::new(self.file, err_pos, err_pos + 1),
-                "Numeric literals cannot have adjacent `_` characters or a trailing `_`.",
-                "Use a single `_` between groups of digits: `0xDEAD_BEEF`.",
-                "The `_` separator is a visual aid — it must sit between digit groups, not next to another `_`.",
-            ));
             return;
         }
 
-        let stripped: String = raw.chars().filter(|&c| c != '_').collect();
-        // Parse as u64 first — bit-reinterpret to i64 so the full 64-bit range is valid
-        match u64::from_str_radix(&stripped, 16) {
+        let raw = std::str::from_utf8(&self.src[digits_start..self.pos])
+            .expect("radix digit bytes are ASCII");
+
+        if self.push_underscore_error(
+            digits_start,
+            raw,
+            spec.underscore_what_instead,
+            UNDERSCORE_GROUP_WHY,
+        ) {
+            return;
+        }
+
+        match u64::from_str_radix(&strip_underscores(raw), spec.radix) {
             Ok(v) => self.push_token(Token::IntLit(v as i64), start, self.pos),
             Err(_) => {
                 self.diags.push(Diagnostic::error(
                     SourceSpan::new(self.file, start, self.pos),
-                    "This hex literal is too large to fit in an `Int`.",
+                    format!(
+                        "This {} literal is too large to fit in an `Int`.",
+                        spec.name
+                    ),
                     "Use `Number` for values beyond ±9.2×10¹⁸.",
-                    "`Int` holds 64-bit signed integers — hex values above 0xFFFF_FFFF_FFFF_FFFF overflow.",
+                    spec.too_large_why,
                 ));
             }
         }
     }
 
-    fn lex_binary_int(&mut self, start: usize) {
-        self.pos += 2; // skip "0b" or "0B"
-        let digits_start = self.pos;
-
-        if self.pos < self.src.len() && self.src[self.pos] == b'_' {
-            self.diags.push(Diagnostic::error(
-                SourceSpan::new(self.file, self.pos, self.pos + 1),
-                "Numeric literals cannot start with `_`.",
-                "Use a single `_` between digit groups: `0b1111_0000`.",
-                "The `_` separator is a visual aid — it must sit between digit groups, not at the start.",
-            ));
-            self.skip_to_whitespace();
-            return;
-        }
-
-        let mut has_invalid = false;
-
-        while self.pos < self.src.len() {
-            match self.src[self.pos] {
-                b'0' | b'1' | b'_' => self.pos += 1,
-                b => {
-                    if b.is_ascii_alphanumeric() {
-                        let bad = self.pos;
-                        self.pos += 1;
-                        self.diags.push(Diagnostic::error(
-                            SourceSpan::new(self.file, bad, bad + 1),
-                            format!("`{}` is not a valid binary digit.", b as char),
-                            "Binary literals use only `0` and `1`.",
-                            "Binary integer literals look like `0b1010` or `0b1111_0000`.",
-                        ));
-                        has_invalid = true;
-                    } else {
-                        break;
-                    }
-                }
-            }
-        }
-
-        if self.pos == digits_start {
-            self.diags.push(Diagnostic::error(
-                SourceSpan::new(self.file, start, self.pos),
-                "A binary literal must have at least one digit after `0b`.",
-                "Add `0` or `1` digits after the `0b` prefix, e.g. `0b1010`.",
-                "Binary integer literals look like `0b1010` or `0b1111_0000`.",
-            ));
-            return;
-        }
-
-        if has_invalid {
-            return;
-        }
-
-        // Invariant: lex_binary_int only advances over b'0', b'1', and b'_',
-        // all ASCII — valid single-byte UTF-8.
-        let raw = std::str::from_utf8(&self.src[digits_start..self.pos])
-            .expect("binary digit bytes are ASCII");
-
-        if let Some(err_offset) = validate_underscores(raw) {
-            let err_pos = digits_start + err_offset;
-            self.diags.push(Diagnostic::error(
-                SourceSpan::new(self.file, err_pos, err_pos + 1),
-                "Numeric literals cannot have adjacent `_` characters or a trailing `_`.",
-                "Use a single `_` between digit groups: `0b1111_0000`.",
-                "The `_` separator is a visual aid — it must sit between digit groups, not next to another `_`.",
-            ));
-            return;
-        }
-
-        let stripped: String = raw.chars().filter(|&c| c != '_').collect();
-        match u64::from_str_radix(&stripped, 2) {
-            Ok(v) => self.push_token(Token::IntLit(v as i64), start, self.pos),
-            Err(_) => {
-                self.diags.push(Diagnostic::error(
-                    SourceSpan::new(self.file, start, self.pos),
-                    "This binary literal is too large to fit in an `Int`.",
-                    "Use `Number` for values beyond ±9.2×10¹⁸.",
-                    "`Int` holds 64-bit signed integers — this binary literal has too many bits.",
-                ));
-            }
-        }
+    fn push_underscore_error(
+        &mut self,
+        digits_start: usize,
+        digits: &str,
+        what_instead: &str,
+        why: &str,
+    ) -> bool {
+        let Some(err_offset) = validate_underscores(digits) else {
+            return false;
+        };
+        let err_pos = digits_start + err_offset;
+        self.diags.push(Diagnostic::error(
+            SourceSpan::new(self.file, err_pos, err_pos + 1),
+            "Numeric literals cannot have adjacent `_` characters or a trailing `_`.",
+            what_instead,
+            why,
+        ));
+        true
     }
 
     /// Lex a decimal number literal.
@@ -1175,14 +1105,12 @@ impl<'src> Lexer<'src> {
         let int_raw =
             std::str::from_utf8(&self.src[int_start..self.pos]).expect("decimal digits are ASCII");
 
-        if let Some(err_offset) = validate_underscores(int_raw) {
-            let err_pos = int_start + err_offset;
-            self.diags.push(Diagnostic::error(
-                SourceSpan::new(self.file, err_pos, err_pos + 1),
-                "Numeric literals cannot have adjacent `_` characters or a trailing `_`.",
-                "Use a single `_` between groups of digits: `1_000_000`.",
-                "The `_` separator is a visual aid — it must sit between digit groups, not next to another `_`.",
-            ));
+        if self.push_underscore_error(
+            int_start,
+            int_raw,
+            "Use a single `_` between groups of digits: `1_000_000`.",
+            UNDERSCORE_GROUP_WHY,
+        ) {
             self.skip_to_whitespace();
             return;
         }
@@ -1225,14 +1153,12 @@ impl<'src> Lexer<'src> {
             // Invariant: fractional digits are b'0'..=b'9' | b'_', all ASCII.
             let frac_raw = std::str::from_utf8(&self.src[frac_start..self.pos])
                 .expect("fractional digits are ASCII");
-            if let Some(err_offset) = validate_underscores(frac_raw) {
-                let err_pos = frac_start + err_offset;
-                self.diags.push(Diagnostic::error(
-                    SourceSpan::new(self.file, err_pos, err_pos + 1),
-                    "Numeric literals cannot have adjacent `_` characters or a trailing `_`.",
-                    "Use a single `_` between groups of digits: `3.141_592`.",
-                    "The `_` separator is a visual aid — it must sit between digit groups, not next to another `_`.",
-                ));
+            if self.push_underscore_error(
+                frac_start,
+                frac_raw,
+                "Use a single `_` between groups of digits: `3.141_592`.",
+                UNDERSCORE_GROUP_WHY,
+            ) {
                 self.skip_to_whitespace();
                 return;
             }
@@ -1281,14 +1207,12 @@ impl<'src> Lexer<'src> {
             // Invariant: exponent digits are b'0'..=b'9' | b'_', all ASCII.
             let exp_raw = std::str::from_utf8(&self.src[exp_digits_start..self.pos])
                 .expect("exponent digits are ASCII");
-            if let Some(err_offset) = validate_underscores(exp_raw) {
-                let err_pos = exp_digits_start + err_offset;
-                self.diags.push(Diagnostic::error(
-                    SourceSpan::new(self.file, err_pos, err_pos + 1),
-                    "Numeric literals cannot have adjacent `_` characters or a trailing `_`.",
-                    "Use a single `_` between exponent digits.",
-                    "The `_` separator is a visual aid — it must sit between digit groups.",
-                ));
+            if self.push_underscore_error(
+                exp_digits_start,
+                exp_raw,
+                "Use a single `_` between exponent digits.",
+                "The `_` separator is a visual aid — it must sit between digit groups.",
+            ) {
                 self.skip_to_whitespace();
                 return;
             }
@@ -1300,11 +1224,9 @@ impl<'src> Lexer<'src> {
         // b'e'/'E', b'+'/b'-', and b'_', all ASCII — valid UTF-8.
         let raw = std::str::from_utf8(&self.src[start..self.pos]).expect("decimal chars are ASCII");
         if has_dot || has_exp {
-            let normalized: String = raw.chars().filter(|&c| c != '_').collect();
-            self.push_token(Token::NumberLit(normalized), start, self.pos);
+            self.push_token(Token::NumberLit(strip_underscores(raw)), start, self.pos);
         } else {
-            let stripped: String = raw.chars().filter(|&c| c != '_').collect();
-            match stripped.parse::<i64>() {
+            match strip_underscores(raw).parse::<i64>() {
                 Ok(n) => self.push_token(Token::IntLit(n), start, self.pos),
                 Err(_) => {
                     self.diags.push(Diagnostic::error(
@@ -1453,4 +1375,57 @@ fn validate_underscores(s: &str) -> Option<usize> {
         i += 1;
     }
     None
+}
+
+const UNDERSCORE_GROUP_WHY: &str = "The `_` separator is a visual aid — it must sit between digit groups, not next to another `_`.";
+
+struct RadixIntSpec {
+    radix: u32,
+    name: &'static str,
+    prefix: &'static str,
+    is_digit: fn(u8) -> bool,
+    underscore_what_instead: &'static str,
+    invalid_digit_what_instead: &'static str,
+    invalid_digit_why: &'static str,
+    empty_what_instead: &'static str,
+    empty_why: &'static str,
+    too_large_why: &'static str,
+}
+
+const HEX_INT_SPEC: RadixIntSpec = RadixIntSpec {
+    radix: 16,
+    name: "hex",
+    prefix: "0x",
+    is_digit: |byte| byte.is_ascii_hexdigit(),
+    underscore_what_instead: "Use a single `_` between groups of digits: `0xDEAD_BEEF`.",
+    invalid_digit_what_instead:
+        "Hex literals use digits 0–9 and letters A–F (uppercase or lowercase).",
+    invalid_digit_why: "Hex integer literals look like `0xFF` or `0xDEAD_BEEF`.",
+    empty_what_instead: "Add hex digits after the `0x` prefix, e.g. `0xFF`.",
+    empty_why: "Hex integer literals look like `0x2A` or `0xFF`.",
+    too_large_why:
+        "`Int` holds 64-bit signed integers — hex values above 0xFFFF_FFFF_FFFF_FFFF overflow.",
+};
+
+const BINARY_INT_SPEC: RadixIntSpec = RadixIntSpec {
+    radix: 2,
+    name: "binary",
+    prefix: "0b",
+    is_digit: |byte| matches!(byte, b'0' | b'1'),
+    underscore_what_instead: "Use a single `_` between digit groups: `0b1111_0000`.",
+    invalid_digit_what_instead: "Binary literals use only `0` and `1`.",
+    invalid_digit_why: "Binary integer literals look like `0b1010` or `0b1111_0000`.",
+    empty_what_instead: "Add `0` or `1` digits after the `0b` prefix, e.g. `0b1010`.",
+    empty_why: "Binary integer literals look like `0b1010` or `0b1111_0000`.",
+    too_large_why: "`Int` holds 64-bit signed integers — this binary literal has too many bits.",
+};
+
+fn strip_underscores(raw: &str) -> String {
+    raw.chars().filter(|&c| c != '_').collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WrongQuoteRecovery {
+    StopAtBlankLine,
+    StopAtLineEnd,
 }

@@ -12,7 +12,6 @@
 //
 // Deferred guards (lifted by named future milestones):
 //   ShadowsCrossingLocal           — shadow of a crossing local inside a nested scope.
-//   WideValueSuspendingReturn      — suspending fn returns a shape value by value.
 //   UnsupportedCrossingLocalType   — a stored range or a dynamic value crosses a wait.
 //   StoredRangeWithWait            — range bound to a local then iterated with a wait.
 //   MapEntryFieldAfterWait         — entry.value read after a wait in for-over-map.
@@ -24,6 +23,8 @@
 //   ArrayShapeRuntimeFieldWithWait — LIFTED by v0.3-M5 by-value element storage
 //                                    (runtime-field Array<Shape> now crosses a wait
 //                                    correctly; see integration.rs m5_p3_array_shape_*_runs).
+//   WideValueSuspendingReturn      — LIFTED: a suspending fn now returns a shape value by
+//                                    value (see p18_suspending_shape_return.rs).
 
 // ── Permanent Guard 1: SubExprSuspendViolation ────────────────────────────────
 //
@@ -78,29 +79,6 @@ function processOrder(basePrice: Int, qty: Int) -> Nothing {
     print(subtotal.toString())
   }
   print(subtotal.toString())
-}
-
-// ── Deferred Guard 3: WideValueSuspendingReturn ───────────────────────────────
-//
-// WHY: WideValueSuspendingReturn — a suspending function returning `Item` by value
-// needs a variable-size frame staging slot entangled with the shape-return base fix.
-// Deferred to a later milestone. Workaround: return primitive fields individually.
-// Note: `-> Number errors` (decimal128 EC) IS supported — only Shape returns are deferred.
-
-shape Item {
-  price: Int
-}
-
-function suspendingReturnShape() -> Item {
-  wait sleep(5)
-  let i: Item = { price: 99 }
-  return i                              // WHY: WideValueSuspendingReturn — `-> Item` from suspending fn
-}
-
-function suspendingReturnShapeErrors() -> Item errors {
-  wait sleep(5)
-  let i: Item = { price: 99 }
-  return i                              // WHY: WideValueSuspendingReturn — `-> Item errors` from suspending fn
 }
 
 // ── Deferred Guard 6: StoredRangeWithWait ─────────────────────────────────────
