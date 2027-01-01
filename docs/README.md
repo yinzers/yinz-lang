@@ -61,7 +61,7 @@ Every design topic has its own file. This is the index. One line per topic, link
 | Concurrency | [`docs/internal/implementation/IMP-concurrency.md`](internal/implementation/IMP-concurrency.md) | Auto-parallelization, `wait`, `background`, ownership with tasks. Auto-parallelization shipped in v0.3 (I/O-overlap + pure-CPU statement parallelization). |
 | Strings (internal) | [`docs/internal/implementation/IMP-strings.md`](internal/implementation/IMP-strings.md) | UTF-8 internal encoding locked, UTF-8 file I/O default, SIMD-accelerated validation/traversal target |
 | Modules | [`docs/internal/implementation/IMP-modules.md`](internal/implementation/IMP-modules.md) | `import`/`export`, no defaults, no wildcards, root-relative paths, stdlib auto-import |
-| Configuration | [`docs/internal/implementation/IMP-config.md`](internal/implementation/IMP-config.md) | Three layers, TOML choice, no env splitting, `set` functions |
+| Configuration | [`docs/internal/implementation/IMP-config.md`](internal/implementation/IMP-config.md) | `yinz.toml` and the choice of TOML |
 | Linting & build | [`docs/internal/implementation/IMP-linting.md`](internal/implementation/IMP-linting.md) | "Compiler IS the linter" — three-tier diagnostics (errors/warnings/suggestions), curated v0.4 rule list, three-part WHAT/INSTEAD/WHY format, customization v1.x |
 | Versioning | [`docs/internal/implementation/IMP-versioning.md`](internal/implementation/IMP-versioning.md) | Pre-release delete policy, post-release major bumps, no backwards compat |
 

@@ -254,3 +254,74 @@ These flags are NOT in the v0.1 driver. Do not document them in `--help` until t
 **Trigger**: a user creates a multi-file project where an imported options type is used in a shape field annotation. The workaround produces "not a known type" diagnostic for the imported options type.
 
 **Removal**: when the proper fix ships, `ShapeTable.options_names` and its pre-scan in `collect_shapes` are deleted — they're superseded by the global type registry.
+
+---
+
+## Compiler Builds — Designed, Not Built
+
+- **Static musl release binaries.** `ynz build --release` would link statically against `musl libc` by default, so the binary runs on any Linux kernel from 3.2 with no glibc version dependency. `ynz build --dynamic-glibc` is the escape hatch for programs that need glibc-specific behavior (locale support beyond musl, NSS plugins). musl's slower allocator is covered by a per-request arena allocator (`SCRATCH-future-arena.md`); its DNS limits by the network stdlib using its own resolver.
+- **libc-free `--kernel` output.** The flag and its compile-time rejections exist; a binary that uses no libc does not (`IMP-no-runtime-mode.md`).
+- **Per-call-site specialization.** A release-performance flag (name not final) would turn off instantiation deduplication and generate a fresh specialized version per call site: slower compile, potentially faster runtime for hot generic code. Shared instantiations cannot be optimized differently per call site (no per-caller inline decisions, no per-caller constant propagation across the generic boundary).
+- **Index-range proof pass.** A pass over the Yinz IR before LLVM sees it would remove list-position checks it proves safe in more patterns than LLVM's own analysis.
+- **Optional `cranelift` backend** for fast debug builds.
+
+## Runtime Configuration: `.env` and `set` Functions (locked design, not built)
+
+Two configuration layers beyond `yinz.toml`. The registry has no `env` module and no `setShutdownTimeout`, `setShutdownHandler`, `setErrorHandler`, `setThreadPoolSize` or `setLogLevel` entry, so a program using them does not build.
+
+**Layer 2, `.env`**: secrets, connection strings and machine-specific values, read at runtime and never compiled in. The program loads a `.env` file from the project root when it starts, with no setup or import. `.env` is git-ignored; a committed `.env.example` lists the variable names teammates need. Secrets and connection strings differ on every machine, so they never belong in code or the compiled binary; the same binary reads different `.env` values at runtime.
+
+```
+# .env
+DATABASE_URL=postgres://localhost/mydb
+PORT=3000
+```
+
+Values are read with `env.get(name)`, which returns `Maybe<String>`. A missing `.env` file is not an error: `env.get` returns `none` for every key and the program decides what to do.
+
+```ynz
+let foundPort = env.get(`PORT`)          // a Maybe<String>: the text, or none
+let port = foundPort.or(`3000`)          // a plain String, `3000` if PORT is not set
+```
+
+**No environment-specific `.env` files.** One `.env` per machine: no `.env.production`, `.env.staging`, `.env.local`. Environment-specific logic belongs in code, not in file naming conventions. Code branches on ``env.get(`ENV`)`` when behavior needs to differ.
+
+**Layer 3, `set` functions**: runtime behavior (shutdown, threads, logging, error handling) is configured by calls at the top of `entrypoint()`, not by a config file, because runtime settings often depend on other values (environment variables, command-line arguments, conditions) that a static file cannot branch on.
+
+| Function | What it sets |
+|---|---|
+| `setShutdownTimeout(duration)` | how long the program may take to finish up after it is asked to stop |
+| `setShutdownHandler(handler)` | code that runs when the program is asked to stop, such as saving data |
+| `setErrorHandler(handler)` | code that runs when an error reaches the top and nothing else handled it (see `IMP-errors.md`) |
+| `setThreadPoolSize(count)` | how many threads the program may use at the same time |
+| `setLogLevel(level)` | how much the program logs |
+
+```
+let foundEnvironment = env.get(`ENV`)
+let environment = foundEnvironment.or(`dev`)
+if (environment == `production`) {
+  setThreadPoolSize(32)
+} else {
+  setThreadPoolSize(4)
+}
+```
+
+Open: `setErrorHandler` receives errors that reached the top, which sits close to a program-wide catch. The Yinz Language Design Protocol allows no try/catch/recover in any form and isolates unknown panics per task under a supervisor; whether a top-level handler is allowed needs a decision. The kernel (`--kernel`) story, compile cost and Rust baseline are not yet stated for either layer.
+
+## Custom Error Handler — `setErrorHandler` (locked design, not built)
+
+`setErrorHandler(handler)` replaces the default top-level behavior (print the trace, exit 1) with a function the program supplies. The handler receives the error value (fields: `.message`, `.suggestions`, `.trace`, `.source`); it is already a failed error, so reading `.message` needs no `.failed()` check first. It typically logs `.message` and `.trace` and reports to monitoring:
+
+```ynz
+setErrorHandler(error => {
+  log.error(error.message)
+  log.error(error.trace)
+})
+```
+
+`setErrorHandler` has no registry entry, typeck rule or runtime support, so a program that calls it does not build. It is called at the top of `entrypoint()` before any error can occur, and sits with the other runtime-behavior setters in the runtime-configuration section above. Open: whether a program-wide handler is allowed at all, given the no try/catch/recover rule.
+
+## Feature Registry: Self-Hosting Migration Plan (design, not built)
+
+The compiler would be written in Yinz. The registry's implementation is split to survive that transition. The source of truth, `registry/features.toml`, is pure TOML and stays unchanged. The code generator, `crates/ynz-registry/build.rs`, is Rust today and would become `build.ynz` with the same semantics, using the TOML parser the package manager uses for `yinz.toml`; its generated output would become generated Yinz. The consumers (for example `crates/ynz-diagnostics/src/banned_jargon.rs`) are Rust adapters that would become Yinz modules. The transition is incremental: TOML stays, the build script is rewritten once, consumer adapters are rewritten per crate, with no big-bang migration. Trigger: the Yinz compiler is being rewritten in Yinz.
+

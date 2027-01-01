@@ -19,7 +19,7 @@ Design document for compiler and IDE language server implementation. Not user-fa
 
 ## Primary Design Goal — Fast Incremental, Thorough Full Builds
 
-**Runtime performance is never sacrificed for compile speed.** LLVM optimization, ownership analysis, monomorphization — all of this takes time and stays in the full build.
+**Runtime performance is never sacrificed for compile speed.** LLVM optimization, ownership analysis, generating a specialized version per type — all of this takes time and stays in the full build.
 
 **Incremental build speed is aggressively optimized.** A developer changing one file should not wait for the whole project to recompile. The goal: sub-second recompile for single-file changes in typical projects.
 
@@ -36,22 +36,15 @@ Yinz targets two speeds:
 
 ## Build Modes
 
-**What ships today:** `ynz build` always runs the LLVM optimization pipeline. `ynz build --no-optimize` compiles at `-O0` for faster compiles; program behavior is identical in both modes. `ynz build --release` and `ynz run --release` build the program you give to other people: dev-only switches left out, stripped link, hardened hash seed, and the same optimizer as the normal build ([`IMP-release-mode.md`](IMP-release-mode.md)).
+`ynz build` always runs the LLVM optimization pipeline. `ynz build --no-optimize` compiles at `-O0` for faster compiles; program behavior is identical in both modes. `ynz build --release` and `ynz run --release` build the program you give to other people: dev-only switches left out, stripped link, hardened hash seed, and the same optimizer as the normal build ([`IMP-release-mode.md`](IMP-release-mode.md)).
 
 Three more switches change what the compiler emits: `--release`, the hidden `--no-auto-parallel` flag, which turns auto-parallelization off (`ynz build` and `ynz run`), and `ynz build --kernel`, which turns it off and rejects `wait`, `background`, `sleep` and channels (`crates/ynz-driver/src/main.rs:83-89`, `:290-293`). They are compiler inputs, not environment variables: the driver stores all three in the `BuildMode` salsa input (`crates/ynz-driver/src/main.rs:232-235`, `crates/ynz-driver/src/build.rs:156`, `:224`, `:512`, `crates/ynz-parser/src/db.rs:36-46`), and the typeck and codegen queries read it through `no_auto_parallel_input`, `kernel_mode_input` and `release_mode_input` (`crates/ynz-typeck/src/queries.rs:698-705`), so one database that outlives a build (`ynz watch`, `crates/ynz-watch/src/db.rs:64-66`) recompiles when a switch changes. `--no-optimize` is still passed to codegen as the `YNZ_NO_OPTIMIZE` environment variable (`crates/ynz-driver/src/main.rs:247-249`).
 
-**Designed, not built:**
-
-- A statically linked binary against `musl libc` by default for `--release`, so the binary runs on any Linux kernel from 3.2 with no glibc version dependency. `ynz build --dynamic-glibc` is the escape hatch for programs that need glibc-specific behavior (locale support beyond musl, NSS plugins). musl's slower allocator is covered by a per-request arena allocator ([`SCRATCH-future-arena.md`](../scratchpad/SCRATCH-future-arena.md)); its DNS limits by the network stdlib using its own resolver (decided at the `request` module).
-- The libc-free `--kernel` output: the flag and its compile-time rejections are built (above); a binary that uses no libc is not ([`IMP-no-runtime-mode.md`](IMP-no-runtime-mode.md)).
-
 ---
 
-## Generics & Monomorphization — Deduplication by Default
+## Generics — One Specialized Version per Type, Deduplicated
 
 Yinz generates a specialized version per concrete generic instantiation (each concrete type combination produces its own specialized machine code), so generic code has no runtime dispatch cost. To keep compile time from growing with the number of files that use the same instantiation, the compiler tracks generated instantiations in a **shared instantiation cache** keyed by `(type-path, concrete-type-arguments)` and deduplicates identical instantiations across the build graph.
-
-> **Internal terminology note**: this technique is called *monomorphization* in compiler literature ("one shape per concrete type"). Banned from user-facing diagnostics, IDE hints, and spec docs per Golden Rule 5. Use "specialized version per type" in any text a Yinz user might read.
 
 ### Why deduplication is the default
 
@@ -59,14 +52,10 @@ Without deduplication every file that uses `Array<String>` would compile its own
 
 ### Auto-promotion (codegen-only)
 
-Per [`.claude/rules/auto-promotion.md`](../../../.claude/rules/auto-promotion.md):
+Auto-promotion checklist:
 - **Codegen**: shared instantiation cache active by default in all build modes. Always applies when the compiler proves two instantiations are identical-modulo-call-site (same type, same generic arguments, same `follows` constraints).
-- **Muted IDE hint**: not applicable — there's no source-level "rewrite to share" form. The user wrote idiomatic generic code; the compiler handled the dedup.
+- **Muted IDE hint**: not applicable — there's no source-level "rewrite to share" form. The user wrote ordinary generic code; the compiler handled the dedup.
 - **Tier 3 lint suggestion**: not applicable — same reason.
-
-### When dedup doesn't apply (designed, not built)
-
-Shared instantiations cannot be optimized differently per call site (no per-caller inline decisions, no per-caller constant-propagation across the generic boundary). A release-performance flag (name not final) is designed to disable deduplication and generate a fresh specialized version per call site: slower compile, potentially faster runtime for hot generic code. The standard release build keeps deduplication on.
 
 ### Salsa integration
 
@@ -159,10 +148,10 @@ IDE uses this for:
 
 ---
 
-## No Direct Array Indexing — Safety Rationale
+## Bounds-Checked Indexing — Safety Rationale
 
-`items[5]` reads through `.get(5)` and returns the item itself; a read or a write of a position the list does not hold stops the task with a teaching error, and is a compile error when the index is a literal on a `Fixed<T>` of known size (see [`IMP-collections.md`](IMP-collections.md), "Bracket Sugar"). There is no read that runs past the end and returns garbage.
+`items[5]` reads through `.get(5)` and returns the item itself; a read or a write of a position the list does not hold stops the task with a teaching error (see [`IMP-collections.md`](IMP-collections.md), "Bracket Sugar"). There is no read that runs past the end and returns garbage.
 
 **Why**: out-of-bounds access is a common cause of crashes and buffer overflows, so the compiler checks every list position before it reads or writes it (Golden Rule 2).
 
-**Performance**: `.get(index)` on a list compiles to a bounds check and a branch to a failure call. A `Fixed<T>` read with a constant position inside the list gets no check. The designed optimization (not built) is an index-range proof pass over the Yinz IR before LLVM sees it, removing checks it can prove safe in more patterns, including ones LLVM's own analysis misses. Maps and `String` keep the `Maybe` form: `.get(key)` returns `Maybe<V>`.
+**Performance**: `.get(index)` on a list compiles to a bounds check and a branch to a failure call. A `FixedArray<T>` read with a constant position inside the list gets no check. A `Map` read keeps the `Maybe` form: `.get(key)` returns `Maybe<V>`; a `String` read is checked like a list read (`IMP-collections.md`).

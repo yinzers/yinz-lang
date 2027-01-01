@@ -67,7 +67,7 @@ A keyword from another language that Yinz's lexer intercepts and redirects with 
 ```toml
 [[banned_declaration_keyword]]
 name = "class"
-what_instead = "Use `shape` for data and standalone functions for behavior: `shape Player { name: String }` then `function greet(share self: Player) -> String`"
+what_instead = "Use `shape` for data and standalone functions for behavior: `shape Player { name: String }` then `function greet(self: Player) -> String`"
 why = "Yinz is not object-oriented — there are no classes. Data lives in shapes; behavior lives in standalone functions called via dot-call syntax."
 since = "M4"
 ```
@@ -79,7 +79,7 @@ A word that must not appear in user-facing compiler diagnostic prose. Enforced b
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `name` | string | yes | The banned word or acronym |
-| `replacement` | string | yes | The Yinz-idiomatic term to use instead |
+| `replacement` | string | yes | The Yinz term to use instead |
 | `reason` | string | yes | Why this word is jargon (what audience it excludes) |
 | `is_acronym` | bool | no | `true` for multi-character acronyms (`ADT`, `AST`, `UTF-16`). Default `false`. |
 
@@ -105,15 +105,15 @@ A built-in function or method available on primitive types. Covers `print`, `ran
 |---|---|---|---|
 | `name` | string | yes | Function or method name |
 | `kind` | string | yes | `"print_type"` \| `"free_fn"` \| `"method"` \| `"method_1arg"` |
-| `receiver_type` | string | kind=method | `"Int"` \| `"Float"` \| `"Number"` \| `"Boolean"` \| `"string"` |
+| `receiver_type` | string | kind=method | `"Int"` \| `"Float"` \| `"Number"` \| `"Boolean"` \| `"String"` |
 | `param_types` | array of strings | free_fn / method_1arg | List of parameter types in order |
 | `return_type` | string | yes (except print_type) | Return type. Use `"Nothing"` for no value, `"Maybe<Int>"` etc. for maybe |
 | `since` | string | yes | Milestone tag |
-| `built` | boolean | no (default `true`) | `false` marks an `Array`, `Fixed` or `Map` method the type checker lists but codegen has no lowering for; the type checker refuses a call to it |
+| `built` | boolean | no (default `true`) | `false` marks an `Array`, `FixedArray` or `Map` method the type checker lists but codegen has no lowering for; the type checker refuses a call to it |
 | `not_built_instead` | string | when `built = false` | The WHAT INSTEAD sentence of the refusal |
 | `not_built_example` | string | no | Statements that build today and do the same job; the refusal shows them and a test builds them |
 
-**One source for the refusal and its guard**: `built = false` drives both the type checker's "not built yet" error (`crates/ynz-typeck/src/unbuilt_collection_methods.rs`) and the parity test `crates/ynz-codegen/tests/collection_method_parity.rs`, which builds a probe for every `Array`, `Fixed` and `Map` method and fails when one is neither lowered nor marked `built = false`. Building a lowering means deleting the three fields from its entry.
+**One source for the refusal and its guard**: `built = false` drives both the type checker's "not built yet" error (`crates/ynz-typeck/src/unbuilt_collection_methods.rs`) and the parity test `crates/ynz-codegen/tests/collection_method_parity.rs`, which builds a probe for every `Array`, `FixedArray` and `Map` method and fails when one is neither lowered nor marked `built = false`. Building a lowering means deleting the three fields from its entry.
 
 **Example**:
 ```toml
@@ -179,33 +179,30 @@ since = "M4"
 
 ### `[[deferred_language_feature]]`
 
-A language feature that is reserved at the lexer/parser level but whose full implementation ships in a future version. The registry entry drives the compiler error shown when a user writes the reserved syntax.
+A language feature that is reserved at the lexer/parser level but not built. The registry entry drives the compiler error shown when a user writes the reserved syntax. The error text never promises when, or whether, the feature arrives.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `name` | string | yes | The token or syntax that triggers this error (e.g. `"f32"`, `"test"`, `"gpu"`) |
 | `substitute` | string | yes | What to use instead right now. Empty string if no current substitute. |
-| `why` | string | yes | Why this is deferred. Must be user-readable — no jargon. |
-| `ships_in` | string | yes | Target version string (`"v2+"`, `"v0.13"`, `"v0.2"`, etc.) |
-| `design_doc` | string | yes | Path to the design doc (from repo root). Use `"docs/reference/REF-mvp-scope.md"` for items covered there rather than a dedicated future doc. |
+| `why` | string | yes | Why this is reserved. Must be user-readable — no jargon. |
+| `design_doc` | string | yes | Path to the design doc (from repo root). |
 | `triggers` | string | yes | What user code makes this error fire. `"none — no token reserved yet"` if not yet reserved. |
 
 **Example**:
 ```toml
 [[deferred_language_feature]]
 name = "f32"
-substitute = "Use `Float` (f64) for floating-point math. Sized floats ship in v2+ for GPU and embedded work."
-why = "Yinz keeps the numeric type system small in v0.1: `Int` (i64), `Float` (f64), `Number` (decimal128). Sized variants add cognitive load without paying off for typical application code."
-ships_in = "v2+"
-design_doc = "docs/reference/REF-mvp-scope.md"
+substitute = "Use `Float` (f64) for floating-point math."
+why = "Yinz keeps the numeric type system small: `Int` (i64), `Float` (f64), `Number` (decimal128). Sized variants add cognitive load without paying off for typical application code."
+design_doc = "docs/internal/implementation/IMP-numeric-types.md"
 triggers = "Writing `f32` or `f64` as a type annotation in Yinz source"
 
 [[deferred_language_feature]]
 name = "test"
 substitute = ""
-why = "`test` is reserved for the built-in test framework shipping in v0.13. Pre-reserving it means your existing code will not break when v0.13 ships."
-ships_in = "v0.13"
-design_doc = "docs/reference/REF-mvp-scope.md"
+why = "`test` is reserved for the built-in test framework, so it cannot be used as an identifier."
+design_doc = "docs/internal/implementation/IMP-testing.md"
 triggers = "Using `test` as an identifier"
 ```
 
@@ -213,15 +210,14 @@ triggers = "Using `test` as an identifier"
 
 Same schema as `[[deferred_language_feature]]` but for tooling-side deferrals (compiler flags, build system features). Separate kind so consumers can filter by category.
 
-### `[[deferred_stdlib_api]]` *(RESERVED — no M1 entries)*
+### `[[deferred_stdlib_api]]` *(reserved — no entries)*
 
-Schema accommodated for v0.5+ stdlib module migrations. Each v0.5+ milestone populates its own entries; M1 ships zero.
+Schema accommodated for stdlib module deferrals. The kind holds no entries.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `module` | string | yes | Module name (`"file"`, `"math"`, etc.) |
 | `method` | string | yes | Method name |
-| `ships_in` | string | yes | Target version |
 | `design_doc` | string | yes | Path to stdlib design doc |
 
 ### `[[diagnostic_template]]`
@@ -241,18 +237,18 @@ Canonical WHAT/WHAT-INSTEAD/WHY text for `DiagnosticKind` variants that have a r
 kind_name = "MutationOfConst"
 what_template = "`{binding}` is declared `const` and cannot be changed."
 what_instead_template = "Change `const {binding}` to `let {binding}` if you need to reassign it."
-why_template = "`const` bindings are immutable — the compiler can optimize them more aggressively and they signal intent to readers."
+why_template = "`const` bindings never change, so the compiler can optimize them more aggressively and readers know the value stays fixed."
 ```
 
 ### `[[muted_hint_domain]]`
 
-An IDE inference domain from [`.claude/rules/inference.md`](../../../.claude/rules/inference.md). Populated in M1; consumer (LSP) wired in v0.2-M2.
+An IDE muted-hint domain from [`.claude/rules/inference.md`](../../../.claude/rules/inference.md).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `domain` | string | yes | Domain name matching the inference.md table row |
+| `domain` | string | yes | Domain name matching the table row in the hint rules |
 | `placement_category` | string | yes | `"Addition"` \| `"Replacement"` \| `"Informational"` |
-| `description` | string | yes | One-sentence description of what the domain infers |
+| `description` | string | yes | One-sentence description of what the hint shows |
 | `example_source` | string | yes | Example Yinz source code triggering this hint |
 | `example_hint_rendered` | string | yes | Exact text the IDE renders inline |
 
@@ -261,14 +257,14 @@ An IDE inference domain from [`.claude/rules/inference.md`](../../../.claude/rul
 [[muted_hint_domain]]
 domain = "variable_type"
 placement_category = "Addition"
-description = "Infers the type of a variable from its initializer expression"
+description = "Shows the type of a variable, worked out from its initializer expression"
 example_source = "let x = 42"
 example_hint_rendered = ": Int (from 42)"
 ```
 
 ### `[[lint_rule]]`
 
-A Tier 3 lint rule per [`docs/internal/implementation/IMP-linting.md`](IMP-linting.md). Built in v0.3-M4 Phase 4 (first carriers: `cross-thread-fields-not-padded`, `prefer-yielding-sleep`); v0.3-M5's `array-using-soa-layout` reuses this kind unchanged.
+A Tier 3 lint rule per [`docs/internal/implementation/IMP-linting.md`](IMP-linting.md).
 
 The rule's teaching text, severity, and LSP code all have exactly ONE home — the entry. The compiler firing site calls `ynz_registry::lint_rule_diagnostic_parts(name, vars)` (or typeck's `ynz_typeck::lints::lint_diagnostic`, which also builds the `Diagnostic` with the `LintRule` kind) to render the templates with per-site `{placeholder}` vars. The rule `name` becomes the LSP `Diagnostic.code` (via `DiagnosticKind::LintRule`), so editors can group/dismiss by rule; `lsp_lint_rule_hover_for(name)` renders a rule-level hover. **Adding a rule = one TOML entry + one firing site — zero mechanism edits.**
 
@@ -298,7 +294,7 @@ design_doc = "docs/internal/implementation/IMP-no-function-coloring.md"
 
 ---
 
-## Deferred-Feature Catalog — Phase 5b Population Targets
+## Deferred-Feature Catalog
 
 Every locked deferred feature that a user could try to use today gets a `[[deferred_language_feature]]` (language) or `[[deferred_tooling_feature]]` (CLI flag, tooling) entry, so the compiler answers it with a teaching error naming what to do instead. The entry's `design_doc` field points at the IMP or SCRATCH doc holding the design. Features that are compiler-internal (auto-SoA, the string pointer-and-length layout) or already shipped as keywords (`wait`, `background`, `errors`) get no entry. The `[[deferred_stdlib_api]]` kind is reserved and holds no entries. To see the current set, read `registry/features.toml`.
 
@@ -337,7 +333,7 @@ pub fn deferred_language_features() -> impl Iterator<Item = &'static DeferredLan
 pub fn muted_hint_domain(domain: &str) -> Option<&'static MutedHintDomainEntry>;
 pub fn muted_hint_domains() -> impl Iterator<Item = &'static MutedHintDomainEntry>;
 
-// Lint rules (v0.3-M4): lookup + iteration, the generic firing-site renderer
+// Lint rules: lookup + iteration, the generic firing-site renderer
 // (WHAT/WHAT-INSTEAD/WHY with {placeholder} vars), and the LSP hover keyed by
 // the rule name (which is the published Diagnostic.code).
 pub fn lint_rule_lookup(name: &str) -> Option<&'static LintRuleEntry>;
@@ -352,7 +348,7 @@ The generated code (`OUT_DIR/registry.rs`) is `const` arrays with `&'static str`
 
 ## Carve-Outs — When a Parallel Rust Table Is Allowed
 
-A diff check flags new `pub const`/`pub static` string arrays in `crates/ynz-{diagnostics,typeck,parser}/src/` without a CARVE-OUT comment. The following cases are allowed WITHOUT going through the registry:
+A diff check flags new `pub const`/`pub static` string arrays in `crates/ynz-{diagnostics,typeck,parser}/src/` without a `// CARVE-OUT` marker on the definition line. The following cases are allowed WITHOUT going through the registry:
 
 ### 1. Test-only intrinsics (`PrimitiveIntrinsicTable::with_test_intrinsic`)
 
@@ -363,7 +359,7 @@ A diff check flags new `pub const`/`pub static` string arrays in `crates/ynz-{di
 ### 2. Perf-critical hot-path lookups with proven overhead
 
 If a lookup table is hit on every token/expression/statement in a hot loop AND profiling proves the `registry::` accessor is measurably slower (>5% compilation-time regression on a real workload), a local copy is allowed WITH:
-- A `// CARVE-OUT: SSOT registry/features.toml#<entry_kind>.<name>` comment on the first line of the definition.
+- A `// CARVE-OUT` marker on the first line of the definition; the reason goes in the commit message.
 - A corresponding registry entry still exists (the registry remains the source of truth; the carve-out is a performance mirror).
 - A consistency test in `crates/ynz-registry/tests/` asserting the carve-out list is a subset of the registry.
 
@@ -373,15 +369,15 @@ No carve-out of this kind exists today: every lookup is a compile-time constant 
 
 If a list exists ONLY for internal compiler bookkeeping (no error messages reference it, no IDE uses it, no user-visible behavior depends on it), a hand-written Rust constant is fine. The list does NOT belong in the registry.
 
-**Required annotation**: `// CARVE-OUT: internal-only, not user-facing` on the definition.
+**Required annotation**: `// CARVE-OUT` on the definition line; the reason (internal only, not user-facing) goes in the commit message.
 
 ---
 
 ## When to Add a Registry Entry
 
 Add an entry when ALL of the following are true:
-1. The item is **user-facing** in at least one of these ways: appears in an error message, drives IDE autocomplete, drives IDE muted hints, is documented in `spec/`.
-2. The item could **drift** if maintained in multiple places — it appears in two or more places in the compiler OR it will appear in a second place when the LSP is wired (v0.2-M2).
+1. The item is **user-facing** in at least one of these ways: appears in an error message, drives IDE autocomplete, drives IDE muted hints, is documented in `docs/reference/`.
+2. The item could **drift** if maintained in multiple places — it appears in two or more places in the compiler OR it will appear in a second place when the LSP reads it.
 3. The item is **stable enough** to warrant TOML — it won't change every PR.
 
 ## When NOT to Add a Registry Entry
@@ -390,20 +386,6 @@ Do NOT add a registry entry when:
 - The item is compiler-internal only (no user-facing surface). Use a Rust constant in the relevant crate.
 - The item is test-only. Use `#[cfg(test)]` + a local list.
 - The item is a one-off (appears in exactly one place and has no LSP consumer). Add it to the TOML when a second consumer is known.
-
----
-
-## Self-Hosting Migration Plan
-
-Yinz is planned to self-host (compiler written in Yinz) at v2+. The registry's implementation is deliberately split to survive this transition:
-
-**Source of truth** ([`registry/features.toml`](../../../registry/features.toml)): pure TOML — language-agnostic. Survives unchanged through the Rust→Yinz transition. No migration required.
-
-**Code generator** (`crates/ynz-registry/build.rs`): currently Rust. At self-hosting time, this becomes `build.ynz` with the same semantics. The TOML parsing uses Yinz's stdlib v0.22+ package-manager TOML parser (the same one used for `yinz.toml`). The generated Rust output becomes generated Yinz.
-
-**Consumers** (e.g., `crates/ynz-diagnostics/src/banned_jargon.rs`): currently Rust adapters. At self-hosting time, they become Yinz modules.
-
-The transition is incremental: TOML stays, build script is rewritten once, consumer adapters are rewritten per-crate. No "big bang" migration.
 
 ---
 
