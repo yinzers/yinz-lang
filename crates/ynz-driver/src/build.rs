@@ -12,7 +12,7 @@ use ynz_parser::{parse_query, BuildModeFlags, CompilerDb, ProjectFiles, SourceFi
 
 use crate::{
     json_diagnostic::{collect_diagnostics, emit_json},
-    load::{find_project_root, load_project, load_project_config, load_source},
+    load::{load_project, load_project_config, load_source, resolve_project_root},
 };
 
 const PRINT_SUGGESTIONS_IN_BUILD_OUTPUT: bool = true;
@@ -123,11 +123,7 @@ pub fn build_json(source_path: &Path, mode: BuildModeFlags) -> i32 {
     let source_abs =
         std::fs::canonicalize(source_path).unwrap_or_else(|_| source_path.to_path_buf());
 
-    let project_root = if source_abs.is_dir() {
-        Some(source_abs.clone())
-    } else {
-        find_project_root(&source_abs)
-    };
+    let project_root = resolve_project_root(&source_abs);
 
     let mut infra_diags = DiagnosticBucket::new();
     let sources = if let Some(root) = &project_root {
@@ -182,11 +178,7 @@ fn build_with_output_dir(
     let source_abs =
         std::fs::canonicalize(source_path).unwrap_or_else(|_| source_path.to_path_buf());
 
-    let project_root = if source_abs.is_dir() {
-        Some(source_abs.clone())
-    } else {
-        find_project_root(&source_abs)
-    };
+    let project_root = resolve_project_root(&source_abs);
 
     if let Some(root) = project_root {
         return build_project(&root, output_dir, mode);

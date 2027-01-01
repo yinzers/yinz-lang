@@ -64,6 +64,14 @@ pub fn find_project_root(start: &Path) -> Option<PathBuf> {
     }
 }
 
+pub fn resolve_project_root(path: &Path) -> Option<PathBuf> {
+    if path.is_dir() {
+        Some(path.to_path_buf())
+    } else {
+        find_project_root(path)
+    }
+}
+
 /// Parse `yinz.toml` (minimal subset: `entry`, `name`, `version`).
 pub fn load_project_config(root: &Path, diags: &mut DiagnosticBucket) -> ProjectConfig {
     let toml_path = root.join("yinz.toml");
