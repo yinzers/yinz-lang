@@ -80,12 +80,11 @@ pub fn load_project_config(root: &Path, diags: &mut DiagnosticBucket) -> Project
         Err(_) => return default_config(root),
     };
 
-    let mut entry = "entrypoint.ynz".to_string();
-    let mut name = root
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "project".to_string());
-    let mut version = "0.0.0".to_string();
+    let ProjectConfig {
+        mut entry,
+        mut name,
+        mut version,
+    } = default_config(root);
 
     for line in text.lines() {
         let line = line.trim();
