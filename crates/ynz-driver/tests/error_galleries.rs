@@ -204,14 +204,19 @@ fn low_v0_3_m1_gallery_loses_share_param_lend_or_large_copy_diagnostic() {
 
     let error_count = count_errors(&stderr);
     let warning_count = stderr.lines().filter(|l| l.starts_with("Warning:")).count();
+    let large_copy_suggestion_count = stderr.matches("lint: large-background-copy").count();
 
     assert!(
         (2..=5).contains(&error_count),
         "v0_3_m1 gallery must produce 2–5 errors; got {error_count}.\nstderr:\n{stderr}"
     );
     assert_eq!(
-        warning_count, 1,
-        "v0_3_m1 gallery must produce exactly 1 warning (large-copy); got {warning_count}.\nstderr:\n{stderr}"
+        warning_count, 0,
+        "v0_3_m1 gallery must produce no warnings: large-copy is a suggestion; got {warning_count}.\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        large_copy_suggestion_count, 1,
+        "v0_3_m1 gallery must produce exactly 1 large-copy suggestion; got {large_copy_suggestion_count}.\nstderr:\n{stderr}"
     );
 
     assert!(
@@ -224,7 +229,7 @@ fn low_v0_3_m1_gallery_loses_share_param_lend_or_large_copy_diagnostic() {
     );
     assert!(
         stderr.contains("Copying") && stderr.contains("bytes into a background task"),
-        "v0_3_m1 gallery must include large-copy warning; got:\n{stderr}"
+        "v0_3_m1 gallery must include the large-copy suggestion; got:\n{stderr}"
     );
 }
 

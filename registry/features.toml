@@ -2030,9 +2030,9 @@ why_template = "v0.3-M2 can only preserve function parameters across a `wait` po
 
 [[diagnostic_template]]
 kind_name = "WaitOnNonMayBlockWarning"
-what_template = "`wait` on a function that does not suspend — the `wait` has no effect."
-what_instead_template = "Remove the `wait` keyword — call `{callee_name}({args})` directly."
-why_template = "`wait` only has effect when the expression being waited on can suspend (calls a may-block intrinsic or another function whose body contains `wait`). Calling a purely CPU-bound callee with explicit `wait` is an ordering barrier — it ends any parallel group that `{callee_name}` could have joined — so removing `wait` lets the compiler overlap this call with adjacent independent calls when that is safe."
+what_template = "This `wait` is redundant: `{callee_name}` does not suspend, so it has already finished when the next line runs."
+what_instead_template = "Remove the `wait` keyword and call `{call}` directly."
+why_template = "`wait` pauses this function until the call it is written on has finished, which only matters when that call can suspend (it calls `sleep`, or a function whose body contains `wait`). `{callee_name}` cannot suspend, so there is nothing to pause for. Leaving `wait` out also lets the compiler run this call alongside nearby calls that do not depend on it, when that is safe."
 
 [[diagnostic_template]]
 kind_name = "WaitOnNonCallExpression"
@@ -2989,6 +2989,16 @@ hover_what = "The compiler treats this `let` as a `const`, because nothing in th
 hover_what_instead = "Write `const` instead of `let`, for example `const count = 5`, or use the \"Write 'const' instead of 'let'\" action on the underlined word. If you do need to change it later, keep `let`."
 hover_why = "A value that never changes can be treated as fixed for the whole function, and writing `const` tells readers at a glance that it will not change."
 
+[[muted_hint_domain]]
+domain = "map_to_shape_promotion"
+placement_category = "Replacement"
+description = "Marks the `Map` in a `Map<String, V>` annotation with a dotted underline when the compiler stores the value as one fixed slot per key because every read and write names a key written in the literal"
+example_source = "let scores: Map<String, Int> = { `alice`: 90 }"
+example_hint_rendered = "`Map` carries a dotted underline; hover shows why, and the rewrite action declares `shape Scores`, types the binding as `Scores` and writes each key as a field"
+hover_what = "The compiler stores this value as one fixed slot per key instead of a `Map`, because this function only reads and writes the keys you wrote in its literal, never with a key held in a variable, and never counts, loops over or passes the `Map` on."
+hover_what_instead = "Declare a `shape` with one field per key, write the binding with that shape as its type, and write each key as a field, for example `scores.alice` instead of ``scores[`alice`].or(0)``. Use the \"Write a shape instead of a Map\" action on the underlined word to make every one of these changes. If you need keys that change while the program runs, keep `Map`."
+hover_why = "A shape field sits at a fixed place in memory, so reading it is one step, while a `Map` looks the key up every time. Your keys never change, so the shape gives the same answers faster, and writing it tells readers that the keys are fixed."
+
 # v0.3-M4: shows the default capacity the compiler fills in for a `Channel<T>()` construction with
 # no explicit capacity argument. Addition category — the plain muted `64` renders inside the empty
 # parens (same plain-text convention as every other Addition hint); the hover shows the capacity
@@ -3268,6 +3278,26 @@ why_template = "A fixed-size list never has to grow, so it is cheaper to create 
 since = "v0.4"
 design_doc = "docs/internal/implementation/IMP-collections.md"
 
+[[lint_rule]]
+name = "string-appended-in-place"
+severity = "suggestion"
+description = "A `let` text value that a loop grows with ``name = `${name}...` ``, which the compiler already grows in place instead of copying everything written so far on every pass."
+what_template = "`{name}` is grown by adding to its end inside a loop, and the compiler adds each new piece to the string it already has instead of building a new string on every pass."
+what_instead_template = "Keep writing every change to `{name}` with the string first, as in `{written_line}`, and give it no other value after it is created."
+why_template = "Building a new string on every pass copies everything written so far, so a loop of n passes copies about n times n bytes. Growing the one string copies each piece once. The compiler can only do this while every change to `{name}` starts with `${{{name}}}`: another value, or a change that does not start with the string itself, brings the slow copy back."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-strings.md"
+
+[[lint_rule]]
+name = "prefer-shape-when-static-keys"
+severity = "suggestion"
+description = "A `Map<String, V>` of `Int`, `Float` or `Boolean` built from a literal and used only through those literal keys, which the compiler already stores as one fixed slot per key. Suggests writing the `shape` yourself."
+what_template = "The compiler stores this value as one fixed slot per key instead of a `Map`, because this function only reads and writes the keys you wrote in its literal, never with a key held in a variable, and never counts, loops over or passes the `Map` on."
+what_instead_template = "Declare a `shape` with one field per key, `{shape_declaration}`, write the binding as `{rewritten_let}`, and write each key as a field: `{example_before}` becomes `{example_after}`. If you need keys that change while the program runs, keep `Map`."
+why_template = "A shape field sits at a fixed place in memory, so reading it is one step, while a `Map` looks the key up every time. Your keys never change, so the shape gives the same answers faster, and writing it tells readers that the keys are fixed."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-collections.md"
+
 # v0.3-M9 C1h (card #433): `Fixed<T, N>` in function signatures. A `Fixed` list costs what Rust's
 # `[T; N]` costs, so its length is a compile-time number. Six refusals; each text is rendered by
 # the emit sites in check.rs through `registry_diag`. Slot names are per template below.
@@ -3374,7 +3404,7 @@ design_doc = "docs/internal/implementation/IMP-linting.md"
 # of copying when it is not read after the spawn, so the promotion this lint teaches exists.
 [[lint_rule]]
 name = "large-background-copy"
-severity = "warning"
+severity = "suggestion"
 description = "A `background` call that copies a value larger than 64 bytes into the task: suggests handing the value over instead of copying it."
 what_template = "Copying {bytes} bytes into a background task{reason}."
 what_instead_template = "{fix}"

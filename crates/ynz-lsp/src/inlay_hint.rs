@@ -3,10 +3,6 @@
 //! Fires 8 of the registry-defined muted-hint domains; the rest return
 //! empty lists (protocol-only or awaiting their underlying analysis).
 //!
-//! The two Replacement domains (`array_to_fixed_promotion`,
-//! `let_to_const_promotion`) are not inlay hints: they mark the existing
-//! `array` / `let` token instead — see `replacement_marker`.
-//!
 //! # Firing domains
 //!
 //! | Domain | Placement | What it emits |

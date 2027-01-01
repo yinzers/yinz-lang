@@ -1,5 +1,6 @@
-//! The Replacement-category surface for the two auto-promotion hints
-//! (`array_to_fixed_promotion`, `let_to_const_promotion`).
+//! The Replacement-category surface for the three auto-promotion hints
+//! (`array_to_fixed_promotion`, `let_to_const_promotion`,
+//! `map_to_shape_promotion`).
 //!
 //! The compiler already chose the stricter form (`fixed`, `const`); the editor
 //! shows that choice on the token the user wrote, not as extra text:
@@ -15,15 +16,22 @@
 
 use lsp_types::{Position, Range, TextEdit};
 use ynz_parser::{SourceFile, SourceFileRegistry};
-use ynz_typeck::{array_to_fixed_promotion_hints, let_to_const_promotion_hints, PromotionKind};
+use ynz_typeck::{
+    array_to_fixed_promotion_hints, let_to_const_promotion_hints, map_to_shape_promotion_hints,
+    static_key_map_rewrite::TextRewrite, PromotionKind,
+};
 
 use crate::{
     capabilities::PositionEncoding,
     position::{contains_inclusive, LineTable},
 };
 
-/// One token the compiler promoted: the written `array` or `let` plus the
-/// stricter keyword that replaces it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PromotionRewrite {
+    Keyword(&'static str),
+    Edits(Vec<TextRewrite>),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromotionMark {
     /// Registry `[[muted_hint_domain]]` name; selects the hover text.
@@ -32,14 +40,14 @@ pub struct PromotionMark {
     pub start: usize,
     /// Byte offset one past the last byte of the marked token.
     pub end: usize,
-    /// Keyword the token is rewritten to (`fixed` or `const`).
-    pub replacement: &'static str,
+    pub rewrite: PromotionRewrite,
     /// Code-action title.
     pub action_title: &'static str,
 }
 
 const ARRAY_TO_FIXED_DOMAIN: &str = "array_to_fixed_promotion";
 const LET_TO_CONST_DOMAIN: &str = "let_to_const_promotion";
+const MAP_TO_SHAPE_DOMAIN: &str = "map_to_shape_promotion";
 
 /// Every promoted `array` / `let` token in `sf`, in no particular order.
 ///
@@ -48,28 +56,35 @@ const LET_TO_CONST_DOMAIN: &str = "let_to_const_promotion";
 pub fn promotion_marks(db: &dyn SourceFileRegistry, sf: SourceFile) -> Vec<PromotionMark> {
     let array_hints = array_to_fixed_promotion_hints(db, sf);
     let let_hints = let_to_const_promotion_hints(db, sf);
+    let map_hints = map_to_shape_promotion_hints(db, sf);
     array_hints
         .iter()
         .chain(let_hints.iter())
+        .chain(map_hints.iter())
         .filter_map(|hint| {
             let span = hint.keyword_span.as_ref()?;
-            let (domain, replacement, action_title) = match hint.kind {
+            let (domain, rewrite, action_title) = match hint.kind {
                 PromotionKind::ArrayToFixed => (
                     ARRAY_TO_FIXED_DOMAIN,
-                    "Fixed",
+                    PromotionRewrite::Keyword("Fixed"),
                     "Write 'Fixed' instead of 'Array'",
                 ),
                 PromotionKind::LetToConst => (
                     LET_TO_CONST_DOMAIN,
-                    "const",
+                    PromotionRewrite::Keyword("const"),
                     "Write 'const' instead of 'let'",
+                ),
+                PromotionKind::MapToShape => (
+                    MAP_TO_SHAPE_DOMAIN,
+                    PromotionRewrite::Edits(hint.rewrite_edits.clone()),
+                    "Write a shape instead of a Map",
                 ),
             };
             Some(PromotionMark {
                 domain,
                 start: span.start,
                 end: span.end,
-                replacement,
+                rewrite,
                 action_title,
             })
         })
@@ -100,25 +115,33 @@ pub fn mark_at_offset<'marks>(
     })
 }
 
-/// Build the `TextEdit` that rewrites the marked token (`array` → `fixed`,
-/// `let` → `const`). The edit covers exactly the token, never the `<int>`
-/// type arguments or the initializer.
+/// Build the `TextEdit`s that write the stricter form: for a keyword
+/// promotion one edit covering exactly the marked token (never the `<int>`
+/// type arguments or the initializer); for `Map` → `shape` every edit of the
+/// rewrite, in source order.
 ///
-/// Time: O(1) given the line table.  Space: O(1).
-pub fn promotion_edit(
+/// Time: O(E) given the line table.  Space: O(E).
+pub fn promotion_edits(
     text: &str,
     mark: &PromotionMark,
     table: &LineTable,
     encoding: PositionEncoding,
-) -> TextEdit {
+) -> Vec<TextEdit> {
     let position_of = |byte: usize| -> Position {
         table.byte_offset_to_position(text, byte.min(text.len()), encoding)
     };
-    TextEdit {
+    let edit_of = |start: usize, end: usize, new_text: &str| TextEdit {
         range: Range {
-            start: position_of(mark.start),
-            end: position_of(mark.end),
+            start: position_of(start),
+            end: position_of(end),
         },
-        new_text: mark.replacement.to_string(),
+        new_text: new_text.to_string(),
+    };
+    match &mark.rewrite {
+        PromotionRewrite::Keyword(keyword) => vec![edit_of(mark.start, mark.end, keyword)],
+        PromotionRewrite::Edits(rewrites) => rewrites
+            .iter()
+            .map(|rewrite| edit_of(rewrite.start, rewrite.end, &rewrite.new_text))
+            .collect(),
     }
 }

@@ -37,7 +37,7 @@ use ynz_parser::{parse_query, SourceFile, SourceFileRegistry};
 use crate::{
     generics::GenericFnTable,
     intrinsics::PrimitiveIntrinsicTable,
-    queries::{check_query, module_signatures_query},
+    queries::{check_query, cpu_promotion_query, module_signatures_query},
     signatures::{build_effective_suspend_set, FunctionSig, SignatureTable},
     types::{is_trivially_copyable, type_name, Type},
 };
@@ -137,6 +137,7 @@ pub enum PromotionKind {
     ArrayToFixed,
     /// `let` → `const` (binding never reassigned or mutated).
     LetToConst,
+    MapToShape,
 }
 
 /// Auto-promotion opportunity for a `let` binding.
@@ -157,6 +158,7 @@ pub struct PromotionHint {
     /// synthesizes (the loop variables of `for` destructuring and map loops),
     /// or a future inferred-array promotion with no annotation to rewrite.
     pub keyword_span: Option<SourceSpan>,
+    pub rewrite_edits: Vec<crate::static_key_map_rewrite::TextRewrite>,
 }
 
 /// Byte range of the `let` keyword that starts the statement at `stmt_start`,
@@ -1258,8 +1260,46 @@ pub fn array_to_fixed_promotion_hints(
                     kind: PromotionKind::ArrayToFixed,
                     label: "// promoted to fixed — never grown".to_string(),
                     keyword_span: Some(promoted.array_keyword_span),
+                    rewrite_edits: Vec::new(),
                 });
             }
+        }
+    }
+    hints
+}
+
+#[salsa::tracked]
+pub fn map_to_shape_promotion_hints(
+    db: &dyn SourceFileRegistry,
+    source: SourceFile,
+) -> Vec<PromotionHint> {
+    let parse = parse_query(db, source);
+    let text = source.text(db);
+    let promotion = cpu_promotion_query(db, source);
+    let state_machine_functions = promotion.hosts.pausing_when_auto_parallel_is_on();
+    let mut hints = Vec::new();
+    for item in &parse.module.items {
+        let Item::Function(function) = item else {
+            continue;
+        };
+        if state_machine_functions.contains(&function.name) {
+            continue;
+        }
+        for promoted in crate::static_key_map::promoted_static_key_maps_of_function(function) {
+            let Some(rewrite) = crate::static_key_map_rewrite::shape_rewrite_of(&text, &promoted)
+            else {
+                continue;
+            };
+            hints.push(PromotionHint {
+                position: hint_position_end_of_stmt_or_before_comment(
+                    &text,
+                    promoted.let_span.start,
+                ),
+                kind: PromotionKind::MapToShape,
+                label: "// promoted to shape — only its written keys are used".to_string(),
+                keyword_span: Some(promoted.map_keyword_span),
+                rewrite_edits: rewrite.edits,
+            });
         }
     }
     hints
@@ -1341,6 +1381,7 @@ fn let_to_const_hint_for_stmt(
         kind: PromotionKind::LetToConst,
         label: "// effectively const — never reassigned".to_string(),
         keyword_span: let_keyword_span(text, &span.file, span.start),
+        rewrite_edits: Vec::new(),
     })
 }
 

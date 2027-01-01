@@ -161,6 +161,26 @@ impl HarnessClient {
         }
     }
 
+    pub fn rewrite_actions_at(&self, uri: &str, line: usize, character: usize) -> Vec<Value> {
+        let cursor = json!({ "line": line, "character": character });
+        let actions = self.request(
+            12,
+            "textDocument/codeAction",
+            json!({
+                "textDocument": { "uri": uri },
+                "range": { "start": cursor, "end": cursor },
+                "context": { "diagnostics": [] }
+            }),
+        );
+        actions
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|action| action["kind"] == "refactor.rewrite")
+            .collect()
+    }
+
     /// Read the next response from the server (blocks).
     pub fn recv_response(&self) -> Value {
         match self.conn.receiver.recv().unwrap() {
@@ -270,4 +290,32 @@ impl Drop for SubprocessHarness {
         self.child.kill().ok();
         self.child.wait().ok();
     }
+}
+
+pub fn apply_action_edits(src: &str, uri: &str, action: &Value) -> String {
+    let edits = action["edit"]["changes"][uri]
+        .as_array()
+        .expect("edits for the document");
+    let offset_of = |position: &Value| -> usize {
+        let line = position["line"].as_u64().unwrap() as usize;
+        let character = position["character"].as_u64().unwrap() as usize;
+        let line_start: usize = src.split_inclusive('\n').take(line).map(str::len).sum();
+        line_start + character
+    };
+    let mut ordered: Vec<(usize, usize, &str)> = edits
+        .iter()
+        .map(|edit| {
+            (
+                offset_of(&edit["range"]["start"]),
+                offset_of(&edit["range"]["end"]),
+                edit["newText"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    ordered.sort_by_key(|(start, _, _)| std::cmp::Reverse(*start));
+    let mut rewritten = src.to_string();
+    for (start, end, new_text) in ordered {
+        rewritten.replace_range(start..end, new_text);
+    }
+    rewritten
 }

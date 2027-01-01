@@ -8,7 +8,7 @@ use ynz_parser::SourceFileRegistry as _;
 
 use crate::{
     position::{contains_inclusive, ranges_overlap, ranges_overlap_inclusive, LineTable},
-    replacement_marker::{promotion_edit, promotion_marks},
+    replacement_marker::{promotion_edits, promotion_marks},
     state::{import_path_for_file, ServerState},
 };
 
@@ -137,11 +137,11 @@ fn build_promotion_actions(
         .iter()
         .filter(|mark| ranges_overlap_inclusive(&(mark.start..mark.end), &(start_byte..end_byte)))
         .map(|mark| {
-            let edit = promotion_edit(text, mark, table, state.encoding);
+            let edits = promotion_edits(text, mark, table, state.encoding);
             CodeAction {
                 title: mark.action_title.to_string(),
                 kind: Some(CodeActionKind::REFACTOR_REWRITE),
-                edit: Some(single_edit(uri, edit)),
+                edit: Some(edits_in(uri, edits)),
                 ..Default::default()
             }
         })
@@ -324,8 +324,12 @@ fn build_remove_import_action(
 }
 
 pub fn single_edit(uri: &Url, edit: TextEdit) -> WorkspaceEdit {
+    edits_in(uri, vec![edit])
+}
+
+fn edits_in(uri: &Url, edits: Vec<TextEdit>) -> WorkspaceEdit {
     let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
-    changes.insert(uri.clone(), vec![edit]);
+    changes.insert(uri.clone(), edits);
     WorkspaceEdit {
         changes: Some(changes),
         ..Default::default()

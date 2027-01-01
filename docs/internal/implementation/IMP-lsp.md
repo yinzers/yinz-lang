@@ -325,7 +325,7 @@ The following LSP capabilities were out of scope for v0.2-M2 and shipped in v0.2
 
 ## Inlay Hints
 
-All 9 registry `[[muted_hint_domain]]` entries have an LSP handler. 3 fire as inlay hints, 2 (the Replacement domains) mark the existing token instead, and 4 return empty hint lists (protocol-only, awaiting v0.3+ analysis data).
+All 10 registry `[[muted_hint_domain]]` entries have an LSP handler. 3 fire as inlay hints, 3 (the Replacement domains) mark the existing token instead, and 4 return empty hint lists (protocol-only, awaiting v0.3+ analysis data).
 
 See [`.claude/rules/inference.md`](../../../.claude/rules/inference.md) for the three placement categories (Addition / Replacement / Informational) and the full protocol spec.
 
@@ -336,23 +336,24 @@ See [`.claude/rules/inference.md`](../../../.claude/rules/inference.md) for the 
 | `copy_points` | Firing | Informational | `.copy() (8 bytes, trivially copyable)` | Trivially-copyable arg passed while binding still live afterward | Today |
 | `array_to_fixed_promotion` | Firing | Replacement | Dotted underline on the `Array` of the annotation (token marker, no inlay hint) | `let x: Array<Int|Float|Boolean> = [...]` that `promoted_array_lets` proves never grown and used only as a `Fixed<T>` can be (IMP-collections.md) | Today |
 | `let_to_const_promotion` | Firing | Replacement | Dotted underline on the `let` keyword (token marker, no inlay hint) | `let x = ...` where no reassignment / `.lend` / `.give` found in scope | Today |
+| `map_to_shape_promotion` | Firing | Replacement | Dotted underline on the `Map` of the annotation (token marker, no inlay hint) | `let x: Map<String, Int|Float|Boolean> = { `a`: ... }` that `promoted_static_key_maps` proves is read and written only through its literal keys (IMP-collections.md) | Today |
 | `function_param_type` | Protocol-only | Addition | (empty — awaiting lambdas) | N/A until lambdas ship | v0.3+ (lambdas milestone) |
 | `wait_points` | Protocol-only | Addition | (empty — awaiting I/O suspension analysis) | N/A until `wait`-auto-insertion analysis ships | v0.3 (concurrency milestone) |
 | `lifetimes` | Protocol-only | Informational | (empty — awaiting explicit lifetime UI) | N/A until explicit lifetimes have a user-facing surface | v0.3+ (may stay fully implicit) |
 | `allocators` | Protocol-only | Addition | (empty — awaiting arena keyword) | N/A until `arena scratch { }` ships | v0.3 (per [`docs/internal/scratchpad/SCRATCH-future-arena.md`](../scratchpad/SCRATCH-future-arena.md)) |
 
-### Replacement surface (`array_to_fixed_promotion`, `let_to_const_promotion`)
+### Replacement surface (`array_to_fixed_promotion`, `let_to_const_promotion`, `map_to_shape_promotion`)
 
-The compiler already uses the stricter form, so these two domains mark the token the user wrote instead of adding text (`crates/ynz-lsp/src/replacement_marker.rs`):
+The compiler already uses the stricter form, so these three domains mark the token the user wrote instead of adding text (`crates/ynz-lsp/src/replacement_marker.rs`):
 
 | Surface | Behavior |
 |---|---|
-| Marker | Semantic-token modifier `promotable` (legend index 0, bit `1`) on the `Array` token of the annotation / the `let` keyword. The VS Code extension draws it as a cyan dotted underline in the extension's own theme colour `yinz.lessonUnderline` (`contributes.colors`; users can override it with `workbench.colorCustomizations`; red is for errors and yellow for lint). It applies the underline from full and range semantic-token responses; a range response replaces only the ranges it overlaps. |
+| Marker | Semantic-token modifier `promotable` (legend index 0, bit `1`) on the `Array` token of the annotation / the `let` keyword / the `Map` token of the annotation. The VS Code extension draws it as a cyan dotted underline in the extension's own theme colour `yinz.lessonUnderline` (`contributes.colors`; users can override it with `workbench.colorCustomizations`; red is for errors and yellow for lint). It applies the underline from full and range semantic-token responses; a range response replaces only the ranges it overlaps. |
 | Hover | A marked token answers with the domain's registry WHAT / WHAT INSTEAD / WHY (`lsp_inlay_hint_hover_for`), replacing the plain `let` keyword hover for that token only. |
-| Click | Code action of kind `refactor.rewrite` (an optional improvement, not a fix) titled exactly `Write 'const' instead of 'let'` / `Write 'Fixed' instead of 'Array'` (the hover quotes the same words), whose `TextEdit` replaces exactly the token with `const` / `Fixed`. Offered when the request range touches the token (either edge). `capabilities` advertises `quickfix` and `refactor.rewrite`. |
-| Inlay hint | None for these two domains. |
+| Click | Code action of kind `refactor.rewrite` (an optional improvement, not a fix) titled exactly `Write 'const' instead of 'let'` / `Write 'Fixed' instead of 'Array'` (the hover quotes the same words), whose `TextEdit` replaces exactly the token with `const` / `Fixed`. For `Map`, titled `Write a shape instead of a Map`, the one `WorkspaceEdit` carries several `TextEdit`s, in source order: the `shape` declaration inserted above the function (and above its `///` doc comment), the annotation, each key of the literal, and every read and write. The typeck hint carries them (`PromotionHint.rewrite_edits`), the same list the lint's WHAT INSTEAD is built from. Offered when the request range touches the token (either edge). `capabilities` advertises `quickfix` and `refactor.rewrite`. |
+| Inlay hint | None for these three domains. |
 
-Source of truth: the typeck passes `array_to_fixed_promotion_hints` / `let_to_const_promotion_hints` (`PromotionHint.keyword_span`); the LSP never re-derives "never grown" or "never reassigned". A parser-synthesized `let` (the loop variables of `for ((key, value) in table)`) has no written keyword, so its `keyword_span` is `None` and it is neither marked nor rewritable.
+Source of truth: the typeck passes `array_to_fixed_promotion_hints` / `let_to_const_promotion_hints` / `map_to_shape_promotion_hints` (`PromotionHint.keyword_span`); the LSP never re-derives "never grown" or "never reassigned". A parser-synthesized `let` (the loop variables of `for ((key, value) in table)`) has no written keyword, so its `keyword_span` is `None` and it is neither marked nor rewritable.
 
 Cross-reference: [`docs/reference/REF-ide-hints.md`](../../reference/REF-ide-hints.md) for the protocol spec; [`registry/features.toml`](../../../registry/features.toml) `[[muted_hint_domain]]` entries for the canonical domain definitions.
 
