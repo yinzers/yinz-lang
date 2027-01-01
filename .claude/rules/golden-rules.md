@@ -19,6 +19,8 @@ When two rules conflict, first find a design that satisfies both, usually by hav
 ## The 13 rules
 
 1. **No garbage collector.** Ownership-based memory only, one memory model. Why: it is deterministic, has no pauses, and has no second mental model.
+   - **The compiler never makes a copy in memory that the user did not write `.copy()` for.** This covers text, lists, maps and shape values. Where a copy would be needed, the compiler refuses and teaches `.copy()`. Why: a silent copy is a hidden cost and a hidden second block of memory, so every copy must be visible in the source.
+   - **A memory leak, or a known path to one, is a bug that blocks the work that owns it.** Never accept it, park it as debt or defer it. A leak nobody has traced yet is not covered. Why: a leak only grows until the program dies, so waiting makes it worse, and a known one has no reason to wait.
 2. **Compile-time safety.** Every check that can run at compile time does; a failure that can't (I/O, bugs like division by zero) is explicit: `errors` or a task-isolated panic. No silent runtime failure. Why: a compile error costs far less than a 3am production crash.
 3. **The compiler is a teacher.** Every diagnostic and IDE hint answers WHAT, WHAT INSTEAD, and WHY, and the WHY is specific to the user's code, not generic. This holds on every surface: compiler diagnostics, IDE hints and hovers, lint suggestions, doc generation. One concept gets one wording on every surface. Why: feedback is the moment learning happens.
 4. **Self-documenting syntax.** Every keyword, function and pattern reads clearly to someone who has never programmed. Why: if a line needs docs, the design failed.
