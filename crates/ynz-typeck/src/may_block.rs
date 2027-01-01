@@ -103,30 +103,15 @@ pub fn analyze(
 
     // Step 2 — seed from direct may-block intrinsic calls AND from calls to
     // imported-suspending functions (both are known suspension sources).
-    let mut suspends: HashSet<String> = HashSet::new();
-    for (fn_name, edges) in &graph.edges {
-        if edges.calls_may_block_intrinsic {
-            suspends.insert(fn_name.clone());
-        }
-    }
+    let suspension_seeds: HashSet<String> = graph
+        .edges
+        .iter()
+        .filter(|(_, edges)| edges.calls_may_block_intrinsic)
+        .map(|(fn_name, _)| fn_name.clone())
+        .collect();
 
     // Step 3 — Kleene fixpoint: propagate `suspends` up the call graph.
-    loop {
-        let mut changed = false;
-        for (fn_name, edges) in &graph.edges {
-            if suspends.contains(fn_name) {
-                continue;
-            }
-            // Non-background callee that is already in the suspends set.
-            if edges.direct.iter().any(|callee| suspends.contains(callee)) {
-                suspends.insert(fn_name.clone());
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
+    let suspends = close_over_callers(&graph, suspension_seeds);
 
     MayBlockAnalysis {
         suspends,
@@ -168,21 +153,28 @@ pub fn suspends_with_extra_seeds(
 ) -> HashSet<String> {
     let graph = build_call_graph(module, imported_fn_names, imported_suspending_names);
 
-    let mut suspends: HashSet<String> = HashSet::new();
-    for (fn_name, edges) in &graph.edges {
-        if edges.calls_may_block_intrinsic || extra_seeds.contains(fn_name) {
-            suspends.insert(fn_name.clone());
-        }
-    }
+    let suspension_seeds: HashSet<String> = graph
+        .edges
+        .iter()
+        .filter(|(fn_name, edges)| {
+            edges.calls_may_block_intrinsic || extra_seeds.contains(*fn_name)
+        })
+        .map(|(fn_name, _)| fn_name.clone())
+        .collect();
 
+    close_over_callers(&graph, suspension_seeds)
+}
+
+fn close_over_callers(graph: &CallGraph, seeds: HashSet<String>) -> HashSet<String> {
+    let mut closed = seeds;
     loop {
         let mut changed = false;
         for (fn_name, edges) in &graph.edges {
-            if suspends.contains(fn_name) {
+            if closed.contains(fn_name) {
                 continue;
             }
-            if edges.direct.iter().any(|callee| suspends.contains(callee)) {
-                suspends.insert(fn_name.clone());
+            if edges.direct.iter().any(|callee| closed.contains(callee)) {
+                closed.insert(fn_name.clone());
                 changed = true;
             }
         }
@@ -190,8 +182,7 @@ pub fn suspends_with_extra_seeds(
             break;
         }
     }
-
-    suspends
+    closed
 }
 
 /// Expose the direct (non-`background`) callee adjacency of the intra-unit call
@@ -287,27 +278,7 @@ pub fn does_real_work_set(
     // Kleene fixpoint — propagate `does_real_work` up the call graph: a function that
     // (non-background) calls a real-work function does real work too. Monotone over a
     // finite set → terminates.
-    loop {
-        let mut changed = false;
-        for (fn_name, edges) in &graph.edges {
-            if does_real_work.contains(fn_name) {
-                continue;
-            }
-            if edges
-                .direct
-                .iter()
-                .any(|callee| does_real_work.contains(callee))
-            {
-                does_real_work.insert(fn_name.clone());
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-
-    does_real_work
+    close_over_callers(&graph, does_real_work)
 }
 
 /// True when any statement in `stmts` (recursively, through nested blocks and
