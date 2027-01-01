@@ -21,7 +21,7 @@ Yinz has three numeric types. Pick the one that matches what your values represe
 
 `Number` is the default. It does its math in base 10, the way you do on paper, so you get no surprises from floating point (the way computers usually store decimals):
 
-```
+```ynz
 let price = 0.1 + 0.2              // 0.3 — exact, not 0.30000000000000004
 let tax = 19.99 * 0.07             // 1.3993 — exact
 let change = 100.00 - 99.99        // 0.01 — exact
@@ -65,7 +65,7 @@ You only lose precision if a result needs more digits than the limit (34 digits 
 
 For science, physics simulations, or any work that needs more than 34 digits of precision, use `Number<N>`:
 
-```
+```ynz
 let position: Number<70> = 0.0000000000000001
 let precise: Number<200> = 1.5
 print(position)
@@ -78,15 +78,30 @@ print(precise)
 
 **Maximum precision: `Number<4096>`.** Larger values are a compile error:
 
+```ynz error
+function entrypoint() -> Nothing {
+  let huge: Number<5000> = 0.001
+  print(huge)
+}
 ```
-let huge: Number<5000> = 0.001
-// COMPILE ERROR: `Number<5000>` asks for 5000 digits of precision, but `Number<N>` allows only 1 to 4096.
-// Write `Number<4096>`, or any whole number from 1 to 4096 that covers the digits you need.
+
+The compiler stops with:
+
+```text
+Error: `Number<5000>` asks for 5000 digits of precision, but `Number<N>` allows only 1 to 4096.
+   ╭─[ main.ynz:2:20 ]
+   │
+ 2 │   let huge: Number<5000> = 0.001
+   │                    ──┬─
+   │                      ╰─── lint: out-of-precision-literal
+   │
+   │ Note: Write `Number<4096>`, or any whole number from 1 to 4096 that covers the digits you need. — A `Number<N>` value takes memory in proportion to N, and every calculation on it gets slower as N grows. Stopping N at 4096 keeps each value to about 1.7 KB and each calculation fast, and 4096 digits is far more than everyday math, money or physics needs.
+───╯
 ```
 
 **Mixing precisions in math** gives the higher precision automatically:
 
-```
+```ynz
 let shortValue: Number<34> = 1.0
 let longValue: Number<100> = 2.0
 let total = shortValue + longValue    // total is Number<100> — no precision lost
@@ -99,7 +114,7 @@ print(total)
 
 `Float` stores numbers in binary. It is faster than `Number`, but it has the binary rounding errors described above:
 
-```
+```ynz
 let gravityPull: Float = 9.81
 let seconds: Float = 2.5
 let velocity: Float = gravityPull * seconds    // fast — tiny rounding is acceptable here
@@ -121,7 +136,7 @@ Use `Float` when:
 
 `Int` has no decimal point. Use it for counts, indices, loop counters — anything that must be a whole number:
 
-```
+```ynz
 let count: Int = 42
 let index: Int = 0
 let score: Int = 100
@@ -132,39 +147,62 @@ Range: `Int.min` to `Int.max` — roughly ±9.2 × 10^18 (about nine quintillion
 
 Assigning a decimal to an `Int` is a compile error:
 
+```ynz error
+function entrypoint() -> Nothing {
+  let count: Int = 3.5
+  print(count)
+}
 ```
-let count: Int = 3.5
-// COMPILE ERROR: This value is `Number`, but `count` is declared as `Int`.
-// Change the annotation to `Number`, or use a different value.
-// The value on the right side must match the type annotation on the left.
+
+The compiler stops with:
+
+```text
+Error: This value is `Number`, but `count` is declared as `Int`.
+   ╭─[ main.ynz:2:20 ]
+   │
+ 2 │   let count: Int = 3.5
+   │                    ─┬─
+   │                     ╰─── Change the annotation to `Number`, or use a different value.
+   │
+   │ Note: The value on the right side must match the type annotation on the left.
+───╯
 ```
+
 ---
 
 ## Int overflow
 
 *Overflow* means a result is too big for an `Int` to hold. By default the program stops with a panic (a crash that stays inside one task), in debug and release builds alike:
 
+```ynz
+function entrypoint() -> Nothing {
+  let count: Int = Int.max
+  count = count + 1
+  print(count)
+}
 ```
-let count: Int = Int.max
-count = count + 1
-// RUNTIME ERROR: Int overflow in '+' at <file>:<line>:<column>
-//
-//   The value wrapped past the maximum (or minimum) for this type.
-//
-//   Use .wrappingAdd() if wrap-around is intentional.
-//
-//   Why: Yinz panics on integer overflow by default to prevent silent data corruption.
+
+Running it stops the task with:
+
+```text
+RUNTIME ERROR: Int overflow in '+' at <file>:<line>:<column>
+
+  The value wrapped past the maximum (or minimum) for this type.
+
+  Use .wrappingAdd() if wrap-around is intentional.
+
+  Why: Yinz panics on integer overflow by default to prevent silent data corruption.
 ```
 
 The `<file>:<line>:<column>` part stands for the file path and source position the message prints. The same message appears for `-` and `*`.
 
-When you want the number to wrap around (jump to the other end of the range) or stop at the limit, ask for it by name:
+When you want the number to jump to the other end of the range, or stop at the limit, ask for it by name:
 
-```
-let x: Int = Int.max
-let wrapped = x.wrappingAdd(1)      // wraps to Int.min
-let capped = x.saturatingAdd(1)     // stays at Int.max
-print(wrapped)
+```ynz
+let highest: Int = Int.max
+let jumped = highest.wrappingAdd(1)      // jumps to Int.min
+let capped = highest.saturatingAdd(1)    // stays at Int.max
+print(jumped)
 print(capped)
 ```
 
@@ -172,10 +210,10 @@ Subtract and multiply work the same way:
 
 | Function | Behavior |
 |----------|----------|
-| `.wrappingAdd(n)`, `.wrappingSub(n)`, `.wrappingMul(n)` | Wraps around on overflow |
-| `.saturatingAdd(n)`, `.saturatingSub(n)`, `.saturatingMul(n)` | Stops at Int.max / Int.min |
+| `.wrappingAdd(amount)`, `.wrappingSub(amount)`, `.wrappingMul(amount)` | Jumps to the other end of the range on overflow |
+| `.saturatingAdd(amount)`, `.saturatingSub(amount)`, `.saturatingMul(amount)` | Stops at Int.max / Int.min |
 
-Wrapping is rare (it is mostly for hashing and encryption), so you ask for it by name where you need it.
+Jumping to the other end of the range is rare (it is mostly for hashing and encryption), so you ask for it by name where you need it.
 
 ### Overflow checks the compiler leaves out
 
@@ -243,7 +281,7 @@ When in doubt, use `Number`. The IDE suggests the others when it would help.
 
 If you don't write a type, the compiler picks a numeric type from the value:
 
-```
+```ynz
 let playerCount = 42       // the compiler picks Int
 let taxRate = 0.07         // the compiler picks Number
 let gravity: Float = 9.81  // you asked for Float
@@ -254,29 +292,43 @@ print(gravity)
 
 Mixing numeric types in one expression is a compile error — you must convert one side yourself:
 
+```ynz error
+function entrypoint() -> Nothing {
+  let wholeCount: Int = 42
+  let rate: Number = 1.5
+  let total = wholeCount + rate
+  print(total)
+}
 ```
-let a: Int = 42
-let b: Number = 1.5
-let c = a + b
-// COMPILE ERROR: `+` cannot be used with `Int` and `Number`.
-// Convert the `Int` to `Number`: `myInt.toNumber() + myNumber`
-// Yinz does not convert between types automatically. Both sides of an expression must have the same type.
+
+The compiler stops with:
+
+```text
+Error: `+` cannot be used with `Int` and `Number`.
+   ╭─[ main.ynz:4:15 ]
+   │
+ 4 │   let total = wholeCount + rate
+   │               ────────┬────────
+   │                       ╰────────── Convert the `Int` to `Number`: `myInt.toNumber() + myNumber`
+   │
+   │ Note: Yinz does not convert between types automatically. Both sides of an expression must have the same type.
+───╯
 ```
 
 Write the conversion out and the same expression builds:
 
-```
-let a: Int = 42
-let b: Number = 1.5
-let c = a.toNumber() + b   // Number + Number = Number
-print(c)                   // 43.5
+```ynz
+let wholeCount: Int = 42
+let rate: Number = 1.5
+let total = wholeCount.toNumber() + rate   // Number + Number = Number
+print(total)                               // 43.5
 ```
 
 Because every conversion is written out, you never lose precision or change how a number behaves without seeing it.
 
 To go the other way, from a `Float` to a `Number`, write `.toNumber()` on the `Float`. The `Number` holds the digits the `Float` prints, so `0.1` stays `0.1`, and a `Float` that already rounded keeps its rounding:
 
-```
+```ynz
 let first: Float = 0.1
 let second: Float = 0.2
 let total: Float = first + second

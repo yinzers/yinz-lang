@@ -4,7 +4,7 @@ description: "The capability layer is where 80% of the real GUI engineering live
 tags:
   - "yinz-compiler"
 created_at: "2026-06-13"
-updated_at: "2026-07-01"
+updated_at: "2027-01-01"
 status: "active"
 author: "patrick"
 metadata:
@@ -26,7 +26,7 @@ Each device feature (camera, mic, speaker, touch, GPS, notifications, biometrics
 
 1. **One unified Yinz API** — dot-first, self-documenting, the same on every platform. The jr dev writes this once and it works everywhere:
    ```
-   // ILLUSTRATIVE — proposed future syntax, not yet implemented
+   // SKETCH — proposed syntax, does not build today
    const photo = camera.capture() errors      // errors surfaces `denied` / `no device`
    const here  = location.current() errors
    haptics.buzz(duration.ms(50))
@@ -41,7 +41,7 @@ Each device feature (camera, mic, speaker, touch, GPS, notifications, biometrics
 This is the Yinz angle that other stacks lack:
 
 - **Undeclared capability = compile error.** A capability your app uses but didn't declare in its manifest fails at *compile* time (Golden Rule 2, compile-time safety), with a teaching diagnostic that names the capability and the per-platform declaration it generates. No "works on my machine, crashes on the user's phone because Info.plist was missing a string."
-- **A runtime denial is a typed `errors` value, not a silent null.** `camera.capture() errors` — if the user denied camera access, the caller *must* handle the denial (the `errors` keyword forces it). No null-deref, no swallowed failure.
+- **A runtime denial is a typed `errors` value, not a silent `none`.** `camera.capture() errors` — if the user denied camera access, the caller *must* handle the denial (the `errors` keyword forces it). No crash on a missing value, no swallowed failure.
 
 The capability declaration is the single source of truth: the compiler reads it to (a) emit the right per-platform permission metadata (Info.plist entries, Android manifest permissions), and (b) gate the API surface so undeclared use can't compile.
 
@@ -61,7 +61,7 @@ The capability API must follow [`.claude/rules/stdlib-design.md`](../../../.clau
 
 ## The honest cost
 
-This layer is open-ended maintenance: each new OS release can add, deprecate, or gate device APIs, and each capability needs four implementations (iOS/Android/desktop/web) kept in sync behind one surface. The reference ecosystems (Capacitor plugins, Tauri plugins) treat this as a perpetual plugin surface, not a one-time build. Yinz should plan for the same: a core set of capabilities in stdlib, and the rest as packages once the package system exists (`../packages.md`).
+This layer is open-ended maintenance: each new OS release can add, deprecate, or gate device APIs, and each capability needs four implementations (iOS/Android/desktop/web) kept in sync behind one surface. The reference ecosystems (Capacitor plugins, Tauri plugins) treat this as a perpetual plugin surface, not a one-time build. Yinz should plan for the same: a core set of capabilities in stdlib, and the rest as packages once the package system exists ([`SCRATCH-future-packages.md`](SCRATCH-future-packages.md)).
 
 ---
 

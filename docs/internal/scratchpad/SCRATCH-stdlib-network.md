@@ -15,20 +15,20 @@ metadata:
 
 Two paired modules, both speaking HTTP, paired by protocol but split by direction so neither name is ambiguous about which side you're on.
 
-| Module | Direction | Ships in |
-|---|---|---|
-| `request` | Outbound — your program reaches out to other servers | v0.15 |
-| `server`  | Inbound — your program serves endpoints for other clients | v0.21 |
+| Module | Direction |
+|---|---|
+| `request` | Outbound — your program reaches out to other servers |
+| `server`  | Inbound — your program serves endpoints for other clients |
 
 Both modules share the `Request` / `Response` types (capital — types per Rule 10), since HTTP messages are direction-agnostic at the wire level. The `request` module BUILDS Requests and CONSUMES Responses; the `server` module CONSUMES Requests and BUILDS Responses.
 
-Early design — finalized API shape locks at v0.15 (request) and v0.21 (server). What follows is the direction-of-travel, not the committed surface.
+Early design — the API shape is not locked. What follows is the direction-of-travel, not the committed surface.
 
 ---
 
-## `request` — outbound HTTP (v0.15)
+## `request` — outbound HTTP
 
-All operations use the `errors` system — handle or propagate.
+All operations use the `errors` system — handle or pass up.
 
 ### High-level helpers (tier 1)
 
@@ -61,7 +61,7 @@ req.method(`PATCH`)
 req.url(`https://api.example.com/users/42`)
 req.header(`authorization`, `Bearer token`)
 req.body({ status: `active` })
-req.timeout(5)
+req.timeout(duration.seconds(5))
 let response = req.send()
 ```
 
@@ -71,11 +71,11 @@ let response = req.send()
 let socket = net.tcp.connect(host, port)
 ```
 
-Raw socket access. The floor of the user-accessible network stack — anything lower is FFI territory (v2+).
+Raw socket access. The floor of the user-accessible network stack — anything lower is FFI territory.
 
 ---
 
-## `server` — inbound HTTP (v0.21)
+## `server` — inbound HTTP
 
 Module-level functions on the singleton `server` namespace. Routes register at module scope, then `server.listen()` starts accepting connections.
 
@@ -98,7 +98,7 @@ function listUsers(req: Request) -> Response errors {
 
 ---
 
-## Expansion candidates (post-v0.21)
+## Expansion candidates
 
 - WebSocket support beyond the initial `request.websocket(url)` (full bidirectional protocol, framing)
 - Middleware composition patterns (ordering, short-circuiting)
@@ -111,24 +111,3 @@ function listUsers(req: Request) -> Response errors {
 - Retry logic with backoff (likely on the `request` builder)
 - Multi-server-per-process (if the single-server assumption breaks)
 
----
-
-## v0.15+ Async I/O Surface
-
-The canonical deferral spec for async network operations lives in the feature registry:
-
-```
-registry/features.toml → [[deferred_tooling_feature]] name = "async-io-stdlib-intrinsics-v0-5"
-```
-
-That registry entry is the SSOT — this section is a cross-reference, not the authority.
-
-**Planned async surface (ships with v0.15 http module)**:
-
-- `request.getAsync(url) -> Response errors` — non-blocking HTTP GET; `wait request.getAsync(url)` suspends the caller while the network round-trip completes.
-- `request.postAsync(url, options) -> Response errors` — non-blocking HTTP POST.
-- Equivalent `Async` versions for the other HTTP methods.
-
-Async server handlers (inbound) will use the same `wait` pattern — a handler declared `-> Response errors` that calls `wait db.queryAsync(...)` will be compiled as a state machine and suspend per connection without blocking an OS thread per request.
-
-**Why deferred**: connection pooling design, TLS configuration surface, error kinds (network timeout vs DNS failure vs TLS error), and request/response streaming all belong to the v0.15 milestone where the full HTTP surface is designed. The state-machine ABI that makes `wait` work was validated in v0.3-M2.

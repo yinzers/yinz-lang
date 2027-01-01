@@ -28,7 +28,7 @@ A built-in `db` module supporting **DuckDB and Postgres to start, in that priori
 1. **DuckDB** (priority 1) — embedded analytical DB, in-process, zero-network-config. Easiest path to "hello world with a database" for Yinz users.
 2. **Postgres** (priority 2) — the network-database workhorse. Once DuckDB ships and the API shape is locked, Postgres gets implemented against that same surface.
 
-**All other drivers (MySQL, SQLite, MariaDB, MS SQL, etc.) deferred until after v1.0 launch.** Don't expand the matrix until DuckDB + Postgres are both shipping and stable.
+**All other drivers (MySQL, SQLite, MariaDB, MS SQL, etc.) deferred until DuckDB + Postgres are both working and stable.** Don't expand the matrix before then.
 
 > **DuckDB vs Postgres architectural note**: DuckDB is embedded (in-process, no network). Postgres is client/server (TCP wire protocol). Several sections below ("binary wire protocol by default", connection pooling, TLS, network retries) apply to Postgres but NOT to DuckDB embedded. The `db` module surface should hide this distinction at the API level — the developer writes `db.query()` regardless — but the implementation diverges. Flagged as a discussion point in the "Discussion Points (not yet decided)" section below.
 
@@ -39,16 +39,16 @@ A built-in `db` module supporting **DuckDB and Postgres to start, in that priori
 Traditional ORMs have multiple layers of allocation per query result:
 
 1. Build the query object (heap allocation)
-2. Receive raw wire bytes → convert to generic intermediate objects
-3. "Restructure" — map intermediate objects onto model instances (second round of allocations)
+2. Receive raw wire bytes → convert to generic intermediate values
+3. "Restructure" — map intermediate values onto model records (second round of allocations)
 
-On millions of rows this means millions of short-lived heap objects. Even if the SQL runs fast, the restructuring step creates massive GC pressure. Real-world example: a 320-million-row query where the SQL ran fine but restructuring took ~30 seconds.
+On millions of rows this means millions of short-lived heap allocations. Even if the SQL runs fast, the restructuring step creates massive GC pressure. Real-world example: a 320-million-row query where the SQL ran fine but restructuring took ~30 seconds.
 
 Yinz has no GC. The goal is to also eliminate the intermediate allocation layers entirely.
 
 ---
 
-## Fix 1: Direct Wire-to-Struct Deserialization
+## Fix 1: Direct Wire-to-Shape Deserialization
 
 Since the compiler knows the target type at compile time, it generates a direct deserializer — one pass from wire bytes to typed Yinz shape value. No intermediate map, no generic object, no two-step conversion.
 
@@ -60,7 +60,7 @@ The compiler generates the exact byte-reading code for a given shape once, at co
 
 **Applies to Postgres (and any future network-DB backend).** Postgres supports a binary wire protocol in addition to text. The text protocol sends everything as strings which must be parsed at runtime. The binary protocol sends typed bytes directly. Binary mode by default eliminates all string-parsing overhead for numbers, booleans, dates, and other primitive types.
 
-**DuckDB embedded note**: DuckDB is in-process, so there is no wire protocol — values cross the FFI boundary as typed C-struct fields. The "binary mode" framing is moot for DuckDB; the same parsing-overhead-avoided goal is achieved structurally by virtue of not having a wire at all.
+**DuckDB embedded note**: DuckDB is in-process, so there is no wire protocol — values cross the FFI boundary as typed C fields. The "binary mode" framing is moot for DuckDB; the same parsing-overhead-avoided goal is achieved structurally by virtue of not having a wire at all.
 
 ---
 
@@ -72,7 +72,7 @@ The compiler generates the exact byte-reading code for a given shape once, at co
 
 ### Small Ring Buffer, Not Strict 1-at-a-Time
 
-The iterator uses a small fixed-size ring buffer (exact size TBD — likely 64–512 rows). This keeps CPU cache lines warm while still bounding memory to a constant regardless of result size.
+The iterator uses a small fixed-size ring buffer (bounded, never unbounded: the row count is a capacity parameter, with the locked default of 64). This keeps CPU cache lines warm while still bounding memory to a constant regardless of result size.
 
 ---
 
@@ -86,8 +86,8 @@ Parameterized queries validated and constructed at compile time. No runtime quer
 
 The iterator model composes naturally with Yinz's auto-parallelization:
 
-- One thread streams rows off the wire into the ring buffer
-- N worker threads pull from that buffer and process rows in parallel
+- One task streams rows off the wire into the ring buffer
+- N worker tasks pull from that buffer and process rows in parallel
 - CPU count is the ceiling, not row count
 
 **Caveat**: the bottleneck is usually the database and network, not the CPU. Parallel row processing helps most when per-row computation is expensive. For simple read-and-write-through workloads, wire speed is the ceiling regardless of CPU parallelism.
@@ -96,15 +96,15 @@ The iterator model composes naturally with Yinz's auto-parallelization:
 
 ## INSERT Performance: The Bulk Seeding Problem
 
-GC pressure on bulk inserts (seeding millions of rows from an external API) is just as bad as on SELECT. The problem: intermediate model-instance objects created per row during INSERT aren't freed until GC runs. With multiple worker threads inserting in parallel, dead objects pile up faster than GC can collect them, causing main-thread GC pauses that stall everything.
+GC pressure on bulk inserts (seeding millions of rows from an external API) is just as bad as on SELECT. The problem: intermediate model records created per row during INSERT aren't freed until GC runs. With multiple worker tasks inserting in parallel, dead objects pile up faster than GC can collect them, causing main-task GC pauses that stall everything.
 
 ### What Yinz does instead
 
-**Ownership frees memory immediately.** When a batch finishes, its memory is freed at that exact instruction. No GC backlog, no pauses, no main thread involvement. Next batch starts clean.
+**Ownership frees memory immediately.** When a batch finishes, its memory is freed at that exact instruction. No GC backlog, no pauses, no main task involvement. Next batch starts clean.
 
-**No intermediate model layer.** The compiler generates a direct serializer for each type at compile time. Your shape value goes straight to wire bytes — no model-instance wrapper.
+**No intermediate model layer.** The compiler generates a direct serializer for each type at compile time. Your shape value goes straight to wire bytes — no model layer.
 
-**Result**: same batch sizes, same thread count — memory stays flat because each batch is deterministically freed the moment it's done.
+**Result**: same batch sizes, same task count — memory stays flat because each batch is deterministically freed the moment it's done.
 
 ### The Postgres COPY protocol (worth exploring)
 
@@ -139,9 +139,9 @@ quote.destroy()
 let found = db.find(Quote, { symbol: `AAPL` })
 ```
 
-The compiler generates `save()` and `destroy()` specifically for `Quote` at compile time — they compile to direct wire bytes for that type's INSERT/DELETE. No generic model instance layer underneath.
+The compiler generates `save()` and `destroy()` specifically for `Quote` at compile time — they compile to direct wire bytes for that type's INSERT/DELETE. No generic model layer underneath.
 
-**Open question**: change tracking (knowing which fields changed before `.save()`). Sequelize tracks this via dirty-field state on the model instance. Yinz's ownership model may offer a cleaner approach. Defer to design time.
+**Open question**: change tracking (knowing which fields changed before `.save()`). Sequelize tracks this via dirty-field state on the model record. Yinz's ownership model may offer a cleaner approach. Defer to design time.
 
 ---
 
@@ -274,7 +274,7 @@ Sequelize has no default query timeout. A hung query holds a connection indefini
 
 ### Deadlock auto-retry for transactions
 
-Deadlocks under high concurrency are expected behavior, not errors. Sequelize surfaces them as exceptions and leaves retry logic to the user. Yinz's transaction primitive should retry automatically on deadlock with configurable backoff strategy.
+Deadlocks under high concurrency are expected behavior, not errors. Sequelize surfaces them as thrown errors and leaves retry logic to the user. Yinz's transaction primitive should retry automatically on deadlock with configurable backoff strategy.
 
 ---
 
@@ -332,7 +332,7 @@ With schema-first types, the compiler knows the full schema at compile time. Que
 
 Each migration runs inside a single database transaction. If anything fails, the whole migration rolls back — the DB is left exactly as it was before the migration started. No partial state, no manual cleanup.
 
-Postgres and DuckDB both support transactional DDL natively (DuckDB is fully ACID, including for schema changes). If a non-transactional-DDL backend is added post-v1.0 (MySQL is the canonical example), the migration runner needs a separate code path that handles partial-failure recovery without transaction rollback — documented when that driver is added.
+Postgres and DuckDB both support transactional DDL natively (DuckDB is fully ACID, including for schema changes). If a non-transactional-DDL backend is added added later (MySQL is the canonical example), the migration runner needs a separate code path that handles partial-failure recovery without transaction rollback — documented when that driver is added.
 
 ### Pre-flight schema validation
 
@@ -358,7 +358,7 @@ Seeds should be safe to run multiple times without creating duplicates or errors
 
 ## Structured Runtime Errors
 
-Sequelize throws untyped exceptions with string error messages that must be caught and parsed manually. Every db call wrapped in try/catch, string matching on `.message` to figure out what went wrong — fragile and exhausting.
+Sequelize throws untyped errors with string messages that must be caught and parsed manually. Every db call guarded by hand, string matching on `.message` to figure out what went wrong — fragile and exhausting.
 
 Yinz uses the `errors` keyword to mark every database call that can fail:
 
@@ -385,9 +385,9 @@ Postgres error codes are a public specification — every 5-character code is do
 - `08006` (connection_failure) → "Lost connection to database" + suggest checking pool config
 - `40P01` (deadlock_detected) → "Transaction deadlock" + suggest retry or reorder operations
 
-The caller gets a typed, structured error they can pattern match on — no string parsing, no try/catch, no guessing what went wrong.
+The caller gets a typed, structured error they can pattern match on — no string parsing, no guessing what went wrong.
 
-**Compile-time vs runtime errors are different mechanisms but both structured.** Compile-time errors are the compiler's domain — location, message, suggestion, already formatted by the teaching-compiler. Runtime errors are the `DatabaseError` type — handled by the `errors` keyword, propagated up the call stack as a typed value. Same philosophy (WHAT/WHAT-INSTEAD/WHY), different layer.
+**Compile-time vs runtime errors are different mechanisms but both structured.** Compile-time errors are the compiler's domain — location, message, suggestion, already formatted by the teaching-compiler. Runtime errors are the `DatabaseError` type — handled by the `errors` keyword, passed up the call stack as a typed value. Same philosophy (WHAT/WHAT-INSTEAD/WHY), different layer.
 
 ---
 
@@ -411,17 +411,17 @@ Here `.raw` is the call surface; `sql\`...\`` is how the string is passed so the
 - Is `.raw` the right name? Candidates: `.sql`, `.execute`, `.exec`. `.raw` is short but doesn't convey "this returns typed rows."
 - If plain strings are also accepted (no `sql\`...\`` tag), is that a parallel-API violation per `stdlib-design.md` (one API per capability)? Likely yes — pick one form.
 
-The syntax decision belongs in the v0.10 execution plan's research phase. Whatever is chosen must be a single canonical form.
+The syntax decision belongs in the db module's design phase. Whatever is chosen must be a single canonical form.
 
-**IDE coloring (ships with v0.10)**:
+**IDE coloring**:
 
-The VSCode extension and LSP must provide SQL syntax coloring inside the embedded SQL construct. The LSP delivers this via embedded language injection — the same technique editors use for CSS-in-JS. The SQL content gets a SQL TextMate grammar scope injected at the boundaries of the construct. This is a v0.10 LSP feature.
+The VSCode extension and LSP must provide SQL syntax coloring inside the embedded SQL construct. The LSP delivers this via embedded language injection — the same technique editors use for CSS-in-JS. The SQL content gets a SQL TextMate grammar scope injected at the boundaries of the construct.
 
-**Formatter behavior (ships with v0.10)**:
+**Formatter behavior**:
 
 `ynz fmt` formats SQL inside the embedded construct following standard SQL indentation conventions. Specific requirement from Patrick:
 
-- The first SQL keyword (`INSERT INTO`, `SELECT`, `FROM`, `WHERE`, `GROUP BY`, etc.) is indented at the surrounding `const`-indentation + project-standard indent width (2 or 4 spaces — decided when the formatter is designed in v0.2-M3; the same standard applies here)
+- The first SQL keyword (`INSERT INTO`, `SELECT`, `FROM`, `WHERE`, `GROUP BY`, etc.) is indented at the surrounding `const`-indentation + project-standard indent width (2 or 4 spaces — decided when the formatter is designed; the same standard applies here)
 - Subsequent SQL lines follow standard SQL indentation relative to that baseline — column lists indented one level deeper than their keyword, `FROM`/`WHERE`/`GROUP BY` at the same level as `SELECT`, etc.
 
 Reference example (using 4-space indent, `const` at column 0):
@@ -479,7 +479,7 @@ Discussion seed: lock in the scope-binding API early so the whole stdlib is desi
 db.transact(function (tx) {
     let order = tx.find(Order, { id: 42 })
     order.status = `shipped`
-    order.save()
+    tx.save(order)
     // tx auto-commits on successful function exit, auto-rolls-back on error or panic
 })
 ```
@@ -526,26 +526,5 @@ The unifying surface needs design work. Strawman: `db.connect(...)` returns a `D
 - Transactions (transaction scope binding — see Discussion Points)
 - Connection pooling (Postgres-specific; N/A for DuckDB embedded)
 - Schema inference / compile-time schema validation
-- Additional drivers beyond DuckDB and Postgres (deferred until after v1.0 launch)
+- Additional drivers beyond DuckDB and Postgres (deferred until DuckDB + Postgres are stable)
 
----
-
-## v0.10+ Async I/O Surface
-
-The canonical deferral spec for async database operations lives in the feature registry:
-
-```
-registry/features.toml → [[deferred_tooling_feature]] name = "async-io-stdlib-intrinsics-v0-5"
-```
-
-That registry entry is the SSOT — this section is a cross-reference, not the authority.
-
-**Planned async surface (ships with v0.10 db module)**:
-
-- `db.queryAsync(sql, params) -> Array<T> errors` — non-blocking query; `wait db.queryAsync(...)` suspends the caller while the DB responds.
-- `db.findAsync(Shape, options) -> Array<Shape> errors` — non-blocking structured query.
-- All existing `db.*` methods get `*Async` versions for use inside `wait` call sites.
-
-These back onto Tokio I/O (for Postgres) or DuckDB's async query API (for DuckDB embedded). The state-machine ABI that makes `wait` work was validated in v0.3-M2 using the internal `__testFallibleAsync` intrinsic, which exercises the same errors-through-state-machine path that `db.queryAsync` will use.
-
-**Why deferred**: connection pool state management under suspension, error kinds (`DatabaseError` design), and the Postgres-vs-DuckDB ABI unification (discussed in "DuckDB-vs-Postgres surface unification" above) all belong to the v0.10 milestone where the full db surface is designed.

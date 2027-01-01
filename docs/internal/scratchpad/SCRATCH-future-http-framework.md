@@ -1,10 +1,10 @@
 ---
 name: "SCRATCH-future-http-framework"
-description: "Design notes locking the future Yinz stdlib HTTP server as supervised-by-default (isolated, auto-restarting request handlers), targeted for v0.3+ after v0.2 concurrency/supervisor/allocator stdlib basics ship."
+description: "Design notes locking the future Yinz stdlib HTTP server as supervised-by-default (isolated, auto-restarting request handlers); depends on the concurrency, supervisor and allocator stdlib basics."
 tags:
   - "yinz-compiler"
 created_at: "2026-05-14"
-updated_at: "2026-07-01"
+updated_at: "2027-01-01"
 status: "active"
 author: "patrick"
 metadata:
@@ -13,9 +13,11 @@ metadata:
 
 # HTTP Framework — Supervision by Default
 
-**Status**: Locked, v0.3+ implementation. Ships after v0.2 stdlib basics (concurrency, supervisor, allocators) are in.
+**Status**: Locked, not built. Depends on the stdlib basics (concurrency, supervisor helpers, allocators).
 
-User spec target: `spec/stdlib/network.md` (when implemented).
+User spec target: a stdlib network REF file (when implemented). The detailed network design lives in [`docs/internal/scratchpad/SCRATCH-stdlib-network.md`](SCRATCH-stdlib-network.md).
+
+The code blocks below are sketches of unbuilt syntax. They do not build today, so none is tagged `ynz`.
 
 ---
 
@@ -23,7 +25,7 @@ User spec target: `spec/stdlib/network.md` (when implemented).
 
 The Yinz stdlib HTTP server is **supervised by default**. Request handlers run in isolated `background` tasks. The accept loop is itself supervised — if it crashes, the framework restarts it. The user can override the supervision policy with explicit config, but the default is production-grade resilience.
 
-This applies the [supervisor meta-rule](SCRATCH-future-supervisor.md#supervisor--stdlib-helpers--default-supervision-rule): any stdlib API owning a long-running loop is supervised by default. HTTP is the canonical example.
+This applies the [supervisor meta-rule](SCRATCH-future-supervisor.md#default-supervision-rule-meta): any stdlib API owning a long-running loop is supervised by default. HTTP is the canonical example.
 
 ---
 
@@ -44,7 +46,9 @@ Every HTTP framework in every language eventually grows this. In Yinz, it's the 
 
 ### Basic (supervised by default)
 
-```ynz
+Sketch (does not build today):
+
+```text
 let server = server.listen(8080)
 server.handle(`/users`, getUsers)
 server.handle(`/orders`, placeOrder)
@@ -57,7 +61,7 @@ Behind the scenes:
 
 The IDE shows muted hints indicating the supervision policy:
 
-```ynz
+```text
 let server = server.listen(8080)
 //          ^ muted: ` (supervised: per-request isolation, restart accept loop on panic)`
 //            hover-tooltip explains the default and shows how to customize
@@ -65,10 +69,12 @@ let server = server.listen(8080)
 
 ### Custom supervision policy
 
-```ynz
+Sketch (does not build today):
+
+```text
 let server = server.listen(8080, supervise: {
-  onPanic: (e: Panic, request: Request) => {
-    alerting.page(`HTTP handler crashed`, e, request.method, request.path)
+  onPanic: (panicInfo: Panic, request: Request) => {
+    alerting.page(`HTTP handler crashed`, panicInfo, request.method, request.path)
   },
   maxAcceptRestarts: 100,
   acceptBackoff: 1.second,
@@ -79,7 +85,9 @@ The `supervise` config option overrides specific behaviors. Unspecified fields f
 
 ### Disabling supervision (advanced — strongly discouraged)
 
-```ynz
+Sketch (does not build today):
+
+```text
 let server = server.listen(8080, supervise: false)
 //                                        ^ panics now bubble up to main
 ```
@@ -114,10 +122,10 @@ Request ID: <correlation-id>
 
 In dev mode (`ynz run` not `ynz build --release`), the response includes the panic message and stack trace for debugging. In release mode, only "Internal Server Error" + request ID is returned — full panic info goes to the server log.
 
-Users can override the default 500 handler:
+Users can override the default 500 handler. Sketch (does not build today):
 
-```ynz
-let server = server.listen(8080, on500: (e: Panic, request: Request) -> Response {
+```text
+let server = server.listen(8080, on500: (panicInfo: Panic, request: Request) -> Response {
   // custom error response — log to monitoring, return a custom error page, etc.
 })
 ```
@@ -138,28 +146,20 @@ Each of these gets a similar API: default supervision, optional `supervise:` con
 
 ---
 
-## v0.3+ Implementation notes
+## Implementation notes
 
-Depends on v0.2 stdlib basics (concurrency, supervisor helpers, allocators).
+Depends on the stdlib basics (concurrency, supervisor helpers, allocators).
 
-The v0.3+ milestone plan must address:
+The implementation plan must address:
 
-- Protocol support: HTTP/1.1 baseline, HTTP/2 for v1.0?, HTTP/3 (QUIC) as a separate milestone?
+- Protocol support: HTTP/1.1 baseline, HTTP/2?, HTTP/3 (QUIC) as a separate piece of work?
 - TLS: built-in via system libraries, or stdlib? `https.listen()` separate from `server.listen()`?
-- Routing: simple ``server.handle(`/path`, handler)`` for v0.3, more advanced patterns (path params, middleware chains) later?
+- Routing: simple ``server.handle(`/path`, handler)`` first, more advanced patterns (path params, middleware chains) later?
 - Performance: zero-copy from network buffer to handler? Sendfile for static assets?
 - Static file serving: bundled in `server`, or separate `static.serve()` module?
 - Middleware ordering: how does user compose multiple middleware? Chain syntax? Decorator-style?
 
-These are stdlib design questions — [`docs/internal/scratchpad/SCRATCH-stdlib-network.md`](SCRATCH-stdlib-network.md) is the right place for the detailed design. This doc is the supervision-by-default contract; everything else can be designed when the milestone is scheduled.
-
----
-
-## Why this is v0.3+, not v0.2
-
-v0.2 ships: stdlib basics, concurrency, supervisor helpers, allocators. An HTTP framework needs all of those plus protocol parsing, routing, TLS, etc. Adding it to v0.2 would balloon scope.
-
-Locking the SUPERVISION-BY-DEFAULT design now (v0.1) means when v0.3 starts on HTTP, the supervision question is already answered. The v0.3 milestone plan can focus on protocol, routing, TLS — not re-relitigate supervision.
+These are stdlib design questions — [`docs/internal/scratchpad/SCRATCH-stdlib-network.md`](SCRATCH-stdlib-network.md) is the right place for the detailed design. This doc is the supervision-by-default contract.
 
 ---
 

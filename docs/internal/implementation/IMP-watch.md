@@ -25,7 +25,7 @@ Cross-references: [`docs/internal/implementation/IMP-compiler.md`](IMP-compiler.
 
 **Architecture: daemon (locked)**
 
-One long-running process holds one `CompilerDb` instance. File events mutate `SourceFile.text` salsa inputs via `WatchDb`. Salsa invalidates downstream queries automatically. Sub-second target depends on this daemon pattern. No process-per-build design was considered; the per-salsa-DB overhead would defeat the sub-second requirement.
+One long-running process holds one `CompilerDb` instance. File events mutate `SourceFile.text` salsa inputs via `WatchDb`. Salsa invalidates downstream queries automatically. Sub-second target depends on this daemon pattern. A process per build would pay the salsa start-up cost on every save, which defeats the sub-second target.
 
 **Default behavior: build + run (locked)**
 
@@ -39,7 +39,7 @@ Each rebuild cycle clears the terminal before printing the new status. Pass `--n
 
 ## Crate Layout
 
-`crates/ynz-watch/` holds the watch daemon implementation. `crates/ynz-driver/src/watch.rs` is a thin shim that parses CLI args and calls `ynz_watch::run(config)`. This mirrors the `ynz-lsp` (M2) and `ynz-fmt` (M3) crate organization.
+`crates/ynz-watch/` holds the watch daemon implementation. `crates/ynz-driver/src/watch.rs` is a thin shim that parses CLI args and calls `ynz_watch::run(config)`. This mirrors the `ynz-lsp` and `ynz-fmt` crate organization.
 
 ```
 crates/ynz-watch/
@@ -73,8 +73,8 @@ crates/ynz-watch/
 ## File Watcher Integration
 
 **Crates (locked versions)**:
-- `notify = "8"` (8.2.0 current stable; 9.0.0-rc.* rejected — still rc)
-- `notify-debouncer-mini = "0.7"` (0.7.0 current stable; compatible with notify 8)
+- `notify = "8"`
+- `notify-debouncer-mini = "0.7"` (compatible with notify 8)
 
 **Cross-platform**:
 | OS | Backend |
@@ -84,7 +84,13 @@ crates/ynz-watch/
 | Windows | ReadDirectoryChangesW |
 | Network mounts (NFS, SSHFS, Docker volumes) | Falls back to polling |
 
-When polling mode is detected at startup, watch prints: `"ynz watch is using filesystem polling on this mount; rebuild may lag"`.
+When polling mode is detected at startup, watch prints:
+
+```
+WHAT: ynz watch is using filesystem polling on this mount, so a rebuild can start late.
+WHAT INSTEAD: Keep the project on a local disk if you need rebuilds right after a save.
+WHY: Network mounts (NFS, SSHFS, Docker volumes) send no file-change events, so watch has to check the files on a timer.
+```
 
 **Editor-save patterns**:
 
@@ -102,7 +108,12 @@ Watch uses `notify-debouncer-mini` as the ONLY coalescing mechanism. There is NO
 **File removal handling**:
 
 When a watched `.ynz` file disappears mid-watch:
-1. Watch logs: `"path/to/foo.ynz vanished; watch continues, will re-pick-up on re-creation"`
+1. Watch prints:
+   ```
+   WHAT: path/to/foo.ynz vanished, so watch keeps its last known text.
+   WHAT INSTEAD: Re-create the file to resume, or press Ctrl+C to stop.
+   WHY: Editors often delete and re-create a file when they save, so watch waits for it instead of stopping.
+   ```
 2. Emits JSON `file-removed` event (in `--json` mode)
 3. Watch does NOT crash
 4. Shadow source state retains last-known text for the missing file (next rebuild uses shadow)
@@ -110,7 +121,7 @@ When a watched `.ynz` file disappears mid-watch:
 
 **Symlinks: follow (locked)**
 
-Consistent with `ynz fmt` (M3). Watch resolves symlinks via `notify`'s default behavior. Symlink target swap mid-watch is NOT specially handled — notify delivers whatever events it delivers for the swap. Documented: if you swap a symlink's target while watching, restart `ynz watch` for guaranteed correct behavior.
+Consistent with `ynz fmt`. Watch resolves symlinks via `notify`'s default behavior. Symlink target swap mid-watch is NOT specially handled — notify delivers whatever events it delivers for the swap, so restart `ynz watch` after swapping a symlink's target.
 
 ---
 
@@ -189,7 +200,7 @@ Watch flushes its status line BEFORE child stdout begins streaming. On next rebu
 
 **Tempdir for compiled binary**: `$TMPDIR/ynz-watch-<pid>-<seq>/`. Old tempdir cleaned on next iteration; all cleaned via Drop on watch exit.
 
-**Windows note (locked, documented limitation)**: On Windows, Ctrl+C immediately terminates the child via TerminateProcess; in-flight writes (file handles, partial stdout flushes) may be lost. This is fundamental to Windows' lack of POSIX signals, not a watch-specific bug.
+**Windows note (locked)**: On Windows, Ctrl+C immediately terminates the child via TerminateProcess, because Windows has no POSIX signals; in-flight writes (file handles, partial stdout flushes) may be lost.
 
 ---
 
@@ -199,11 +210,9 @@ Watch flushes its status line BEFORE child stdout begins streaming. On next rebu
 
 **Timestamp format (locked)**: RFC 3339 UTC with milliseconds. Example: `"2026-05-20T14:30:00.123Z"`. Regex: `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$`. Locale-independent; downstream parsers handle timezone conversion.
 
-**Schema version (locked)**:
-- Pre-v0.2.0: `"schema_version": "v0.2-m4-unstable"` — announces the mutable status. Schema may change between intermediate milestone tags; consumers must pin to a specific Yinz binary version.
-- Post-v0.2.0 final: suffix drops to `"v0.2"`; semver applies to schema field additions/removals.
+**Schema version (locked)**: every event carries `"schema_version": "v0.2-m4-unstable"`. The schema may change in any release; consumers pin a specific Yinz binary version.
 
-### Event Schema (v0.2-m4-unstable)
+### Event Schema
 
 ```jsonc
 // Every event includes these three fields:
@@ -257,9 +266,9 @@ Consumers can rely on these ordering guarantees:
 
 If the downstream consumer pipe closes (e.g., `ynz watch --json | jq .` and `jq` exits), watch detects `EPIPE` on the next write. Response: emit `WatchShutdown { reason: "pipe-closed" }` to stderr as a last-ditch message, drop child, exit code 0. NOT a crash; clean termination.
 
-### `yinz.toml` edits ignored (locked, documented limitation)
+### `yinz.toml` edits ignored (locked)
 
-The `notify` watcher subscribes to `.ynz` files only. `yinz.toml` is read once at watch boot. Edits to `yinz.toml` (adding files, changing project config) do NOT trigger a rebuild or re-discovery. Restart `ynz watch` to pick up `yinz.toml` changes. Tracked in v0.5 package-manager milestone as `watch-yinz-toml-reload`.
+The `notify` watcher subscribes to `.ynz` files only. `yinz.toml` is read once at watch boot. Edits to `yinz.toml` (adding files, changing project config) do NOT trigger a rebuild or re-discovery. Restart `ynz watch` to pick up `yinz.toml` changes.
 
 ---
 
@@ -300,11 +309,9 @@ After every rebuild, sample process RSS via `memory-stats = "1.2"` crate.
 
 **Hard-stop message (locked WHAT/WHAT-INSTEAD/WHY)**:
 ```
-WHAT: ynz watch hit 4GB memory; this is the safety stop.
-WHAT INSTEAD: Run `ynz watch <args>` to restart.
-WHY: If this happens frequently, set YNZ_WATCH_REBUILD_AFTER=200 (default 500)
-     to rebuild the compiler state more often. This releases accumulated
-     salsa cache memory more frequently.
+WHAT: ynz watch hit 4GB memory, so it stopped.
+WHAT INSTEAD: Run `ynz watch <args>` to restart. If this happens often, set YNZ_WATCH_REBUILD_AFTER=200 (default 500) to rebuild the compiler state more often.
+WHY: Watch keeps compiler results in memory between saves, and they add up over a long session. Stopping is safer than letting the machine run out of memory.
 ```
 
 **RSS poll failure**: if `memory_stats()` returns `None` (platform doesn't support polling): emit `MemoryUnavailable` JSON event once, set an internal flag, continue without the hard-stop safety net. Watch does not crash.
@@ -321,7 +328,7 @@ WHY: If this happens frequently, set YNZ_WATCH_REBUILD_AFTER=200 (default 500)
 | RSS polling | `/proc/self/status` (via `memory-stats`) | mach `task_info` (via `memory-stats`) | `GetProcessMemoryInfo` (via `memory-stats`) |
 | Clear screen | ANSI `\x1b[2J\x1b[H` | Same | Same (if terminal supports ANSI) |
 
-**Windows graceful-shutdown limitation** (documented, not a bug): Windows has no POSIX signals. Ctrl+C sends `CTRL_C_EVENT` to the console; watch kills the child via `TerminateProcess` which is immediate (no grace period). In-flight I/O in the child (partial file writes, network buffers) may be lost. This is fundamental to Windows' architecture. Tracked in `todos.md` as `watch-windows-validation` for when Yinz formally supports Windows.
+**Windows graceful shutdown**: Windows has no POSIX signals. Ctrl+C sends `CTRL_C_EVENT` to the console; watch kills the child via `TerminateProcess` which is immediate (no grace period). In-flight I/O in the child (partial file writes, network buffers) may be lost.
 
 ---
 
@@ -329,9 +336,9 @@ WHY: If this happens frequently, set YNZ_WATCH_REBUILD_AFTER=200 (default 500)
 
 **Default window**: 100ms (configurable via `YNZ_WATCH_DEBOUNCE_MS`).
 
-Rationale: editor save sequences typically settle within 50ms (empirical: VS Code atomic-write on macOS takes ~30ms). 100ms is conservative without feeling laggy. Matches `cargo-watch` default.
+Rationale: editor save sequences settle within 50ms, and 100ms leaves margin without feeling laggy.
 
-**Why `notify-debouncer-mini` instead of rolling our own**: established crate, single-purpose, well-tested cross-platform, compatible with notify 8. Rolling our own would duplicate well-understood logic and add CI surface.
+**Why `notify-debouncer-mini`**: it is a single-purpose, cross-platform crate compatible with notify 8, so watch does not duplicate its logic.
 
 ---
 
@@ -347,7 +354,7 @@ Rationale: editor save sequences typically settle within 50ms (empirical: VS Cod
 
 **No `yinz.toml` in project mode**: emits `watch-no-yinz-toml` diagnostic and exits code 2.
 
-**`yinz.toml` edits during watch**: ignored until restart. Watch subscribes only to `.ynz` files. See locked limitation above.
+**`yinz.toml` edits during watch**: ignored until restart. Watch subscribes only to `.ynz` files.
 
 ---
 
@@ -378,37 +385,9 @@ Rationale: editor save sequences typically settle within 50ms (empirical: VS Cod
 
 ---
 
-## Future-Proofing
+## Tuning Is by Environment Variables Only
 
-### Interactive commands (deferred to v0.3+)
-
-Press `r` to trigger manual rebuild, `q` to quit, etc. Not in M4 — M4 ships a non-interactive loop only. Design pointer: when this ships, the key-reading loop belongs in `event_loop.rs` alongside the file-event loop, not as a separate thread. Registered in [`registry/features.toml`](../../../registry/features.toml) as `ynz-watch-interactive-commands`.
-
-### Config file
-
-Decided: a per-watch config file (`.ynzwatch.toml`) rejected; tuning is by env vars only. Registered in [`registry/features.toml`](../../../registry/features.toml) as `ynz-watch-config-file` (rejection, not deferral).
-
-### `yinz.toml` hot-reload (deferred to v0.5)
-
-Watch currently reads `yinz.toml` once at boot. Hot-reload (picking up file additions, project config changes without restart) defers to the v0.5 package-manager milestone. Registered in `todos.md` as `watch-yinz-toml-reload`.
-
-### LSP shared daemon (deferred to v0.3+)
-
-`ynz-watch` and `ynz-lsp` each hold an independent `CompilerDb`. Potential shared-daemon architecture (one DB, two event consumers) deferred to v0.3+. Registered in `todos.md` as `watch-lsp-shared-daemon`.
-
----
-
-## Measurement (Phase 6)
-
-Performance ceilings are measured in Phase 6 against the following protocol (the performance invariants):
-
-- **Hardware**: GitHub Actions `ubuntu-latest` runner
-- **Build profile**: release
-- **Fixtures**: `crates/ynz-watch/benches/fixtures/perf_500.ynz`, `perf_5000.ynz`, `perf_project/`
-- **Sample protocol**: 10 cold + 100 warm runs; report p50 + p99 of warm runs
-- **Source**: `--json` mode `BuildStart`/`BuildEnd` timestamps
-
-Phase 6 results will be filled in here after measurement.
+A per-watch config file (`.ynzwatch.toml`) is rejected; tuning is by the environment variables above. Registered in [`registry/features.toml`](../../../registry/features.toml) as `ynz-watch-config-file`.
 
 ---
 
@@ -416,11 +395,11 @@ Phase 6 results will be filled in here after measurement.
 
 - [`docs/internal/implementation/IMP-compiler.md`](IMP-compiler.md) — salsa architecture; quick-start watch summary
 - [`docs/internal/implementation/IMP-compiler-language.md`](IMP-compiler-language.md) — salsa-first architecture; "Salsa: one pipeline for CLI and LSP" section
-- [`docs/internal/implementation/IMP-feature-registry.md`](IMP-feature-registry.md) — SSOT for deferred tooling features registered from M4
+- [`docs/internal/implementation/IMP-feature-registry.md`](IMP-feature-registry.md) — SSOT for the registry of keywords, jargon and tooling features
 - [`docs/internal/implementation/IMP-lsp.md`](IMP-lsp.md) — parallel daemon (ynz-lsp); no shared code with watch (independent daemons)
 - [`docs/reference/REF-teaching-mission.md`](../../reference/REF-teaching-mission.md) — WHAT/WHAT-INSTEAD/WHY format watch diagnostics use
 - [`docs/reference/REF-compiler-errors.md`](../../reference/REF-compiler-errors.md) — banned-jargon source-of-truth; watch must not emit banned words
-- [`docs/internal/implementation/IMP-versioning.md`](IMP-versioning.md) — pre-v1.0 breaking-change policy; `--json` schema version strategy
-- [`registry/features.toml`](../../../registry/features.toml) — `ynz-watch-interactive-commands`, `ynz-watch-config-file` deferred entries
+- [`docs/internal/implementation/IMP-versioning.md`](IMP-versioning.md) — versioning policy
+- [`registry/features.toml`](../../../registry/features.toml) — `ynz-watch-config-file` entry
 - [`docs/internal/implementation/IMP-lsp.md`](IMP-lsp.md) — daemon-with-CompilerDb pattern reference
 - [`docs/internal/implementation/IMP-fmt.md`](IMP-fmt.md) — library + CLI shape reference

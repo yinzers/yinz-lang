@@ -1,6 +1,6 @@
 ---
 name: "IMP-errors"
-description: "Design rationale for Yinz's 'errors' keyword-based error handling (no try/catch, no Result types) and its flow-sensitive auto-propagation rules."
+description: "Design rationale for Yinz's 'errors' keyword-based error handling (no try/catch, no Result types) and its auto-propagation rules."
 tags:
   - "yinz-compiler"
 created_at: "2026-05-12"
@@ -29,7 +29,7 @@ Decided: try/catch, Result types and the `?` operator rejected.
 
 ---
 
-## An Ignored Failure Does Not Compile (designed, not built)
+## An Ignored Failure Does Not Compile
 
 A failure is handled, passed up to the caller, or given a fallback. It is never dropped. Golden Rule 2: "No silent runtime failure."
 
@@ -37,26 +37,24 @@ A failure is handled, passed up to the caller, or given a fallback. It is never 
 |---|---|---|
 | Plain function | checked (`.failed()`) or given a fallback (`.or(default)`) | compiles |
 | Plain function | a bare statement, or bound by a `let` that is never read | **compile error** |
-| `errors` function | a bare statement | the failure goes up to the caller, as a bare `send` does today |
+| `errors` function | a bare statement | the failure goes up to the caller |
 | `errors` function | bound by a `let` that is never read | **compile error**: no later use exists to carry the failure up |
 
 The error follows the three-part teaching format and names the three ways to handle the failure: mark the function `errors`, give a fallback, or check `.failed()`.
 
-**What ships today:** the checker refuses an `errors` result only where its success value is used (printed, or passed as an argument). The `Stmt::Expr` arm of `check_stmts` in `crates/ynz-typeck/src/check.rs` runs `infer_expr` on a bare call and records an exit edge only for a channel `send` in an `errors` function, so a bare call in a plain function compiles with no diagnostic, and an unused `let` compiles with only the `unused-variables` warning, whose advice (delete `let unused =`) leaves a bare call. A bare `send` on a closed channel in a plain function is the same hole.
-
-**Not decided here:** the word for a deliberate discard (a failure the caller knowingly drops, such as a `send` to a channel that may be closed). Until Chief confirms that word, the design names none: a caller handles the failure, passes it up or gives a fallback.
+A failure the caller knowingly drops, such as a `send` to a channel that may be closed, is written with `ignoreFailure` (approved by Chief; its exact form belongs to the replacement design for `errors`, #4731).
 
 **Cost:** compile time only. One check per function body, incremental per function through the same flow facts as `.failed()`. No runtime part, so it works in `--kernel`. The emitted code does not change. A `Maybe` result left unread stays legal: absence is a normal outcome, not a failure.
 
 ---
 
-## Auto-Propagation: Flow-Sensitive Narrowing
+## Auto-Propagation
 
-Inside an `errors` function, calls to other `errors` functions return the error-capable form. The compiler decides whether to **auto-propagate** or **let the user handle the error** based on flow-sensitive analysis of how the variable is used.
+Inside an `errors` function, calls to other `errors` functions return the error-capable form. The compiler decides whether to **auto-propagate** or **let the user handle the error** based on how the variable is used further down the function.
 
 **The rule:**
-- If the user calls `.failed()`, `.message`, or other error-inspection methods on the variable BEFORE using the success value, auto-propagation is suppressed for that variable — the user has taken responsibility.
-- If the user uses the success value (passes it to another function, reads a field, calls a function on it via UFCS) WITHOUT first checking the error state, the compiler inserts auto-propagation at that point and narrows the variable to its success type from there forward.
+- If the user calls `.failed()`, `.message`, or other error-inspection methods on the variable BEFORE using the success value, auto-propagation is suppressed for that variable: the user has taken responsibility.
+- If the user uses the success value (passes it to another function, reads a field, calls a function on it via UFCS) WITHOUT first checking the error state, the compiler inserts auto-propagation at that point, and from there forward the variable is its success type.
 
 **Examples:**
 
@@ -77,52 +75,35 @@ function loadConfigWithLog() -> Config errors {
     log.warn(`config missing: ${raw.message}`)
     return Config.default()
   }
-  return parseConfig(raw)                    // raw narrowed to String after the if
+  return parseConfig(raw)                    // raw is a plain String after the if
 }
 ```
 
-**Compile error when ordering is wrong — designed, not built.** The design: a `.failed()` check that comes after the success value was used is a compile error ("check-after-use"), because the variable is already narrowed to its success type:
+**Compile error when ordering is wrong.** A `.failed()` check that comes after the success value was used is a compile error ("check-after-use"), because the variable is already its success type:
 
 ```ynz
 function loadConfig() -> Config errors {
   let raw = readFile(`config.txt`)
   let parsed = parseConfig(raw)              // raw auto-propagated here
-  if (raw.failed()) { ... }                  // ← designed to be a compile error
+  if (raw.failed()) { ... }                  // ← compile error
 }
-// DESIGNED ERROR (not emitted today): raw was auto-propagated on line 3 (parseConfig(raw)).
-//                After auto-propagation, raw is narrowed to String and no
-//                longer has .failed(). To handle the error before propagating,
-//                move the .failed() check above the parseConfig() call.
+// ERROR: raw was auto-propagated on line 3 (parseConfig(raw)).
+//        After auto-propagation, raw is a plain String and no
+//        longer has .failed(). To handle the error before propagating,
+//        move the .failed() check above the parseConfig() call.
 ```
-
-What ships: the checker records which variables were auto-propagated (`errors_consumed` in `crates/ynz-typeck/src/check.rs`), but nothing reads that set to report a diagnostic, so the check-after-use error is not raised. The same holds for the "check-after-use" row of `IMP-narrowing.md`.
 
 **Decided: the hybrid (lazy under the hood, eager in feel).** Auto-propagation happens by default, and you can opt out by checking first; pure eager propagation and pure lazy error-capable variables are rejected.
 
-**Implementation note:** This is flow-sensitive narrowing — the same machinery the type checker already uses for `Maybe<T>` (after `if (item.exists())`, `item` narrows to `T`). Salsa handles flow-typing well. No new infrastructure needed.
+**Mechanism:** the same machinery the type checker uses for `Maybe<T>` (after `if (item.exists())`, `item` is a plain `T`); see [`IMP-narrowing.md`](IMP-narrowing.md).
 
 **Same method set everywhere:** `.failed()`, `.message`, `.or(default)` work both inside and outside `errors` functions. One mental model, two contexts. The compiler picks behavior based on what the user wrote, not based on where they wrote it.
 
 ---
 
-## Custom Error Handler — `setErrorHandler` (designed, not built)
-
-`setErrorHandler(handler)` replaces the default top-level behavior (print the trace, exit 1) with a function the program supplies. The handler receives the error value described below and typically logs `.message` and `.trace` and reports to monitoring:
-
-```ynz
-setErrorHandler(error => {
-  log.error(error.message)
-  log.error(error.trace)
-})
-```
-
-`setErrorHandler` has no registry entry, typeck rule or runtime support today, so a program that calls it does not build. The default handler is the only top-level behavior that ships. It is called from `main()` before any error can occur (see [`IMP-main-entry.md`](IMP-main-entry.md) and [`IMP-config.md`](IMP-config.md), where it sits with the other runtime-behavior setters).
-
----
-
 ## Error Object Shape
 
-When an error reaches a custom handler (`setErrorHandler`, designed) or propagates to the top, it carries:
+When an error propagates to the top, it carries:
 
 - `.message` — human-readable description (String)
 - `.suggestions` — array of human-readable next steps (Array<String>, may be empty)
@@ -133,7 +114,7 @@ When an error reaches a custom handler (`setErrorHandler`, designed) or propagat
 
 ---
 
-## M7 Frame Shape (Locked)
+## Frame Shape
 
 ```ynz
 shape Frame {
@@ -149,7 +130,7 @@ shape Frame {
 
 ---
 
-## M7 SourceLoc Shape (Locked)
+## SourceLoc Shape
 
 ```ynz
 shape SourceLoc {
@@ -162,7 +143,7 @@ shape SourceLoc {
 
 ---
 
-## M7 Frame Stack Mechanism (Locked)
+## Frame Stack Mechanism
 
 **Thread-local `Array<Frame>` capped at 1024 frames.**
 
@@ -172,25 +153,29 @@ At `ynz_error_new()`: snapshot the current thread-local frame stack into the err
 
 Auto-propagation re-uses the snapshot — no re-capture at each propagation site. The error carries the trace from where it was created.
 
-**Overflow behavior:** the 1024th push records the last useful frame. The 1025th push and onward are dropped. When the error surfaces, an additional sentinel Frame with `line: none` is appended marking the truncation point. Silent truncation — the user still sees the top and bottom of the stack.
+**Overflow behavior:** the stack keeps the first 1024 frames and drops every push past that. When the error surfaces, a sentinel Frame with `line: none` is appended after the kept frames to mark the truncation point, so the truncation is never silent.
 
-**Trace capture is compile-time emitted, NOT libunwind.** Each `errors` function gets a `static FRAME_INFO: FrameInfo = { file: __FILE__, line: __LINE__, function: __NAME__ }` global at the IR level; entry emits `ynz_frame_push(&FRAME_INFO)`. This keeps M7 hermetic from the system unwinder ABI.
+**Trace capture is emitted by the compiler, not read from the system unwinder.** Each `errors` function entry calls `ynz_frame_push` with its file, line and function as static strings, and every return path calls `ynz_frame_pop`. This keeps the trace independent of the system unwinder ABI.
 
-**LLVM IR representation of Frame:** `{ file: *u8, line: { tag: i8, padding: 7 bytes, value: i64 }, function: *u8 }` = 32 bytes total (16-byte aligned). Uses M5's existing `Maybe<Int>` lowering `{ tag: i8, padding: 7 bytes, value: i64 }` — no new representation.
+**LLVM IR representation of Frame:** `{ file: *u8, line: { tag: i8, padding: 7 bytes, value: i64 }, function: *u8 }` = 32 bytes total (16-byte aligned). The line uses the existing `Maybe<Int>` lowering `{ tag: i8, padding: 7 bytes, value: i64 }`, with no new representation.
+
+**Kernel:** the frame stack is a thread-local list in `ynz-runtime` and each error snapshot allocates on the heap, so the trace needs the runtime. Whether `--kernel` builds keep `errors` traces is not specified.
+
+**Cost:** one thread-local push and pop per call of an `errors` function, and one heap allocation of the frame snapshot per error created. A Rust `Result` needs neither, so this costs more than the Rust baseline.
 
 ---
 
-## M7 `.message` Access Guard (Safety Invariant)
+## `.message` Access Guard (Safety Invariant)
 
-`.message` (and `.suggestions`, `.trace`, `.source`) access requires the binding to be flow-narrowed to the "failed" state — i.e., inside the true-branch of an `if (x.failed())` check, or after an early-return on `not x.failed()`. Direct `err.message` without flow-narrowing is a compile error.
+`.message` (and `.suggestions`, `.trace`, `.source`) access requires the binding to be known as failed — i.e., inside the true-branch of an `if (x.failed())` check, or after an early-return on `not x.failed()`. Direct `err.message` without that check is a compile error.
 
-This uses M6's narrowing infrastructure extended with a new "errors-capable" narrowing fact (parallel to `Maybe<T>`'s exists-fact). See [`docs/internal/implementation/IMP-narrowing.md`](IMP-narrowing.md) for the added rows.
+This uses the same flow rules as `Maybe<T>`, with an "errors-capable" fact beside `Maybe<T>`'s exists-fact. See [`docs/internal/implementation/IMP-narrowing.md`](IMP-narrowing.md) for the rows.
 
 ---
 
 ## Typed Stdlib Errors
 
-Stdlib modules define first-class error types with domain-specific fields — not just string messages. Callers pattern-match on the error type to handle specific failure modes. No string parsing, no try/catch, no guessing.
+Stdlib modules define their own error shapes with domain-specific fields — not just string messages. Callers read the error's fields to handle specific failure modes. No string parsing, no try/catch, no guessing.
 
 Example from the db module:
 
@@ -212,10 +197,7 @@ This is the runtime equivalent of the compiler's WHAT/WHAT-INSTEAD/WHY diagnosti
 
 ---
 
-## Implementation Note (for M7)
+## What the `errors` Keyword Must Support
 
-The `errors` keyword, flow-sensitive auto-propagation, and cascades are scheduled for **M7** ([`docs/internal/scratchpad/SCRATCH-stdlib-database.md`](../scratchpad/SCRATCH-stdlib-database.md) is already written against this contract). When implementing M7:
-
-- The base error shape above (`message`, `suggestions`, `trace`, `source`) must be the foundation the `errors` keyword surfaces to callers via `.message`, `.suggestions`, etc.
-- Typed stdlib errors (like `DatabaseError`) are additive on top of the base — the `errors` keyword must support domain-specific error types, not just a single generic error shape.
-- See [`docs/internal/scratchpad/SCRATCH-stdlib-database.md`](../scratchpad/SCRATCH-stdlib-database.md) → "Structured Runtime Errors" for the first concrete example of a typed stdlib error this design must support.
+- The base error shape above (`message`, `suggestions`, `trace`, `source`) is the foundation the `errors` keyword surfaces to callers via `.message`, `.suggestions` and the rest.
+- Typed stdlib errors (like `DatabaseError`) are additive on top of the base: the `errors` keyword supports domain-specific error shapes, not one generic shape. [`SCRATCH-stdlib-database.md`](../scratchpad/SCRATCH-stdlib-database.md) ("Structured Runtime Errors") is the first concrete example.

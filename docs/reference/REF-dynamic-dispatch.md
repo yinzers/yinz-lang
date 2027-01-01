@@ -102,7 +102,7 @@ Output:
 [Cancel]
 ```
 
-A list of `dynamic` items supports `add`, `count` and a `for` loop. Other list functions are not available yet.
+A list of `dynamic` items supports `add`, `count` and a `for` loop. Other list functions do not work on a list of `dynamic` items.
 
 ---
 
@@ -114,7 +114,7 @@ Putting a shape into a `dynamic` local or list hands it over, like any other sto
 
 ---
 
-## What a `dynamic` value cannot do yet
+## What a `dynamic` value cannot do
 
 Each of these is a compile error that says what to write instead.
 
@@ -125,9 +125,7 @@ Each of these is a compile error that says what to write instead.
 - **Be called inside a function that can pause** (one that uses `wait` or `sleep`).
 - **Use a contract with `give self`.** Change the contract to `share self` or `lend self`.
 
-These ship in a later version.
-
-One more is permanent: a contract that writes `Self` after its first parameter can never be `dynamic`. A comparison such as `compare(share self, share other: Self)` needs both values to be the same kind, and a `dynamic` value could hide two different kinds. Write a generic function with `follows` instead (`function findMax<T follows Comparable>(...)`). Each list then holds one kind, and `findMax` is made again for each kind.
+A contract that writes `Self` after its first parameter cannot be `dynamic`. A comparison such as `compare(share self, share other: Self)` needs both values to be the same kind, and a `dynamic` value could hide two different kinds. Write a generic function with `follows` instead (`function findMax<T follows Comparable>(...)`). Each list then holds one kind, and `findMax` is made again for each kind.
 
 ---
 

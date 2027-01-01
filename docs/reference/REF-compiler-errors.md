@@ -194,9 +194,9 @@ RUNTIME ERROR: Int overflow in '+' at src/main.ynz:12:5
 
 **A good suggestion** tells you what to write and why it helps. For `sleepBlocking` in a program with a scheduler:
 
-- **WHAT:** `` `sleepBlocking` parks the current thread — it sits idle and runs nothing else until the time is up. ``
-- **WHAT TO DO INSTEAD:** ``Write `wait sleep(100)` — your function pauses just the same, but the thread stays free to run other tasks.``
-- **WHY:** `wait sleep` hands the thread back to the scheduler during the pause. `sleepBlocking` keeps the thread parked doing nothing.
+- **WHAT:** `` `sleepBlocking` stops everything while it sleeps — nothing else runs until the time is up. ``
+- **WHAT TO DO INSTEAD:** ``Write `wait sleep(100)` — your function pauses just the same, but other tasks keep running.``
+- **WHY:** `wait sleep` lets other tasks run during the pause. `sleepBlocking` keeps everything idle.
 
 ---
 

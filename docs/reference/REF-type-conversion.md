@@ -21,7 +21,7 @@ Convert between types using dot functions. There is no cast keyword. Type `.to` 
 
 These give you a value without a `Maybe`. One of them, `.toNumber()` on a `Float`, stops the task for a `Float` with no real value (see below).
 
-```
+```ynz
 // Number conversions
 let price: Number = 42.7
 let priceAsFloat = price.toFloat()    // 42.7 as a Float
@@ -45,7 +45,7 @@ let activeText = isActive.toString()        // `true`
 
 A `Float` converts to the digits it prints: `0.1` becomes the `Number` `0.1`, and a `Float` that already rounded, such as two `Float` values `0.1` and `0.2` added together, becomes `0.30000000000000004`. A `Float` that holds no real value (not a number, or infinity) has no `Number` to become, so `.toNumber()` stops the task with an error. Check the value first:
 
-```
+```ynz
 let reading: Float = 9.81
 if (reading >= Float.min and reading <= Float.max) {
   let converted = reading.toNumber()
@@ -59,7 +59,7 @@ if (reading >= Float.min and reading <= Float.max) {
 
 Turning text into a number can fail if the text isn't a valid number. Turning a `Number` or a `Float` into an `Int` can fail too, because the value might be too big for an `Int`. These conversions return a `Maybe`, so the compiler makes you handle the failure case:
 
-```
+```ynz
 let input = `42`
 let count = input.toInt()           // Maybe<Int>
 let price = input.toNumber()        // Maybe<Number>
@@ -88,9 +88,9 @@ let wholePrice = unitPrice.toInt()  // a Maybe<Int>: 42
 
 ## Unions — no conversion needed, just check which kind
 
-A union is a value that can be one of several shapes. Put the union in `if (...)` and ask which one it is with `is`. No cast needed:
+A union is a value that can be one of several shapes. Put the union in `when (...)` and ask which one it is with `is`. No cast needed:
 
-```
+```ynz
 shape Circle {
   radius: Number
 }
@@ -122,9 +122,10 @@ See [Unions](REF-unions.md).
 
 There is no cast keyword. Every conversion is written out by name:
 
-```
+```ynz
 let value: Int = 7
-let n: Number = value.toNumber()
+let valueAsNumber: Number = value.toNumber()
+print(valueAsNumber)
 ```
 
 That way every conversion is easy to spot, easy to find with autocomplete, and handled in the same safe way.

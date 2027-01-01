@@ -1,10 +1,10 @@
 ---
 name: "SCRATCH-future-self-references"
-description: "Design notes locking how Yinz will support self-referential shapes safely by default via relative/offset pointers (Approach A), targeted for v0.3+."
+description: "Design notes locking how Yinz will support self-referential shapes safely by default via relative/offset pointers (Approach A), not built."
 tags:
   - "yinz-compiler"
 created_at: "2026-05-14"
-updated_at: "2026-07-01"
+updated_at: "2027-01-01"
 status: "active"
 author: "patrick"
 metadata:
@@ -13,9 +13,7 @@ metadata:
 
 # Self-Referential Shapes — Relative Pointers (Approach A)
 
-**Status**: Locked — Approach A (relative/offset pointers). Patrick confirmed it (2026-05-14).
-
-**Target**: v0.3+ implementation. Specific milestone TBD when v0.2 ships.
+**Status**: Locked, not built — Approach A (relative/offset pointers). Patrick confirmed it (2026-05-14).
 
 User spec target: [`docs/reference/REF-types.md`](../../reference/REF-types.md) (gets a "self-referential shapes" section when implemented).
 
@@ -25,9 +23,9 @@ User spec target: [`docs/reference/REF-types.md`](../../reference/REF-types.md) 
 
 Shapes can have internal references — fields pointing into other fields of the same shape — and they are SAFE BY DEFAULT in Yinz. The compiler detects self-references automatically, applies **Approach A** (relative/offset pointers), and renders the affected shape as `self-referential` in the IDE as a muted hint.
 
-Per the [uniform inference rule](../../../.claude/rules/inference.md), the developer doesn't have to write `self-referential` — the compiler figures it out from field types. The IDE shows what was figured out.
+Per the [compiler-fills-it-in rule](../../../.claude/rules/inference.md), the developer doesn't have to write `self-referential` — the compiler works it out from field types. The IDE shows what it worked out.
 
-This is genuinely better than Rust. Rust requires `Pin<T>` (Approach C in this doc's terminology) because they're locked into bitwise-memcpy moves; Yinz isn't.
+This is genuinely better than Rust. Rust requires `Pin<T>` because they're locked into bitwise-memcpy moves; Yinz isn't.
 
 ---
 
@@ -35,14 +33,16 @@ This is genuinely better than Rust. Rust requires `Pin<T>` (Approach C in this d
 
 A shape is self-referential when one of its fields holds a pointer or reference that points INTO another field of the same value. Classic example: a node that holds data and a pointer into its own data buffer.
 
-```ynz
+Sketch (does not build today):
+
+```text
 shape Node {                         // muted ".self-referential" appears here in IDE
   data: Int
-  ref: pointer-to-self.data          // hypothetical syntax — exact form TBD in v0.3 spec
+  ref: pointer-to-self.data          // hypothetical syntax — exact form not decided
 }
 ```
 
-(The exact source syntax for declaring the self-reference is a v0.3 spec decision; this design doc establishes the SEMANTICS the compiler must enforce, not the surface syntax.)
+(The exact source syntax for declaring the self-reference is not decided yet; this design doc establishes the SEMANTICS the compiler must enforce, not the surface syntax.)
 
 ---
 
@@ -76,50 +76,34 @@ After move:   [data at NEW+0]   [ref at NEW+8 holding offset value "+0"]
                                           it's relative to base, not absolute
 ```
 
-Access cost: one ADD instruction (base + offset) instead of one direct dereference. ~1 CPU cycle. Negligible in any real workload.
+Access cost: one ADD instruction (base + offset) instead of one direct read through a pointer. ~1 CPU cycle. Negligible in any real workload.
 
 **Approach A is exactly what Zig allocator-relative containers and the rkyv crate do.** It's a known-good technique, not Yinz inventing something novel — Yinz just makes it the language-level default for self-referential shapes.
 
 ---
 
-## Rejected alternatives (kept for institutional memory)
+## Other approaches
 
-### Approach B — Fix-up on move
-
-When the compiler generates a move, it also generates code that walks through the shape's fields and updates internal pointers to the new location.
-
-**Why rejected**:
-- Complex move semantics throughout the language — every move becomes a multi-step operation
-- Bugs in fix-up code cause memory corruption (the worst kind of bug)
-- Larger code size for every move (even moves of non-self-referential shapes pay the cost in code-bloat terms)
-- The optimizer can't always eliminate the fix-up overhead
-
-### Approach C — Pin in place (Rust's solution)
-
-Allocate the shape on the heap. Pin it there. Never move it. Internal pointers are absolute but the shape's location is permanent.
-
-**Why rejected**:
-- Forces heap allocation — conflicts with Yinz's stack-by-default preference
-- Cannot put self-referential shapes in arrays (arrays may reallocate, which moves their elements)
-- Adds API constraints — the type can't be passed by value, can't be returned from a function, can't be moved anywhere
-- This is Rust's `Pin` and it's the single biggest source of `Pin`-related friction in Rust development
+Fix-up on move (walk the fields and rewrite internal pointers on every move) makes every move slower and bug-prone. Pin in place (Rust's `Pin`) forces heap allocation and rules out arrays. Approach A avoids both.
 
 ---
 
 ## Compiler-detected vs explicit declaration
 
-The compiler can detect self-references automatically by looking at field types and inferred lifetimes. The IDE shows the inferred `self-referential` modifier as a muted hint on the shape declaration.
+The compiler can detect self-references automatically by looking at field types and how long each reference must stay valid. The IDE shows the detected `self-referential` modifier as a muted hint on the shape declaration.
 
-The developer can type `self-referential` explicitly to document intent (per the [uniform inference rule](../../../.claude/rules/inference.md) — every inferred attribute is also typeable):
+The developer can type `self-referential` explicitly to document intent (per the [compiler-fills-it-in rule](../../../.claude/rules/inference.md) — every attribute the compiler works out is also typeable):
 
-```ynz
-shape Node self-referential {        // explicit — same behavior as inferred
+Sketch (does not build today):
+
+```text
+shape Node self-referential {        // explicit — same behavior as compiler-detected
   data: Int
   ref: pointer-to-self.data
 }
 ```
 
-Click-to-make-explicit on the muted hint produces this exact syntax. Removing the explicit keyword and letting the compiler re-infer produces identical compiled output.
+Click-to-make-explicit on the muted hint produces this exact syntax. Removing the explicit keyword and letting the compiler detect it again produces identical compiled output.
 
 ---
 
@@ -144,16 +128,16 @@ The traditional Yinz pattern (index-into-an-array) is still preferred for most c
 
 ---
 
-## v0.3+ Implementation notes
+## Implementation notes
 
 - The compiler MUST detect self-references via type-system analysis (not source-level pattern matching). New ways to express references will work automatically.
 - Move codegen must emit base-relative offset computation for self-referential fields.
-- The borrow checker must verify that internal references can't outlive their shape — same lifetime rules as normal references, but anchored to the shape's identity.
-- IDE support: the muted `self-referential` hint requires the LSP to expose shape-level inference, which is more granular than current shape-attribute hints. v0.3 LSP work.
+- The ownership checker must verify that internal references can't outlive their shape — same rules as normal references, but anchored to the shape's identity.
+- IDE support: the muted `self-referential` hint requires the LSP to expose shape-level detection results, which is more granular than current shape-attribute hints.
 
-The v0.3 milestone plan must include:
+Still to decide:
 - Exact source syntax for declaring a self-referential field
-- Borrow checker rules for internal references
+- Ownership checker rules for internal references
 - LLVM codegen patterns
 - IDE hint integration
 
@@ -163,4 +147,4 @@ The v0.3 milestone plan must include:
 
 - [`docs/internal/implementation/IMP-ownership.md`](../implementation/IMP-ownership.md) (general ownership semantics — self-references extend these)
 - [`docs/reference/REF-ide-hints.md`](../../reference/REF-ide-hints.md) (muted `self-referential` hint protocol)
-- [`docs/internal/scratchpad/SCRATCH-future-designs-index.md`](SCRATCH-future-designs-index.md) (status: locked, v0.3+)
+- [`docs/internal/scratchpad/SCRATCH-future-designs-index.md`](SCRATCH-future-designs-index.md) (status: locked, not built)

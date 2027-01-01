@@ -21,7 +21,7 @@ User spec: [`docs/reference/REF-main.md`](../../reference/REF-main.md)
 
 The entry function is always `entrypoint`. The entry file is configured in `yinz.toml`.
 
-**Why `entrypoint` over `main`**: `main` is C folklore — you know it means the entry point only because you've been taught it. `entrypoint` is plain English; a developer who's never seen a compiled language immediately understands what the function is. Golden Rule 4 (self-documenting syntax) and Golden Rule 5 (human-readable over programmer jargon) both push in this direction. When two rules point the same way against a competing rule (Golden Rule 12 — familiar syntax), the lower-numbered rules win.
+**Why `entrypoint` over `main`**: `main` is C folklore — you know it means the entry point only because you've been taught it. `entrypoint` is plain English; a developer who's never seen a compiled language immediately understands what the function is. Rule 4 (self-documenting syntax) and Rule 5 (human-readable over jargon) both push in this direction, and Rule 13 (fast to type) is met because the extra characters earn their keep the same way `function` over `fn` does. Rule 12 (most intuitive syntax) is the competing rule, and the lower-numbered rules win.
 
 **Why the file name is flexible**: Developers organize projects differently. A web server might be `server.ynz`. A CLI tool might be `app.ynz`. Forcing `entrypoint.ynz` is arbitrary. The `entry` field in `yinz.toml` gives flexibility without giving up the fixed function name convention. The canonical default in docs and examples is `entrypoint.ynz` — self-documenting at a glance.
 
@@ -29,7 +29,7 @@ The entry function is always `entrypoint`. The entry file is configured in `yinz
 
 ## CLI Arguments from stdlib, Not Parameters
 
-`entrypoint()` takes no parameters. Arguments come from `cli.args()`, `cli.flag()`, `cli.option()`. **Designed, not built:** the `cli` and `process` modules are planned for v0.7 and have no registry entry today, so a program using them does not build.
+`entrypoint()` takes no parameters. Arguments come from the standard library's CLI module (`cli.args()`, `cli.flag()`, `cli.option()`), whose design is in `SCRATCH-stdlib-cli.md`. The module has no registry entry, so a program that uses it does not build.
 
 ```ynz
 function entrypoint() -> Nothing {
@@ -43,24 +43,20 @@ function entrypoint() -> Nothing {
 
 ---
 
-## Errors from `entrypoint` Go to the Default Handler
+## `entrypoint` Always Returns `Nothing` and Carries No `errors`
 
-`function entrypoint() -> Nothing errors` lets all errors propagate to the default error handler.
+`function entrypoint() -> Nothing` is the signature. Declaring `-> Nothing errors` is a compile error that says to change the return type to `Nothing`. A call inside `entrypoint` that can fail is handled there (`.or(default)`, or the other ways in `REF-errors.md`).
 
-**Why**: The alternative is wrapping all top-level code in explicit error handling, which is boilerplate for the 90% case where the default handler (print trace, exit 1) is exactly right. Developers who need different behavior use `setErrorHandler()` before any errors can occur.
+**Why**: `entrypoint` is where the program starts; it runs and exits and returns nothing to a caller, so there is no caller to pass an error up to. Top-level error behavior (the default handler prints the trace and exits 1, and a custom handler) is in `IMP-errors.md`.
 
 ---
 
-## Exit Codes via `process.exit()`
+## Exit Codes
 
-`process.exit(1)` for explicit exit with a code (designed, not built; see above). Normal completion automatically exits with code 0.
+Normal completion exits with code 0. The exit code comes from the standard library (`process.exit(1)` in the design in `SCRATCH-open-questions.md`), not from a return value of `entrypoint()`: returning a code would make the signature `-> Int` and conflict with `-> Nothing`.
 
-```ynz
-function entrypoint() -> Nothing {
-  if (setupFailed) {
-    process.exit(1)    // exit with failure code
-  }
-}
-```
+---
 
-**Why `process.exit()` over a return value from `entrypoint()`**: Returning an exit code from `entrypoint()` would mean `-> Int` as the return type, conflicting with `-> Nothing` and `-> Nothing errors`. A stdlib function keeps the signature clean. `process.exit()` is also callable from anywhere — not just at the end of `entrypoint()`.
+## Kernel Mode and Compile Cost
+
+The type checker has no `--kernel` branch for `entrypoint`, so it is checked the same way in every mode (`IMP-no-runtime-mode.md`). Checking it is one lookup of the function's signature in the cached per-file check.

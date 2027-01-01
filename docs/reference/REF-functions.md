@@ -20,8 +20,8 @@ Functions are blocks of code that do one job and return a result.
 ## Defining a function
 
 ```ynz
-function add(a: Number, b: Number) -> Number {
-  return a + b
+function add(first: Number, second: Number) -> Number {
+  return first + second
 }
 
 function entrypoint() -> Nothing {
@@ -180,7 +180,7 @@ function entrypoint() -> Nothing {
   let playerName = `Ana`
   let player: Player = { name: `Ana`, health: 100.0 }
   let data: Data = { label: `save file` }
-  greet(playerName)    // IDE shows muted "share" — read-only access inferred
+  greet(playerName)    // IDE shows muted "share" — read-only access worked out by the compiler
   rename(player)       // IDE shows muted "lend" (red-tinted) — function modifies player
   consume(data)        // IDE shows muted "give" (red-tinted) — function takes ownership
   print(player.name)
@@ -195,7 +195,7 @@ save file
 Ana B
 ```
 
-The caller never types the ownership modifier — the compiler infers it from the function's signature. The IDE shows the inferred modifier as muted text.
+The caller never types the ownership modifier — the compiler works it out from the function's signature. The IDE shows the modifier the compiler worked out as muted text.
 
 There is no body-level syntax for `.share()` / `.lend()` / `.give()` — those modifiers live only in function signatures. See [Ownership](REF-ownership.md).
 
@@ -212,17 +212,17 @@ Write each function with `function` and a name. To use one function inside anoth
 If you need to return multiple values, define a shape. Named fields are always clearer than positional slots:
 
 ```ynz
-shape DivResult {
+shape DivisionResult {
   quotient: Int
   remainder: Int
 }
 
-function divmod(a: Int, b: Int) -> DivResult {
-  return { quotient: a / b, remainder: a % b }
+function divideWithRemainder(dividend: Int, divisor: Int) -> DivisionResult {
+  return { quotient: dividend / divisor, remainder: dividend % divisor }
 }
 
 function entrypoint() -> Nothing {
-  let result = divmod(7, 2)
+  let result = divideWithRemainder(7, 2)
   print(result.quotient)
   print(result.remainder)
 }

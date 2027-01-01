@@ -1,10 +1,10 @@
 ---
 name: "SCRATCH-future-doc-generator"
-description: "Design notes for 'ynz doc', a future documentation generator that derives docs from type-checked signatures plus doc comments, deferred to v0.3+/v0.4+."
+description: "Design notes for 'ynz doc', a future documentation generator that derives docs from type-checked signatures plus doc comments, not built."
 tags:
   - "yinz-compiler"
 created_at: "2026-06-01"
-updated_at: "2026-07-01"
+updated_at: "2027-01-01"
 status: "active"
 author: "patrick"
 metadata:
@@ -13,8 +13,8 @@ metadata:
 
 # `ynz doc` — Documentation Generator
 
-**Status**: Parking lot — direction confirmed, implementation deferred (v0.3+ or v0.4+)
-**Trigger**: first real Yinz library that another project depends on, OR Yinz stdlib lands (v0.5+)
+**Status**: Parking lot — direction confirmed, implementation deferred
+**Trigger**: first real Yinz library that another project depends on, OR the Yinz stdlib lands
 
 ---
 
@@ -22,7 +22,7 @@ metadata:
 
 `ynz doc` reads a Yinz project and produces structured documentation for every exported declaration — shapes, functions, options types, constants. It combines two sources of truth that already exist in the compiler:
 
-1. **The type signature** — params, types, return type, ownership modifiers — pulled directly from the AST. Always correct; cannot drift from the code.
+1. **The type signature** — params, types, return type, ownership modifiers — pulled directly from the parsed program. Always correct; cannot drift from the code.
 2. **The leading `///` doc comment** — prose description written by the author directly above the declaration (see [`docs/internal/implementation/IMP-doc-comments.md`](../implementation/IMP-doc-comments.md)).
 
 The output is a navigable reference tailored for Yinz's type system. Hosted anywhere — static HTML by default.
@@ -33,7 +33,7 @@ The output is a navigable reference tailored for Yinz's type system. Hosted anyw
 
 Tag-based doc comments (`@param`, `@returns`) go out of date: the parameter gets renamed or retyped and the comment still describes the old one. The reader trusts the comment while the code does something different.
 
-Yinz needs no tags because the type signature IS the structured documentation. `ynz doc` derives the structure from the compiler's type-checked AST — the same source the compiler uses. If a parameter changes name or type, the docs update on the next `ynz doc` run. No tags to maintain.
+Yinz needs no tags because the type signature IS the structured documentation. `ynz doc` derives the structure from the compiler's type-checked signatures — the same source the compiler uses. If a parameter changes name or type, the docs update on the next `ynz doc` run. No tags to maintain.
 
 The `///` comment adds the PROSE — "what it does" and "why you'd use it." The signature adds the STRUCTURE — "what goes in, what comes out." Both are always correct by construction.
 
@@ -60,9 +60,9 @@ Errors
   DatabaseError — on connection failure or query timeout
 ```
 
-The "Parameters" and "Returns" sections are DERIVED from the signature — no tags needed. If the author wants to annotate a specific parameter, they put a `///` line directly above the parameter (not shipped; parameters take no doc comment today):
+The "Parameters" and "Returns" sections are DERIVED from the signature — no tags needed. If the author wants to annotate a specific parameter, they put a `///` line directly above the parameter (not shipped; parameters take no doc comment today). Sketch (does not build today):
 
-```ynz
+```text
 export function fetchUser(
   /// the unique identifier to look up
   id: UserId
@@ -154,5 +154,4 @@ This means hover works immediately once `///` comments are written — no separa
 - [`docs/internal/implementation/IMP-doc-comments.md`](../implementation/IMP-doc-comments.md) — the `///` doc comment convention (the source of the prose)
 - [`docs/reference/REF-doc-comments.md`](../../reference/REF-doc-comments.md) — user-facing spec for writing doc comments
 - [`docs/internal/implementation/IMP-lsp.md`](../implementation/IMP-lsp.md) — doc-comment attachment in the parser, LSP hover rendering
-- [`docs/reference/REF-mvp-scope.md`](../../reference/REF-mvp-scope.md) — version target for this feature
 - [`docs/internal/scratchpad/SCRATCH-future-designs-index.md`](SCRATCH-future-designs-index.md) — this doc's entry in the future-designs index

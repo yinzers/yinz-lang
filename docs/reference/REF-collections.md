@@ -647,49 +647,13 @@ Adding to the array inside the loop is allowed. The loop visits the items the ar
 
 ---
 
-## Methods that are not built yet
+## Functions on each collection
 
-Yinz plans more collection methods than it can run today. If you write one, the compiler stops with a "not built yet" error that shows what to write instead:
-
-```ynz error
-function entrypoint() -> Nothing {
-  let scores: Array<Int> = [30, 10, 20]
-  let topTwo = scores.limit(2)
-  print(topTwo.count())
-}
-```
-
-The compiler stops with:
-
-```text
-Error: `limit` is not built yet on `Array<Int>`.
-   ╭─[ main.ynz:3:23 ]
-   │
- 3 │   let topTwo = scores.limit(2)
-   │                       ──┬──
-   │                         ╰──── Loop over the items and add to a new `Array` only while it holds fewer than the number you want. For example:
-let scores: Array<Int> = [30, 10, 20]
-let topScores: Array<Int> = []
-for (score in scores) {
-  if (topScores.count() < 2) {
-    topScores.add(score)
-  }
-}
-print(topScores.count())
-   │
-   │ Note: Yinz plans `limit` for `Array<Int>`, but the working version has not been written yet, so a program that used it could never be turned into something you can run. Stopping here tells you now, before more of your code depends on it. It ships in a later version.
-───╯
-```
-
-The methods you can use today:
-
-| Type | Built |
+| Type | Functions |
 |---|---|
-| `Array<T>` | `count`, `add`, `get`, `first`, `last`, `set`, `contains`, `copy` |
+| `Array<T>` | `count`, `add`, `get`, `first`, `last`, `set`, `remove`, `contains`, `copy` |
 | `Fixed<T>` | `count`, `get`, `first`, `last`, `set`, `copy` |
-| `Map<K, V>` | `count`, `has`, `get`, `set` |
-
-These are not built yet: on `Array<T>`, `removeFirst`, `removeLast`, `clear`, `sort`, `sortFast`, `sortStrict`, `filter`, `unique`, `limit`, `map`, `concat`, `append`, `prepend` and `find`; on `Fixed<T>`, `contains`, `sort`, `sortFast`, `sortStrict`, `filter`, `unique`, `limit`, `find`, `concat`, `append` and `prepend`; on `Map<K, V>`, `clear` and `find`. For a map, `.get(key)` does what `.find(key)` would.
+| `Map<K, V>` | `count`, `has`, `get`, `set`, `remove`, `keys`, `values` |
 
 ---
 
@@ -721,7 +685,7 @@ Functions you call on a map:
 
 - `.get(key)` — gives a `Maybe<V>` (might not exist — see [Maybe Types](REF-maybe.md)).
 - `.set(key, value)` — add or update one key.
-- `.has(key)` — does the key exist? Gives a `Boolean`. The name changes to `.contains(key)`, the name `Array` and `String` already use for "is it in here?". `.contains` does not work on a map yet, so write `.has` for now.
+- `.has(key)` — does the key exist? Gives a `Boolean`.
 - `.remove(key)` — take one entry out and give you its value as a `Maybe<V>`. Gives `none` when the key is not there.
 - `.count()` — number of entries. Gives an `Int`.
 - `.keys()` — all the keys, as an `Array` in the order they were added.
@@ -751,7 +715,7 @@ alice
 70
 ```
 
-To visit each key and its value together, use a `for` loop over the map: `for (entry in scores)` gives `entry.key` and `entry.value`. A `.entries()` function is planned and is not built yet.
+To visit each key and its value together, use a `for` loop over the map: `for (entry in scores)` gives `entry.key` and `entry.value`.
 
 ### Taking an entry out — `.remove(key)`
 
@@ -803,56 +767,9 @@ Output:
 false
 ```
 
-**A `Number` key matches the number as stored.** A map keeps a `Number` key in its own slot and finds a key by comparing the stored digits, so `1.0` set twice is one key, while `1.0` and `1.00` are two (`1.0 == 1.00` is still `true`; a map key does not use `==`). A key computed to the same value and scale, such as `0.5 + 0.5` for `1.0`, is the same key. `.contains` on an `Array<Number>` still compares with `==`, so it finds `1.00` for `1.0`.
+**A `Number` key matches the number as written.** `1.0` set twice is one key, while `1.0` and `1.00` are two (`1.0 == 1.00` is still `true`; a map key does not use `==`). A key computed to the same value and scale, such as `0.5 + 0.5` for `1.0`, is the same key. `.contains` on an `Array<Number>` still compares with `==`, so it finds `1.00` for `1.0`.
 
-**A map keeps each key in one slot.** The slot is 8 bytes for an `Int`, a `Boolean`, a `Float` or a `String`, and 16 bytes for a `Number` of up to 34 digits. Any other key type is refused at compile time. A `Number` of more than 34 digits takes as much memory as its digits need, kept outside the map, so it does not fit the slot; a shape, an array and the other types are made of other values, so a slot could hold only where they live. In both cases a lookup with a key equal to one you stored would miss, because it lives at another address:
-
-```ynz error
-function entrypoint() -> Nothing {
-  let totals: Map<Number<50>, Int> = {}
-  print(totals.count())
-}
-```
-
-The compiler stops with:
-
-```text
-Error: A `Map` cannot be keyed by `Number<50>`.
-   ╭─[ main.ynz:2:15 ]
-   │
- 2 │   let totals: Map<Number<50>, Int> = {}
-   │               ──────────┬─────────
-   │                         ╰─────────── can't be a map key
-   │
-   │ Note: Key the map by an `Int` or a `String` id, or by a `Number` of at most 34 digits (`Number<34>`). — A map keeps a `Number` key inside its own 16-byte slot, which holds up to 34 digits. A `Number<50>` can have up to 50 digits and takes as much memory as its digits need, kept outside the map, so it does not fit in the slot. The slot could hold only its address, and looking up a `Number<50>` equal to one you stored would miss, because it lives at another address.
-───╯
-```
-
-```ynz error
-shape Position {
-  x: Number
-  y: Number
-}
-
-function entrypoint() -> Nothing {
-  let labels: Map<Position, String> = {}
-  print(labels.count())
-}
-```
-
-The compiler stops with:
-
-```text
-Error: A `Map` can't be keyed by `Position` yet.
-   ╭─[ main.ynz:7:15 ]
-   │
- 7 │   let labels: Map<Position, String> = {}
-   │               ──────────┬──────────
-   │                         ╰──────────── can't be a map key
-   │
-   │ Note: Key the map by one of its fields (an `Int` id or a `String` name) and keep the `Position` as the map's value: `Map<String, Position>`. — Today a map keeps each key in one slot of 8 bytes (for an `Int`, a `Boolean`, a `Float`, or a `String`, which is compared by its text) or of 16 bytes (for a `Number` of up to 34 digits). A `Position` is a shape, which holds several fields rather than one value, so its slot could hold only the address where it lives, and looking up a `Position` equal to one you stored would miss, because it lives at another address. Keys like this are not supported yet.
-───╯
-```
+**A map key is an `Int`, a `Boolean`, a `Float`, a `String` or a `Number` of up to 34 digits.** A shape, an array, a `Number` of more than 34 digits and any other type cannot be a map key, and the compiler refuses it. To look a shape up in a map, key the map by one of its fields (an `Int` id or a `String` name) and keep the shape as the map's value: `Map<String, Position>`.
 
 ```ynz error
 function entrypoint() -> Nothing {
@@ -875,7 +792,7 @@ Error: A `Map` cannot be keyed by `sensitive String`.
 ───╯
 ```
 
-A `sensitive String` is refused for a different reason than its slot: a map would free the key as an ordinary string and compare keys with a comparison that is not constant-time. A `sensitive String` key stays refused.
+A `sensitive String` cannot be a map key either: a map would free the key as an ordinary string and compare keys with a comparison that is not constant-time.
 
 ---
 

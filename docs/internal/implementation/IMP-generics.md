@@ -13,7 +13,7 @@ metadata:
 
 # Generics — Design Decisions
 
-User spec: covered across [`docs/reference/REF-generics.md`](../../reference/REF-generics.md) (type generics) and inline in [`docs/reference/REF-functions.md`](../../reference/REF-functions.md) (function generics, to be added).
+User spec: [`docs/reference/REF-generics.md`](../../reference/REF-generics.md) (type generics and function generics).
 
 ---
 
@@ -21,7 +21,7 @@ User spec: covered across [`docs/reference/REF-generics.md`](../../reference/REF
 
 Yinz has both **type generics** and **function generics**, both using the same bracket-after-name syntax.
 
-**Type generics** (already in spec):
+**Type generics**:
 ```ynz
 shape Pair<A, B> {
   first: A
@@ -33,18 +33,18 @@ shape Box<T> {
 }
 ```
 
-**Function generics** (this decision):
+**Function generics**:
 ```ynz
-function identity<T>(give value: T) -> T {
+function identity<T>(take value: T) -> T {
   return value
 }
 
-function pair<A, B>(give first: A, give second: B) -> Pair<A, B> {
+function pair<A, B>(take first: A, take second: B) -> Pair<A, B> {
   return { first, second }
 }
 ```
 
-Both ship in v0.1. Type generics are unusable without function generics — collections (`Array<T>`, `Map<K,V>`) need generic methods (`.filter`, `.map`, `.sort`) that work on any T, and the stdlib needs to ship a generic `sort`, `find`, `groupBy`, etc.
+**Why both**: type generics are unusable without function generics. Collections (`Array<T>`, `Map<K,V>`) need generic functions (`.filter`, `.map`, `.sort`) that work on any T.
 
 ---
 
@@ -61,7 +61,7 @@ Same bracket convention used everywhere else parameterized types appear:
 
 One syntax. Angle brackets everywhere for type parameters.
 
-`<>` always means type parameter and `[]` always means index (`arr[0]`), so a call like `json.parse<User>(raw)` is never read as indexing. Golden Rule 12 (familiar syntax) also favours `<>`.
+`<>` always means type parameter and `[]` always means index (`arr[0]`), so a call like `identity<Int>(5)` is never read as indexing. Rule 12 (most intuitive syntax) also favours `<>`.
 
 ---
 
@@ -70,46 +70,45 @@ One syntax. Angle brackets everywhere for type parameters.
 Constraints use `follows` (the same keyword as type contracts) and are written **inline** with the type parameter:
 
 ```ynz
-function sort<T follows Comparable>(share items: Array<T>) -> Array<T> { ... }
+function sort<T follows Comparable>(take items: Array<T>) -> Array<T> { ... }
 
-function process<T follows Comparable, Serializable>(share item: T) -> String { ... }
+function describe<T follows Comparable, U>(item: T, label: U) -> String { ... }   // only T is constrained; U is a second type parameter
 ```
 
-There is no separate `where` clause: the constraint sits next to the type parameter it limits, so the reader finds it without looking elsewhere (Golden Rules 4 and 13).
+There is no separate `where` clause: the constraint sits next to the type parameter it limits, so the reader finds it without looking elsewhere (Rules 4 and 13).
 
 ---
 
-## Type inference at call sites
+## Type arguments worked out at call sites
 
-The compiler infers type parameters from argument types at the call site. Users almost never write the type parameter explicitly:
+The compiler works out type parameters from argument types at the call site. Users almost never write the type parameter explicitly:
 
 ```ynz
-// Inference (99% of calls):
-let x = identity(5)                    // T inferred as Int
-let p = pair(`alice`, 42)              // A=String, B=Int inferred
-let sorted = sort(players)             // T inferred as Player
+let x = identity(5)                    // T is Int
+let p = pair(`alice`, 42)              // A is String, B is Int
+let sorted = sort(players)             // T is Player
 
 // Explicit only when no argument carries T (createList is a function you define):
 let empty = createList<Player>()       // no args, T must be specified
 ```
 
-This matches Rule 8 (compiler does the hard work) — jr devs don't write `<T>` for normal calls. The angle-bracket type-param syntax exists primarily for the *function signature*, not the call site.
+This matches Rule 8 (compiler does the hard work): beginners do not write `<T>` for normal calls. The angle-bracket type-param syntax exists primarily for the *function signature*, not the call site.
 
 ---
 
 ## Compile errors
 
-A constraint is checked at each call. The compiler text lives in `crates/ynz-typeck/src/check.rs` (the `follows` constraint loop, near "Verify follows constraints"):
+A constraint is checked at each call, in `crates/ynz-typeck/src/check.rs` (the `follows` constraint loop, near "Verify follows constraints"). Each error has a WHAT, a WHAT INSTEAD and a WHY:
 
 ```ynz
-function sort<T follows Comparable>(share items: Array<T>) -> Array<T> { ... }
+function sort<T follows Comparable>(take items: Array<T>) -> Array<T> { ... }
 
 shape Player { name: String, health: Number }
 
 let players: Array<Player> = [...]
 let sorted = sort(players)
 // COMPILE ERROR: Type `Player` does not follow contract `Comparable`.
-//   WHAT INSTEAD: To use `Player` here, add `follows Comparable` to its declaration AND implement the required methods.
+//   WHAT INSTEAD: To use `Player` here, add `follows Comparable` to its declaration and write the functions the contract lists.
 //   WHY: `sort<T follows Comparable>` requires the concrete type to satisfy the `Comparable` contract.
 ```
 
@@ -118,32 +117,37 @@ A type argument that is not a shape (for example `Array<Int>` where `T follows C
 A type parameter no argument can bind is an error too:
 
 ```ynz
-function identity<T>(give value: T) -> T { return value }
+function identity<T>(take value: T) -> T { return value }
 
 let x = identity()
 // COMPILE ERROR: Cannot work out the type parameter `T` for function `identity` — pass a value or annotate explicitly.
-//   WHAT INSTEAD: Examples: `identity(5)` (T = int) or `identity<Int>()`
-//   WHY: Yinz figures out type parameters from the argument types. If there are no arguments, specify the type explicitly.
+//   WHAT INSTEAD: Examples: `identity(5)` (T is Int) or `identity<Int>()`
+//   WHY: Yinz works out type parameters from the argument types. If there are no arguments, specify the type explicitly.
 ```
 
-The text above is copied from the compiler source; it was not run through `ynz build` in this pass (the elided `{ ... }` bodies are not compilable as written).
+The elided `{ ... }` bodies are not compilable as written.
 
 ---
 
-## First built-in generic: `Maybe<T>`
+## Built-in generic: `Maybe<T>`
 
-See [`docs/internal/implementation/IMP-maybe.md`](IMP-maybe.md) for `Maybe<T>` — the first built-in generic primitive shipped via M5's generics engine. It's the return type of `.get()` on `Map<K, V>` (a list read or a string read gives the item itself), and demonstrates how built-in generics use the same engine that user-defined generics do. M5 ships `Maybe<T>` alongside the engine itself rather than waiting for M6 — the cleanest API (`.get()` on a map returns `Maybe<V>` from day 1, no rename later).
+See [`docs/internal/implementation/IMP-maybe.md`](IMP-maybe.md) for `Maybe<T>`, the first built-in generic primitive. It's the return type of `.get()` on `Map<K, V>` (a list read or a string read gives the item itself), and it uses the same engine as user-defined generics.
 
 ---
 
-## What's NOT in v0.1
+## Kernel Mode and Compile Cost
 
-**Higher-kinded types** (generic over generics, e.g. `Functor[F[_]]`): Not needed for v0.1. Probably never — Yinz isn't a Haskell-flavored language. Defer indefinitely.
+- **Kernel mode**: generics need no runtime. A generic function or shape builds under `ynz build --kernel` as long as the types it is used with do (`IMP-no-runtime-mode.md`).
+- **Compile cost**: the type checker matches each argument against its parameter once per call (`unify_param` in `crates/ynz-typeck/src/generics.rs`) and checks each `follows` constraint once per call. Code generation compiles one copy of a generic function for each distinct set of type arguments, so the binary grows with the number of distinct uses and a call costs no more at run time than a call to a hand-written copy. Type checking is cached per file by the compiler's incremental queries, and nothing waits for a release build.
 
-**Lifetime parameters** (Rust-style `'a` lifetimes): Not exposed. Ownership in Yinz is fully inferred — users write `share`/`lend`/`give`/`copy` on values, never on type parameters. The compiler handles the equivalent of lifetimes internally.
+---
 
-**Const generics with arbitrary values:** Yinz has no general-purpose const generics in v0.1. General-purpose const generics are deferred. (Use `Fixed<T>` with type inference instead.)
+## Not in the language
 
-**Associated types:** A type contract that requires another type as part of the contract. Not in v0.1. Workaround: use explicit type parameters when needed.
+**Higher-kinded types** (generic over generics, e.g. `Functor[F[_]]`): Yinz has none and is not a Haskell-flavored language.
 
-These deferrals are not documented in [`docs/reference/REF-mvp-scope.md`](../../reference/REF-mvp-scope.md) because users won't notice their absence in v0.1 — they're language-design features for advanced cases.
+**Rust-style `'a` markers**: not exposed. The compiler works ownership out itself; users write `change` and `take` on parameters, never on type parameters.
+
+**Const generics with arbitrary values:** Yinz has no general-purpose const generics. Use `FixedArray<T>` where a size is part of the type.
+
+**A contract that names another type**: Yinz has none; use explicit type parameters.

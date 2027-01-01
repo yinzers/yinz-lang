@@ -30,9 +30,9 @@ The compiler only includes stdlib code your program actually uses. If you never 
 ```
 function entrypoint() -> Nothing {
   let x = math.sqrt(16)
-  print(x)
+  terminal.print(x)
 }
-// Binary contains: math.sqrt, print, and their dependencies only.
+// Binary contains: math.sqrt, terminal.print, and their dependencies only.
 // date, request, file, tensor, cli — none of it is included.
 ```
 
@@ -50,9 +50,9 @@ This applies to all stdlib modules: `math`, `file`, `request`, `server`, `date`,
 
 ## Design Principles
 
-1. **Everything is dot-methods on the relevant type.** `file.read()`, `date.now()`, `request.get()`. Autocomplete-driven discovery.
-2. **All I/O uses the `errors` system.** File reads, HTTP calls, parsing — auto-propagate or handle explicitly.
-3. **Immutable by default for data types.** Dates, strings — methods return new values, never mutate.
+1. **Everything is reached with a dot.** Module functions (`file.read()`, `date.now()`, `request.get()`) and functions on a value (`name.trim()`). Autocomplete-driven discovery. Where a function acts on a value, it is a dot call on that value (`data.average()`), not a module function that takes it as an argument.
+2. **All I/O uses the `errors` system.** File reads, HTTP calls, parsing — pass the failure up or handle it explicitly.
+3. **Data types are never changed in place by default.** Dates, strings — methods return new values.
 4. **`Number` is decimal, `Float` is binary, `Int` is whole numbers.** Default prevents floating point surprises. IDE teaches when each is appropriate.
 5. **Scripting should be as easy as Python.** One-file scripts, CLI tools, data processing — minimal boilerplate.
 6. **Tree shaking is mandatory.** Be as comprehensive as wanted. No bloat.
@@ -60,37 +60,37 @@ This applies to all stdlib modules: `math`, `file`, `request`, `server`, `date`,
 
 ---
 
-## Module Areas — Ships In
+## Module Areas — Build Order
 
-Each module ships in a specific Yinz version per [`docs/reference/REF-mvp-scope.md`](../../reference/REF-mvp-scope.md). The granular versioning means each module gets dedicated design + implementation when its turn comes.
+Modules are built in this order, one at a time. Each module gets its own design and implementation when its turn comes. The numbers are an order, not dates or releases.
 
-| Module | Ships In | Notes |
-|--------|----------|-------|
-| `file` + `path` + `directory` | **v0.5** | Tight trio; see [filesystem.md](SCRATCH-stdlib-filesystem.md) |
-| `math` | **v0.6** | See [math.md](SCRATCH-stdlib-math.md) |
-| `cli` + `env` + `process` | **v0.7** | Tight trio; see [cli.md](SCRATCH-stdlib-cli.md) |
-| `json` | **v0.8** | Part of [data.md](SCRATCH-stdlib-data.md) |
-| `date` + `duration` | **v0.9** | Tight pair; see [dates.md](SCRATCH-stdlib-dates.md) |
-| `db` (database) | **v0.10** | DuckDB + Postgres only at launch; other drivers (MySQL, SQLite, etc.) deferred until after v1.0. See [database.md](SCRATCH-stdlib-database.md) |
-| `log` (basic) | **v0.11** | Logging framework v0.23 |
-| `random` | **v0.12** | |
-| Testing framework | **v0.13** | Language feature, not stdlib (`test` keyword) |
-| `regex` | **v0.14** | |
-| `request` (outbound HTTP) | **v0.15** | Three-tier API (helpers + builder + raw sockets) — see [network.md](SCRATCH-stdlib-network.md) |
-| `stats` | **v0.16** | Built on math |
-| `crypto` / `hash` | **v0.17** | SHA, AES, HMAC, KDF |
-| `compression` | **v0.18** | gzip, zstd, maybe brotli |
-| `terminal` | **v0.19** | ANSI colors, cursor |
-| `csv` | **v0.20** | Part of [data.md](SCRATCH-stdlib-data.md) |
-| `server` (inbound HTTP) | **v0.21** | Builds on `request` (v0.15); shares `Request`/`Response` types — see [network.md](SCRATCH-stdlib-network.md) |
-| Logging framework | **v0.23** | Structured logging, sinks, filters; builds on basic `log` |
-| Process spawning | **v0.24** | `process.spawn`, pipes, signals; distinct from v0.7 `process` |
-| `ml` / `tensor` | **v2+** | DEFERRED — see [ml.md](SCRATCH-stdlib-ml.md) and `docs/reference/REF-mvp-scope.md#v2--deferred-features` |
-| `markets` | **v2+** | DEFERRED — see [markets.md](SCRATCH-stdlib-markets.md) and `docs/reference/REF-mvp-scope.md#v2--deferred-features` |
-| TCP/UDP networking beyond `request`/`server` | **v2+** | DEFERRED |
-| Additional DB drivers (MySQL, SQLite, MariaDB, MS SQL, etc.) | **post-v1.0** | DuckDB + Postgres ship in stdlib at v0.10; other backends deferred until core is stable |
+| Order | Module | Notes |
+|---|---|---|
+| 1 | `file` + `path` + `directory` | Tight trio; see [filesystem.md](SCRATCH-stdlib-filesystem.md) |
+| 2 | `math` | See [math.md](SCRATCH-stdlib-math.md). `matrix`, `vector`, `physics` and `convert` are in that doc but have no slot yet |
+| 3 | `cli` + `env` + `process` | Tight trio; see [cli.md](SCRATCH-stdlib-cli.md) |
+| 4 | `json` | Part of [data.md](SCRATCH-stdlib-data.md) |
+| 5 | `date` + `duration` | Tight pair; see [dates.md](SCRATCH-stdlib-dates.md) |
+| 6 | `db` (database) | DuckDB + Postgres only first; other drivers (MySQL, SQLite, etc.) wait until the core is stable. See [database.md](SCRATCH-stdlib-database.md) |
+| 7 | `log` (basic) | The logging framework comes later (order 17) |
+| 8 | `random` | |
+| — | Testing framework | Language feature, not stdlib (`test` keyword) |
+| 9 | `regex` | |
+| 10 | `request` (outbound HTTP) | Three-tier API (helpers + builder + raw sockets) — see [network.md](SCRATCH-stdlib-network.md) |
+| 11 | `stats` | Built on math |
+| 12 | `crypto` / `hash` | SHA, AES, HMAC, KDF |
+| 13 | `compression` | gzip, zstd, maybe brotli |
+| 14 | `terminal` | ANSI colors, cursor |
+| 15 | `csv` | Part of [data.md](SCRATCH-stdlib-data.md) |
+| 16 | `server` (inbound HTTP) | Builds on `request` (order 10); shares `Request`/`Response` types — see [network.md](SCRATCH-stdlib-network.md) |
+| 17 | Logging framework | Structured logging, sinks, filters; builds on basic `log` |
+| 18 | Process spawning | `process.spawn`, pipes, signals; distinct from the `process` module in order 3 |
+| Later | `ml` / `tensor` | Deferred — see [ml.md](SCRATCH-stdlib-ml.md) |
+| Later | `markets` | Deferred — see [markets.md](SCRATCH-stdlib-markets.md) |
+| Later | TCP/UDP networking beyond `request`/`server` | Deferred |
+| Later | Additional DB drivers (MySQL, SQLite, MariaDB, MS SQL, etc.) | Deferred until DuckDB + Postgres are stable |
 
-For language features (not stdlib) — strings, collections, concurrency keywords — see the relevant `spec/*.md` and `design/*.md`. All language features ship in v0.1.
+Language features (not stdlib) — strings, collections, concurrency keywords — are in the `docs/internal/implementation/IMP-*.md` and `docs/reference/REF-*.md` files.
 
 ---
 
@@ -98,42 +98,42 @@ For language features (not stdlib) — strings, collections, concurrency keyword
 
 The questions that previously lived in [`docs/internal/scratchpad/SCRATCH-open-questions.md`](SCRATCH-open-questions.md) have been resolved:
 
-- **Package manager design** — RESOLVED. See [`docs/internal/implementation/IMP-packages.md`](../implementation/IMP-packages.md). Ships v0.22.
-- **Testing framework** — RESOLVED. Built into the language as the `test` keyword. See [`docs/internal/implementation/IMP-testing.md`](../implementation/IMP-testing.md). Ships v0.13.
-- **Logging framework** — RESOLVED. Basic `log` ships v0.11; full framework v0.23.
-- **Regex** — Ships v0.14. Engine choice + detailed API designed at that version.
-- **Crypto / hashing** — Ships v0.17.
-- **Networking beyond HTTP** — Raw sockets at the bottom of the `request` module (v0.15) provide the floor (`net.tcp.connect(host, port)`). TCP/UDP as standalone modules deferred to v2+.
-- **Process spawning** — Ships v0.24.
-- **Environment variables** — RESOLVED. `env` module ships in the v0.7 CLI trio.
-- **Compression** — Ships v0.18.
-- **Database (`db` module)** — RESOLVED. Ships v0.10 with **DuckDB + Postgres only**. All other drivers (MySQL, SQLite, MariaDB, MS SQL, etc.) **deferred until after v1.0 launch**. See [`docs/internal/scratchpad/SCRATCH-stdlib-database.md`](SCRATCH-stdlib-database.md).
+- **Package manager design** — RESOLVED. See [`docs/internal/implementation/IMP-packages.md`](../implementation/IMP-packages.md).
+- **Testing framework** — RESOLVED. Built into the language as the `test` keyword. See [`docs/internal/scratchpad/SCRATCH-open-questions.md`](SCRATCH-open-questions.md#built-in-test-runner).
+- **Logging framework** — RESOLVED. Basic `log` first (order 7); full framework later (order 17).
+- **Regex** — Engine choice + detailed API designed when its turn comes.
+- **Crypto / hashing** — Order 12.
+- **Networking beyond HTTP** — Raw sockets at the bottom of the `request` module provide the floor (`net.tcp.connect(host, port)`). TCP/UDP as standalone modules are deferred.
+- **Process spawning** — Order 18.
+- **Environment variables** — RESOLVED. The `env` module is part of the `cli` trio (order 3).
+- **Compression** — Order 13.
+- **Database (`db` module)** — RESOLVED. **DuckDB + Postgres only** first. All other drivers (MySQL, SQLite, MariaDB, MS SQL, etc.) are deferred until those two are stable. See [`docs/internal/scratchpad/SCRATCH-stdlib-database.md`](SCRATCH-stdlib-database.md).
 
-Open questions remaining: the per-module API designs themselves (designed at each module's version turn). The **committed** module list (the version table above) is locked; **candidate** additions not yet slotted into the sequence are tracked in the next section.
+Open questions remaining: the per-module API designs themselves (designed when each module's turn comes). The **committed** module list (the build-order table above) is locked; **candidate** additions not yet slotted into the order are tracked in the next section.
 
 ---
 
-## Candidate Modules (brainstorm — not yet locked into the version sequence)
+## Candidate Modules (brainstorm — not yet locked into the build order)
 
-Proposed 2026-06-13. These are NOT promises and NOT designed yet — they're a holding pen so good ideas don't get lost. When one is committed, it moves into the version table above (or the v2+ deferred rows) and gets a design doc at its version turn. This is the single home for "stdlib ideas we like but haven't sequenced" — don't scatter them into other docs.
+Proposed 2026-06-13. These are NOT promises and NOT designed yet — they're a holding pen so good ideas don't get lost. When one is committed, it moves into the build-order table above (or the "Later" rows) and gets a design doc when its turn comes. This is the single home for "stdlib ideas we like but haven't sequenced" — don't scatter them into other docs.
 
 ### Strong candidates (near-embarrassing gaps)
 
 | Candidate | What | Note |
 |---|---|---|
-| **`encoding`** | base64 (std + URL-safe), hex, URL/percent codec | **Already has a design doc** → [encoding.md](SCRATCH-stdlib-encoding.md). `stdlib-design.md` names base64 in its SIMD bullet; `request` v0.15 needs URL-encoding. Slot before/with v0.15. |
-| **`uuid`** | UUID v4/v7, ULID generation | Ubiquitous, tiny. Pure-compute, no I/O. |
-| **`tls`** | TLS handshake + cert validation | `request` (v0.15) and `server` (v0.21) imply HTTPS — TLS is the module-sized dependency neither currently names. Sequence *before* v0.15. |
-| **auth: password hashing + JWT** | argon2/bcrypt KDF, JWT sign/verify | Distinct from `crypto` v0.17 primitives (SHA/AES/HMAC). Auth is universal. |
+| **`encoding`** | base64 (std + URL-safe), hex, URL/percent codec | **Already has a design doc** → [encoding.md](SCRATCH-stdlib-encoding.md). `stdlib-design.md` names base64 in its SIMD bullet; `request` needs URL-encoding. Slot before/with `request` (order 10). |
+| **`uuid`** | UUID v4/v7, ULID generation | Ubiquitous, tiny. Pure-compute, no I/O. The one home for UUID generation: `random` has no `uuid` of its own. |
+| **`tls`** | TLS handshake + cert validation | `request` and `server` imply HTTPS — TLS is the module-sized dependency neither currently names. Sequence *before* `request` (order 10). |
+| **auth: password hashing + JWT** | argon2/bcrypt KDF, JWT sign/verify | Distinct from the `crypto` primitives (SHA/AES/HMAC). Auth is universal. |
 | **`toml`** (+ maybe `yaml`) | config-format parse/emit | Dogfoods `yinz.toml` (Yinz's own config format); sibling to `json`/`csv` in `data.md`. |
 
 ### Folded into existing modules (NOT new modules)
 
 | Idea | Folds into | Why not standalone |
 |---|---|---|
-| **WebSocket** | `network.md` / `server` (v0.21) | WS bootstraps via an HTTP `Upgrade` handshake on the same accept loop, then switches to RFC 6455 frame protocol. Belongs as a `server` section, not a separate module — but the frame protocol is real added code, not free. |
-| **`set<T>`** ✅ COMMITTED 2026-06-13 → **v0.4** | core collections ([`docs/internal/implementation/IMP-collections.md`](../implementation/IMP-collections.md)) — a **language feature**, like `map` (co-ships with the v0.4 linting tier) | A set is `Map<K,V>` with keys only: O(1) membership + auto-uniqueness + set algebra. Inherently growable (no "fixed set"). Designed in `collections.md`. Includes `Array<T> → set<T>` auto-promotion (membership-only). |
-| **`Array.unique()`** ✅ COMMITTED 2026-06-13 | core collections ([`docs/internal/implementation/IMP-collections.md`](../implementation/IMP-collections.md)) | The "dedupe a list once" case — a method on `array`, not a type. Ships with `set<T>`. |
+| **WebSocket** | `network.md` / `server` | WS bootstraps via an HTTP `Upgrade` handshake on the same accept loop, then switches to RFC 6455 frame protocol. Belongs as a `server` section, not a separate module — but the frame protocol is real added code, not free. |
+| **`Set<T>`** ✅ COMMITTED 2026-06-13 | core collections ([`docs/internal/implementation/IMP-collections.md`](../implementation/IMP-collections.md)) — a **language feature**, like `Map<K, V>` | A set is `Map<K,V>` with keys only: O(1) membership + auto-uniqueness + set algebra. Inherently growable (no "fixed set"). Designed in `collections.md`. Includes `Array<T> → Set<T>` auto-promotion (membership-only). |
+| **`Array.unique()`** ✅ COMMITTED 2026-06-13 | core collections ([`docs/internal/implementation/IMP-collections.md`](../implementation/IMP-collections.md)) | The "dedupe a list once" case — a method on `Array<T>`, not a type. Comes with `Set<T>`. |
 
 ### Worth designing (secondary)
 
@@ -141,12 +141,12 @@ Proposed 2026-06-13. These are NOT promises and NOT designed yet — they're a h
 |---|---|
 | **i18n / `locale`** | locale-aware formatting + message catalogs. Fits the "no platform-default locale" rule (`stdlib-design.md`: defaults are identical on every platform) — explicit locale, never silent. |
 | **validation / schema** | runtime validation at the external-data boundary (parsed JSON → typed `shape`). OPEN: may be a language feature (`shape` + `errors`) rather than a stdlib module — decide before designing. |
-| **test-framework extensions** | property-based testing, fuzzing, benchmarking. Next tier above the `test` keyword (v0.13). |
+| **test-framework extensions** | property-based testing, fuzzing, benchmarking. Next tier above the `test` keyword. |
 | **`dns`** | name resolution; networking floor below `request`. |
-| **caching / LRU** | in-memory bounded cache (`stdlib-design.md`: bounded by default). |
+| **caching / LRU** | in-memory cache that is always bounded (capacity is a parameter; `stdlib-design.md`: no unbounded constructor). |
 | **templating** | HTML/text templating; ties to the GUI/web work (`SCRATCH-future-gui-index.md`). |
-| **observability** | metrics + tracing, above basic `log` (v0.11) / logging framework (v0.23). |
+| **observability** | metrics + tracing, above basic `log` (order 7) / the logging framework (order 17). |
 
-### v2+ / niche (parked so they're not forgotten)
+### Later / niche (parked so they're not forgotten)
 
-Media codecs (image/audio/PDF), email/SMTP, gRPC/protobuf, complex numbers + units-of-measure, embedded I/O (serial/USB/Bluetooth). None committed; each needs a real use case to graduate.
+Media codecs (image/audio/PDF), email/SMTP, gRPC/protobuf, complex numbers, a units-of-measure type (`convert` in the math doc only converts), embedded I/O (serial/USB/Bluetooth). None committed; each needs a real use case to graduate.

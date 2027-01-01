@@ -39,6 +39,12 @@ function entrypoint() -> Nothing {
 }
 ```
 
+Output:
+
+```text
+95
+```
+
 ---
 
 ## The 13 Golden Rules

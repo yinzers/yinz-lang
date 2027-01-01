@@ -67,6 +67,12 @@ function entrypoint() -> Nothing {
 }
 ```
 
+Output:
+
+```text
+64
+```
+
 What the compiler sees:
 - `fetchCurrentUser()` depends on nothing → runs immediately
 - `fetchFeed`, `fetchMessages`, `fetchStats` all need `user` → all three wait for `user`, then run at the same time
@@ -75,7 +81,6 @@ What the compiler sees:
 You write 6 lines of normal code. The compiler runs the three independent fetches at the same time.
 
 Two calls to the same function run at the same time too, as long as neither needs the other's result. With `let first = fetchScore(1)` and `let second = fetchScore(2)` on two lines, both calls start together and the pair takes about as long as one call.
-<!-- code: crates/ynz-typeck/src/independence.rs:128-181 -->
 
 ---
 
@@ -124,6 +129,12 @@ function entrypoint() -> Nothing {
 }
 ```
 
+Output:
+
+```text
+1
+```
+
 `share` on a parameter means the function only reads that value. Several readers can run at the same time.
 
 `lend` on a parameter means the function may change that value. Changes to the same value run in order. Two functions that only `share` the same data can always run at the same time.
@@ -133,7 +144,6 @@ function entrypoint() -> Nothing {
 ## `wait` — when you need explicit ordering
 
 **Calling a function that waits is automatic — you never type `wait` before it.** When a function you call has to wait for the outside world, the compiler pauses your function until the call is done. The base pause is `sleep`: `sleep(10)` on its own line pauses for 10 milliseconds. Writing `wait` in front (`wait sleep(10)`) does the same thing.
-<!-- code: crates/ynz-parser/src/parser.rs:1492-1492, crates/ynz-parser/src/parser.rs:4498-4508, crates/ynz-ast/src/nodes.rs:632-634 -->
 
 **`wait` is only for ordering.** Use it when one call must finish before the next line runs, but the compiler can't see that. That happens when the two calls touch different things and no value passes between them.
 
@@ -166,6 +176,14 @@ function entrypoint() -> Nothing {
 }
 ```
 
+Output:
+
+```text
+charged order 1
+emailed order 1
+updated stock for order 1
+```
+
 Each call passes no value to the next, so `wait chargePayment(orderId)` is how you say "finish this before moving on."
 
 **When to use `wait` — one request at a time:**
@@ -184,6 +202,12 @@ function entrypoint() -> Nothing {
   }
   print(results.count())
 }
+```
+
+Output:
+
+```text
+3
 ```
 
 A loop already runs one pass at a time, so this loop would fetch the pages in order even without `wait`. Writing `wait` makes that intent clear, and it works anywhere you need one-at-a-time behavior.
@@ -212,6 +236,12 @@ function entrypoint() -> Nothing {
   let profile = buildProfile(1)
   print(profile.toString())
 }
+```
+
+Output:
+
+```text
+2003
 ```
 
 `fetchPermissions(user)` passes `user` as an argument, so the compiler already knows it must wait. `wait` would be redundant here.
@@ -271,13 +301,11 @@ Bo
 
 `player`, `nickname` and `games` are all still there after the second pause. The program prints the same with `--no-auto-parallel`.
 
-A few things cannot be held across a pause yet. Each has a compile error that says what to write instead:
+A few things cannot be held across a pause. Each has a compile error that says what to write instead:
 
 - **A range you stored in a variable.** Write the range inside the `for` header, `for (lap in range(0, 3))`, not `let laps = range(0, 3)` before a pause.
 - **A map entry's `key` or `value` read after a pause inside `for (entry in map)`.** Read both before the pause and keep them in their own variables.
 - **A `dynamic` value.** A local declared `dynamic Printable` cannot be used after a pause. Read the plain values you need from it before the pause.
-
-<!-- code: crates/ynz-typeck/src/frame_home.rs:7-58, crates/ynz-typeck/src/check.rs:12994-13004, crates/ynz-typeck/src/check.rs:15584-15635, crates/ynz-codegen/src/suspending_instance.rs:21-66, crates/ynz-codegen/src/emit.rs:3031-3073, crates/ynz-codegen/src/emit.rs:20106-20141 -->
 
 ---
 
@@ -308,6 +336,13 @@ function entrypoint() -> Nothing {
   background logAnalytics(3)
   // the function carries on right away — these tasks run on their own
 }
+```
+
+Output:
+
+```text
+logged event 3
+welcome email sent to 7
 ```
 
 Each task runs on its own. If it fails, it has to deal with the failure itself. The caller never waits and never sees the result. When `entrypoint` returns, the program waits for every task that has no handle to finish before it exits, so the output above always prints in full. This suits small, non-critical tasks such as sending an email or logging.
@@ -366,6 +401,12 @@ function entrypoint() -> Nothing {
 }
 ```
 
+Output:
+
+```text
+runs this game: 10
+```
+
 `relayScores` runs as a background task and puts three scores into the channel. `entrypoint` takes them out one at a time. If the channel is empty when you call `.receive()`, your task pauses until a value arrives. You never write locking or waiting code — the channel does it for you.
 
 **`.receive()` gives you a `Maybe<T>`, not a plain `T`.** A channel can be closed (see "Closing a channel" below). Once it is closed and empty, `.receive()` returns `none` instead of waiting forever. So you read a delivery the way you read any `Maybe` value: `.or(fallback)` when you just want a default, or `.exists()` and `.value` when you need to know the stream has ended.
@@ -401,7 +442,7 @@ This channel carries `Int` values, but you're sending `String`.
 
 Send an `Int` value, or create a `Channel<String>` for this data.
 
-**The capacity must be between 1 and 2,305,843,009,213,693,951 (2^61 - 1):**
+**The capacity must be at least 1:**
 
 ```ynz error
 function entrypoint() -> Nothing {
@@ -413,13 +454,13 @@ function entrypoint() -> Nothing {
 A channel's capacity must be at least 1, but got 0.
 ```
 
-Use a positive capacity, such as `Channel<Int>(64)`. For very large buffering, pass a large number. There is no unbounded channel.
+Use a positive capacity, such as `Channel<Int>(64)`. There is no unbounded channel.
 
-A capacity above the maximum is rejected the same way (`A channel's capacity can be at most 2305843009213693951`). When the capacity is a variable, the compiler cannot see its value, so the program stops at run time with `RUNTIME ERROR: Channel capacity … is below the minimum of 1` (or `… above the maximum of 2305843009213693951`). Yinz never quietly changes the number you asked for.
+When the capacity is a variable, the compiler cannot see its value, so the program stops at run time with `RUNTIME ERROR: Channel capacity … is below the minimum of 1`. Yinz never quietly changes the number you asked for.
 
 **A channel operation gets its own line.** `.send()` and `.receive()` can pause your task, so each one must be its own statement — `wire.send(5)` on its own line, or `let value = wire.receive()`. Putting one inside a bigger expression is a compile error that tells you to move it out into a named variable first.
 
-**A channel can carry these values:** `Int`, `Float`, `Boolean`, `String`, `Number`, `Array<T>`, and `Map<K, V>`. Sending a `shape` value isn't supported yet — the compile error suggests sending its fields as separate values and building the shape again on the receiving side.
+**A channel can carry these values:** `Int`, `Float`, `Boolean`, `String`, `Number`, `Array<T>`, and `Map<K, V>`. Sending a `shape` value is a compile error that suggests sending its fields as separate values and building the shape again on the receiving side.
 
 ### Closing a channel
 
@@ -452,6 +493,12 @@ function entrypoint() -> Nothing {
   let total = tallyScores(wire)
   print(`total: ${total.toString()}`)
 }
+```
+
+Output:
+
+```text
+total: 10
 ```
 
 After `close()`:
@@ -495,7 +542,7 @@ function doubler(lend commands: Channel<Int>) -> Int errors {
 }
 
 function entrypoint() -> Nothing {
-  let h = background doubler(makeWire())
+  let doublerTask = background doubler(makeWire())
 }
 ```
 
@@ -552,6 +599,12 @@ function entrypoint() -> Nothing {
 }
 ```
 
+Output:
+
+```text
+prospect grade: 42
+```
+
 **Sending TO the task:** `scout.send(21)` delivers into the **first `Channel<T>` parameter** of the function you started. Here that's `requests`, so inside the task, `requests.receive()` reads what you sent. That's the whole rule: the task reads its messages from its first channel parameter. There is no hidden mailbox.
 
 Because of that, the function you start must take a channel parameter to receive messages:
@@ -572,7 +625,7 @@ function entrypoint() -> Nothing {
 This task takes no channel — it has no way to receive messages.
 ```
 
-Add a `Channel<T>` parameter to the task's function and pass a channel when you start it: `let h = background worker(commands)`. Then `h.send(value)` feeds that channel.
+Add a `Channel<T>` parameter to the task's function and pass a channel when you start it: `let scout = background worker(commands)`. Then `scout.send(value)` feeds that channel.
 
 **Receiving FROM the task:** `scout.receive()` gives you the next thing the task delivers. For a function like `gradeProspect` that returns a value, that's its final result. It comes with `errors`, because the task might have failed. Handle it like any other `errors` value (here, `graded.or(0)` falls back to 0).
 
@@ -596,10 +649,8 @@ function entrypoint() -> Nothing {
 The program prints the `RUNTIME ERROR` text for the division on stderr, then `the task failed: This task stopped with a runtime error and produced no value: division by zero (Int) at ...` on stdout, and exits normally. If you skip the `.failed()` check, the error goes up like any other `errors` value; `.or(fallback)` is you choosing to ignore it. The same runtime error outside any task, in `entrypoint` or in a function it calls, still stops the whole program with the `RUNTIME ERROR` text, after writing out what it printed so far.
 
 A task that fails gives back everything it held, so a failed task leaks nothing: its arguments, the strings, arrays and maps it had built, and a value it was still building when the error hit. A task with no handle fails the same way: the `RUNTIME ERROR` text goes to stderr, the task ends, and the rest of the program carries on.
-<!-- code: crates/ynz-runtime/src/lib.rs:124-141, crates/ynz-runtime/src/lib.rs:151-167, crates/ynz-runtime/src/task_failure.rs:10-46, crates/ynz-runtime/src/runtime.rs:1307-1350, crates/ynz-runtime/src/handle.rs:264-280, crates/ynz-codegen/src/emit.rs:34482-34545, crates/ynz-typeck/src/release_plan.rs:1321-1323 -->
 
-
-One more rule: the handle form needs a function that can pause (one that uses `wait` or a channel, or calls something that does). For a plain calculation that never pauses, use fire-and-forget `background crunch()`. Handles for those are not supported yet, and the compile error says so.
+One more rule: the handle form needs a function that can pause (one that uses `wait` or a channel, or calls something that does). For a plain calculation that never pauses, use fire-and-forget `background crunch()`. A handle for such a function is a compile error that says so.
 
 **When the handle goes out of scope, the task stops.** A handle belongs to the block it was declared in. When that block ends (or the function returns), the task stops at its next pause, and anything it would have done after that never runs:
 
@@ -614,17 +665,25 @@ function worker() -> Int errors {
 
 function entrypoint() -> Nothing {
   if (true) {
-    let h = background worker()
+    let workerTask = background worker()
     print(`leaving the block`)
   }
-  // `h` is gone, so `worker` was stopped. "worker: done" never prints.
+  // `workerTask` is gone, so `worker` was stopped. "worker: done" never prints.
   print(`block exited`)
   sleep(150)
   print(`finished`)
 }
 ```
 
-If you want the task to finish, keep its handle alive until you have what you need, for example by calling `h.receive()`. A fire-and-forget `background worker()` has no handle, so nothing stops it: when `entrypoint` returns, the program waits for it to finish before it exits. A task that never ends keeps the program running, like any loop that never ends. To say "do not wait for this task", keep its handle: `entrypoint` lets go of its handles when it returns, which stops their tasks. A program that stops because of a runtime error does not wait.
+Output:
+
+```text
+leaving the block
+block exited
+finished
+```
+
+If you want the task to finish, keep its handle alive until you have what you need, for example by calling `workerTask.receive()`. A fire-and-forget `background worker()` has no handle, so nothing stops it: when `entrypoint` returns, the program waits for it to finish before it exits. A task that never ends keeps the program running, like any loop that never ends. To say "do not wait for this task", keep its handle: `entrypoint` lets go of its handles when it returns, which stops their tasks. A program that stops because of a runtime error does not wait.
 
 **A task that can never finish stops the program with an error.** If `entrypoint` has returned and every task still running is waiting on a channel that nothing left in the program can use, the program cannot end by itself. Instead of waiting forever, it prints a `RUNTIME ERROR` that names the tasks and what each one waits for, then exits with code 1:
 
@@ -638,6 +697,18 @@ function entrypoint() -> Nothing {
   let inbox: Channel<Int> = Channel<Int>(4)
   background collect(inbox)
 }
+```
+
+Output (on stderr; the program exits with code 1):
+
+```text
+RUNTIME ERROR: The program stopped because 1 background task can never continue. `entrypoint` has finished, and every background task still running is waiting on a channel that nothing left in the program can use.
+
+    `collect` is waiting to receive a value
+
+  Make something send the value a waiting task needs, or call `.close()` on its channel before `entrypoint` returns so `.receive()` gives `none` and the task ends. A task waiting to send needs someone to receive from its full channel, or more room in the channel. If a task should not outlive `entrypoint`, keep its handle (`let handle = background collect()`): `entrypoint` lets go of its handles when it returns, which stops their tasks.
+
+  Why: The program waits for every background task without a handle to finish, and none of these tasks can finish, so the program would wait forever.
 ```
 
 Here `collect` waits for a value that no one sends. Send it a value, or call `inbox.close()` before `entrypoint` returns so `.receive()` gives `none` and the task can end.
@@ -676,7 +747,6 @@ Cannot use `background` with a function that borrows its arguments.
 Change the parameter to `give`, or pass a copy: `background processData(data.copy())` to a function that takes `give`.
 
 A `share` parameter only works while the original owner still has the value. A background task might still be running after the current function returns and the value is gone. So the function you start with `background` cannot declare a parameter `share` or `lend`. A `lend` parameter is refused with "Cannot use `background` with a function that mutates its arguments via `lend`." A parameter with no word, or with `give`, works: the compiler gives your value to the task or copies it for the task, as described below. You can always pass `.copy()` yourself (an independent value the task owns).
-<!-- code: crates/ynz-typeck/src/check.rs:6151-6180, crates/ynz-typeck/src/check.rs:2954-3128 -->
 
 **The one special case: `Channel<T>` parameters.** A channel is made to be held by two tasks at once, so passing a channel to a background task is always allowed, and you keep using your end afterward. Everything in the channels section above relies on this.
 
@@ -704,8 +774,7 @@ Output:
 4 scores, 4 counted
 ```
 
-The same rule holds when you keep the handle (`let h = background report(...)`): a value you do not use again after the call is given to the task, and a value you do use again is copied.
-<!-- code: crates/ynz-codegen/src/emit.rs:25169-25174, crates/ynz-codegen/src/emit.rs:26317-26317, crates/ynz-codegen/src/emit.rs:26630-26630, crates/ynz-typeck/src/check.rs:3155-3206 -->
+The same rule holds when you keep the handle (`let reportTask = background report(...)`): a value you do not use again after the call is given to the task, and a value you do use again is copied.
 
 **A union cannot go to a generic parameter of a `background` function.** A task keeps its own copy of a union argument, and it can make that copy only when the function declares the union type. A generic parameter gives the task no union slot to copy into, so the compiler refuses it:
 
@@ -761,6 +830,13 @@ function entrypoint() -> Nothing {
 }
 ```
 
+Output:
+
+```text
+202
+push
+```
+
 If you do use the value after, you call `.copy()` to keep the original:
 
 ```ynz
@@ -786,7 +862,15 @@ function entrypoint() -> Nothing {
 }
 ```
 
-**The IDE warns about large copies.** When a `.copy()` handed to a `background` task is larger than 64 bytes and you could give the value away instead, the IDE shows a hint at the call suggesting `give`. Move the later use of the value above the `background` call to avoid the copy.
+Output:
+
+```text
+Queued: 1
+202
+push
+```
+
+**The IDE warns about large copies.** When a `.copy()` handed to a `background` task is large and you could give the value away instead, the IDE shows a hint at the call suggesting `give`. Move the later use of the value above the `background` call to avoid the copy.
 
 ---
 
@@ -836,7 +920,6 @@ The compiler shares a value when all of these hold:
 - The function that starts the tasks does not declare `errors`.
 
 When any of these fails, each task gets its own copy, as in the section above. To give one task its own copy on purpose, write `.copy()` at that `background` line: `background countPlayers(roster.copy(), results)`.
-<!-- code: crates/ynz-typeck/src/check.rs:3224-3242, crates/ynz-typeck/src/check.rs:3270-3357, crates/ynz-typeck/src/check.rs:3359-3480, crates/ynz-typeck/src/types.rs:450-497, crates/ynz-typeck/src/effective_ownership.rs:559-598, crates/ynz-typeck/src/inlay_hint_passes.rs:958-978 -->
 
 ---
 
@@ -871,6 +954,12 @@ function entrypoint() -> Nothing {
   let safeTotal = total.or(0)
   print(safeTotal.toString())
 }
+```
+
+Output:
+
+```text
+33
 ```
 
 `fetchFeed` and `fetchMessages` run at the same time. Because `loadDashboard()` is marked `errors`, a failure in either one goes up to its caller. `entrypoint` handles it with `.or(0)`. See [REF-errors.md](REF-errors.md).
@@ -911,6 +1000,12 @@ function entrypoint() -> Nothing {
 }
 ```
 
+Output:
+
+```text
+8999991
+```
+
 `hits`, `rbi`, and `average` don't need each other, so the compiler runs all three
 `crunchStat` calls at the same time — each on its own core.  `combineStats` runs only after
 all three finish.
@@ -921,14 +1016,7 @@ The compiler only does this when `crunchStat` does heavy work (a loop or
 lots of math inside).  A small function that returns right away isn't worth it:
 starting work on another core would take longer than just running it.
 
-Each call must pass at least one argument, and each argument must be a variable or a literal (a whole number, `true` or `false`, or a `Number`). These argument types run on their own core:
-
-- `Int`, `Float` and `Boolean` values.
-- A `Number` of up to 34 digits.
-- A `String`, or an `Array` of `Int`, `Float`, `Boolean` or `String`, that you built earlier in the same block of the function (from a literal or a call) and never changed afterward. The function you call must only read it: its parameter has no `lend` or `give`, and the function never changes it. The core reads your value where it is, so nothing is copied.
-
-A call runs in order with the other lines when it passes anything else: an expression such as `seed + 1`, a `String` or `Array` that is a parameter of the calling function, a `lend` or `give` argument, a nested array, a `Map`, a shape, a `Maybe`, a union, a `Channel`, a `Number` of more than 34 digits, or no argument at all. It prints the same result, only without the extra cores.
-<!-- code: crates/ynz-typeck/src/cpu_admission.rs:296-340, crates/ynz-typeck/src/cpu_admission.rs:519-640, crates/ynz-typeck/src/independence.rs:270-306 -->
+The compiler runs a call on its own core only when its arguments are plain values the call only reads: numbers, `true` or `false`, and text or lists of those that you built earlier in the function and never changed afterward. Any other call runs in order with the other lines. It prints the same result, only without the extra cores.
 
 Your editor shows what is happening in muted text. Line numbers count from the top of the example above:
 

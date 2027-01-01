@@ -41,30 +41,6 @@ No tuple type. Returning multiple values requires declaring a named `shape`.
 
 ---
 
-## Full Closure Syntax — Three Forms
+## Kernel Mode and Compile Cost
 
-Arrow functions have three forms depending on how much type information is needed:
-
-```
-p => expr                       // simple — types inferred
-p => { ... }                    // multi-line — types inferred
-(p: T) -> R => { body }        // typed — explicit params and return type
-```
-
-**Why**: Consistent with named functions — same structure (params → return type → body), just `=>` where the function name would be. Return type only required when the compiler can't infer it. Complex callbacks like HTTP route handlers need typed closures to define contracts explicitly.
-
-**Arrow functions are for callbacks only**: Standalone named functions use `function`. Arrow syntax is reserved for inline callbacks passed to other functions. This keeps the two uses visually distinct.
-
----
-
-## Default Argument Values — Ownership Prevents Shared Mutable Defaults
-
-A default value is never shared between calls. The ownership system guarantees it: a default like `= []` creates a fresh owned value for each call that omits the argument, so there is nothing left for a second call to share.
-
-```ynz
-function addTo(items: Array<String>, list: Array<String> = []) -> Array<String> {
-  ...
-}
-```
-
-The `[]` default is owned, so the ownership rules cover it with no special "evaluate fresh per call" rule.
+Function declarations need no runtime, so they build under `ynz build --kernel` (`IMP-no-runtime-mode.md`). The `function` keyword and the `-> Nothing` return type add no compiler analysis: the parser reads them in one pass and nothing waits for a release build.

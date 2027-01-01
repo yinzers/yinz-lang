@@ -1,6 +1,6 @@
 ---
 name: "IMP-scope"
-description: "Design decisions for Yinz's block-scoping rules, the ban on mutable file-level variables, and compile-time evaluation of file-level const expressions."
+description: "Design decisions for Yinz's block-scoping rules and the ban on file-level variables and constants."
 tags:
   - "yinz-compiler"
 created_at: "2026-05-12"
@@ -25,31 +25,10 @@ No variable hoisting. Variables exist only in the block where they're declared.
 
 ---
 
-## No Mutable File-Level Variables
+## No File-Level Variables
 
-File-level `let` is a compile error. Only `const` is allowed at file level.
+A file holds declarations only: functions, shapes, options, imports and exports. A `let` or `const` outside a function is a compile error ("Unexpected `const` at the top level."). To share a fixed value across a file or between files, write a function that returns it and export that.
 
-**Why**: Mutable global state creates hidden dependencies between functions, makes execution order-dependent, and breaks concurrency (any two functions could race on a shared mutable variable). File-level `const` is safe — it never changes, so any number of functions can read it simultaneously with no issues. The ownership system prevents races inside function bodies; prohibiting mutable globals prevents races at the module level.
+**Why**: a variable that any function can change creates hidden dependencies between functions, makes execution order matter, and lets two tasks change it at once. A file-level `const` would be safe to read, but it needs a second form of value (a compile-time value with its own rules for which calls are allowed) next to functions, which already share fixed values with one concept and one way to do it.
 
----
-
-## Const Expressions — Compile-Time Evaluation
-
-File-level constants can use pure function calls with constant arguments. The compiler evaluates them at compile time. Runtime-dependent calls are rejected.
-
-**The rule**: Can the compiler know this value before the program starts?
-- Pure math (`math.PI * 100 * 100`) — yes
-- Pure stdlib functions with constant args (`duration.seconds(5)`) — yes
-- String literals and operations — yes
-- `date.now()` — no, depends on when the program runs
-- `file.read("config.ynz")` — no, I/O at compile time would be wrong
-
-**Why allow pure function calls at file level**: `const respawnTime = 5` is less clear than `const respawnTime = duration.seconds(5)`. The compiler can evaluate the latter, so there's no reason to restrict to raw literals. The rule is principled — not "only literals" but "only values the compiler can determine."
-
----
-
-## Export for Cross-File Sharing
-
-Constants are shared across files using the existing `export`/`import` system. No special global keyword, no global registry.
-
-**Why**: Same mechanism as everything else in the module system. One concept, one way to do it.
+**Compile cost**: none. The parser rejects the declaration. **Kernel mode**: no runtime part, so it works under `--kernel`.
