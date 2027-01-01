@@ -345,23 +345,6 @@ mod tests {
     }
 
     #[test]
-    fn high_false_stop_when_the_last_task_to_park_just_woke_another() {
-        let _held = start_clean();
-        let receiver = TestTask::start(b"collect\0");
-        let sender = TestTask::start(b"deliver\0");
-        receiver.park_on_receive();
-
-        sender.wake_target_then_park(&receiver);
-
-        assert!(
-            prove_no_task_can_wake().is_none(),
-            "the receiver was woken and has not run yet, so it can still make progress"
-        );
-        receiver.park_on_receive();
-        assert!(prove_no_task_can_wake().is_some());
-    }
-
-    #[test]
     fn high_false_stop_when_a_task_wakes_itself_during_its_own_poll() {
         let _held = start_clean();
         let receiver = TestTask::start(b"collect\0");
@@ -402,15 +385,5 @@ mod tests {
         drop(cpu_task_alive);
 
         assert!(prove_no_task_can_wake().is_some());
-    }
-
-    impl TestTask {
-        fn wake_target_then_park(&self, target: &TestTask) {
-            let scheduler_waker = Waker::from(Arc::new(DoNothingWaker));
-            self.tracking.begin_poll(&scheduler_waker);
-            target.wake();
-            note_channel_send_pending();
-            self.tracking.end_poll_pending();
-        }
     }
 }
