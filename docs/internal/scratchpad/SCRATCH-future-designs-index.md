@@ -72,7 +72,7 @@ These came up in conversation but were not committed to a design. They live here
 - **Formal verification for NASA-grade software** (v3+ research). Yinz's type system + ownership rules give us a head start vs. C, but formal verification is a real research project. Triggered by: an actual user request from a regulated industry, or a specific safety-critical contract.
 - **Option B arenas** (explicit `Arena()` + `.reset()` with lifecycle tracking) — deferred from `arena.md`. Triggered by: a real user workload where A1/A2 scope-blocks aren't expressive enough (per-connection arenas, pooled arenas across iterations).
 - **Self-referential shapes alternative B (fix-up on move) or C (pin-in-place)** — Yinz locks Approach A (relative pointers). B and C exist in the discussion record as rejected alternatives. Triggered by: Approach A turning out to have an unforeseen problem during v0.3 implementation.
-- **GPU dispatch for ML/compute** — referenced in [`docs/internal/implementation/IMP-gpu.md`](../implementation/IMP-gpu.md) as v2+. The teaching-language angle (jr devs writing GPU code via a clean abstraction) is interesting. Triggered by: ML stdlib work begins OR specific user workload.
+- **GPU dispatch for ML/compute** — referenced in "GPU dispatch" in [`docs/internal/scratchpad/SCRATCH-open-questions.md`](SCRATCH-open-questions.md) as v2+. The teaching-language angle (jr devs writing GPU code via a clean abstraction) is interesting. Triggered by: ML stdlib work begins OR specific user workload.
 - **Cross-crate monomorphization caching** — perf win mentioned during the design-lockdown conversation. Triggered by: v0.2 performance work; benchmark the impact on real workloads first.
 
 ---

@@ -176,4 +176,4 @@ Yinz packages **cannot declare code to run at install time**. No `postinstall` s
 
 Yinz starts from zero. There is no `postinstall` to be backward-compatible with.
 
-**FFI compilation (v2+)**: when FFI ships, native library compilation will be addressed via a sandboxed, opt-in mechanism that the consumer explicitly enables — not a publisher-declared hook that runs silently on install. The design for that mechanism lives in [`docs/internal/implementation/IMP-ffi.md`](IMP-ffi.md) when FFI is designed.
+**FFI compilation (v2+)**: when FFI ships, native library compilation will be addressed via a sandboxed, opt-in mechanism that the consumer explicitly enables — not a publisher-declared hook that runs silently on install. The FFI design is in [`docs/internal/scratchpad/SCRATCH-open-questions.md`](../scratchpad/SCRATCH-open-questions.md).

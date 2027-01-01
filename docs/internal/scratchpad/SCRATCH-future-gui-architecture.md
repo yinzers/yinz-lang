@@ -104,7 +104,7 @@ HTML/CSS as a compile-time *authoring syntax* (not a live runtime) → lowered t
 
 **The locked reasoning — why you can't "just snapshot a compiled React app into native":** A React/Vue app is not a compiled artifact; it is a JavaScript program that runs forever, recomputing the UI on every event. (1) Its build output is plain JS that still needs a JS engine. (2) The browser never "finishes compiling" — JIT'd machine code is ephemeral, engine-internal, non-portable, and iOS-banned. (3) You *can* snapshot the rendered HTML (that's SSR/pre-rendering), but the snapshot is a dead picture — interactivity requires re-running the JS ("hydration"). Therefore keeping React/Vue *requires* a live JS engine; the webview supplies it for free, and a no-runtime pixel model cannot. Adding a JS engine back into the pixel model just reinvents React Native (JS runtime + bridge) and demotes Yinz from "the app's language" to a footnote.
 
-If pixel-perfect rendering ever becomes a hard requirement, this is the path — and it builds on [`docs/internal/implementation/IMP-gpu.md`](../implementation/IMP-gpu.md), not on this webview model. It is plausibly its own product-sized initiative, not a milestone of this one.
+If pixel-perfect rendering ever becomes a hard requirement, this is the path — and it builds on "GPU dispatch" in [`docs/internal/scratchpad/SCRATCH-open-questions.md`](SCRATCH-open-questions.md), not on this webview model. It is plausibly its own product-sized initiative, not a milestone of this one.
 
 ### Alternative C — Transpile HTML → Flutter, let Flutter compile — REJECTED
 
@@ -130,4 +130,4 @@ This is deliberately deferred: the package system is not yet built ([`docs/inter
 - [`docs/internal/scratchpad/SCRATCH-future-gui-capabilities.md`](SCRATCH-future-gui-capabilities.md) — the device-capability + permission layer on top of the bridge
 - [`docs/internal/scratchpad/SCRATCH-future-gui-build-targets.md`](SCRATCH-future-gui-build-targets.md) — per-platform compile + packaging + the WASM web target
 - [`docs/internal/scratchpad/SCRATCH-future-packages.md`](SCRATCH-future-packages.md) — the package system that enables alternative-renderer packages
-- [`docs/internal/implementation/IMP-gpu.md`](../implementation/IMP-gpu.md) — the GPU foundation a future pixel renderer would build on
+- "GPU dispatch" in [`docs/internal/scratchpad/SCRATCH-open-questions.md`](SCRATCH-open-questions.md) — the GPU foundation a future pixel renderer would build on
