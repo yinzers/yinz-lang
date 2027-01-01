@@ -102,7 +102,6 @@ function entrypoint() -> Nothing {
 }
 "#;
 
-// bug: a name redeclared in an inner block goes unreported, or one lint fires for a name that hides nothing | tier: Medium
 #[test]
 fn medium_shadowed_variables_fire_on_inner_redeclarations_of_parameters_variables_and_loop_variables(
 ) {
@@ -163,7 +162,6 @@ function entrypoint() -> Nothing {
 }
 "#;
 
-// bug: distinct names, sequential loops that reuse one variable name, or a redeclaration in the same block are reported as hiding another variable | tier: Medium
 #[test]
 fn medium_shadowed_variables_stay_quiet_on_distinct_names_and_sequential_loops() {
     assert!(lints_named("shadowed-variables", DISTINCT_NAMES_PROGRAM).is_empty());
@@ -178,7 +176,6 @@ function entrypoint() -> Nothing {
 }
 "#;
 
-// bug: a `let` that is never changed gets no suggestion to write `const`, or a `let` that is reassigned gets one | tier: Medium
 #[test]
 fn medium_mutable_when_const_suffices_fires_on_a_let_nothing_changes() {
     let lints = lints_named("mutable-when-const-suffices", CONST_SUFFICES_PROGRAM);
@@ -227,7 +224,6 @@ function entrypoint() -> Nothing {
 }
 "#;
 
-// bug: a `.failed()` check with an empty block goes unreported, or a check that reacts to the failure is reported | tier: Medium
 #[test]
 fn medium_empty_error_handling_fires_on_an_empty_failed_block_only() {
     let lints = lints_named("empty-error-handling", EMPTY_HANDLING_PROGRAM);
@@ -280,7 +276,6 @@ function entrypoint() -> Nothing {
 }
 "#;
 
-// bug: a branch whose every way does the same thing goes unreported, or branches that differ are reported | tier: Medium
 #[test]
 fn medium_identical_branches_fire_when_every_way_does_the_same_thing() {
     let lints = lints_named("identical-branches", IDENTICAL_BRANCHES_PROGRAM);
@@ -327,7 +322,6 @@ function entrypoint() -> Nothing {
 }
 "#;
 
-// bug: an `if` or `while` whose answer is fixed before the program runs goes unreported, an endless `while (true)` is reported, or a condition that can change is reported | tier: Medium
 #[test]
 fn medium_constant_conditions_fire_on_fixed_answers_and_skip_while_true() {
     let lints = lints_named("constant-condition", CONSTANT_CONDITION_PROGRAM);
@@ -371,7 +365,6 @@ function entrypoint() -> Nothing {
 }
 "#;
 
-// bug: a `wait` on a call that cannot suspend goes unreported, or a `wait` on a call that can suspend is reported | tier: Medium
 #[test]
 fn medium_unnecessary_wait_fires_on_calls_that_cannot_suspend() {
     let lints = lints_named("unnecessary-wait", UNNECESSARY_WAIT_PROGRAM);
@@ -392,7 +385,6 @@ fn medium_unnecessary_wait_fires_on_calls_that_cannot_suspend() {
     );
 }
 
-// bug: a fix the lint teaches (drop the `wait`, write `const`, write the branch once) still triggers the same lint or does not build | tier: Medium
 #[test]
 fn medium_taught_fixes_build_and_stay_quiet() {
     let without_wait = UNNECESSARY_WAIT_PROGRAM
@@ -451,7 +443,6 @@ function entrypoint() -> Nothing {
 }
 "#;
 
-// bug: statements after a `return` go unreported, are reported once each instead of once per block, or a `return` inside an `if` condemns the lines after the `if` | tier: Medium
 #[test]
 fn medium_unreachable_after_return_fires_once_per_block() {
     let lints = lints_named("unreachable-after-return", UNREACHABLE_PROGRAM);
@@ -502,7 +493,6 @@ function entrypoint() -> Nothing {
 }
 "#;
 
-// bug: code after a `when` that returns in every case or after `while (true)` goes unreported, or code after a `when` with a falling-through case is reported | tier: Medium
 #[test]
 fn medium_dead_code_fires_after_a_covering_returning_when_and_an_endless_loop() {
     let lints = lints_named("dead-code", DEAD_CODE_PROGRAM);

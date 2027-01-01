@@ -12,9 +12,6 @@ pub enum DeadCause {
     AfterEndlessLoop,
 }
 
-/// The statements of one block that follow a statement which never lets control reach them:
-/// `span` runs from the first dead statement to the end of the last, and `statement_count` is how
-/// many statements it holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeadRun {
     pub span: SourceSpan,
@@ -299,7 +296,6 @@ mod tests {
         }]
     );
 
-    // Case bug: two statements after a `return` are reported as two runs, or as code that can run.
     covering_match_case!(
         statements_after_a_return_are_one_run_from_the_first_to_the_last,
         block_of(vec![
@@ -317,7 +313,6 @@ mod tests {
             cause: DeadCause::AfterReturn
         }]
     );
-    // Case bug: code after `while (true)` is treated as reachable, or the endless loop is claimed to return.
     covering_match_case!(
         statement_after_an_endless_loop_is_dead_and_the_loop_does_not_return,
         block_of(vec![
