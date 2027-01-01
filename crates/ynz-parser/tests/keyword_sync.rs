@@ -14,8 +14,8 @@
 // Expected counts — pin these; update both when adding keywords
 // ---------------------------------------------------------------------------
 
-// test-ratchet: `Nothing` is an ordinary type name, not a keyword: 29 - 1 = 28; `and`, `or` and `not` add 3 = 31.
-const EXPECTED_KEYWORD_COUNT: usize = 31;
+// test-ratchet: `Nothing` is an ordinary type name, not a keyword: 29 - 1 = 28; `and`, `or` and `not` add 3 = 31; `when` adds 1 = 32.
+const EXPECTED_KEYWORD_COUNT: usize = 32;
 const EXPECTED_BANNED_DECL_KEYWORD_COUNT: usize = 17;
 
 /// One named test per keyword: the registry must list it among its keywords.
@@ -89,6 +89,7 @@ keyword_in_registry_cases! {
     v04_keyword_and_in_registry: "and";
     v04_keyword_or_in_registry: "or";
     v04_keyword_not_in_registry: "not";
+    v04_keyword_when_in_registry: "when";
     m5_through_m8_keyword_errors_in_registry: "errors";
     m5_through_m8_keyword_import_in_registry: "import";
     m5_through_m8_keyword_export_in_registry: "export";

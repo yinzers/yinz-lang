@@ -13,7 +13,7 @@ shape Circle {
 shape Mixed = Circle | Int
 
 function show(share fig: Mixed) -> String {
-  if (fig) {
+  when (fig) {
     is Circle => {
       return `circle`
     }

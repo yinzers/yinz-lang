@@ -93,7 +93,7 @@ high_view_cases! {
         [("outer.inner", 1, false)],
         "a view of a nested shape read after its root was reassigned (the old root's cells are released) reads freed memory (C7 slice 3b, High)";
     a_recursive_union_field_written_while_the_view_is_live_is_not_a_view:
-        PRELUDE, "shape End {\n  flag: Boolean\n}\nshape Node {\n  value: Int\n  next: Node | End\n}\nfunction entrypoint() -> Nothing {\n  let stop: End = { flag: true }\n  let last: Node = { value: 3, next: stop }\n  let head: Node = { value: 1, next: last }\n  let view = head.next\n  let tail: End = { flag: false }\n  let wrapped: Node | End = tail\n  head.next = wrapped\n  print(head.value)\n  if (view) {\n    is Node => {\n      print(view.value)\n    }\n    is End => {\n      print(0)\n    }\n  }\n}\n",
+        PRELUDE, "shape End {\n  flag: Boolean\n}\nshape Node {\n  value: Int\n  next: Node | End\n}\nfunction entrypoint() -> Nothing {\n  let stop: End = { flag: true }\n  let last: Node = { value: 3, next: stop }\n  let head: Node = { value: 1, next: last }\n  let view = head.next\n  let tail: End = { flag: false }\n  let wrapped: Node | End = tail\n  head.next = wrapped\n  print(head.value)\n  when (view) {\n    is Node => {\n      print(view.value)\n    }\n    is End => {\n      print(0)\n    }\n  }\n}\n",
         [("head.next", 1, false)],
         "a view of a recursive-union box read after a field assignment released the box (C7 slice 3b, High)";
     a_written_view_is_not_a_view:
@@ -296,7 +296,7 @@ high_verdict_cases! {
         [("table", 2, COPY)],
         "a map-entry variable that points at a value the body replaced (High)";
     a_loop_variable_of_a_union_list_is_a_copy_when_the_body_overwrites_an_item:
-        "shape Tiny {\n  flag: Boolean\n}\nshape Big {\n  name: String\n  weight: Int\n}\nshape Thing = Tiny | Big\nfunction describe(share thing: Thing) -> String {\n  if (thing) {\n    is Big => {\n      return thing.name\n    }\n    is Tiny => {\n      return `tiny`\n    }\n  }\n  return `none`\n}\nfunction entrypoint() -> Nothing {\n  let big: Big = { name: `b`, weight: 5 }\n  let first: Thing = big\n  let things: Array<Thing> = [first]\n  for (thing in things) {\n    let other: Big = { name: `o`, weight: 6 }\n    let wrapped: Thing = other\n    things[0] = wrapped\n    print(describe(thing))\n  }\n}\n",
+        "shape Tiny {\n  flag: Boolean\n}\nshape Big {\n  name: String\n  weight: Int\n}\nshape Thing = Tiny | Big\nfunction describe(share thing: Thing) -> String {\n  when (thing) {\n    is Big => {\n      return thing.name\n    }\n    is Tiny => {\n      return `tiny`\n    }\n  }\n  return `none`\n}\nfunction entrypoint() -> Nothing {\n  let big: Big = { name: `b`, weight: 5 }\n  let first: Thing = big\n  let things: Array<Thing> = [first]\n  for (thing in things) {\n    let other: Big = { name: `o`, weight: 6 }\n    let wrapped: Thing = other\n    things[0] = wrapped\n    print(describe(thing))\n  }\n}\n",
         [("things", 2, COPY)],
         "a union loop variable that points at an item the body overwrote (High)";
     a_loop_over_a_list_of_ints_is_not_judged:
@@ -333,7 +333,7 @@ medium_verdict_cases! {
         [("table", 2, VIEW)],
         "a map-entry loop variable copied per iteration although nothing writes the map (cost, Rule 6)";
     a_loop_variable_of_a_union_list_is_a_view_while_the_body_never_writes_the_list:
-        "shape Tiny {\n  flag: Boolean\n}\nshape Big {\n  name: String\n  weight: Int\n}\nshape Thing = Tiny | Big\nfunction describe(share thing: Thing) -> String {\n  if (thing) {\n    is Big => {\n      return thing.name\n    }\n    is Tiny => {\n      return `tiny`\n    }\n  }\n  return `none`\n}\nfunction entrypoint() -> Nothing {\n  let big: Big = { name: `b`, weight: 5 }\n  let first: Thing = big\n  let things: Array<Thing> = [first]\n  for (thing in things) {\n    print(describe(thing))\n  }\n}\n",
+        "shape Tiny {\n  flag: Boolean\n}\nshape Big {\n  name: String\n  weight: Int\n}\nshape Thing = Tiny | Big\nfunction describe(share thing: Thing) -> String {\n  when (thing) {\n    is Big => {\n      return thing.name\n    }\n    is Tiny => {\n      return `tiny`\n    }\n  }\n  return `none`\n}\nfunction entrypoint() -> Nothing {\n  let big: Big = { name: `b`, weight: 5 }\n  let first: Thing = big\n  let things: Array<Thing> = [first]\n  for (thing in things) {\n    print(describe(thing))\n  }\n}\n",
         [("things", 2, VIEW)],
         "a union loop variable copied per iteration although nothing writes the list (cost, Rule 6)";
     a_loop_variable_stays_a_view_across_a_wait_while_nothing_writes_the_array:

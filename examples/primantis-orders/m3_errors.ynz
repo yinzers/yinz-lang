@@ -24,7 +24,7 @@ function deadCodeAfterReturn() -> Int {
 
 function matchBannedKeyword() -> Nothing {
   // WHY: `match` keyword is banned at the lexer level. M3 P1 banned-keyword
-  //      diagnostic redirects to Yinz's multi-case `if` form. Lexer recovers
+  //      diagnostic redirects to Yinz's `when` form. Lexer recovers
   //      as Identifier so the parser continues.
   let value = 5
   match (value) {
@@ -80,7 +80,7 @@ function isTypePatternDeferred() -> Nothing {
   // WHY: `is TypeName =>` pattern syntax is parsed in M3 but deferred to M6
   //      (union types + narrowing). M3 emits a deferral diagnostic pointing to M6.
   let value = 42
-  if (value) {
+  when (value) {
     is Int => print(`integer`)
     else => print(`other`)
   }

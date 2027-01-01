@@ -150,6 +150,11 @@ name = "not"
 token = "Not"
 since = "v0.4"
 
+[[keyword]]
+name = "when"
+token = "When"
+since = "v0.4"
+
 # M7 keywords
 [[keyword]]
 name = "errors"
@@ -201,13 +206,13 @@ hover_why = "A `background` task runs concurrently with whatever follows the cal
 # M3 banned
 [[banned_declaration_keyword]]
 name = "match"
-what_instead = "To check one type, write `if (x is Shape)`. To pick one of several cases, use a multi-case `if` today; `when (x) { is Shape => ... }` replaces it once `when` ships (docs/internal/implementation/IMP-unions.md, \"Pick-One: `when`\")."
+what_instead = "To check one type, write `if (x is Shape)`. To pick one of several cases, write `when (x) { is Shape => ... }`."
 why = "`if` asks one yes/no question and `when` picks one of several cases, so the two never read alike. Yinz has no `match` keyword because `when` is the plain-English word for this."
 since = "M3"
 
 [[banned_declaration_keyword]]
 name = "switch"
-what_instead = "To check one type, write `if (x is Shape)`. To pick one of several cases, use a multi-case `if` today; `when (x) { is Shape => ... }` replaces it once `when` ships (docs/internal/implementation/IMP-unions.md, \"Pick-One: `when`\")."
+what_instead = "To check one type, write `if (x is Shape)`. To pick one of several cases, write `when (x) { is Shape => ... }`."
 why = "`if` asks one yes/no question and `when` picks one of several cases, so the two never read alike. Yinz has no `switch` keyword because `when` is the plain-English word for this."
 since = "M3"
 
@@ -1041,15 +1046,6 @@ since = "M4"
 # Required fields: name, substitute, why, ships_in, design_doc, triggers
 # ---------------------------------------------------------------------------
 
-# --- Pick-one block (designed in IMP-unions.md; the lexer does not read it yet) ---
-[[deferred_language_feature]]
-name = "when"
-substitute = "Use a multi-case `if`: `if (figure) { is Circle => ... is Square => ... }`."
-why = "`if` asks one yes/no question, so a list of `is` arms inside it reads as several questions that all run. `when (figure) { is Circle => ... }` picks one of several cases and reads as that. The design is decided; the lexer, parser and diagnostics are not built yet."
-ships_in = "a later version"
-design_doc = "docs/internal/implementation/IMP-unions.md"
-triggers = "Writing `when (value) { ... }` to pick one of several cases; until it ships the lexer reads `when` as an ordinary name."
-
 # --- Sized float variants (ship in v2+ with GPU/embedded targets) ---
 [[deferred_language_feature]]
 name = "f32"
@@ -1699,7 +1695,7 @@ why_template = "A task handle can send into its channel (`h.send(value)`) but ca
 [[diagnostic_template]]
 kind_name = "UnionWhereVariantExpected"
 what_template = "`{value}` is a `{union}` — it might hold any one of those — but {needs}."
-what_instead_template = "Check which variant it holds first, then use it inside that arm: `if ({value}) { is {variant} => { … } }` — inside the arm, `{value}` is a `{variant}`. Handle the other variants in their own `is` arms, or in an `else =>` arm."
+what_instead_template = "Check which variant it holds first, then use it inside that arm: `when ({value}) { is {variant} => { … } }` — inside the arm, `{value}` is a `{variant}`. Handle the other variants in their own `is` arms, or in an `else =>` arm."
 why_template = "A `{union}` is a box with a tag saying which variant is inside. Code that expects a plain `{variant}` reads the box's bytes as `{variant}` fields, which is only right when the tag says `{variant}` — for any other variant it reads the wrong bytes, or memory past the box, and can crash. Inside an `is {variant}` arm the compiler knows the tag matched, so `{value}` is a `{variant}` there and can be passed on."
 
 # The two other recoveries of `UnionWhereVariantExpected`, selected by `union_where_variant_expected_diag`
@@ -1713,7 +1709,7 @@ why_template = "A `{union}` is a box with a tag saying which variant is inside. 
 [[diagnostic_template]]
 kind_name = "UnionWhereVariantExpectedNameIt"
 what_template = "`{value}` is a `{union}` — it might hold any one of those — but {needs}."
-what_instead_template = "Give it a name first, then check the name: `let checked = {value}`, then `if (checked) { is {variant} => { … } }` — inside the arm, `checked` is a `{variant}`. Handle the other variants in their own `is` arms, or in an `else =>` arm."
+what_instead_template = "Give it a name first, then check the name: `let checked = {value}`, then `when (checked) { is {variant} => { … } }` — inside the arm, `checked` is a `{variant}`. Handle the other variants in their own `is` arms, or in an `else =>` arm."
 why_template = "A `{union}` is a box with a tag saying which variant is inside. Code that expects a plain `{variant}` reads the box's bytes as `{variant}` fields, which is only right when the tag says `{variant}` — for any other variant it reads the wrong bytes, or memory past the box, and can crash. An `is` arm checks a named binding, not an expression like `{value}`; inside an `is {variant}` arm the compiler knows the tag matched, so the named binding is a `{variant}` there and can be passed on."
 
 # `...NoIsArm`: no `is` arm can hand the value over as the expected variant today — the variant is
@@ -3179,7 +3175,7 @@ name = "unused-exports"
 severity = "warning"
 description = "An exported function, shape, options or constant that no other file in the project imports, in a project that has an `entrypoint`."
 what_template = "The {kind} `{name}` is exported, but no other file in this project uses it."
-what_instead_template = "Remove the word `export` before `{name}` so only this file can use it, delete `{name}` if nothing needs it, or import it in the file that should use it.{if_only_export}"
+what_instead_template = "{fix}{if_only_export}"
 why_template = "This project has an `entrypoint`, so it is a program, not a library: only its own files can import `{name}`, and none of them does. An export that nobody imports suggests to readers that something depends on it, so they hesitate to change or remove it."
 since = "v0.4"
 design_doc = "docs/internal/implementation/IMP-linting.md"

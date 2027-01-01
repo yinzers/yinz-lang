@@ -74,7 +74,7 @@ shape Triangle {
 shape Figure = Circle | Square | Triangle
 
 function getArea(share figure: Figure) -> Number {
-  if (figure) {
+  when (figure) {
     is Circle => {
       return figure.radius * figure.radius * 3.14159
     }
@@ -85,7 +85,6 @@ function getArea(share figure: Figure) -> Number {
       return (figure.baseLength * figure.height) / 2.0
     }
   }
-  return 0.0
 }
 
 function entrypoint() -> Nothing {
@@ -216,7 +215,7 @@ shape Admin extends User {
 shape AnyUser = Admin | User
 
 function describe(share user: AnyUser) -> String {
-  if (user) {
+  when (user) {
     is Admin => {
       return `Admin: ${user.name}`
     }
@@ -224,7 +223,6 @@ function describe(share user: AnyUser) -> String {
       return `User: ${user.name}`
     }
   }
-  return `unknown`
 }
 
 function entrypoint() -> Nothing {
@@ -265,7 +263,7 @@ shape Guest extends User {
 shape AnyUser = Admin | Guest | User
 
 function getAccess(share user: AnyUser) -> String {
-  if (user) {
+  when (user) {
     is Admin => {
       return user.permissions.first()   // an Admin always holds exactly one permission
     }
@@ -276,7 +274,6 @@ function getAccess(share user: AnyUser) -> String {
       return `basic`
     }
   }
-  return `unknown`
 }
 
 function entrypoint() -> Nothing {
@@ -340,7 +337,7 @@ Error: `figure` is a `Circle | Square | Triangle` — it might hold any one of t
     │                         ───┬──
     │                            ╰──── might be a different type
     │
-    │ Note: Check which variant it holds first, then use it inside that arm: `if (figure) { is Circle => { … } }` — inside the arm, `figure` is a `Circle`. Handle the other variants in their own `is` arms, or in an `else =>` arm. — A `Circle | Square | Triangle` is a box with a tag saying which variant is inside. Code that expects a plain `Circle` reads the box's bytes as `Circle` fields, which is only right when the tag says `Circle` — for any other variant it reads the wrong bytes, or memory past the box, and can crash. Inside an `is Circle` arm the compiler knows the tag matched, so `figure` is a `Circle` there and can be passed on.
+    │ Note: Check which variant it holds first, then use it inside that arm: `when (figure) { is Circle => { … } }` — inside the arm, `figure` is a `Circle`. Handle the other variants in their own `is` arms, or in an `else =>` arm. — A `Circle | Square | Triangle` is a box with a tag saying which variant is inside. Code that expects a plain `Circle` reads the box's bytes as `Circle` fields, which is only right when the tag says `Circle` — for any other variant it reads the wrong bytes, or memory past the box, and can crash. Inside an `is Circle` arm the compiler knows the tag matched, so `figure` is a `Circle` there and can be passed on.
 ────╯
 ```
 
@@ -355,7 +352,7 @@ The suggestion changes with what can be checked. An `is` arm checks a name and n
 
 ## Every variant must be handled
 
-When you use a multi-case `if` on a union, you must cover every variant, or add an `else =>` line for the rest:
+When you use `when` on a union, you must cover every variant, or add an `else =>` line for the rest:
 
 ```ynz error
 shape Circle {
@@ -374,7 +371,7 @@ shape Triangle {
 shape Figure = Circle | Square | Triangle
 
 function sidesOf(share figure: Figure) -> Int {
-  if (figure) {
+  when (figure) {
     is Circle => {
       return 0
     }
@@ -395,12 +392,12 @@ function entrypoint() -> Nothing {
 The compiler stops with:
 
 ```text
-Error: Non-exhaustive union multi-case — 1 variant is not handled: Triangle.
-    ╭─[ main.ynz:17:7 ]
+Error: Non-exhaustive union `when` — 1 variant is not handled: Triangle.
+    ╭─[ main.ynz:17:9 ]
     │
- 17 │   if (figure) {
-    │       ───┬──
-    │          ╰──── Add the missing arms (e.g. `is Triangle =>`) or add an `else =>` default arm.
+ 17 │   when (figure) {
+    │         ───┬──
+    │            ╰──── Add the missing arms (e.g. `is Triangle =>`) or add an `else =>` default arm.
     │
     │ Note: The compiler knows every union variant at compile time. A missing arm means some values silently fall through — likely a bug.
 ────╯

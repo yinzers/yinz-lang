@@ -203,7 +203,7 @@ function eatCircle(give circle: Circle) -> Nothing {
 cases! { assert_read_after_store_rejected;
     read_after_store_in_a_narrowed_arm_is_rejected: format!("{FIGURE}function underTest(give figure: Figure) -> Nothing {{
   let circles: Array<Circle> = []
-  if (figure) {{
+  when (figure) {{
     is Circle => {{
       circles.add(figure)
       print(figure.label.count().toString())
@@ -212,7 +212,7 @@ cases! { assert_read_after_store_rejected;
   }}
 }}"), "(High) `circles.add(figure)` inside the `is Circle` arm, then reading `figure` in the same arm: the arm's narrowed read skipped the consumed check, so a release pass freed the label under the container";
     read_after_let_in_a_narrowed_arm_is_rejected: format!("{FIGURE}function underTest(give figure: Figure) -> Nothing {{
-  if (figure) {{
+  when (figure) {{
     is Circle => {{
       let owner: Circle = figure
       print(figure.label.count().toString())
@@ -224,7 +224,7 @@ cases! { assert_read_after_store_rejected;
 
 cases! { assert_use_after_give;
     read_after_give_in_a_narrowed_arm_is_rejected: format!("{FIGURE}function underTest(give figure: Figure) -> Nothing {{
-  if (figure) {{
+  when (figure) {{
     is Circle => {{
       eatCircle(figure)
       print(figure.label.count().toString())
@@ -233,7 +233,7 @@ cases! { assert_use_after_give;
   }}
 }}"), "(High) a give inside the `is Circle` arm, then reading `figure` in the arm: the narrowed read skipped the use-after-give check";
     second_give_in_a_narrowed_arm_is_rejected: format!("{FIGURE}function underTest(give figure: Figure) -> Nothing {{
-  if (figure) {{
+  when (figure) {{
     is Circle => {{
       eatCircle(figure)
       eatCircle(figure)
@@ -246,7 +246,7 @@ cases! { assert_use_after_give;
 cases! { assert_accepted;
     reads_before_the_store_in_a_narrowed_arm_are_accepted: format!("{FIGURE}function underTest(give figure: Figure) -> Nothing {{
   let circles: Array<Circle> = []
-  if (figure) {{
+  when (figure) {{
     is Circle => {{
       print(figure.label.count().toString())
       circles.add(figure)

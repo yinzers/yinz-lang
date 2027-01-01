@@ -42,7 +42,7 @@ function pickSpecial(share order: Order) -> Special {
 }
 
 function describeRound(share round: Round) -> String {
-  if (round) {
+  when (round) {
     is Plain => {
       return `plain`
     }
@@ -76,7 +76,7 @@ function entrypoint() -> Nothing {
   print(again.label)
   print(ticket.held.label)
 
-  // WHY: non-exhaustive union multi-case with a non-shape variant — `describeRound`
+  // WHY: non-exhaustive union `when` with a non-shape variant — `describeRound`
   // names `Plain` only, so an `Int` round would fall through every arm.
   let plain: Plain = { table: 4 }
   let round: Round = plain.copy()

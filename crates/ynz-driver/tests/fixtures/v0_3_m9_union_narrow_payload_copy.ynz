@@ -22,7 +22,7 @@ shape Figure = Circle | Square
 function entrypoint() -> Nothing {
   let c: Circle = { radius: 5.0, label: `round`, area: 78.5, tag: `t` }
   let fig: Figure = c
-  if (fig) {
+  when (fig) {
     is Circle => {
       let inner: Circle = fig
       print(inner.label)

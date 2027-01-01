@@ -55,6 +55,7 @@ fn token_text(tok: &Token) -> String {
         Token::True => "true".to_string(),
         Token::False => "false".to_string(),
         Token::If => "if".to_string(),
+        Token::When => "when".to_string(),
         Token::Else => "else".to_string(),
         Token::While => "while".to_string(),
         Token::For => "for".to_string(),

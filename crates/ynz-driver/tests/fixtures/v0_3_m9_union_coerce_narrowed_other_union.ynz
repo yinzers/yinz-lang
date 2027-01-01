@@ -26,7 +26,7 @@ shape Holder {
 }
 
 function describeOther(share t: Other) -> String {
-  if (t) {
+  when (t) {
     is Small => {
       return `small`
     }
@@ -34,11 +34,10 @@ function describeOther(share t: Other) -> String {
       return `big ${t.label}`
     }
   }
-  return `none`
 }
 
 function route(share t: Thing) -> String {
-  if (t) {
+  when (t) {
     is Big => {
       return describeOther(t)
     }
@@ -46,11 +45,10 @@ function route(share t: Thing) -> String {
       return `tiny`
     }
   }
-  return `none`
 }
 
 function viaField(share t: Thing) -> String {
-  if (t) {
+  when (t) {
     is Big => {
       let h: Holder = { inner: t.copy() }
       return describeOther(h.inner)
@@ -59,11 +57,10 @@ function viaField(share t: Thing) -> String {
       return `tiny`
     }
   }
-  return `none`
 }
 
 function shadowed(share t: Thing) -> String {
-  if (t) {
+  when (t) {
     is Tiny => {
       let t: Big = { label: `shadow`, count: 9 }
       return route(t)
@@ -72,7 +69,6 @@ function shadowed(share t: Thing) -> String {
       return `big`
     }
   }
-  return `none`
 }
 
 function entrypoint() -> Nothing {

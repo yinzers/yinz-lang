@@ -18,7 +18,7 @@ function entrypoint() -> Nothing {
   let big: Big = { label: `hello`.toUpperCase(), items: [1] }
   let choice: Big | Tiny = big
   let got = carry(choice)
-  if (got) {
+  when (got) {
     is Tiny => {
       print(`tiny`)
     }

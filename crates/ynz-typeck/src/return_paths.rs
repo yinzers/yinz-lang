@@ -1,5 +1,9 @@
+use std::collections::HashSet;
+
 use ynz_ast::nodes::{Block, Stmt};
 use ynz_diagnostics::SourceSpan;
+
+pub type CoveringMatches = HashSet<(usize, usize)>;
 
 /// Result of a structural return-path analysis over a block.
 pub struct ReturnAnalysis {
@@ -9,24 +13,11 @@ pub struct ReturnAnalysis {
     pub dead_code: Vec<SourceSpan>,
 }
 
-/// Analyze whether every path through `block` ends with a `return`.
-///
-/// Rules:
-/// - `Stmt::Return` is a definite-return point; all following statements in the
-///   same block are dead code.
-/// - `Stmt::Match` with an `else_arm` where ALL value arms AND the else arm
-///   all return is a definite-return point.
-/// - `Stmt::If`, `Stmt::While`, `Stmt::For` are NOT definite-return points —
-///   their bodies may not execute at all.
-/// - `Stmt::Let`, `Stmt::Assign`, `Stmt::Expr` are never return points.
-///
-/// Dead-code detection recurses into sub-blocks (if/match/while/for bodies) to
-/// collect inner dead-code spans even when the outer block itself is not dead.
-pub fn analyze_return_paths(block: &Block) -> ReturnAnalysis {
-    analyze_stmts(&block.stmts)
+pub fn analyze_return_paths(block: &Block, covering: &CoveringMatches) -> ReturnAnalysis {
+    analyze_stmts(&block.stmts, covering)
 }
 
-pub fn analyze_stmts(stmts: &[Stmt]) -> ReturnAnalysis {
+pub fn analyze_stmts(stmts: &[Stmt], covering: &CoveringMatches) -> ReturnAnalysis {
     let mut dead = Vec::new();
     let mut definite_return = false;
 
@@ -40,30 +31,37 @@ pub fn analyze_stmts(stmts: &[Stmt]) -> ReturnAnalysis {
             Stmt::Return { .. } => {
                 definite_return = true;
             }
-            Stmt::Match { arms, else_arm, .. } => {
+            Stmt::Match {
+                arms,
+                else_arm,
+                span,
+                ..
+            } => {
+                let mut every_arm_returns = true;
                 for arm in arms {
-                    let inner = analyze_stmts(&arm.body.stmts);
+                    let inner = analyze_stmts(&arm.body.stmts, covering);
                     dead.extend(inner.dead_code);
+                    every_arm_returns &= inner.all_paths_return;
                 }
-                if let Some(else_body) = else_arm {
-                    let inner = analyze_stmts(&else_body.stmts);
-                    dead.extend(inner.dead_code);
-
-                    let all_arms_return = arms
-                        .iter()
-                        .all(|arm| analyze_stmts(&arm.body.stmts).all_paths_return);
-                    let else_returns = analyze_stmts(&else_body.stmts).all_paths_return;
-                    if all_arms_return && else_returns {
-                        definite_return = true;
+                let every_value_enters_an_arm = match else_arm {
+                    Some(else_body) => {
+                        let inner = analyze_stmts(&else_body.stmts, covering);
+                        dead.extend(inner.dead_code);
+                        every_arm_returns &= inner.all_paths_return;
+                        true
                     }
+                    None => covering.contains(&(span.start, span.end)),
+                };
+                if every_arm_returns && every_value_enters_an_arm {
+                    definite_return = true;
                 }
             }
             Stmt::If { body, .. } => {
-                let inner = analyze_stmts(&body.stmts);
+                let inner = analyze_stmts(&body.stmts, covering);
                 dead.extend(inner.dead_code);
             }
             Stmt::While { body, .. } | Stmt::For { body, .. } => {
-                let inner = analyze_stmts(&body.stmts);
+                let inner = analyze_stmts(&body.stmts, covering);
                 dead.extend(inner.dead_code);
             }
             Stmt::Expr(_) | Stmt::Let { .. } | Stmt::Assign { .. } => {}
@@ -142,7 +140,7 @@ mod tests {
             // bug: a function with a path that falls off the end is accepted, or one whose every path returns is refused as missing a return | tier: High
             #[test]
             fn $test_name() {
-                let result = analyze_return_paths(&$block);
+                let result = analyze_return_paths(&$block, &CoveringMatches::new());
                 assert_eq!(result.all_paths_return, $expected);
             }
         };
@@ -190,6 +188,67 @@ mod tests {
         block_of(vec![match_with_returning_arm(None)]),
         false
     );
+
+    fn match_whose_arm_falls_through() -> Stmt {
+        let arm = MatchArm {
+            pattern: MatchPattern {
+                kind: MatchPatternKind::Value(err_expr()),
+                span: span(),
+            },
+            body: empty_block(),
+            arrow_span: span(),
+        };
+        Stmt::Match {
+            scrutinee: err_expr(),
+            arms: vec![arm],
+            else_arm: None,
+            span: span(),
+        }
+    }
+
+    fn dead_return_span() -> SourceSpan {
+        SourceSpan::new("test.ynz", 5, 6)
+    }
+
+    fn return_at_dead_span() -> Stmt {
+        Stmt::Return {
+            value: None,
+            span: dead_return_span(),
+        }
+    }
+
+    macro_rules! covering_match_case {
+        ($test_name:ident, $block:expr, $expected_returns:expr, $expected_dead:expr) => {
+            // bug: a `when` that covers every case without `else =>` is refused as falling off the end, a covering `when` with a falling-through arm is claimed to return, or a `return` after a returning one is not reported as dead code | tier: High
+            #[test]
+            fn $test_name() {
+                let covering: CoveringMatches = [(0, 1)].into_iter().collect();
+                let analysis = analyze_return_paths(&$block, &covering);
+                assert_eq!(analysis.all_paths_return, $expected_returns);
+                assert_eq!(analysis.dead_code, $expected_dead);
+            }
+        };
+    }
+
+    covering_match_case!(
+        covering_match_with_returning_arms_returns_on_all_paths,
+        block_of(vec![match_with_returning_arm(None)]),
+        true,
+        Vec::<SourceSpan>::new()
+    );
+    covering_match_case!(
+        covering_match_with_a_falling_through_arm_does_not_return,
+        block_of(vec![match_whose_arm_falls_through()]),
+        false,
+        Vec::<SourceSpan>::new()
+    );
+    covering_match_case!(
+        return_after_a_covering_returning_match_is_dead_code,
+        block_of(vec![match_with_returning_arm(None), return_at_dead_span()]),
+        true,
+        vec![dead_return_span()]
+    );
+
     // Case bug: `while (cond) { return }` is claimed to return though the loop may run zero times.
     all_paths_return_case!(
         while_loop_body_return_does_not_cover_all_paths,

@@ -157,6 +157,7 @@ token_cases! {
     and_is_a_keyword_token: "and" => [Token::And];
     or_is_a_keyword_token: "or" => [Token::Or];
     not_is_a_keyword_token: "not" => [Token::Not];
+    when_is_a_keyword_token: "when" => [Token::When];
     shift_left_is_one_token: "<<" => [Token::LtLt];
     shift_right_is_one_token: ">>" => [Token::GtGt];
     fat_arrow_is_one_token: "=>" => [Token::FatArrow];
@@ -351,9 +352,9 @@ diagnostic_cases! {
     banned_keyword_abstract: "abstract" => 1,
         says what_instead "base shape", recovers_with Token::Identifier("abstract".into());
     banned_keyword_match: "match" => 1,
-        says what_instead "if", recovers_with Token::Identifier("match".into());
+        says what_instead "when (x)", recovers_with Token::Identifier("match".into());
     banned_keyword_switch: "switch" => 1,
-        says what_instead "if", recovers_with Token::Identifier("switch".into());
+        says what_instead "when (x)", recovers_with Token::Identifier("switch".into());
     banned_keyword_async: "async function foo() -> Nothing {}" => 1,
         says what_instead "wait", recovers_with Token::Identifier("async".into());
     banned_keyword_pub: "pub function foo() -> Nothing {}" => 1,
@@ -392,7 +393,7 @@ snapshot_cases! {
   print(active and (count > 0))
 }"#;
     realistic_control_flow_program: "m3_token_stream",
-        "function fib(n: Int) -> Int {\n  if (n < 2) {\n    return n\n  }\n  return fib(n - 1) + fib(n - 2)\n}\n\nfunction entrypoint() -> Nothing {\n  let result = fib(10)\n  while (result > 0) {\n    result = result - 1\n  }\n  for (i in range(0, 5)) {\n    if (i) {\n      0 => print(`zero`)\n      else => print(`nonzero`)\n    }\n  }\n}";
+        "function fib(n: Int) -> Int {\n  if (n < 2) {\n    return n\n  }\n  return fib(n - 1) + fib(n - 2)\n}\n\nfunction entrypoint() -> Nothing {\n  let result = fib(10)\n  while (result > 0) {\n    result = result - 1\n  }\n  for (i in range(0, 5)) {\n    when (i) {\n      0 => print(`zero`)\n      else => print(`nonzero`)\n    }\n  }\n}";
     realistic_shape_program: "m4_token_stream",
         "base shape Entity {\n  name: String\n}\n\nshape Player extends Entity follows Damageable {\n  hidden cache: Int\n}\n\nfunction greet(share self: Player) -> String {\n  return self.name\n}\n\nfunction example() -> Nothing {\n  let p: Player = { name: `Patrick`, cache: 0 }\n  let d: dynamic Damageable = p\n  print(greet(p))\n}";
 }

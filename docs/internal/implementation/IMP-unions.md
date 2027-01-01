@@ -295,7 +295,7 @@ shape Admin extends User { permissions: Fixed<String> }
 
 shape AnyUser = Admin or User
 
-if (anyUser) {
+when (anyUser) {
   is Admin => ...    // exact match — only values whose tag = Admin's tag
   is User  => ...    // exact match — only values whose tag = User's tag; Admin does NOT fall through here
 }
@@ -309,7 +309,7 @@ if (anyUser) {
 
 ## Pick-One: `when`
 
-**Designed, not built.** Today the same arms sit inside a multi-case `if (figure) { is Circle => … }`. This section is the design the build follows; every `if (x) { is … }` block in this doc reads `when (x) { is … }` once it is built.
+**Built.** The arms `when (figure) { is Circle => … }` parse to a match statement. An `if (x) { is … }` block is a compile error that points to `when`.
 
 `when` picks one of several cases by the value in front of it. `if` stays a yes/no question: `if (figure is Circle)` checks one type (IMP-narrowing) and `when (figure)` picks among all of them.
 
@@ -322,19 +322,19 @@ The form is `when (figure) { is Circle => … is Square => … is Triangle => �
 - **Parentheses stay**, as in `if (`, `while (` and `for (`.
 - **Each arm narrows the scrutinee** the way `if (figure is Circle)` does (IMP-narrowing), from the same flow analysis.
 - **Exhaustiveness is unchanged:** a `when` over a union or an `options` value must cover every case or end in `else =>` (next section). Golden Rule 2: "Every check that can run at compile time does." A chain of `if (figure is …)` lines cannot keep this check when its arms do not return, so it is not the pick-one form.
-- **A full-cover `when` needs no trailing `return`.** A `when` counts as returning on every path when it covers every case, or has `else =>`, and every arm returns. Golden Rule 8: "Compiler does the hard work." Once the compiler has proved every case is covered, a `return` after the block is code that never runs. `return_paths.rs` counts a block as returning only when it has `else =>` today.
-- **`when` is a reserved word.** The registry holds it as a `[[deferred_language_feature]]` until the lexer reads it; it moves to `[[keyword]]` in the build, which also bumps the pinned keyword count in `crates/ynz-parser/tests/keyword_sync.rs`.
+- **A full-cover `when` needs no trailing `return`.** A `when` counts as returning on every path when it covers every case, or has `else =>`, and every arm returns. Golden Rule 8: "Compiler does the hard work." Once the compiler has proved every case is covered, a `return` after the block is code that never runs. `Checker::check_stmt_match` records each `when` whose arms cover every case in `UnionFlow::covering_matches`, and `return_paths.rs` counts a recorded `when` as returning the way a `when` with `else =>` does. A `return` after such a `when` is reported as code that never runs.
+- **`when` is a reserved word.** The registry holds it as a `[[keyword]]`, and the pinned keyword count in `crates/ynz-parser/tests/keyword_sync.rs` includes it.
 
-**Runtime and kernel mode:** none needed; `when` lowers to what the multi-case `if` lowers to (a jump table), so it works under `--kernel`. **Compile cost:** one keyword token and the parser path the multi-case `if` already has; typeck and codegen are unchanged, and the return-path walk is the same structural pass per function (incremental, in every build). **Performance baseline:** no change to emitted code, so the Rust `match` comparison holds as before; the build proves it with an unchanged IR snapshot.
+**Runtime and kernel mode:** none needed; `when` lowers to a jump table, so it works under `--kernel`. **Compile cost:** one keyword token and one parser path; typeck and codegen are unchanged, and the return-path walk is the same structural pass per function (incremental, in every build). **Performance baseline:** `when` emits what the multi-case `if` emitted, with one difference: a `when` that covers every case needs no trailing `return`, so its fall-through ends in `unreachable` where the old form ended in `ret` for the dead `return`. A hand-written Rust `match` over every case compiles the same way (Golden Rule 6). `crates/ynz-driver/tests/v04_when.rs` proves only that output matches at -O2 and `YNZ_NO_OPTIMIZE=1`.
 
 ---
 
 ## Exhaustiveness Enforcement
 
-A `when` over a union scrutinee (a multi-case `if` until `when` is built) MUST cover every declared variant, or include an `else =>` catch-all. Missing variants are named individually:
+A `when` over a union scrutinee MUST cover every declared variant, or include an `else =>` catch-all. Missing variants are named individually:
 
 ```
-COMPILE ERROR: Non-exhaustive union multi-case — Shape has 3 variants; only 2 are handled.
+COMPILE ERROR: Non-exhaustive union `when` — Shape has 3 variants; only 2 are handled.
 
   Missing variant: Triangle
 
@@ -375,7 +375,7 @@ Symmetric with single-variant `options` rejection.
 - [`docs/internal/implementation/IMP-options.md`](IMP-options.md) — options types (the label-only counterpart)
 - [`docs/internal/implementation/IMP-narrowing.md`](IMP-narrowing.md) — flow-sensitive `is` narrowing (how the compiler tracks which variant is proven inside a block)
 - [`docs/internal/implementation/IMP-maybe.md`](IMP-maybe.md) — `Maybe<T>` lowering (the `T or Nothing` special case; unions reuse M5's maybe encoding for that form)
-- [`docs/internal/implementation/IMP-control-flow.md`](IMP-control-flow.md) — multi-case `if` exhaustiveness; jump-table lowering
+- [`docs/internal/implementation/IMP-control-flow.md`](IMP-control-flow.md) — `when` exhaustiveness; jump-table lowering
 - [`docs/reference/REF-golden-rules.md`](../../reference/REF-golden-rules.md) Rules 4, 10 and 12 — why `or` joins the types and `when` picks one of them
 - `crates/ynz-typeck/src/unions_table.rs` — UnionLayoutTable cache (M6 implementation)
 - `crates/ynz-codegen/src/unions.rs` — union codegen helpers (M6 implementation)

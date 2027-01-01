@@ -71,7 +71,7 @@ cases! { assert_revive_rejected;
     read_after_a_match_whose_else_arm_does_not_revive: "function underTest(choice: Int) -> Int {
   let numbers: Array<Int> = [1, 2, 3]
   eat(numbers)
-  if (choice) {
+  when (choice) {
     1 => { numbers = [0] }
     else => { print(`other`) }
   }
@@ -81,7 +81,7 @@ cases! { assert_revive_rejected;
     read_after_a_match_with_no_else_arm: "function underTest(choice: Int) -> Int {
   let numbers: Array<Int> = [1, 2, 3]
   eat(numbers)
-  if (choice) {
+  when (choice) {
     1 => { numbers = [0] }
     2 => { numbers = [1] }
   }
@@ -97,7 +97,7 @@ cases! { assert_revive_rejected;
 
     read_after_a_match_where_one_arm_gives_and_the_other_revives: "function underTest(choice: Int) -> Int {
   let numbers: Array<Int> = [1, 2, 3]
-  if (choice) {
+  when (choice) {
     1 => { eat(numbers) }
     else => { numbers = [0] }
   }
@@ -138,7 +138,7 @@ shape Pair = Circle | Int
 function underTest(pairValue: Pair) -> Int {
   let numbers: Array<Int> = [1, 2, 3]
   eat(numbers)
-  if (pairValue) {
+  when (pairValue) {
     is Circle => { numbers = [0] }
   }
   return numbers.count()
@@ -158,7 +158,7 @@ function underTest(condition: Boolean) -> Int {
 
     read_after_sibling_arms_that_each_give: "function underTest(choice: Int) -> Int {
   let numbers: Array<Int> = [1, 2, 3]
-  if (choice) {
+  when (choice) {
     1 => { eat(numbers) }
     else => { eat(numbers) }
   }
@@ -170,7 +170,7 @@ cases! { assert_revive_accepted;
     revive_in_every_arm_of_a_match_with_else: "function underTest(choice: Int) -> Int {
   let numbers: Array<Int> = [1, 2, 3]
   eat(numbers)
-  if (choice) {
+  when (choice) {
     1 => { numbers = [0] }
     else => { numbers = [1] }
   }
@@ -180,7 +180,7 @@ cases! { assert_revive_accepted;
     revive_beside_an_arm_that_always_returns: "function underTest(choice: Int) -> Int {
   let numbers: Array<Int> = [1, 2, 3]
   eat(numbers)
-  if (choice) {
+  when (choice) {
     1 => { return 0 }
     else => { numbers = [0] }
   }
@@ -224,9 +224,9 @@ cases! { assert_revive_accepted;
     revive_in_every_leaf_of_nested_matches: "function underTest(choice: Int, otherChoice: Int) -> Int {
   let numbers: Array<Int> = [1, 2, 3]
   eat(numbers)
-  if (choice) {
+  when (choice) {
     1 => {
-      if (otherChoice) {
+      when (otherChoice) {
         1 => { numbers = [0] }
         else => { numbers = [1] }
       }
@@ -238,7 +238,7 @@ cases! { assert_revive_accepted;
 
     sibling_arms_may_each_give_the_same_binding: "function underTest(choice: Int) -> Nothing {
   let numbers: Array<Int> = [1, 2, 3]
-  if (choice) {
+  when (choice) {
     1 => { eat(numbers) }
     else => { eat(numbers) }
   }

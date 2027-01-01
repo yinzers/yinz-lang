@@ -13,7 +13,7 @@ shape Big {
 shape Thing = Tiny | Big
 
 function weigh(share thing: Thing) -> Int {
-  if (thing) {
+  when (thing) {
     is Tiny => {
       return 1
     }
@@ -21,7 +21,6 @@ function weigh(share thing: Thing) -> Int {
       return thing.count + thing.weight
     }
   }
-  return 0
 }
 
 function make(seed: Int) -> Thing {

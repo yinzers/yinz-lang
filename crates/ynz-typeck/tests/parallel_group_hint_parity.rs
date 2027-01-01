@@ -674,7 +674,7 @@ mod high_cpu_group_found_at_the_wrong_depth_or_in_a_loop_body_or_counted_twice {
     );
     group_placement_case!(
         a_pair_in_a_match_arm_is_one_group_one_level_down,
-        body: "  let v = 3\n  if (v) {\n    3 => {\n      let a = first(1)\n      let b = second(2)\n      print(a)\n      print(b)\n    }\n    else => {\n      print(`other`)\n    }\n  }\n",
+        body: "  let v = 3\n  when (v) {\n    3 => {\n      let a = first(1)\n      let b = second(2)\n      print(a)\n      print(b)\n    }\n    else => {\n      print(`other`)\n    }\n  }\n",
         admitted: Some((1, 2))
     );
     group_placement_case!(

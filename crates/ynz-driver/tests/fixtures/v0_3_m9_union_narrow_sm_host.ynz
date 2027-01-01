@@ -34,7 +34,7 @@ function area(share self: Circle) -> Number {
 }
 
 function showSuspending(share fig: Figure) -> Nothing {
-  if (fig) {
+  when (fig) {
     is Circle => {
       print(describe(fig))
       print(fig.area())
@@ -57,7 +57,7 @@ function entrypoint() -> Nothing {
   wait sleep(5)
   let c: Circle = { radius: 5.0, label: `round` }
   let fig: Figure = c
-  if (fig) {
+  when (fig) {
     is Circle => {
       print(describe(fig))
       print(fig.area())

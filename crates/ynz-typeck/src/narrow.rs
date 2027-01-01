@@ -4,7 +4,7 @@ use ynz_ast::nodes::{BinOpKind, Block, Expr, MatchArm, Stmt, UnaryOpKind};
 use ynz_diagnostics::SourceSpan;
 
 use crate::binding_names::DeclKey;
-use crate::return_paths::analyze_return_paths;
+use crate::return_paths::{analyze_return_paths, CoveringMatches};
 use crate::types::Type;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +69,7 @@ impl Held {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UnionFlow {
+    pub covering_matches: CoveringMatches,
     pub assigned_variant: HashSet<(usize, usize)>,
     pub widened_before: HashMap<(usize, usize), Vec<DeclKey>>,
     pub widened_after: HashMap<(usize, usize), Vec<DeclKey>>,
@@ -351,8 +352,8 @@ pub fn scrutinee_of<'cond>(cond: &'cond Expr, binding: &str) -> Option<&'cond Ex
     }
 }
 
-pub fn facts_after_if(cond: &Expr, body: &Block) -> Known {
-    if analyze_return_paths(body).all_paths_return {
+pub fn facts_after_if(cond: &Expr, body: &Block, covering: &CoveringMatches) -> Known {
+    if analyze_return_paths(body, covering).all_paths_return {
         facts_of_condition(cond).when_false
     } else {
         Known::default()
@@ -535,10 +536,10 @@ mod tests {
         let falls_through = ynz_parser_block("print(1)");
         let cond = not(is_check("a", "Circle"));
         assert_eq!(
-            facts_after_if(&cond, &returns).single_variant("a"),
+            facts_after_if(&cond, &returns, &CoveringMatches::new()).single_variant("a"),
             Some("Circle")
         );
-        assert!(facts_after_if(&cond, &falls_through).is_empty());
+        assert!(facts_after_if(&cond, &falls_through, &CoveringMatches::new()).is_empty());
     }
 
     fn view(shapes: &[&str], has_non_shape_variant: bool) -> UnionView {

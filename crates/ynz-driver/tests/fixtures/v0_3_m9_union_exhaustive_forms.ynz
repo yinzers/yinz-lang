@@ -16,7 +16,7 @@ shape WithInt = Circle | Int
 shape Pair = Circle | Square
 
 function withElse(share fig: WithInt) -> String {
-  if (fig) {
+  when (fig) {
     is Circle => {
       return `circle`
     }
@@ -24,11 +24,10 @@ function withElse(share fig: WithInt) -> String {
       return `other`
     }
   }
-  return `unreachable`
 }
 
 function bothShapes(share fig: Pair) -> String {
-  if (fig) {
+  when (fig) {
     is Circle => {
       return `circle`
     }
@@ -36,11 +35,10 @@ function bothShapes(share fig: Pair) -> String {
       return `square`
     }
   }
-  return `unreachable`
 }
 
 function onlyIfPresent(share fig: Circle | Nothing) -> String {
-  if (fig) {
+  when (fig) {
     is Circle => {
       return `circle`
     }

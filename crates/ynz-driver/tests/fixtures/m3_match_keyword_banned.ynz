@@ -1,5 +1,5 @@
 // Teaching diagnostic: `match` is not a Yinz keyword.
-// The lexer emits a teaching diagnostic pointing to multi-case `if`.
+// The lexer emits a teaching diagnostic pointing to `when`.
 function entrypoint() -> Nothing {
   let x: Int = 1
   match

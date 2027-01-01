@@ -48,7 +48,7 @@ function entrypoint() -> Nothing {
   let t = tags.get(`b`)
   print(t.or(0))
   let k: Int = 5
-  if (k) {
+  when (k) {
     5 => { print(`match-int-ok`) }
     else => { print(`no`) }
   }

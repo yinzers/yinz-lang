@@ -123,9 +123,9 @@ high_move_cases! {
         "the inner loop's second pass stores the string its first pass moved, because the binding belongs to the outer loop (High)";
 
     a_read_in_an_if_branch_followed_by_a_read_after_it_is_not_a_move_in_a_multi_arm_if:
-        "function entrypoint() -> Nothing {\n  let n: Int = 1\n  let keep: String = `a-${n}`\n  let bag: Bag = { items: [`x`], label: `y` }\n  if (n) {\n    1 => {\n      bag.items.add(keep)\n    }\n    else => {\n      print(`other`)\n    }\n  }\n  print(keep)\n}\n",
+        "function entrypoint() -> Nothing {\n  let n: Int = 1\n  let keep: String = `a-${n}`\n  let bag: Bag = { items: [`x`], label: `y` }\n  when (n) {\n    1 => {\n      bag.items.add(keep)\n    }\n    else => {\n      print(`other`)\n    }\n  }\n  print(keep)\n}\n",
         [("keep", 2, false), ("keep", 3, true)],
-        "a multi-case `if` arm moves a string the code after the `if` still reads (High)";
+        "a `when` arm moves a string the code after the `if` still reads (High)";
 
     a_binding_moved_into_another_and_read_after_reassignment_is_not_a_move:
         "function entrypoint() -> Nothing {\n  let n: Int = 1\n  let first: String = `a-${n}`\n  let second: String = first\n  first = `b-${n}`\n  print(first)\n  print(second)\n}\n",
@@ -207,7 +207,7 @@ medium_move_cases! {
         "a fresh string copied at its store, or an `Int` toString (a heap string since C3a) treated as borrowed (cost)";
 
     a_read_in_each_of_two_arms_is_a_move_in_both:
-        "function entrypoint() -> Nothing {\n  let n: Int = 1\n  let keep: String = `a-${n}`\n  let bag: Bag = { items: [`x`], label: `y` }\n  if (n) {\n    1 => {\n      bag.items.add(keep)\n    }\n    else => {\n      bag.items.add(keep)\n    }\n  }\n}\n",
+        "function entrypoint() -> Nothing {\n  let n: Int = 1\n  let keep: String = `a-${n}`\n  let bag: Bag = { items: [`x`], label: `y` }\n  when (n) {\n    1 => {\n      bag.items.add(keep)\n    }\n    else => {\n      bag.items.add(keep)\n    }\n  }\n}\n",
         [("keep", 2, true), ("keep", 3, true)],
         "an arm's last use treated as live because a sibling arm, which never runs after it, reads the same binding (cost)";
 

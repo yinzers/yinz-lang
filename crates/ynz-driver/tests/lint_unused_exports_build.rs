@@ -8,6 +8,7 @@ use tempfile::TempDir;
 
 const ENTRYPOINT: &str = "function entrypoint() -> Nothing {\n  print(`ok`)\n}\n";
 const LIBRARY: &str = "export function used() -> Int {\n  return 1\n}\n\nexport function stray() -> Int {\n  return 2\n}\n";
+const LIBRARY_WITHOUT_STRAY: &str = "export function used() -> Int {\n  return 1\n}\n";
 const ENTRYPOINT_USING_LIBRARY: &str = "import { used } from `library`\n\nfunction entrypoint() -> Nothing {\n  print(`${used()}`)\n}\n";
 
 fn project(entrypoint: &str, library: &str) -> TempDir {
@@ -52,12 +53,12 @@ fn medium_build_prints_the_unused_export_warning_and_the_fix_builds_without_it()
     );
     assert!(text.contains("library.ynz"), "{text}");
 
-    let fixed_library = LIBRARY.replacen("export function stray", "function stray", 1);
-    let after = project(ENTRYPOINT_USING_LIBRARY, &fixed_library);
+    let after = project(ENTRYPOINT_USING_LIBRARY, LIBRARY_WITHOUT_STRAY);
     let output = ynz_build(&[], after.path());
     let text = printed(&output);
     assert_eq!(output.status.code(), Some(0), "{text}");
     assert!(!text.contains("is exported, but no other file"), "{text}");
+    assert!(!text.contains("Warning"), "{text}");
 }
 
 #[test]
@@ -82,4 +83,28 @@ fn medium_json_build_reports_the_unused_export_and_a_single_file_build_does_not(
     let output = ynz_build(&[], &standalone_file);
     let text = printed(&output);
     assert!(!text.contains("is exported, but no other file"), "{text}");
+}
+
+#[test]
+fn medium_the_advice_for_an_unused_constant_deletes_it_and_the_build_is_clean() {
+    let library_with_constant = format!("export const limit = 3\n\n{LIBRARY_WITHOUT_STRAY}");
+    let before = project(ENTRYPOINT_USING_LIBRARY, &library_with_constant);
+    let text = printed(&ynz_build(&[], before.path()));
+    assert!(text.contains("The constant `limit` is exported"), "{text}");
+    assert!(text.contains("Delete `limit`."), "{text}");
+
+    let private_constant = library_with_constant.replacen("export const", "const", 1);
+    let broken = project(ENTRYPOINT_USING_LIBRARY, &private_constant);
+    let output = ynz_build(&[], broken.path());
+    assert_ne!(
+        output.status.code(),
+        Some(0),
+        "removing `export` must not be the advice"
+    );
+
+    let after = project(ENTRYPOINT_USING_LIBRARY, LIBRARY_WITHOUT_STRAY);
+    let output = ynz_build(&[], after.path());
+    let text = printed(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(!text.contains("Warning"), "{text}");
 }

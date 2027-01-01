@@ -81,7 +81,7 @@ The absolute minimum: the language compiles and runs a hello-world program. No s
 - Maybe types (`Maybe<T>`, `none`, `.exists()`, `.value`, `.or(default)`)
 - Generics — both **type generics** (`Array<T>`, `Map<K,V>`) AND **function generics** (`function foo<T>(...)`)
 - Collections (`Fixed<T>`, `Array<T>`, `Map<K,V>`) with bracket sugar for `.get()` / `.set()`
-- Control flow (`if`, multi-case `if`, `for`, `while`, early returns)
+- Control flow (`if`, `when`, `for`, `while`, early returns)
 - Strings (with interpolation, indexing via code-point / byte / grapheme)
 - Scope (block scoping, file-level constants)
 - Destructuring (object destructuring, no array destructuring)

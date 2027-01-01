@@ -17,7 +17,7 @@ function pickA<T>(share first: T | Tiny, share second: T) -> T | Tiny {
   return second
 }
 function show(share picked: Big | Tiny) -> Nothing {
-  if (picked) {
+  when (picked) {
     is Big => {
       print(picked.label)
     }

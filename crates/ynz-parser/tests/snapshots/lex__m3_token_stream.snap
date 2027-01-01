@@ -131,7 +131,7 @@ expression: tokens
     RParen,
     RParen,
     LBrace,
-    If,
+    When,
     LParen,
     Identifier(
         "i",
