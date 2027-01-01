@@ -36,6 +36,28 @@ impl BigNum {
         }
     }
 
+    pub fn nan(precision: u16) -> Self {
+        BigNum {
+            precision,
+            sign: false,
+            digits: vec![],
+            exponent: 0,
+            is_infinity: false,
+            is_nan: true,
+        }
+    }
+
+    pub fn infinity(precision: u16, sign: bool) -> Self {
+        BigNum {
+            precision,
+            sign,
+            digits: vec![],
+            exponent: 0,
+            is_infinity: true,
+            is_nan: false,
+        }
+    }
+
     /// Create from a decimal string representation, rounded to `precision` digits.
     ///
     /// Accepts the same format as Python `Decimal(s)`: optional sign, digits,

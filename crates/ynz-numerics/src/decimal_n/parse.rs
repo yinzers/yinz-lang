@@ -13,34 +13,13 @@ pub fn parse_str(s: &str, precision: u16) -> Option<BigNum> {
     // Handle special values
     let lower = s.to_lowercase();
     if lower == "inf" || lower == "infinity" || lower == "+inf" {
-        return Some(BigNum {
-            precision,
-            sign: false,
-            digits: vec![],
-            exponent: 0,
-            is_infinity: true,
-            is_nan: false,
-        });
+        return Some(BigNum::infinity(precision, false));
     }
     if lower == "-inf" || lower == "-infinity" {
-        return Some(BigNum {
-            precision,
-            sign: true,
-            digits: vec![],
-            exponent: 0,
-            is_infinity: true,
-            is_nan: false,
-        });
+        return Some(BigNum::infinity(precision, true));
     }
     if lower == "nan" {
-        return Some(BigNum {
-            precision,
-            sign: false,
-            digits: vec![],
-            exponent: 0,
-            is_infinity: false,
-            is_nan: true,
-        });
+        return Some(BigNum::nan(precision));
     }
 
     let bytes = s.as_bytes();

@@ -90,46 +90,18 @@ pub fn add(a: &BigNum, b: &BigNum) -> BigNum {
     let prec = max_precision(a.precision, b.precision);
 
     if a.is_nan || b.is_nan {
-        return BigNum {
-            precision: prec,
-            sign: false,
-            digits: vec![],
-            exponent: 0,
-            is_infinity: false,
-            is_nan: true,
-        };
+        return BigNum::nan(prec);
     }
     if a.is_infinity || b.is_infinity {
         if a.is_infinity && b.is_infinity {
             if a.sign != b.sign {
                 // +inf + -inf = NaN
-                return BigNum {
-                    precision: prec,
-                    sign: false,
-                    digits: vec![],
-                    exponent: 0,
-                    is_infinity: false,
-                    is_nan: true,
-                };
+                return BigNum::nan(prec);
             }
-            return BigNum {
-                precision: prec,
-                sign: a.sign,
-                digits: vec![],
-                exponent: 0,
-                is_infinity: true,
-                is_nan: false,
-            };
+            return BigNum::infinity(prec, a.sign);
         }
         let inf = if a.is_infinity { a } else { b };
-        return BigNum {
-            precision: prec,
-            sign: inf.sign,
-            digits: vec![],
-            exponent: 0,
-            is_infinity: true,
-            is_nan: false,
-        };
+        return BigNum::infinity(prec, inf.sign);
     }
 
     let (a_digits, b_digits, common_exp) = align(a, b);
@@ -186,36 +158,15 @@ pub fn mul(a: &BigNum, b: &BigNum) -> BigNum {
     let prec = max_precision(a.precision, b.precision);
 
     if a.is_nan || b.is_nan {
-        return BigNum {
-            precision: prec,
-            sign: false,
-            digits: vec![],
-            exponent: 0,
-            is_infinity: false,
-            is_nan: true,
-        };
+        return BigNum::nan(prec);
     }
     if a.is_infinity || b.is_infinity {
         let zero_a = !a.is_infinity && a.is_zero();
         let zero_b = !b.is_infinity && b.is_zero();
         if zero_a || zero_b {
-            return BigNum {
-                precision: prec,
-                sign: false,
-                digits: vec![],
-                exponent: 0,
-                is_infinity: false,
-                is_nan: true,
-            };
+            return BigNum::nan(prec);
         }
-        return BigNum {
-            precision: prec,
-            sign: a.sign ^ b.sign,
-            digits: vec![],
-            exponent: 0,
-            is_infinity: true,
-            is_nan: false,
-        };
+        return BigNum::infinity(prec, a.sign ^ b.sign);
     }
 
     // Schoolbook decimal multiplication
@@ -284,54 +235,19 @@ pub fn div(a: &BigNum, b: &BigNum) -> BigNum {
     let prec = max_precision(a.precision, b.precision);
 
     if a.is_nan || b.is_nan {
-        return BigNum {
-            precision: prec,
-            sign: false,
-            digits: vec![],
-            exponent: 0,
-            is_infinity: false,
-            is_nan: true,
-        };
+        return BigNum::nan(prec);
     }
     if b.is_zero() {
         if a.is_zero() {
-            return BigNum {
-                precision: prec,
-                sign: false,
-                digits: vec![],
-                exponent: 0,
-                is_infinity: false,
-                is_nan: true,
-            };
+            return BigNum::nan(prec);
         }
-        return BigNum {
-            precision: prec,
-            sign: a.sign ^ b.sign,
-            digits: vec![],
-            exponent: 0,
-            is_infinity: true,
-            is_nan: false,
-        };
+        return BigNum::infinity(prec, a.sign ^ b.sign);
     }
     if a.is_infinity {
         if b.is_infinity {
-            return BigNum {
-                precision: prec,
-                sign: false,
-                digits: vec![],
-                exponent: 0,
-                is_infinity: false,
-                is_nan: true,
-            };
+            return BigNum::nan(prec);
         }
-        return BigNum {
-            precision: prec,
-            sign: a.sign ^ b.sign,
-            digits: vec![],
-            exponent: 0,
-            is_infinity: true,
-            is_nan: false,
-        };
+        return BigNum::infinity(prec, a.sign ^ b.sign);
     }
     if a.is_zero() {
         return BigNum::zero(prec);
