@@ -1,6 +1,6 @@
-use ynz_diagnostics::Severity;
-use ynz_parser::{CompilerDb, SourceFile};
-use ynz_typeck::check_query;
+mod support;
+
+use support::{check_as_written, error_diagnostics};
 
 const THREE_SHAPES: &str = "shape Circle { radius: Number }\n\
      shape Square { side: Number }\n\
@@ -12,12 +12,9 @@ fn errors_of(body: &str) -> Vec<String> {
         "{THREE_SHAPES}function probe(share figure: Figure) -> Number {{\n{body}\n}}\n\
          function entrypoint() -> Nothing {{\n  print(`ok`)\n}}\n"
     );
-    let db = CompilerDb::default();
-    let file = SourceFile::new(&db, "is_type_list.ynz".to_string(), source);
-    check_query(&db, file)
-        .diagnostics
-        .iter()
-        .filter(|diagnostic| matches!(diagnostic.severity, Severity::Error))
+    let output = check_as_written(&source);
+    error_diagnostics(&output)
+        .into_iter()
         .map(|diagnostic| {
             format!(
                 "{} | {} | {}",
