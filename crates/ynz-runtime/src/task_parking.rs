@@ -320,10 +320,6 @@ mod tests {
             self.poll_then_park(note_channel_receive_pending);
         }
 
-        fn park_on_send(&self) {
-            self.poll_then_park(note_channel_send_pending);
-        }
-
         fn park_on_sleep(&self) {
             self.poll_then_park(note_other_pending);
         }
