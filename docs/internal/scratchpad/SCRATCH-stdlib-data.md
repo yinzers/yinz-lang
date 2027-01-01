@@ -27,7 +27,7 @@ let typed = csv.parseAs<SalesRecord>(file.read(`sales.csv`))
 ## JSON
 
 ```
-let obj = json.parse(content)
+let parsedJson = json.parse(content)
 let typed = json.parseAs<Config>(content)
 let output = json.stringify(data)
 let pretty = json.stringify(data, indent: 2)
@@ -48,7 +48,7 @@ let avg = revenues.average()
 let byRegion = records.groupBy(r => r.region)
 ```
 
-Note: `.sum()` and `.average()` are collection methods available on `Array<Number>` / `Fixed<Number>`.
+Note: `.sum()`, `.average()` and `.median()` are collection methods available on `Array<Number>` / `FixedArray<Number>`. They are the one home for sums and averages: `math` and `stats` have no `sum`, `average`, `mean` or `median` of their own.
 
 ---
 

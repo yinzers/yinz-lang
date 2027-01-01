@@ -13,8 +13,8 @@ metadata:
 
 # `encoding` — Base64, Hex, URL Encoding
 
-> **Status**: Direction locked (2026-06-13), API shape designed just-in-time at its version turn.
-> **Spec**: written when the module ships (a `docs/reference/REF-*.md` file shows how to use a shipped feature; see [`.claude/rules/docs-checklist.md`](../../../.claude/rules/docs-checklist.md)).
+> **Status**: Direction locked (2026-06-13), API shape designed when the module's turn comes.
+> **Spec**: written when the module is built (a `docs/reference/REF-*.md` file shows how to use a shipped feature; see [`.claude/rules/docs-checklist.md`](../../../.claude/rules/docs-checklist.md)).
 > **Audience**: contributors — design rationale, not a usage guide.
 
 The codec module for turning bytes into safe text and back: Base64, hexadecimal, and URL/percent encoding. This is the "convert binary to something you can put in a string / URL / header" layer.
@@ -26,7 +26,7 @@ The codec module for turning bytes into safe text and back: Base64, hexadecimal,
 Two existing rules already *depend* on a module that wasn't on the list:
 
 - [`.claude/rules/stdlib-design.md`](../../../.claude/rules/stdlib-design.md) names **base64 encode/decode as a SIMD touchpoint** (its SIMD bullet). It assumes an encoding module exists.
-- `request` (v0.15) needs **URL/percent-encoding** to build query strings and encode path segments safely. HTTP basic-auth headers need base64.
+- `request` needs **URL/percent-encoding** to build query strings and encode path segments safely. HTTP basic-auth headers need base64.
 
 So the floor for HTTP, auth headers, data URIs, and any "stuff bytes into text" task was missing. This module is that floor.
 
@@ -62,7 +62,7 @@ Per [`.claude/rules/stdlib-design.md`](../../../.claude/rules/stdlib-design.md):
 Dot-first, self-documenting, module name lowercase per [`.claude/rules/vocabulary.md`](../../../.claude/rules/vocabulary.md):
 
 ```
-// ILLUSTRATIVE future syntax — final shape decided at the module's version turn.
+// ILLUSTRATIVE syntax — the final shape is decided when the module's turn comes.
 
 const text  = encoding.base64.encode(bytes)            // bytes -> `SGVsbG8=`
 const back  = encoding.base64.decode(text)             // text  -> bytes; errors on bad input
@@ -75,7 +75,7 @@ const q     = encoding.url.encode(`a b&c`)             // -> `a%20b%26c` (query-
 const plain = encoding.url.decode(q)                   // errors on malformed % sequence
 ```
 
-The byte-buffer type these operate on ties to the `{ptr, len}` string/bytes representation in [`docs/internal/scratchpad/SCRATCH-future-string-ptr-len-overhaul.md`](SCRATCH-future-string-ptr-len-overhaul.md) — the exact `bytes` type is settled there/at-version-turn, not here.
+The byte-buffer type these operate on ties to the `{ptr, len}` string/bytes representation in [`docs/internal/scratchpad/SCRATCH-future-string-ptr-len-overhaul.md`](SCRATCH-future-string-ptr-len-overhaul.md) — the exact `bytes` type is settled there, not here.
 
 ---
 
@@ -99,6 +99,6 @@ Per [`.claude/rules/auto-promotion.md`](../../../.claude/rules/auto-promotion.md
 ## Cross-references
 
 - [`.claude/rules/stdlib-design.md`](../../../.claude/rules/stdlib-design.md) — this module's contract; its SIMD bullet mandates the SIMD path
-- [`docs/internal/scratchpad/SCRATCH-stdlib-network.md`](SCRATCH-stdlib-network.md) — URL *parsing* (distinct from the percent-encoding codec here); `request` (v0.15) consumes `encoding.url`
+- [`docs/internal/scratchpad/SCRATCH-stdlib-network.md`](SCRATCH-stdlib-network.md) — URL *parsing* (distinct from the percent-encoding codec here); `request` consumes `encoding.url`
 - [`docs/internal/scratchpad/SCRATCH-future-string-ptr-len-overhaul.md`](SCRATCH-future-string-ptr-len-overhaul.md) — the `bytes`/`{ptr,len}` representation these codecs operate on
-- [`docs/internal/scratchpad/SCRATCH-stdlib-overview.md`](SCRATCH-stdlib-overview.md) — the module inventory + version sequence (slot TBD)
+- [`docs/internal/scratchpad/SCRATCH-stdlib-overview.md`](SCRATCH-stdlib-overview.md) — the module inventory + build order (slot TBD)
