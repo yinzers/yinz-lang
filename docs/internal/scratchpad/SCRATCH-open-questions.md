@@ -325,3 +325,271 @@ setErrorHandler(error => {
 
 The compiler would be written in Yinz. The registry's implementation is split to survive that transition. The source of truth, `registry/features.toml`, is pure TOML and stays unchanged. The code generator, `crates/ynz-registry/build.rs`, is Rust today and would become `build.ynz` with the same semantics, using the TOML parser the package manager uses for `yinz.toml`; its generated output would become generated Yinz. The consumers (for example `crates/ynz-diagnostics/src/banned_jargon.rs`) are Rust adapters that would become Yinz modules. The transition is incremental: TOML stays, the build script is rewritten once, consumer adapters are rewritten per crate, with no big-bang migration. Trigger: the Yinz compiler is being rewritten in Yinz.
 
+## Collections: Designs Not Built (moved from IMP-collections)
+
+Every design below is unbuilt: `Map` today hashes every key with SipHash-2-4, `Array` has no `sort`, `unique`, `update`, `filter` or `find` lowering, shapes keep source field order, and there is no `Set<T>`. The built behaviour is in `docs/internal/implementation/IMP-collections.md`.
+
+### Map `.update({...})`, `.filter()`, `.find()` (design, not built)
+
+The registry marks these map methods `built = false`, so the type checker refuses a call to them. Three additions to the map API:
+- `.update({...})` — bulk add/update from a shape literal. Merges keys, adds new ones, updates existing ones.
+- `.filter(fn)` — returns new map with only matching entries. Callback receives `entry` with `.key` and `.value`.
+- `.find(fn)` — returns `Maybe` entry. Same callback shape.
+
+`.update({...})` takes the same shape-literal syntax used for type construction, and `.filter()` / `.find()` search a map without going through `.entries()` first.
+
+### Map: four-tier hashing strategy (design, not built: the runtime hashes every key with SipHash-2-4)
+
+Different scenarios get different hashing. The compiler picks based on what it knows at compile time. Users don't pick — the IDE shows which tier was used as a muted hint.
+
+| Scenario | Compiler emits | Lookup cost |
+|---|---|---|
+| `shape Player { name: String; health: Int }` (typed access — not a map at all) | Direct memory offset | 1 instruction |
+| `Map<String, T>` literal with all-static keys: `{ "alice": 1, "bob": 2 }` | **Perfect hashing** (compile-time-generated) — zero collisions, zero probing | ~3 instructions |
+| `Map<Int, T>` (any integer key type) | Identity hash or single multiplication — no hash function overhead | ~2 instructions |
+| `Map<K, V>` runtime keys (general case — DEFAULT) | control-byte table + SipHash-2-4 (DoS-safe with random per-process key) | ~30-50 instructions |
+| Trusted-keys variant (for non-adversarial workloads: surface syntax not decided, candidate name `.fast`) | control-byte table + xxhash3 (fast non-cryptographic) | ~10-20 instructions |
+
+#### Default hash function: SipHash-2-4 (safe-by-default)
+
+For the general case (runtime keys, no opt-in), the default is **SipHash-2-4** with a per-process random key, which is DoS-safe against attacker-controlled input. The compile-time tiers already remove the hash cost where DoS-safety does not matter (shape access, perfect hashing for static-key maps, identity hash for `Int` keys), so only `Map<String, V>` with runtime string keys pays it, and those keys usually come from external input (JSON, HTTP headers, query params, config files). Safe is the default so someone who has never programmed is protected from hash-collision attacks before learning they exist; the fast variant is the opt-in for developers who know their threat model.
+
+#### Fast opt-in: xxhash3 — for explicitly-trusted workloads
+
+For perf-critical maps where the user can prove the keys are NOT attacker-controlled (in-memory caches, internal indexes, intermediate algorithm data structures, compiler-internal symbol tables), there's an explicit opt-in for the fast variant. Backed by xxhash3 — fast, well-distributed, not DoS-safe.
+
+**Surface syntax is deliberately NOT locked here** — this section locks the BEHAVIOR (control-byte table + xxhash3) but the user-facing way to opt in is an open language design decision. Candidate name `.fast` (concise, describes intent), or keyword form like `trusted Map<K,V>`, or a construction flag — open until the broader question of variant-syntax for collections is decided. Yinz currently has no precedent for dot-on-type-name modifiers, so don't lock placeholder syntax that doesn't exist anywhere else in the language.
+
+#### IDE teaching surface
+
+The IDE muted-hint protocol surfaces which tier each map uses, so devs SEE whether their map is the safe default or the fast opt-in — no silent perf characteristics.
+
+When the compiler can prove the keys are NOT externally-controlled (e.g., the map is constructed and used entirely within a function whose inputs are themselves not externally-derived, OR all keys are compile-time literals → handled by perfect hashing instead), the IDE emits a Tier 3 suggestion: "this map's keys appear trusted. Consider the fast variant — saves hash cost." The lint goes the SAFER direction by default; user opts in to fast when they're sure.
+
+When the compiler picks perfect hashing or identity hash for a literal, the IDE shows a muted hint: `// perfect hash — zero collisions for these compile-time-known keys`.
+
+Hashers are never user-selectable: the safe default, the fast opt-in and compiler-chosen perfect/identity hashing cover every case.
+
+#### Unordered map variant (design, not built)
+
+If a user genuinely does not care about iteration order and wants to skip the insertion-order overhead, an unordered variant would let them opt out (surface syntax open, decided with the trusted-keys variant: same syntax-design problem). Random iteration is still NOT a default: even unordered, the order is implementation-defined but deterministic per build.
+
+### `Set<T>` — Unique-Value Collection (design, not built)
+
+> **Status**: not shipped. `Set<T>` is not a type the compiler accepts today,. The design below is the direction for a core collection **language feature**, sibling to `Map<K,V>` — not a stdlib module.
+>
+> **Lands as one feature, with all four surfaces together:** the `Set<T>` type, the `Array.unique()` method, the `Array<T>` → `Set<T>` auto-promotion (needs the whole-program analysis framework), and the `prefer-set-for-membership` lint with its muted hint (needs the Tier 3 linting). Landing the type alone would leave the teaching surfaces to be bolted on later. The registry entries it needs: `[[primitive_intrinsic]]` for the `Set<T>` methods and `unique`, a `[[lint_rule]]` for `prefer-set-for-membership`, and a `[[muted_hint_domain]]` for the array-to-set hint.
+
+A `Set<T>` holds unique values of one type and answers "is value `X` present?" in O(1). It is `Map<K,V>` with keys only — same machinery, no values.
+
+#### A distinct type, not `Array` plus a rule
+
+`FixedArray`/`Array` find by **position** (`thing[5]` is O(1); "is `X` present?" is an O(n) scan). A `Set` finds by **value** ("is `X` present?" is O(1); there is no position). Its hash storage makes both uniqueness and membership O(1), where an `Array` would need an O(n) scan per insert.
+
+#### No `FixedArray` set
+
+Sets are inherently growable (hash-table backed, like `Array`/`Map`), so there is no stack-allocated size-locked set. `Set<T>` is the only form. (A compile-time-constant set of literals MAY get a perfect-hash codegen optimization — see map's four-tier hashing — but that's codegen, not a separate `FixedArray`-set type.)
+
+#### Implementation — shares everything with `Map<K,V>`
+
+A set IS a map with keys only, so it reuses map's locked decisions verbatim:
+- **the control-byte table** backing store (see `Map<K,V>` section above).
+- **Four-tier hashing** (SipHash-2-4 safe default → xxhash3 trusted → perfect-hash compile-time-constant → identity for ints (the hashing tiers above)). Same auto-pick, same override story.
+- **Insertion-order iteration** (same rationale as map — predictable, no "passes locally / fails in CI").
+
+#### Operations (ILLUSTRATIVE — proposed, exact names not settled)
+
+- `set.has(value) -> Boolean` — O(1) membership (pure, no `errors`).
+- `set.add(value)` — inserts; duplicate add is a no-op.
+- `set.remove(value)` — removes if present.
+- `set.count()` — count, like every other collection.
+- Set algebra: `a.union(b)`, `a.intersection(b)`, `a.difference(b)`, `a.isSubsetOf(b)`.
+
+#### `Array.unique()` companion
+
+The one-time "dedupe this list" case is not a set — it is the `Array` method `array.unique()`, which returns a new array with duplicates removed (insertion order preserved). **Designed but not built:** the registry lists it as `built = false`, so the type checker refuses a call to it with a "not built yet" error. Rule of thumb: `.unique()` for one-shot dedup; `Set<T>` when you keep the collection and repeatedly query membership.
+
+#### Open questions
+
+- Set-algebra methods: return new sets vs mutate in place (lean: return new, a new value, unchanged source, per the stdlib design).
+- Set literal syntax — `{1, 2, 3}` collides with shape/map `{...}` literals; needs disambiguation (same family of problems as map literals).
+- Whether the unordered opt-out variant (the map's open syntax) applies to set too (it should — same overhead tradeoff).
+
+#### Auto-promotion
+
+`Array<T>` → `Set<T>` when the array is used only for membership — see "Auto-promotion: `Array<T>` → `Set<T>`" below.
+
+### `shape` Field Layout — Compiler Auto-Reorders for Optimal Packing (design, not built)
+
+When the compiler emits the memory layout for a `shape` declaration, it auto-reorders fields for optimal packing (largest-alignment first, smallest last). User code is unaffected — `shape` access syntax (`player.health`) and field semantics stay identical. Only the in-memory byte layout changes.
+
+```ynz
+shape Event {
+  flag: Boolean      // user wrote: 1 byte
+  timestamp: Int  // user wrote: 8 bytes
+  count: Boolean     // user wrote: 1 byte
+}
+// Compiler emits: timestamp (8) + flag (1) + count (1) + 6 bytes end-padding = 16 bytes
+// (NOT what the user wrote in source order, which would have been 24 bytes with 14 bytes of padding)
+```
+
+Same shape, same semantics, ~33% less memory for this example. Multiply by N entries in an `Array<Event>` and the cache benefit compounds.
+
+Reordering is the default (Golden Rule 7 and the auto-promotion corollary: fast by design for inexperienced developers).
+
+**There is no keyword to pin a shape's field layout.** The layout constraint comes from the boundary, not from the shape:
+1. **FFI to C** — handled by FFI bindings at the boundary.
+2. **Wire protocols / file formats** — handled by compiler-generated specialized serializers per shape ([`.claude/rules/stdlib-design.md`](../../../.claude/rules/stdlib-design.md) Rule 6), which decide wire layout independently of internal layout.
+3. **Memory-mapped hardware** — handled by `--kernel` mode infrastructure (see [`docs/internal/implementation/IMP-no-runtime-mode.md`](IMP-no-runtime-mode.md)).
+
+**IDE teaching surface**: per [`.claude/rules/auto-promotion.md`](../../../.claude/rules/auto-promotion.md), when the compiler reorders fields, the IDE shows a muted hint on the shape declaration:
+
+```
+shape Event {                     // muted: // reordered: timestamp, flag, count
+  flag: Boolean                   //         saved 8 bytes per value
+  timestamp: Int
+  count: Boolean
+}
+```
+
+Hover tooltip:
+- **WHAT**: This `shape` is laid out as `timestamp (8) + flag (1) + count (1) + 6 bytes end-padding = 16 bytes` instead of source-order (which would be 24 bytes with 14 bytes of padding waste).
+- **WHAT INSTEAD**: There's no source-level syntax to pin a different layout for pure Yinz code. If you need a specific layout for FFI, the FFI binding handles conversion at the boundary; if you need it for a wire format, the serializer codegen produces the correct wire bytes regardless of internal layout.
+- **WHY**: Largest-alignment-first packing eliminates padding bytes between mismatched-alignment fields. The savings compound when the shape is stored in `Array<Shape>` collections — better cache utilization for hot field-access loops.
+
+This pattern qualifies as auto-promotion (per [`.claude/rules/auto-promotion.md`](../../../.claude/rules/auto-promotion.md)) — the codegen surface always applies; the muted hint applies because there IS a "what would my source-order layout have been" form the user could mentally reason about; no Tier 3 lint suggestion because there's no explicit-form rewrite that would help (the user's source order is already what they wrote — the compiler just rearranges internally).
+
+### Sort — Compiler Auto-Picks Based on Element Type (design, not built)
+
+The registry marks `sort`, `sortFast` and `sortStrict` `built = false`. The primary API is `.sort()`. The compiler picks stable or unstable codegen based on the element type — beginners never have to think about this.
+
+| Element type | Compiler picks | Reasoning |
+|---|---|---|
+| `Array<Int>`, `Array<Float>`, `Array<Boolean>`, `Array<String>` | Unstable (fast in-place quicksort family) | Equal primitives/strings are interchangeable — there's no "original order" between two `5`s or two `"hello"`s to preserve. Pure speed and memory win. |
+| `Array<Shape>` (any composite type) | Stable (TimSort or equivalent) | Equal-keyed shapes might have other fields the user wants preserved in order. Default to safe. |
+| `Array<Array<T>>`, `Array<Map<K,V>>`, `Array<Entry<K,V>>` | Stable | Same — nested or composite types. |
+
+This is the auto-promotion pattern (per [`.claude/rules/auto-promotion.md`](../../../.claude/rules/auto-promotion.md)):
+- **Codegen**: compiler picks per element type, always. No runtime cost to the decision.
+- **Muted IDE hint**: shows what was picked, e.g., `// unstable sort (Int — equal values interchangeable)` or `// stable sort (Shape — equal keys preserve original order)`. Click does NOT have a typeable equivalent for the auto-pick itself, but the explicit override forms below ARE typeable.
+- **Tier 3 lint suggestion**: not generally applicable — the auto-pick is right for ~99% of cases.
+
+#### Explicit overrides (rare, opt-in)
+
+For the cases where the auto-pick is wrong, two explicit forms:
+
+- **`.sortFast()`** — forces unstable regardless of element type. Use when the user knows equal items are interchangeable even though they're composite (e.g., `Array<Shape>` where the sort key is a UUID and there are no other relevant fields).
+- **`.sortStrict()`** — forces stable regardless of element type. Use when the user knows they need stable behavior even on primitives (the canonical case: multi-step / radix sort, see "Gotcha" below).
+
+Naming follows Golden Rule 5 (human-readable over jargon): `Fast` describes user intent, `Strict` describes the property. Neither uses the word "unstable" (jargon: sounds like "broken" to a non-programmer).
+
+#### Multi-step sort detection — compiler upgrades unstable to stable
+
+The compiler also detects in-function multi-step sort patterns and upgrades the auto-pick from unstable to stable. Pattern: two-or-more `.sort()` calls on the same variable, in sequence, with no intervening modifications to the array.
+
+```ynz
+let nums: Array<Int> = [...]
+nums.sort(n => n % 10)        // muted hint: // unstable sort (Int — equal values interchangeable)
+nums.sort(n => n / 10)        // muted hint: // stable sort (multi-step pattern — preserving previous .sort() order)
+                              // Compiler upgraded the auto-pick because nums was already sorted in this function.
+```
+
+This is single-function data-flow analysis — same machinery as `Array<T>` → `FixedArray<T>` proof. Adds the smarts where they pay off and stays out of the way otherwise.
+
+#### Cross-function multi-step — explicit `.sortStrict()` needed
+
+The compiler can't easily trace multi-step patterns across function boundaries. If you sort in one function and re-sort in another, the in-function detector won't catch it:
+
+```ynz
+function sortByLow(change nums: Array<Int>) {
+  nums.sort(n => n % 10)        // unstable — fine in isolation
+}
+
+function processData(change nums: Array<Int>) {
+  sortByLow(nums)
+  nums.sort(n => n / 10)        // unstable — but caller intended this as step 2!
+                                // Compiler can't know — cross-function intent isn't local
+}
+```
+
+For cross-function multi-step, the user must reach for `.sortStrict()` explicitly on the second-and-later sorts. The IDE muted hint showing "unstable" is the visible warning when this matters; cross-function multi-step is rare enough that the explicit-opt-in cost is acceptable.
+
+#### Type-based auto-pick
+
+The compiler picks stable or unstable from what the element type permits (table above): composite elements (shapes, arrays, maps) sort stably, because equal keys may differ in other fields. Primitives and strings sort unstably, because equal values are interchangeable.
+
+#### Performance characteristics
+
+- **Stable (TimSort family) on nearly-sorted data**: O(n) — detects existing runs and merges them.
+- **Stable (TimSort family) on random data**: O(n log n) with ~20-30% overhead vs an in-place quicksort due to auxiliary memory and merge work.
+- **Unstable (introsort / dual-pivot quicksort)**: O(n log n), in-place, no auxiliary allocation, fastest on random primitive data.
+
+#### Glossary — what "stable" actually means
+
+If you're not sure: when two items compare equal, **stable** keeps their original relative order. **Unstable** makes no guarantee — equal items can end up in any order, and different runs can produce different results.
+
+```ynz
+let users = [
+  { name: "Alice", age: 30 },
+  { name: "Bob",   age: 25 },
+  { name: "Carol", age: 30 },
+]
+
+users.sort(u => u.age)
+// STABLE     (always):     [Bob, Alice, Carol]   — Alice before Carol because input order said so
+// UNSTABLE   (possible):   [Bob, Alice, Carol]   — but could also be [Bob, Carol, Alice]; undefined
+```
+
+When stability matters in real code:
+
+1. **Multi-step sorting**: sort by name first, then by age. Stable keeps people alphabetical WITHIN each age group; unstable scrambles them.
+2. **UI rendering**: re-sorting a table by clicking a column header. Stable means equal-valued rows don't jump around — visually less jarring.
+3. **Test reproducibility**: stable sort gives identical output every run on every machine.
+4. **Audit trails**: sorting log entries by timestamp. Two events with the same timestamp must stay in the order they were logged.
+
+When stability doesn't matter (so unstable wins on speed AND memory):
+- Sorting primitives — equal numbers are interchangeable, no original order between two `5`s
+- Sorting then reading only the first element (e.g., sort, then take element 0 to find the minimum)
+- Any collection where equal items are truly fungible
+
+Whether a lint should suggest a faster explicit form for primitive arrays whose sorted result does not depend on stability is open: the lint and its `.sortUnstable()` spelling are not decided (Golden Rule 5 bans "unstable" in user text), and there is no codegen auto-swap because the equal-keyed element order differs, so the user makes the call.
+
+### Map Literals Pre-Size at Compile Time (design, not built)
+
+When a `Map<K, V>` is constructed with a literal initializer where the entry count is known at compile time, the compiler emits codegen that pre-sizes the internal table to fit the literal's entries with no-resize headroom. No runtime resize storm.
+
+#### Effect
+
+Each resize copies all existing entries. Pre-sizing to the known count removes every resize, and it is pure compile-time work because the literal form has no capacity parameter to write by hand.
+
+#### Auto-promotion (codegen-only)
+
+Per [`.claude/rules/auto-promotion.md`](../../../.claude/rules/auto-promotion.md):
+- **Codegen**: compiler counts entries in the literal initializer, allocates the table at `ceil(N / load_factor)` buckets directly. Always applies when the count is statically knowable.
+- **Muted IDE hint**: not applicable — there is no surface syntax for "pre-sized map" (no `Map<K, V>(capacity: N)` form exists, and adding one would create a parallel API per [`.claude/rules/stdlib-design.md`](../../../.claude/rules/stdlib-design.md) Rule 2). The user can't write the explicit form, so the muted-hint protocol doesn't fit.
+- **Tier 3 lint suggestion**: `prefer-presized-map` fires when a map is constructed via `.set()` calls in a loop with a known iteration count (e.g., a literal range or array length) — suggests rebuilding as a literal initializer or noting that the loop pattern misses the pre-size optimization.
+
+#### Tradeoff
+
+A pre-sized map for a 3-entry literal is slightly larger than the smallest possible bucket array (typically 16 buckets even for 3 entries). The "wasted" headroom is negligible for small maps and saves real resize work for medium-to-large literals.
+
+### Auto-promotion: `Array<T>` → `Set<T>` (membership-only usage; design, not built, needs `Set<T>`)
+
+When the compiler proves an `Array<T>` is used ONLY for membership — `.contains()` / `.add()` / `.count()`, with NO indexing and NO removal by position, NO reliance on element order, and NO reliance on duplicate storage — the array is doing a set's job at an array's O(n²) cost. Promoting it to `Set<T>` storage takes membership + uniqueness from O(n²) → O(n). Real perf win.
+
+Surfaces (same hybrid model as `Array → FixedArray`, with one key difference):
+- **Codegen auto-promotion**: when the proof holds, emit `Set<T>` storage. Because the proof needs whole-program escape/usage analysis, it's gated to `--release` (like auto-SoA), not every dev build.
+- **Tier 3 lint suggestion (primary surface)**: `prefer-set-for-membership` — recommends declaring `Set<T>` explicitly. This is the *main* surface here, because the real fix is "you reached for the wrong type."
+- **Muted IDE hint**: `Set<T>` IS typeable, so the protocol applies — click-to-make-explicit rewrites the declaration to `Set<T>`.
+
+**The proof is stricter than `Array → FixedArray`**: a `Set` drops indexing, positional order and duplicate storage, so the compiler must prove none of those three is observed before it swaps. When it can't prove it, the lint still fires (teaching) but the codegen swap does not (safety).
+
+#### `FixedArray<T>` is not blanket-promoted to `Set<T>`
+
+The membership-only usage analysis also applies to `FixedArray`, but the compiler does not promote `FixedArray → Set` by default: `FixedArray` is small, stack-allocated and cache-hot, and for the small N it is built for, a linear scan over a contiguous stack buffer beats a heap-allocated hash lookup. Auto-promotion only happens when the stricter form is unambiguously better, and this one depends on size.
+
+What the compiler does instead for a membership-checked `FixedArray`:
+- **Compile-time-constant contents** (`FixedArray<Int> = [1, 5, 10, 42]` used for `.contains()`) → a **perfect-hash or branchless comparison / jump table**, computed at compile time, **zero heap** — strictly better than a runtime `set`. (Ties into the perfect-hash tier of map's four-tier hashing.)
+- **Genuinely large `FixedArray` + heavy membership** → a `set` *could* win, but that's a size-threshold heuristic, not a clean promotion; flagged as a possible `--release` analysis, not a default.
+
+So: `Array → Set` is a real promotion (arrays are heap and variable-size already, so set storage is a lateral-or-better move); `FixedArray → Set` is declined in favor of zero-alloc membership strategies for small or constant fixeds.
