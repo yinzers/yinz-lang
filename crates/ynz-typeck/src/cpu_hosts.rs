@@ -117,6 +117,7 @@ pub(crate) fn may_pause_after_promotion(
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CpuHosts {
     names: HashSet<String>,
+    pausing_when_auto_parallel_is_on: HashSet<String>,
 }
 
 impl CpuHosts {
@@ -135,12 +136,21 @@ impl CpuHosts {
     pub fn names(&self) -> &HashSet<String> {
         &self.names
     }
+
+    pub fn pauses_when_auto_parallel_is_on(&self, name: &str) -> bool {
+        self.pausing_when_auto_parallel_is_on.contains(name)
+    }
+
+    pub fn pausing_when_auto_parallel_is_on(&self) -> &HashSet<String> {
+        &self.pausing_when_auto_parallel_is_on
+    }
 }
 
 impl FromIterator<String> for CpuHosts {
     fn from_iter<Names: IntoIterator<Item = String>>(names: Names) -> Self {
         CpuHosts {
             names: names.into_iter().collect(),
+            pausing_when_auto_parallel_is_on: HashSet::new(),
         }
     }
 }
@@ -167,18 +177,41 @@ pub(crate) struct HostDecisionInputs<'a> {
 }
 
 pub(crate) fn decide_cpu_hosts(inputs: &HostDecisionInputs) -> CpuHostDecision {
+    if inputs.kernel_mode {
+        return decision_without_hosts(inputs);
+    }
+    if inputs.no_auto_parallel {
+        let mut decision = decision_without_hosts(inputs);
+        decision.hosts.pausing_when_auto_parallel_is_on = decide_hosts_with_auto_parallel(inputs)
+            .pausing
+            .into_iter()
+            .collect();
+        return decision;
+    }
+    decide_hosts_with_auto_parallel(inputs)
+}
+
+fn decision_without_hosts(inputs: &HostDecisionInputs) -> CpuHostDecision {
+    let pausing: HashSet<String> = inputs
+        .local_suspends
+        .union(inputs.imported_suspending_names)
+        .cloned()
+        .collect();
+    CpuHostDecision {
+        hosts: CpuHosts {
+            names: HashSet::new(),
+            pausing_when_auto_parallel_is_on: pausing.clone(),
+        },
+        pausing,
+    }
+}
+
+fn decide_hosts_with_auto_parallel(inputs: &HostDecisionInputs) -> CpuHostDecision {
     let base: HashSet<String> = inputs
         .local_suspends
         .union(inputs.imported_suspending_names)
         .cloned()
         .collect();
-    if inputs.no_auto_parallel || inputs.kernel_mode {
-        return CpuHostDecision {
-            hosts: CpuHosts::default(),
-            pausing: base,
-        };
-    }
-
     let declarations = sorted_function_decls(inputs.module);
     let candidates = cpu_promotion_candidates(
         inputs.module,
@@ -208,7 +241,10 @@ pub(crate) fn decide_cpu_hosts(inputs: &HostDecisionInputs) -> CpuHostDecision {
 
     let pausing = pausing_with_callers_of_hosts(inputs, &base, &hosts);
     CpuHostDecision {
-        hosts: hosts.into_iter().collect(),
+        hosts: CpuHosts {
+            names: hosts,
+            pausing_when_auto_parallel_is_on: pausing.clone(),
+        },
         pausing,
     }
 }

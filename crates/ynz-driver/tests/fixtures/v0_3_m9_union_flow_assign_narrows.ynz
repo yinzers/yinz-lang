@@ -57,7 +57,7 @@ function inArm() -> Nothing {
 
 function inEarlyReturnTail() -> Nothing {
   let fig: Figure = mk(3)
-  if (!(fig is Square)) {
+  if (not (fig is Square)) {
     return
   }
   let swapped: Circle = { radius: 7.0, label: `tail swapped` }

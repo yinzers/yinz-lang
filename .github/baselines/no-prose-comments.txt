@@ -126,7 +126,7 @@
 4 crates/ynz-fmt/src/error.rs
 65 crates/ynz-fmt/src/lib.rs
 3 crates/ynz-fmt/src/render.rs
-163 crates/ynz-fmt/src/walker.rs
+161 crates/ynz-fmt/src/walker.rs
 19 crates/ynz-fmt/tests/comment_golden.rs
 40 crates/ynz-fmt/tests/common/mod.rs
 5 crates/ynz-fmt/tests/idempotency.rs
@@ -144,14 +144,14 @@
 67 crates/ynz-lsp/src/formatting.rs
 15 crates/ynz-lsp/src/goto_definition.rs
 87 crates/ynz-lsp/src/hover.rs
-91 crates/ynz-lsp/src/inlay_hint.rs
+87 crates/ynz-lsp/src/inlay_hint.rs
 35 crates/ynz-lsp/src/position.rs
 22 crates/ynz-lsp/src/progress.rs
 23 crates/ynz-lsp/src/references.rs
 62 crates/ynz-lsp/src/rename.rs
 33 crates/ynz-lsp/src/rename_edit_builder.rs
 34 crates/ynz-lsp/src/rename_file.rs
-37 crates/ynz-lsp/src/replacement_marker.rs
+36 crates/ynz-lsp/src/replacement_marker.rs
 85 crates/ynz-lsp/src/semantic_tokens.rs
 52 crates/ynz-lsp/src/server.rs
 45 crates/ynz-lsp/src/state.rs
@@ -172,7 +172,7 @@
 11 crates/ynz-lsp/tests/references.rs
 13 crates/ynz-lsp/tests/regression.rs
 13 crates/ynz-lsp/tests/rename.rs
-14 crates/ynz-lsp/tests/replacement_marker.rs
+13 crates/ynz-lsp/tests/replacement_marker.rs
 9 crates/ynz-lsp/tests/semantic_tokens.rs
 19 crates/ynz-lsp/tests/stdio_smoke.rs
 85 crates/ynz-numerics/src/decimal128/bits.rs
@@ -196,7 +196,7 @@
 25 crates/ynz-parser/src/lib.rs
 527 crates/ynz-parser/src/parser.rs
 25 crates/ynz-parser/src/queries.rs
-125 crates/ynz-parser/src/token.rs
+122 crates/ynz-parser/src/token.rs
 8 crates/ynz-parser/src/trivia.rs
 25 crates/ynz-parser/src/type_positions.rs
 3 crates/ynz-parser/tests/common/mod.rs
@@ -246,7 +246,7 @@
 15 crates/ynz-typeck/src/ast_offset.rs
 84 crates/ynz-typeck/src/binding_names.rs
 99 crates/ynz-typeck/src/builtins.rs
-3984 crates/ynz-typeck/src/check.rs
+3976 crates/ynz-typeck/src/check.rs
 58 crates/ynz-typeck/src/check/fixed_lengths.rs
 265 crates/ynz-typeck/src/cpu_admission.rs
 584 crates/ynz-typeck/src/effective_ownership.rs

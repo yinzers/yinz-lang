@@ -71,7 +71,7 @@ string_store_high_case! {
     array_of_strings_copy_has_strings_of_its_own, "v0_3_m9_c3b_array_string_copy.ynz", "a-1\nb-1\nc-1\nb-1\n", 5;
     // case: the defaults initializer stores a hidden string default without the store rule (copy a borrowed string, move a fresh one), so an instance holds a string no one owns
     hidden_string_default_is_copied_per_instance, "v0_3_m9_c3b_hidden_default.ynz", "default\ndefault\ndefault\nnote\nn-1\n", 9;
-    // case: `names[0].or(...)` is classified as a call of a function that is also named `or`, so `let got` takes the element's own pointer and the element and `got` free one string twice
+    // case: `names.first()` is classified as a call of a function that is also named `first`, so `let got` takes the element's own pointer and the element and `got` free one string twice
     builtin_method_named_like_a_function_stays_borrowed, "v0_3_m9_c3b_builtin_name_clash.ynz", "a\n", 2;
     // case: `.copy()` of a `Map<String, Int>` or `Map<Int, String>` clones the wrong side: an `int` read as a string pointer (crash), or the string side shared with the source
     map_copy_copies_only_the_string_side, "v0_3_m9_c3b_map_copy_kinds.ynz", "7\nv-1\n7\nv-1\n", 6;

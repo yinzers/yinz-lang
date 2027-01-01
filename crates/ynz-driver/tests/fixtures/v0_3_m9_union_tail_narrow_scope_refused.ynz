@@ -10,7 +10,7 @@ shape Figure = Circle | Square
 
 function radiusOf(share fig: Figure, share flag: Boolean) -> Number {
   if (flag) {
-    if (!(fig is Circle)) {
+    if (not (fig is Circle)) {
       return 0.0
     }
   }

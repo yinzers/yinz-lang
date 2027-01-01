@@ -148,7 +148,7 @@ The pass sees only expressions whose static type is `Int`, in non-generic functi
 
 - A closed interval `[lo, hi]` of `Int` per `Int` local binding at each program point, computed in 128-bit integers so the analysis itself cannot overflow. An `Int` is passed by value, so a callee never changes a caller's local: only an assignment in the function itself changes a binding. No ownership analysis is consulted.
 - Expression ranges: literals; bindings; `+`, `-`, `*`, unary minus by interval arithmetic; `x / k` and `x % k` for a constant `k` (the magnitude of a remainder is below `|k|`, the sign follows `x`); `Int.min` and `Int.max`. After a check that stays, the result is intersected with the `Int` range, because only the non-panicking path continues.
-- Branch refinement: `if` and `while` conditions built from `<`, `<=`, `>`, `>=`, `==`, `!=`, `&&` and `!` narrow the ranges inside the branch. A branch that cannot be reached is dropped from the join.
+- Branch refinement: `if` and `while` conditions built from `<`, `<=`, `>`, `>=`, `==`, `!=`, `and` and `not` narrow the ranges inside the branch. A branch that cannot be reached is dropped from the join.
 - Loops: widening to the `Int` bound (at most 4 passes, and a state that has not settled by then loses the written names), then one narrowing pass by the loop condition. This alone proves a counter such as `i` in `while (i < reps) { ... i = i + 1 }` when `reps` has a known range.
 - Counted-loop accumulator bound, which interval widening cannot give. A loop has a trip bound `T` when it is `for (x in range(a, b))`, or `while (v < E)` / `while (v <= E)` where `v` has exactly one write in the body, at the top level of the body (`v = v + k`, constant `k > 0`), and `E` is not written in the loop. Yinz has no `break`, `continue` or compound assignment, so a loop exits only by its condition or `return`, and the bound holds. A binding `acc` whose only writes in the loop are `acc = acc + t1 + t2 ...` (or `-`), where no term reads `acc` and every term has a range already known, stays within `[entry.lo + n * min(0, sum.lo), entry.hi + n * max(0, sum.hi)]`, where `sum` is the range of the terms added per write, summed over the writes in the body, and `n` is the number of completed turns. A proof for a node inside the body uses `T - 1` completed turns, because the body of the last turn starts after `T - 1` of them; the state after the loop uses `T`. A `while` condition also runs once after the last turn, so it is evaluated with the `T`-turn state too, and a node counts as proven only if every recorded evaluation of it fits. In `cpu_loop`: `T = 16777216`, `sum = [0, 6] + [1, 1]`, so `acc` is within `[0, 117440512]` and both adds of `acc + (i % 7) + 1` are proven.
 - A write to `acc` inside a nested loop disqualifies that accumulator: the nested trip counts are not multiplied. The nested accumulator keeps the widened range, so its checks stay.
@@ -251,3 +251,18 @@ Per the auto-promotion design checklist:
 - `crates/ynz-typeck/tests/int_loop_batching_qualify.rs`: each decline in "Which loops qualify" and "Not handled".
 - `crates/ynz-typeck/tests/int_loop_batching_lints.rs` and `crates/ynz-codegen/tests/int_lint_consumer_seam.rs`: the lint text, one lint per loop, and delivery through `codegen_query`.
 - `crates/ynz-driver/benches/sweep/sweep.sh`, interleaved in one session, reports ratios against main: `soa_physics_large` faster, nothing else slower beyond noise, outputs identical.
+
+---
+
+## `Number` Counters Held as `Int` (deferred; card #4447)
+
+Deferred: no codegen promotion and no lint `prefer-int-when-whole-number` (the old `use-int-for-whole-numbers`) ship in v0.4. Trigger: the range analysis (`int_ranges.rs`) tracks a `Number` binding and gives a loop over a list a trip bound. Tested on card #4447: a `Number` counter costs about 24 times an `Int` counter on the same loop, so the form is worth having once it can be proven.
+
+**What would qualify**: a `let name: Number = 0.0` (an `Int` literal is not accepted by a `Number`, so a whole `Number` is written with `.0`) whose every write is a whole-number literal or `name = name + 1.0` / `name - 1.0`, and whose range the analysis proves inside `Int`. `Number` does not overflow below 10^34 and `Int` stops the task past 9.2 x 10^18, so only a proof of range keeps the program's behavior.
+
+**Why it is not built**:
+- The proof does not exist. `int_range_query` tracks `Int` only ("Not tracked: ... `Number`"), and it proves a counter only under a loop whose limit is a number or a never-changed `let`; a loop over a list or a `.count()` is the full `Int` range. A `Number` counter in a loop over a list, the common shape, would never qualify.
+- A proof that needs the typed module cannot feed the checker's promotion hook, which runs before typing (`promoted_array_lets` is a plain walk for that reason). The promotion would need a second pass over the module for the functions that have a candidate.
+- The explicit `Int` form prints differently: `print` of a `Number` writes `150000000.0`, of an `Int` `150000000`. A promoted binding would have to convert at every print and call, and the lint's rewrite would change the program's output, so the lint would not teach the form the compiler emitted.
+
+**When built**, the surfaces are codegen promotion, a muted Replacement hint on the `Number` keyword (an `Int` annotation is typeable) and the Tier 3 lint, all reading one plan function.

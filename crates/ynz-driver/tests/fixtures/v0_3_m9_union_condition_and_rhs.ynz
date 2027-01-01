@@ -9,11 +9,11 @@ shape Square {
 shape Figure = Circle | Square
 
 function bigCircle(share fig: Figure) -> Boolean {
-  return fig is Circle && fig.radius > 4.0
+  return fig is Circle and fig.radius > 4.0
 }
 
 function notSmallSquare(share fig: Figure) -> Boolean {
-  return !(fig is Square) || fig.side > 2.0
+  return not (fig is Square) or fig.side > 2.0
 }
 
 function entrypoint() -> Nothing {
@@ -25,13 +25,13 @@ function entrypoint() -> Nothing {
   print(bigCircle(other))
   print(notSmallSquare(fig))
   print(notSmallSquare(other))
-  if (fig is Circle && fig.radius > 4.0) {
+  if (fig is Circle and fig.radius > 4.0) {
     print(fig.radius)
   }
-  if (other is Circle && other.radius > 4.0) {
+  if (other is Circle and other.radius > 4.0) {
     print(`never`)
   }
-  if (other is Square && fig is Circle && other.side + fig.radius > 7.0) {
+  if (other is Square and fig is Circle and other.side + fig.radius > 7.0) {
     print(`both`)
   }
   print(`end`)

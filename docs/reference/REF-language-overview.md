@@ -89,7 +89,7 @@ Each section covers one part of the language. They're self-contained — start w
 - [Configuration](REF-config.md) — the `yinz.toml` project file
 - [Coming from TypeScript](../guides/coming-from-typescript.md) — a guide to what changes if you already write TypeScript
 - [Tooling](REF-tooling.md) — ynz build, ynz run, ynz watch, ynz fmt
-- [Operators](REF-operators.md) — math, comparison, boolean operators (`&&` `||` `!`), bitwise operators
+- [Operators](REF-operators.md) — math, comparison, boolean operators (`and` `or` `not`), bitwise operators
 - [Sensitive Values](REF-sensitive.md) — hiding secrets automatically with the `sensitive` modifier
 - [Iterables](REF-iterables.md) — making your own shapes work in `for` loops with `follows Iterable`
 - [Linting](REF-linting.md) — errors, warnings, and suggestions the compiler catches

@@ -535,12 +535,48 @@ ast_cases! {
         assert!(found, "expected an Is arm in {:?}", output.module);
     }
 
-    is_check_inside_a_negation_is_an_is_node: wrap("if (!(x is Circle)) { return }") => |output| {
+    is_check_inside_a_negation_is_an_is_node: wrap("if (not (x is Circle)) { return }") => |output| {
         match &body_stmts(&output)[0] {
             Stmt::If { cond: Expr::UnaryOp { operand, .. }, .. } => {
                 assert!(matches!(operand.as_ref(), Expr::Is { .. }), "got {operand:?}");
             }
             other => panic!("expected an if on a negation, got {other:?}"),
+        }
+    }
+    not_binds_looser_than_comparison_and_is: wrap("let a = not x == y and not fig is Circle") => |output| {
+        match first_let_value(&output) {
+            Expr::BinOp { op: BinOpKind::And, lhs, rhs, .. } => {
+                match lhs.as_ref() {
+                    Expr::UnaryOp { op: UnaryOpKind::Not, operand, .. } => {
+                        assert_eq!(binop_kind(operand), Some(&BinOpKind::EqEq), "got {operand:?}");
+                    }
+                    other => panic!("expected `not` over the comparison, got {other:?}"),
+                }
+                match rhs.as_ref() {
+                    Expr::UnaryOp { op: UnaryOpKind::Not, operand, .. } => {
+                        assert!(matches!(operand.as_ref(), Expr::Is { .. }), "got {operand:?}");
+                    }
+                    other => panic!("expected `not` over the is check, got {other:?}"),
+                }
+            }
+            other => panic!("expected `and` at the top, got {other:?}"),
+        }
+    }
+    and_orders_before_or_and_not_may_follow_and: wrap("let a = p or q and not r") => |output| {
+        match first_let_value(&output) {
+            Expr::BinOp { op: BinOpKind::Or, rhs, .. } => {
+                assert_eq!(binop_kind(rhs), Some(&BinOpKind::And), "got {rhs:?}");
+            }
+            other => panic!("expected `or` at the top, got {other:?}"),
+        }
+    }
+    and_or_not_are_member_names_after_a_dot: wrap("let a = maybe.or(0) or flag.not()") => |output| {
+        match first_let_value(&output) {
+            Expr::BinOp { op: BinOpKind::Or, lhs, rhs, .. } => {
+                assert!(matches!(lhs.as_ref(), Expr::MethodCall { method, .. } if method == "or"), "got {lhs:?}");
+                assert!(matches!(rhs.as_ref(), Expr::MethodCall { method, .. } if method == "not"), "got {rhs:?}");
+            }
+            other => panic!("expected `or` at the top, got {other:?}"),
         }
     }
     is_arm_after_an_expression_arm_body_is_not_an_is_check: wrap("if (value) { is Circle => print(1) is Square => print(2) }") => |output| {
@@ -549,12 +585,12 @@ ast_cases! {
             other => panic!("expected a Match with two is arms, got {other:?}"),
         }
     }
-    is_check_binds_tighter_than_and: wrap("if (ready && x is Circle) { return }") => |output| {
+    is_check_binds_tighter_than_and: wrap("if (ready and x is Circle) { return }") => |output| {
         match &body_stmts(&output)[0] {
             Stmt::If { cond: Expr::BinOp { op: BinOpKind::And, rhs, .. }, .. } => {
                 assert!(matches!(rhs.as_ref(), Expr::Is { .. }), "got {rhs:?}");
             }
-            other => panic!("expected an if on `&&`, got {other:?}"),
+            other => panic!("expected an if on `and`, got {other:?}"),
         }
     }
     is_check_on_a_field_scrutinee_is_an_is_node: wrap("if (holder.figure is Circle) { return }") => |output| {
@@ -572,7 +608,7 @@ ast_cases! {
         assert_eq!(op, &BinOpKind::Add);
         assert_eq!(binop_kind(rhs), Some(&BinOpKind::Mul));
     }
-    comparison_binds_tighter_than_and: wrap("let x = 1 < 2 && 3 > 4") => |output| {
+    comparison_binds_tighter_than_and: wrap("let x = 1 < 2 and 3 > 4") => |output| {
         let (op, lhs, rhs) = first_let_binop(&output);
         assert_eq!(op, &BinOpKind::And);
         assert_eq!(binop_kind(lhs), Some(&BinOpKind::Lt));
@@ -584,7 +620,7 @@ ast_cases! {
         assert_eq!(binop_kind(lhs), Some(&BinOpKind::Sub));
         assert!(matches!(rhs, Expr::IntLit(3, _)));
     }
-    or_binds_looser_than_and: wrap("let x = a || b && c") => |output| {
+    or_binds_looser_than_and: wrap("let x = a or b and c") => |output| {
         let (op, _, rhs) = first_let_binop(&output);
         assert_eq!(op, &BinOpKind::Or);
         assert_eq!(binop_kind(rhs), Some(&BinOpKind::And));
@@ -978,6 +1014,9 @@ recovery_cases! {
             assert_eq!(refused, 1, "{:#?}", output.diagnostics);
         };
 
+    not_after_a_comparison_needs_parentheses: wrap("let a = x == not y") => 1,
+        says what_instead "x == (not y)";
+
     // ── `errors` is only a return-type modifier ──────────────────────────────
     errors_in_expression_position_is_rejected: wrap("let x = errors") => AtLeast(1);
     errors_after_a_let_annotation_is_rejected: wrap("let x: String errors = foo") => AtLeast(1);
@@ -1001,8 +1040,8 @@ precedence_cases! {
     precedence_bit_and: "&", level 8, Token::Amp;
     precedence_bit_xor: "^", level 9, Token::Caret;
     precedence_bit_or: "|", level 10, Token::Pipe;
-    precedence_logical_and: "&&", level 11, Token::AmpAmp;
-    precedence_logical_or: "||", level 12, Token::PipePipe;
+    precedence_logical_and: "and", level 11, Token::And;
+    precedence_logical_or: "or", level 12, Token::Or;
 }
 
 snapshot_cases! {
@@ -1013,7 +1052,7 @@ snapshot_cases! {
   let active = true
   print(price)
   print(count * count - 1)
-  print(active && (count > 0))
+  print(active and (count > 0))
 }"#;
     control_flow_program_snapshot: "m3_ast",
         r#"function fib(n: Int) -> Int {

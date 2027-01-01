@@ -96,6 +96,9 @@ function entrypoint() -> Nothing {
   print(classifyBatter(280))   // .280 — solid
   print(classifyBatter(250))   // .250 — slumping (>=230 but <270)
   print(classifyBatter(180))   // .180 — needs the minors
+  print(isEverydayStarter(280, 140, false))   // hitting well, plays a lot, healthy — true
+  print(isEverydayStarter(280, 140, true))    // injured, so he does not start — false
+  print(needsRest(210, true))                 // injured — true
   // Multi-case if (M3 match form with else => catch-all)
   const tier = lineupSlot(3)
   print(tier)
@@ -320,6 +323,16 @@ function classifyBatter(avgThousandths: Int) -> String {
     return `slumping`
   }
   return `headed for the minors`
+}
+
+// A batter starts every day when he hits well, has played a lot and is not hurt.
+function isEverydayStarter(avgThousandths: Int, gamesPlayed: Int, injured: Boolean) -> Boolean {
+  return avgThousandths >= 270 and gamesPlayed >= 100 and not injured
+}
+
+// A batter sits when he is hurt or has played too many games in a row.
+function needsRest(gamesPlayed: Int, injured: Boolean) -> Boolean {
+  return injured or gamesPlayed > 200
 }
 
 // Multi-case `if (value) { arms => ... else => ... }` for lineup slot description.
@@ -747,12 +760,6 @@ shape ScheduleSlot {
   runsScored: Int
   opponent: String
 }
-
-// Pattern 6 — module-const type annotation (Bug 2.3).
-// ScheduleDay appears as both the type annotation and the initializer value,
-// exercising the check_module ConstDecl arm's collect_referenced_names_in_ast_type
-// and collect_referenced_names_in_expr walks added for Bug 2.3.
-export const openingDaySlot: ScheduleDay = ScheduleDay.home
 
 // Pattern 8 — generic shape with concrete imported field type (Bug 2.5).
 // StatCategory is imported from utils/math_extra and used as a concrete field

@@ -57,7 +57,7 @@ The table and the traps below follow this list, in this order:
 | Named value sets | `const ( StatusActive Status = iota; StatusBanned )` | `options Status { active, banned }` |
 | Collections and reading by position | `[]int`, `[3]int`, `map[string]int`<br>`scores[5]` panics; a missing map key gives `0` | `Array<Int>`, `Fixed<Int>`, `Map<String, Int>`<br>`scores[5]` stops the task with an error<br>`hitLeaders[key]` is a `Maybe<Int>` |
 | Numbers | `int`, `int32`, `uint8`, `float64`<br>overflow wraps around silently | `Int`, `Number`, `Float`<br>overflow stops the program |
-| Operators | `&&`, `\|\|`, `!`, `==`<br>`score++`, `score += 5` | `&&`, `\|\|`, `!`, `==`<br>`score = score + 5` |
+| Operators | `&&`, `\|\|`, `!`, `==`<br>`score++`, `score += 5` | `and`, `or`, `not`, `==`<br>`score = score + 5` |
 | Branching | `if { } else if { } else { }`<br>`switch code { case 200: ... default: ... }` | early `return`<br>`if (code) { 200 => ... else => ... }` |
 | Chaining | Go has no filter-and-map chains; you write a `for` loop with `append` | a `for` loop, one named step per line |
 | Files and imports | `package services`<br>`import "myapp/services"`<br>`FetchUser` (capital letter exports), `func main()` | `` import { fetchUser } from `services/users` ``<br>`export function`<br>`function entrypoint()` |
@@ -731,20 +731,20 @@ let price: float64 = 24.5
 
 Use `Float` or `Number`.
 
-### Operators: `&&`, `||`, `!` and `==` match Go, and `++` and `+=` do not exist
+### Operators: `and`, `or` and `not` replace `&&`, `||` and `!`, and `++` and `+=` do not exist
 
-The logic operators are the same as in Go:
+The logic operators are words, not symbols:
 
 ```ynz
 function canEnter(score: Int, banned: Boolean, isAdmin: Boolean) -> Boolean {
   if (isAdmin) {
     return true
   }
-  return score >= 10 && !banned
+  return score >= 10 and not banned
 }
 ```
 
-A single `|` is for unions, not for "or".
+A single `|` is for unions, not for "or". Writing `&&`, `||` or `!` is a compile error that names the word to use. `!=` is unchanged.
 
 As in Go, `==` never converts types silently, and comparing different types is an error. Go says `mismatched types string and int`:
 

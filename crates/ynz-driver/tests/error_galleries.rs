@@ -204,14 +204,19 @@ fn low_v0_3_m1_gallery_loses_share_param_lend_or_large_copy_diagnostic() {
 
     let error_count = count_errors(&stderr);
     let warning_count = stderr.lines().filter(|l| l.starts_with("Warning:")).count();
+    let large_copy_suggestion_count = stderr.matches("lint: large-background-copy").count();
 
     assert!(
         (2..=5).contains(&error_count),
         "v0_3_m1 gallery must produce 2–5 errors; got {error_count}.\nstderr:\n{stderr}"
     );
     assert_eq!(
-        warning_count, 1,
-        "v0_3_m1 gallery must produce exactly 1 warning (large-copy); got {warning_count}.\nstderr:\n{stderr}"
+        warning_count, 0,
+        "v0_3_m1 gallery must produce no warnings: large-copy is a suggestion; got {warning_count}.\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        large_copy_suggestion_count, 1,
+        "v0_3_m1 gallery must produce exactly 1 large-copy suggestion; got {large_copy_suggestion_count}.\nstderr:\n{stderr}"
     );
 
     assert!(
@@ -224,7 +229,7 @@ fn low_v0_3_m1_gallery_loses_share_param_lend_or_large_copy_diagnostic() {
     );
     assert!(
         stderr.contains("Copying") && stderr.contains("bytes into a background task"),
-        "v0_3_m1 gallery must include large-copy warning; got:\n{stderr}"
+        "v0_3_m1 gallery must include the large-copy suggestion; got:\n{stderr}"
     );
 }
 
@@ -559,6 +564,32 @@ fn low_v0_4_tier1_lint_gallery_loses_an_out_of_bounds_or_out_of_precision_error(
         assert!(
             stderr.contains(phrase),
             "v0_4 tier 1 gallery must include the {label} diagnostic (`{phrase}`); got:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn low_v0_4_boolean_words_gallery_loses_a_symbol_refusal_or_the_not_parentheses_error() {
+    let (stderr, code) = compile_gallery(&gallery("v0_4_boolean_words_errors.ynz"));
+    assert_ne!(code, 0, "v0_4 boolean words gallery must exit non-zero");
+
+    let error_count = count_errors(&stderr);
+    assert_eq!(
+        error_count, 4,
+        "v0_4 boolean words gallery must produce exactly 4 errors, one per trigger; got \
+         {error_count}.\nstderr:\n{stderr}"
+    );
+
+    for (label, phrase) in [
+        ("`&&` names `and`", "`&&` is not how Yinz writes \"and\"."),
+        ("`||` names `or`", "`||` is not how Yinz writes \"or\"."),
+        ("`!` names `not`", "`!` is not how Yinz writes \"not\"."),
+        ("`not` needs parentheses", "`not` needs parentheses here."),
+        ("what-instead", "Write `and`: `if (active and verified)`."),
+    ] {
+        assert!(
+            stderr.contains(phrase),
+            "v0_4 boolean words gallery must include the {label} diagnostic (`{phrase}`); got:\n{stderr}"
         );
     }
 }

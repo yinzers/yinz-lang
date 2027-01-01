@@ -221,10 +221,10 @@ function broken(n: Int) -> Boolean {
   return make(n).failed()
 }
 function both(n: Int) -> Boolean {
-  return make(n).failed() == false && makeTag(n).failed() == false
+  return make(n).failed() == false and makeTag(n).failed() == false
 }
 function pick(n: Int) -> Int {
-  if (make(n).failed() == false && makeTag(n).or({ name: `z` }).name.count() == 3) {
+  if (make(n).failed() == false and makeTag(n).or({ name: `z` }).name.count() == 3) {
     return make(n).or(`q`).count()
   }
   return 0

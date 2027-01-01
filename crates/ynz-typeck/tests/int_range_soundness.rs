@@ -197,7 +197,7 @@ fn program_text(program: &GeneratedProgram) -> String {
   let second: Int = {}
   let acc: Int = {}
   let i: Int = {}
-  while (({}) > {} && i < {bound}) {{
+  while (({}) > {} and i < {bound}) {{
     acc = {accumulate}
     i = i + {}
   }}
@@ -515,11 +515,11 @@ fn boundary_strategy() -> impl Strategy<Value = BoundaryProgram> {
         any::<bool>(),
         proptest::sample::select(vec![
             "",
-            "acc + 2 > 0 && ",
-            "acc + 1 > (-5) && ",
-            "acc - 2 < 100 && ",
-            "acc * 2 > (-3) && ",
-            "2 + acc > 0 && ",
+            "acc + 2 > 0 and ",
+            "acc + 1 > (-5) and ",
+            "acc - 2 < 100 and ",
+            "acc * 2 > (-3) and ",
+            "2 + acc > 0 and ",
         ]),
     )
         .prop_map(

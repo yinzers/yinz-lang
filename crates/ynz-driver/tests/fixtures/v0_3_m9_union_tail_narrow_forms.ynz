@@ -15,7 +15,7 @@ shape Figure = Circle | Square
 shape Solid = Circle | Square | Triangle
 
 function radiusOf(share fig: Figure) -> Number {
-  if (!(fig is Circle)) {
+  if (not (fig is Circle)) {
     return 0.0
   }
   return fig.radius
@@ -29,7 +29,7 @@ function sideOf(share fig: Figure) -> Number {
 }
 
 function bothOf(share left: Figure, share right: Figure) -> Number {
-  if (!(left is Circle) || !(right is Square)) {
+  if (not (left is Circle) or not (right is Square)) {
     return 0.0
   }
   return left.radius + right.side
@@ -47,7 +47,7 @@ function notTriangle(share solid: Solid) -> Number {
 
 function nested(share fig: Figure, share flag: Boolean) -> Number {
   if (flag) {
-    if (!(fig is Circle)) {
+    if (not (fig is Circle)) {
       return 1.0
     }
     print(fig.radius)
@@ -59,7 +59,7 @@ function nested(share fig: Figure, share flag: Boolean) -> Number {
 function matched(share fig: Figure, share code: Int) -> Number {
   if (code) {
     1 => {
-      if (!(fig is Circle)) {
+      if (not (fig is Circle)) {
         return 1.0
       }
       print(fig.radius)

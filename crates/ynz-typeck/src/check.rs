@@ -682,7 +682,7 @@ fn expr_source_text(expr: &Expr) -> String {
         Expr::UnaryOp { op, operand, .. } => {
             let symbol = match op {
                 UnaryOpKind::Neg => "-",
-                UnaryOpKind::Not => "!",
+                UnaryOpKind::Not => "not ",
                 UnaryOpKind::BitNot => "~",
             };
             format!("{symbol}{}", operand_text(operand))
@@ -717,8 +717,8 @@ fn binop_symbol(op: &BinOpKind) -> &'static str {
         BinOpKind::Gt => ">",
         BinOpKind::EqEq => "==",
         BinOpKind::NotEq => "!=",
-        BinOpKind::And => "&&",
-        BinOpKind::Or => "||",
+        BinOpKind::And => "and",
+        BinOpKind::Or => "or",
         BinOpKind::BitAnd => "&",
         BinOpKind::BitOr => "|",
         BinOpKind::BitXor => "^",
@@ -1883,34 +1883,26 @@ fn fixed_return_length_unknown_diag(
 }
 
 /// Build the `wait_on_non_may_block` warning (registry `[[diagnostic_template]]` kind_name =
-/// `"WaitOnNonMayBlockWarning"`) — explicit `wait` on a callee that never suspends.
-///
-/// Single-sourced here (v0.3-M3g Phase 1) because the two call sites that need it — the
-/// CPU-only-intrinsic arm and the transitive-user-fn arm in `check_call` — previously each
-/// hand-wrote their own WHAT/WHY text, and the two had drifted to three-way-different wording
-/// (this exact hand-duplication pattern caused a v0.3-M3d gate block; the fix here prevents it
-/// recurring now that `wait` legality on a CPU-group host is about to change in Phase 2/3).
-/// `what_instead_call` is the callee-invocation text each call site renders for its own reason
-/// (an intrinsic call site has no accessible argument list at this point, so it renders a plain
-/// `...`; the user-fn call site renders the callee's formal parameter names) — kept as a
-/// parameter rather than folded into this function so unifying WHAT/WHY does not also force an
-/// unrelated behavior change in WHAT-INSTEAD's rendering.
-fn wait_on_non_may_block_warning(
-    span: SourceSpan,
-    callee_name: &str,
-    what_instead_call: &str,
-) -> Diagnostic {
+/// `"WaitOnNonMayBlockWarning"`): an explicit `wait` on a callee that never suspends, rendered
+/// from the registry so every surface carries the one wording. `call` is the invocation each
+/// call site names in the fix (an intrinsic has no accessible argument list, so it passes
+/// `name(...)`; a user function passes its formal parameter names).
+fn wait_on_non_may_block_warning(span: SourceSpan, callee_name: &str, call: &str) -> Diagnostic {
+    let template_name = "WaitOnNonMayBlockWarning";
+    let template = ynz_registry::diagnostic_template_lookup(template_name).unwrap_or_else(|| {
+        panic!(
+            "registry/features.toml has no [[diagnostic_template]] with kind_name = {template_name:?}"
+        )
+    });
+    let fill = |text: &str| {
+        text.replace("{callee_name}", callee_name)
+            .replace("{call}", call)
+    };
     Diagnostic::warning(
         span,
-        "`wait` on a function that does not suspend — the `wait` has no effect.",
-        format!("Remove the `wait` keyword — call `{what_instead_call}` directly."),
-        format!(
-            "`wait` only has effect when the awaited expression can suspend (calls a may-block \
-             intrinsic or another function whose body contains `wait`). Calling a purely \
-             CPU-bound callee with explicit `wait` is an ordering barrier — it ends any parallel \
-             group that `{callee_name}` could have joined — so removing `wait` lets the compiler \
-             overlap this call with adjacent independent calls when that is safe."
-        ),
+        fill(template.what_template),
+        fill(template.what_instead_template),
+        fill(template.why_template),
     )
 }
 
@@ -9733,9 +9725,9 @@ impl<'b> Checker<'b> {
                 other => {
                     self.diags.push(Diagnostic::error(
                         span.clone(),
-                        format!("`!` cannot be used on a `{}` value.", type_name(other)),
-                        "Use `!` only with `Boolean` expressions.",
-                        "`!` is the boolean NOT operator — it flips `true` to `false` and vice versa.",
+                        format!("`not` cannot be used on a `{}` value.", type_name(other)),
+                        "Use `not` only with `Boolean` expressions.",
+                        "`not` flips `true` to `false` and `false` to `true`, so it needs a `Boolean`.",
                     ));
                     Type::Error
                 }
@@ -17999,8 +17991,8 @@ fn binop_display(op: &BinOpKind) -> &'static str {
         GtEq => ">=",
         EqEq => "==",
         NotEq => "!=",
-        And => "&&",
-        Or => "||",
+        And => "and",
+        Or => "or",
         BitAnd => "&",
         BitOr => "|",
         BitXor => "^",

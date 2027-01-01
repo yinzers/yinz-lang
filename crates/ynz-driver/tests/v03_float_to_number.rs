@@ -135,7 +135,7 @@ fn high_float_to_number_fails_to_link_instead_of_stopping_on_nan_and_infinity() 
                     run.stderr
                 );
                 assert!(
-                    run.stderr.contains("Float.min && value <= Float.max"),
+                    run.stderr.contains("Float.min and value <= Float.max"),
                     "{context}: the message names what to do instead; stderr:\n{}",
                     run.stderr
                 );

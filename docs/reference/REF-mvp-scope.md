@@ -96,7 +96,7 @@ The absolute minimum: the language compiles and runs a hello-world program. No s
 - Main entry (`function entrypoint()`)
 - Doc comments (`///`)
 - Sensitive type modifier (auto-redact in output)
-- Operators (built-in `+`, `-`, `*`, `/`, `%`, `&&`, `||`, `!`, comparison, bitwise). Operator overloading is v1.0.
+- Operators (built-in `+`, `-`, `*`, `/`, `%`, `and`, `or`, `not`, comparison, bitwise). Operator overloading is v1.0.
 - Test keyword reserved in parser (rejected at compile until v0.13)
 
 **Built-in globals:**
@@ -193,7 +193,7 @@ Single source of truth for all feature inventories. [`registry/features.toml`](.
 - `textDocument/references` — find all references across open project files; `$/progress` for slow scans
 - `textDocument/rename` + `textDocument/prepareRename` — atomic `WorkspaceEdit`; rejects invalid names via registry
 - `textDocument/formatting` + `textDocument/rangeFormatting` — delegates to `ynz-fmt::format` / `format_range`
-- `textDocument/inlayHint` — 9 domains; 5 firing (variable_type, ownership_call_site, copy_points, array_to_fixed_promotion, let_to_const_promotion); 4 protocol-only awaiting v0.3+ data
+- `textDocument/inlayHint` — 10 domains; 6 firing (variable_type, ownership_call_site, copy_points, array_to_fixed_promotion, let_to_const_promotion, map_to_shape_promotion); 4 protocol-only awaiting v0.3+ data
 - `textDocument/codeAction` — quick-fixes from registry WHAT-INSTEAD; `Replace \`X\` with \`Y\`` format
 - `textDocument/semanticTokens` — keyword/type/function/variable/parameter/field/option-variant/number/string/comment classification; delta-encoded
 - Structured `Diagnostic.code` + `Diagnostic.data` fields; doc-comment hover enrichment

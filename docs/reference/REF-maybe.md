@@ -336,7 +336,7 @@ After an early return, the compiler also knows `.value` is safe. You don't need 
 ```ynz
 function scoreOr(share scores: Map<String, Int>, name: String) -> Int {
   let r = scores.get(name)           // Maybe<Int>
-  if (!r.exists()) { return -1 }     // leaves the function — below this line r must have a value
+  if (not r.exists()) { return -1 }     // leaves the function — below this line r must have a value
   return r.value                     // safe: you only get here if r.exists() was true
 }
 

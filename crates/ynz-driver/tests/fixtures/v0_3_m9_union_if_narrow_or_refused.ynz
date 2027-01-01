@@ -13,7 +13,7 @@ function entrypoint() -> Nothing {
   let s: Square = { side: 3.0 }
   let fig: Figure = c
   let other: Figure = s
-  if (fig is Circle || other is Circle) {
+  if (fig is Circle or other is Circle) {
     print(fig.radius)
   }
 }

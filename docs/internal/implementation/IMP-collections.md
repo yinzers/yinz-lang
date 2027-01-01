@@ -685,6 +685,37 @@ So: `Array → Set` is a real promotion (arrays are heap and variable-size alrea
 
 ---
 
+## Auto-promotion: `Map<K, V>` → `shape` (static keys; card #4447)
+
+**Decision**: a `Map<String, V>` built from a literal and used only through its literal keys is stored as one slot per key in a fixed block, and each read is a constant offset. This is the case the four-tier table above sends to perfect hashing ("`Map<String, T>` literal with all-static keys"): when every read names its key in the source, the perfect-hash index is itself a compile-time constant, so the slot needs no hashing at all. Perfect hashing stays designed for the case where a static-key map is read with a key held in a variable. Doc says A (perfect hash, ~3 instructions); this does B (a constant offset, no hash) for literal-key reads only, because the key's slot is known when the program is compiled.
+
+**Which code qualifies** (`promoted_static_key_maps_of_function` in `ynz-typeck/src/static_key_map.rs`; codegen, the hint and the lint all read it; names resolve through scopes, so a shadowing `let` or a loop variable of the same name neither disqualifies nor hides the outer map):
+
+- `let name: Map<String, V> = { `a`: x, `b`: y }`: a `let` (not `const`) whose literal has at least one entry, every key a distinct plain backtick string that is a legal shape field name (starts lowercase, letters and digits only, not a keyword, not a collection method name such as `count` or `get`), and `V` one of `Int`, `Float` or `Boolean` (a value that owns no heap; strings and shapes later, as for `Array` → `Fixed`). A non-generic function.
+- Reads only as `name[`key`].or(lit)` or `name.get(`key`).or(lit)`, where `key` is a key of the literal and `lit` is a literal of the value type. A shape field is a plain value, so the rewrite is `name.key`: the fallback goes too, and a fallback that could do something (a call) is not allowed.
+- Writes only as the statement `name[`key`] = v` or `name.set(`key`, v)`, where `key` is a key of the literal. The rewrite is `name.key = v`.
+- Every other use keeps the `Map`: a key in a variable, a key the literal lacks (a read gives `none`, a write grows the map), `has`, `count`, `for`, `keys`, `values`, passing, returning or reassigning the map, a read or write inside a `background` or `wait` expression. A function the compiler turns into a state machine (it suspends) is skipped as well.
+
+The restriction is the design: a shape rewrite must exist for every use the compiler accepts, so that the lint's text and the editor's action can be applied to any promoted map and still build. A use no shape can express (`has`, `count`, a key in a variable) is a use the promotion declines, which costs nothing, because the `Map` is correct and the lint stays silent. Designed before building (Stage 1) with `has` and `count` as constants; narrowed when the rewrite was designed, because a shape has no `has` or `count`, so a promotion that accepted them would have no text to suggest, which Auto-Promotion bans.
+
+**What codegen emits instead** (`emit/static_key_map.rs`, in functions that are not state machines): at the `let`, each entry value is lowered in literal order and stored in its own entry-block slot (`Int`, `Float` or `Boolean`); no `ynz_map_new`, no `ynz_map_set_str` and no key string is built. A read `name[`a`].or(lit)` is a load of the slot; a write is a store. `Cg::plain_release_of`, the one place that decides which release-plan entries a scope exit releases, declines the promoted name, so no `ynz_map_release` is emitted. The program prints and fails exactly as before, because the promoted map is never iterated (a `Map` iterates in insertion order) and every read of a held key returned the stored value.
+
+**Teaching surface** (Auto-Promotion checklist):
+- A stricter or faster form the compiler can prove fits: yes.
+- Surfaces: codegen promotion, muted Replacement hint `map_to_shape_promotion` on the `Map` keyword of the annotation, and the Tier 3 lint `prefer-shape-when-static-keys`. A shape is typeable, so the hint applies (Auto-Promotion: the typeable criterion is the same for `Array` → `Fixed` and `let` → `const`). The lint and the hint read `promoted_static_key_maps_of_function`, so they cannot fire where the compiler did not promote, and both skip the functions the compiler turns into state machines.
+- One list of edits (`static_key_map_rewrite.rs`): the `shape` declaration above the function and above its `///` doc comment, the annotation, each key of the literal, every read and write. The lint's WHAT INSTEAD is written from it with the user's own names (the shape is the binding's name in PascalCase, with a number added when the file already uses that word), and the LSP code action *Write a shape instead of a Map* applies it as one `WorkspaceEdit` (`PromotionHint.rewrite_edits`). A test applies the edits to the source and builds it.
+- WHY: a shape field sits at a fixed place in memory, so reading it is one step, while a map looks the key up each time; your keys never change, so the shape gives the same answers faster. The lint's WHAT and WHY are the hover's, word for word (a test compares them).
+- The teaching error when the proof fails: none. The `Map` is correct and keeps its lookup; the lint stays silent.
+- Overrides: force the shape on a map the proof rejects: omitted, a map used with a variable key cannot be a shape, and writing a `shape` is how the user opts for it. Force the `Map` on a promoted one: omitted, writing a `shape` is how the user opts for the same speed explicitly, and no observable difference exists.
+
+**Compile-time cost**: one walk over each function body, O(statements + expressions), no query and no whole-program work.
+
+**Measured against main** (release build, interleaved, card #4447): 100 million iterations of reads and writes through a literal-key `Map` took a median of 7.10 s on main (7 runs) and 0.222 s promoted, about 32 times faster. The same loop written by hand as a `shape` took 0.353 s on main (5 runs, interleaved with the promoted map at 0.370 s), so the promoted map runs as fast as the shape the lint suggests. The machine was under load, so the spread of single runs on main was wide (5.85 s to 10.13 s); the ratio is the claim, not the seconds.
+
+**Tests the build carries**: typeck (`prefer_shape_when_static_keys.rs`): the lint and the hint fire on exactly the same lets, each disqualifying use keeps the `Map` and fires nothing, the edits applied to the source build and leave the lint silent; driver (`v04_prefer_shape_when_static_keys.rs`): a promoted map emits no `ynz_map_new`, prints the hand-computed values at both optimization levels, frees every allocation and is clean under AddressSanitizer, and the shape the lint suggests prints the same values; LSP (`map_to_shape_rewrite.rs`): the action applies every edit and a map with a variable key gets none.
+
+---
+
 ## String Methods: `.byteAt()`, `.graphemeAt()`
 
 Default indexing on strings (`.get(n)` / `s[n]`) is by **Unicode code point**. Two escape valves exist for explicit access modes:

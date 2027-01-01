@@ -75,7 +75,7 @@ expression: tokens
     Identifier(
         "active",
     ),
-    AmpAmp,
+    And,
     LParen,
     Identifier(
         "count",
