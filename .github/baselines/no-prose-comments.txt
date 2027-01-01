@@ -194,7 +194,7 @@
 36 crates/ynz-parser/src/db.rs
 181 crates/ynz-parser/src/lexer.rs
 25 crates/ynz-parser/src/lib.rs
-527 crates/ynz-parser/src/parser.rs
+525 crates/ynz-parser/src/parser.rs
 25 crates/ynz-parser/src/queries.rs
 122 crates/ynz-parser/src/token.rs
 8 crates/ynz-parser/src/trivia.rs
@@ -206,7 +206,7 @@
 80 crates/ynz-parser/tests/parse.rs
 13 crates/ynz-parser/tests/trivia.rs
 8 crates/ynz-parser/tests/type_positions.rs
-19 crates/ynz-pascalcase-codemod/src/main.rs
+12 crates/ynz-pascalcase-codemod/src/main.rs
 4 crates/ynz-pascalcase-codemod/src/markdown.rs
 26 crates/ynz-pascalcase-codemod/src/rust_strings.rs
 32 crates/ynz-pascalcase-codemod/src/yinz_source.rs

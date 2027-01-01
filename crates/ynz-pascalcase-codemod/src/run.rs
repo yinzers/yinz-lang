@@ -1,7 +1,3 @@
-//! The tree walker, per-file driver and report printer every codemod shares. A codemod supplies
-//! a [`Tool`]: which directories and files it never touches, and the [`SourceRewriter`] that
-//! decides what changes inside one Yinz source text.
-
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
@@ -31,12 +27,6 @@ pub fn mode_of_extension(path: &Path) -> Option<Mode> {
     }
 }
 
-/// Matches by whole trailing path components, so it holds however the root argument was given
-/// (`crates`, `.`, `./crates`, an absolute path). The path is made absolute first so a root
-/// that starts below the repo root (`crates/ynz-typeck`) still carries the full suffix.
-///
-/// A path that cannot be made absolute is an error, never `false`: guessing "not protected"
-/// could rewrite a protected file.
 fn is_never_rewritten(tool: &Tool, path: &Path) -> Result<bool, String> {
     let absolute = std::fs::canonicalize(path).map_err(|error| {
         format!(
@@ -250,8 +240,6 @@ fn process_rust(tool: &Tool, label: &str, original: &str) -> Outcome {
     }
 }
 
-/// Walks `roots`, rewrites every file of `directory_mode` (or named directly) in parallel and
-/// prints the report. Exit code 1 only when a file could not be read or written.
 pub fn run_tool(
     tool: &Tool,
     options: &Options,
@@ -265,7 +253,6 @@ pub fn run_tool(
     files.sort();
     files.dedup();
 
-    // The parser panics (caught per file) on some pathological inputs; keep stderr readable.
     std::panic::set_hook(Box::new(|_| {}));
 
     let worker_count = std::thread::available_parallelism()

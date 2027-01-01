@@ -32,8 +32,7 @@ fn ir_without_the_temporary_directory(built: &Built) -> String {
         &directory.to_string_lossy().to_string(),
         "<temporary directory>",
     );
-    let source_offsets = without_source_offsets(&without_directory);
-    source_offsets
+    without_source_offsets(&without_directory)
 }
 
 fn without_source_offsets(ir: &str) -> String {

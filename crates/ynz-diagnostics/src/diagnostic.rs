@@ -165,9 +165,7 @@ pub enum DiagnosticKind {
     OldBuiltinTypeName {
         old_name: String,
     },
-    /// `|` written between types where Yinz writes `or`; the LSP quick-fix swaps it for `or`.
     UnionWrittenWithPipe,
-    /// `or` joining two types on one `is` line of a `when`.
     OrInWhenArm,
     /// An imported name is never referenced in the file.
     UnusedImport {

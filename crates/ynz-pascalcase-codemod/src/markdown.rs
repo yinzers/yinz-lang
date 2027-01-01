@@ -71,9 +71,11 @@ pub fn rewrite_markdown(
             {
                 if fence.is_yinz_block && !fence.is_error_example {
                     rewrite_block(
-                        rewriter,
-                        file_label,
-                        source,
+                        &MarkdownInput {
+                            rewriter,
+                            file_label,
+                            source,
+                        },
                         fence,
                         line_start,
                         &mut copied_up_to,
@@ -93,18 +95,26 @@ pub fn rewrite_markdown(
     result
 }
 
+struct MarkdownInput<'a> {
+    rewriter: &'a dyn SourceRewriter,
+    file_label: &'a str,
+    source: &'a str,
+}
+
 fn rewrite_block(
-    rewriter: &dyn SourceRewriter,
-    file_label: &str,
-    source: &str,
+    input: &MarkdownInput,
     fence: &OpenFence,
     content_end: usize,
     copied_up_to: &mut usize,
     output: &mut String,
     result: &mut MarkdownRewrite,
 ) {
+    let source = input.source;
     let block_text = &source[fence.content_start..content_end];
-    match rewriter.rewrite(file_label, block_text, ParseDiagnostics::Reject) {
+    match input
+        .rewriter
+        .rewrite(input.file_label, block_text, ParseDiagnostics::Reject)
+    {
         Err(unparseable) => result
             .blocks_unparseable
             .push((fence.fence_line, unparseable.reason)),

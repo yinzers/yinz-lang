@@ -29,10 +29,7 @@ pub fn mentions_old_builtin_name(text: &str) -> bool {
     old_builtin_type_names().any(|old| text.contains(old))
 }
 
-/// What one codemod rewrites inside a complete Yinz source text. The markdown and Rust-string
-/// readers and the tree walker are the same for every codemod; only this differs.
 pub trait SourceRewriter: Sync {
-    /// A cheap test on text that skips texts this tool can have nothing to change in.
     fn mentions_candidate(&self, text: &str) -> bool;
 
     fn rewrite(
@@ -47,7 +44,6 @@ pub trait SourceRewriter: Sync {
     }
 }
 
-/// The PascalCase rename of old lowercase built-in type names.
 pub struct OldBuiltinNames;
 
 impl SourceRewriter for OldBuiltinNames {
