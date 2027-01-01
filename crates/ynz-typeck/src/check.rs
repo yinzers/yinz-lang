@@ -1882,30 +1882,6 @@ fn fixed_return_length_unknown_diag(
     registry_diag(span, DiagnosticKind::FixedReturnLengthUnknown, &slots)
 }
 
-/// Build the `wait_on_non_may_block` warning (registry `[[diagnostic_template]]` kind_name =
-/// `"WaitOnNonMayBlockWarning"`): an explicit `wait` on a callee that never suspends, rendered
-/// from the registry so every surface carries the one wording. `call` is the invocation each
-/// call site names in the fix (an intrinsic has no accessible argument list, so it passes
-/// `name(...)`; a user function passes its formal parameter names).
-fn wait_on_non_may_block_warning(span: SourceSpan, callee_name: &str, call: &str) -> Diagnostic {
-    let template_name = "WaitOnNonMayBlockWarning";
-    let template = ynz_registry::diagnostic_template_lookup(template_name).unwrap_or_else(|| {
-        panic!(
-            "registry/features.toml has no [[diagnostic_template]] with kind_name = {template_name:?}"
-        )
-    });
-    let fill = |text: &str| {
-        text.replace("{callee_name}", callee_name)
-            .replace("{call}", call)
-    };
-    Diagnostic::warning(
-        span,
-        fill(template.what_template),
-        fill(template.what_instead_template),
-        fill(template.why_template),
-    )
-}
-
 /// One spawn argument as `record_spawn_arg_ownership` sees it: the argument, the name it is
 /// written with when it is a plain binding, the spawned callee, its position in the call, and
 /// the arguments after it (a read by a LATER argument of the same call counts as a later read).
@@ -2876,14 +2852,6 @@ impl<'b> Checker<'b> {
                     ),
                     "Add `return value` at the end of the function, or add an `else =>` default arm to any `when` that needs to return.",
                     "Every path through the function must produce a value. A path that falls off the end produces no value, which is a bug.",
-                ));
-            }
-            for dead_span in analysis.dead_code {
-                self.diags.push(Diagnostic::warning(
-                    dead_span,
-                    "This code will never run.",
-                    "Remove the unreachable code, or move the `return` statement after it.",
-                    "A `return` statement ends the function immediately. Any code after it in the same block is never reached.",
                 ));
             }
         }
@@ -7681,23 +7649,6 @@ impl<'b> Checker<'b> {
             }
         };
 
-        // Phase 6: explicit `wait` on a known-CPU-only intrinsic — the `wait` has no effect.
-        // Only fires for non-suspending builtins. `sleep` and `__testFallibleAsync` are
-        // may-block so they are excluded. User-defined function dispatch handles `suspends`
-        // via the transitive analysis result on the sig table.
-        if self.inside_wait
-            && matches!(
-                callee_name.as_str(),
-                "print" | "range" | "sleepBlocking" | "sensitive"
-            )
-        {
-            self.diags.push(wait_on_non_may_block_warning(
-                call.span.clone(),
-                &callee_name,
-                &format!("{callee_name}(...)"),
-            ));
-        }
-
         // `wait`/`background` apply to the directly-awaited/backgrounded call itself — not to
         // calls nested inside its argument list. Save and clear so argument recursion sees no
         // wait/background context; restore after the dispatch returns.
@@ -7868,22 +7819,6 @@ impl<'b> Checker<'b> {
                             format!("`{name}` suspends, which is not available in --kernel mode."),
                             format!("Remove the call to `{name}` or build without `--kernel`. Kernel-mode programs run without a scheduler runtime."),
                             "Suspension requires the thread-pool runtime, which does not run in kernel mode.",
-                        ));
-                    }
-
-                    // Phase 6: explicit `wait` on a non-suspending callee — redundant hint.
-                    // Uses the transitive `suspends` predicate (not the local `contains_wait`).
-                    // Explicit `wait` on a suspending callee is valid-but-redundant; no warning.
-                    if was_inside_wait && !callee_suspends && !is_base_suspension_intrinsic(name) {
-                        let what_instead_args = params
-                            .iter()
-                            .map(|(n, _)| n.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        self.diags.push(wait_on_non_may_block_warning(
-                            call.span.clone(),
-                            name,
-                            &format!("{name}({what_instead_args})"),
                         ));
                     }
 

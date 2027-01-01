@@ -180,7 +180,7 @@ fn medium_a_function_nothing_calls_is_told_to_delete_it_because_a_private_one_wo
 
 #[test]
 fn medium_a_shape_its_own_file_uses_is_told_to_remove_export_and_that_builds_clean() {
-    let library = "export shape Point {\n  x: Int\n}\n\nexport function used() -> Int {\n  let point: Point = { x: 3 }\n  return point.x\n}\n";
+    let library = "export shape Point {\n  x: Int\n}\n\nexport function used() -> Int {\n  const point: Point = { x: 3 }\n  return point.x\n}\n";
     assert_following_the_advice_builds_and_leaves_no_warning(
         library,
         "`Point`",
@@ -202,7 +202,7 @@ fn medium_a_shape_nothing_uses_is_told_to_delete_it_because_a_private_one_would_
 
 #[test]
 fn medium_options_its_own_file_uses_are_told_to_remove_export_and_that_builds_clean() {
-    let library = "export options Direction {\n  north\n  south\n}\n\nexport function used() -> Int {\n  let heading: Direction = Direction.north\n  if (heading == Direction.south) {\n    return 2\n  }\n  return 1\n}\n";
+    let library = "export options Direction {\n  north\n  south\n}\n\nexport function used() -> Int {\n  const heading: Direction = Direction.north\n  if (heading == Direction.south) {\n    return 2\n  }\n  return 1\n}\n";
     assert_following_the_advice_builds_and_leaves_no_warning(
         library,
         "`Direction`",

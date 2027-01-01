@@ -1,16 +1,34 @@
 use std::collections::HashSet;
 
-use ynz_ast::nodes::{Block, Stmt};
+use ynz_ast::nodes::{Block, Expr, Stmt};
 use ynz_diagnostics::SourceSpan;
 
 pub type CoveringMatches = HashSet<(usize, usize)>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeadCause {
+    AfterReturn,
+    AfterCoveringWhen,
+    AfterEndlessLoop,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeadRun {
+    pub span: SourceSpan,
+    pub statement_count: usize,
+    pub cause: DeadCause,
+}
 
 /// Result of a structural return-path analysis over a block.
 pub struct ReturnAnalysis {
     /// True when every possible execution path through the block ends with a `return`.
     pub all_paths_return: bool,
-    /// Spans of statements that are structurally unreachable (appear after a definite return).
-    pub dead_code: Vec<SourceSpan>,
+    /// The runs of statements that are structurally unreachable, one run per block.
+    pub dead_code: Vec<DeadRun>,
+}
+
+fn is_endless_loop(condition: &Expr) -> bool {
+    matches!(condition, Expr::BoolLit(true, _))
 }
 
 pub fn analyze_return_paths(block: &Block, covering: &CoveringMatches) -> ReturnAnalysis {
@@ -20,16 +38,32 @@ pub fn analyze_return_paths(block: &Block, covering: &CoveringMatches) -> Return
 pub fn analyze_stmts(stmts: &[Stmt], covering: &CoveringMatches) -> ReturnAnalysis {
     let mut dead = Vec::new();
     let mut definite_return = false;
+    let mut ends_the_block: Option<DeadCause> = None;
+    let mut dead_run: Option<DeadRun> = None;
 
     for stmt in stmts {
-        if definite_return {
-            dead.push(stmt.span().clone());
+        if let Some(cause) = ends_the_block {
+            let span = stmt.span();
+            match &mut dead_run {
+                Some(run) => {
+                    run.span.end = span.end;
+                    run.statement_count += 1;
+                }
+                None => {
+                    dead_run = Some(DeadRun {
+                        span: span.clone(),
+                        statement_count: 1,
+                        cause,
+                    });
+                }
+            }
             continue;
         }
 
         match stmt {
             Stmt::Return { .. } => {
                 definite_return = true;
+                ends_the_block = Some(DeadCause::AfterReturn);
             }
             Stmt::Match {
                 arms,
@@ -54,13 +88,21 @@ pub fn analyze_stmts(stmts: &[Stmt], covering: &CoveringMatches) -> ReturnAnalys
                 };
                 if every_arm_returns && every_value_enters_an_arm {
                     definite_return = true;
+                    ends_the_block = Some(DeadCause::AfterCoveringWhen);
                 }
             }
             Stmt::If { body, .. } => {
                 let inner = analyze_stmts(&body.stmts, covering);
                 dead.extend(inner.dead_code);
             }
-            Stmt::While { body, .. } | Stmt::For { body, .. } => {
+            Stmt::While { cond, body, .. } => {
+                let inner = analyze_stmts(&body.stmts, covering);
+                dead.extend(inner.dead_code);
+                if is_endless_loop(cond) {
+                    ends_the_block = Some(DeadCause::AfterEndlessLoop);
+                }
+            }
+            Stmt::For { body, .. } => {
                 let inner = analyze_stmts(&body.stmts, covering);
                 dead.extend(inner.dead_code);
             }
@@ -72,6 +114,7 @@ pub fn analyze_stmts(stmts: &[Stmt], covering: &CoveringMatches) -> ReturnAnalys
         }
     }
 
+    dead.extend(dead_run);
     ReturnAnalysis {
         all_paths_return: definite_return,
         dead_code: dead,
@@ -234,21 +277,59 @@ mod tests {
         covering_match_with_returning_arms_returns_on_all_paths,
         block_of(vec![match_with_returning_arm(None)]),
         true,
-        Vec::<SourceSpan>::new()
+        Vec::<DeadRun>::new()
     );
     covering_match_case!(
         covering_match_with_a_falling_through_arm_does_not_return,
         block_of(vec![match_whose_arm_falls_through()]),
         false,
-        Vec::<SourceSpan>::new()
+        Vec::<DeadRun>::new()
     );
     covering_match_case!(
         return_after_a_covering_returning_match_is_dead_code,
         block_of(vec![match_with_returning_arm(None), return_at_dead_span()]),
         true,
-        vec![dead_return_span()]
+        vec![DeadRun {
+            span: dead_return_span(),
+            statement_count: 1,
+            cause: DeadCause::AfterCoveringWhen
+        }]
     );
 
+    covering_match_case!(
+        statements_after_a_return_are_one_run_from_the_first_to_the_last,
+        block_of(vec![
+            Stmt::Return {
+                value: None,
+                span: span()
+            },
+            Stmt::Expr(err_expr()),
+            return_at_dead_span()
+        ]),
+        true,
+        vec![DeadRun {
+            span: SourceSpan::new("test.ynz", 0, 6),
+            statement_count: 2,
+            cause: DeadCause::AfterReturn
+        }]
+    );
+    covering_match_case!(
+        statement_after_an_endless_loop_is_dead_and_the_loop_does_not_return,
+        block_of(vec![
+            Stmt::While {
+                cond: Expr::BoolLit(true, span()),
+                body: empty_block(),
+                span: span()
+            },
+            return_at_dead_span()
+        ]),
+        false,
+        vec![DeadRun {
+            span: dead_return_span(),
+            statement_count: 1,
+            cause: DeadCause::AfterEndlessLoop
+        }]
+    );
     // Case bug: `while (cond) { return }` is claimed to return though the loop may run zero times.
     all_paths_return_case!(
         while_loop_body_return_does_not_cover_all_paths,

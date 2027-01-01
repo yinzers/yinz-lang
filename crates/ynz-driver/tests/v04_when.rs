@@ -53,7 +53,9 @@ fn medium_return_after_a_when_that_covers_every_case_is_reported_as_never_runnin
         compiled.diagnostics
     );
     assert!(
-        compiled.diagnostics.contains("This code will never run."),
+        compiled.diagnostics.contains(
+            "This code will never run, because the code before it never lets this block carry on"
+        ),
         "the `return` after a full-cover `when` must be reported as dead code:\n{}",
         compiled.diagnostics
     );
