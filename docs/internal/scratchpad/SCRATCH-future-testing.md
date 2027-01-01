@@ -1,19 +1,19 @@
 ---
-name: "IMP-testing"
-description: "Design decisions for Yinz's built-in test runner: the 'test' keyword with string descriptions, standalone assertion functions, and file-scoped setup/teardown."
+name: "SCRATCH-future-testing"
+description: "Locked-but-unbuilt design for Yinz's built-in test runner: the 'test' keyword with string descriptions, standalone assertion functions, file-scoped setup/teardown, groups and file-level parallelism."
 tags:
   - "yinz-compiler"
 created_at: "2026-05-12"
-updated_at: "2026-07-01"
+updated_at: "2027-01-01"
 status: "active"
 author: "patrick"
 metadata:
-  type: "specification"
+  type: "scratchpad"
 ---
 
-# Testing — Design Decisions
+# Testing — Locked Design, Not Built
 
-No user-facing reference page yet: `ynz test` and the `test` keyword are not shipped. Their milestone (v0.13) is in [`docs/reference/REF-mvp-scope.md`](../../reference/REF-mvp-scope.md).
+No user-facing reference page exists: `ynz test`, `setup` / `teardown`, `group` and the assertions have no code. The `test` keyword is reserved in the parser, so test code parses.
 
 ---
 
@@ -24,8 +24,6 @@ Testing is part of the language and compiler. No `npm install`, no framework cho
 **Why**: Framework fatigue is real. Every JavaScript project starts with "which test framework?" — Jest, Vitest, Mocha, Jasmine, tap. Built-in testing eliminates the choice, eliminates the config, and means `ynz test` always works in any project.
 
 **Precedent**: Go's `go test`, Rust's `cargo test`, Zig's `zig test`. Compiled languages that build testing in get better adoption because starting a project with tests has zero friction.
-
-**Status: designed, not built.** The `test` keyword is reserved in the parser, so test code parses; the runner (`ynz test`), `setup` / `teardown`, `group` and the assertions below are not built. Planned for v0.13 per [`docs/reference/REF-mvp-scope.md`](../../reference/REF-mvp-scope.md). Everything below this line is the design for that release.
 
 **Test files** end in `.test.ynz` and live next to the code they test (`models/player.ynz` beside `models/player.test.ynz`). A test file imports what it tests with the usual backtick import path.
 
@@ -45,7 +43,7 @@ Test functions use a dedicated `test` keyword with a backtick string description
 
 ## Assertions as Functions, Not Methods
 
-`assert(condition)`, `assertEqual(actual, expected)` — standalone functions, not chained methods. The designed set:
+`assert(condition)`, `assertEqual(actual, expected)` — standalone functions, not chained methods. The set:
 
 ```ynz
 assert(condition)                     // fails if condition is false
@@ -96,7 +94,7 @@ test `creates a user` {
 
 **Why `setup` / `teardown` over `beforeEach` / `afterEach`**: Plain English. Matches Golden Rule 5 (human-readable over jargon). A jr dev reads "setup the test environment" / "tear down the test environment" without needing prior context.
 
-**Why parameterless in v0.13**: Most tests don't need test metadata (current test name, etc.) inside setup. Adding an optional `setup(testInfo) { ... }` form can come later if real use cases surface — it doesn't break the parameterless default.
+**Why parameterless**: Most tests don't need test metadata (current test name, etc.) inside setup.
 
 ---
 
@@ -137,9 +135,9 @@ test `schema validation passes` {           // ungrouped, at file level
 ```
 
 **Why single-level**:
-- **Rule 9 spirit** — Yinz rejects deep method chaining because nested code is hard to scan. Same applies to test structure. Three-level-nested describes in Mocha files are notorious.
+- **Rule 9 spirit** — Yinz rejects deep method chaining because nested code is hard to scan. Same applies to test structure.
 - **Setup/teardown scope is unambiguous** — file → group → test. Three clear layers. With nestable groups, "which setup runs?" becomes a question that requires reading the whole file.
-- **Yinz isn't trying to be Jest** — JS test frameworks went nestable because their AST is flexible and the community wanted maximum structure. Yinz is opinionated. One level is enough for any properly-sized test file; if you need more structure, split into multiple files.
+- **Yinz isn't trying to be Jest** — JS test frameworks went nestable because their syntax trees are flexible and the community wanted maximum structure. Yinz is opinionated. One level is enough for any properly-sized test file; if you need more structure, split into multiple files.
 
 **Why allow groups at all (vs file-as-group only)**: Real test files often have 2-3 logical sections (creation, queries, deletion). Forcing one-group-per-file means artificial file proliferation or no logical grouping anywhere. Optional groups give the structure without forcing it.
 
@@ -149,31 +147,34 @@ test `schema validation passes` {           // ungrouped, at file level
 
 ## `assertFails` and `assertPanics` — Separate Concerns
 
-Two distinct assertions, each tight in what they catch:
+Two distinct assertions, each tight in what they report:
 
 ```ynz
-// Catches ONLY errors-system failures from the wrapped expression.
-// Panics propagate normally.
+// Reports ONLY an `errors` failure of the wrapped expression.
+// A panic in it stops the test.
 let error = assertFails(createUser({ email: `not-an-email` }))
 assert(error.message.contains(`invalid email`))
 
-// Catches ONLY panics. errors-system failures propagate normally.
+// Runs the wrapped expression in its own isolated task and reports ONLY a panic of that task.
+// An `errors` failure is not a panic and is not reported.
 let panic = assertPanics(averageScore(totalScore, 0))
 assert(panic.message.contains(`division by zero`))
 ```
 
+`assertPanics` does not recover a panic inside the test's own function. The wrapped expression runs as a task of its own (the same isolation every task has), the panic ends only that task, and the test runner, which supervises the task at its boundary, hands the failure back as a value. If the task ends without a panic, the assertion fails.
+
 **Why two functions instead of one:**
 
-A single `assertFails` that caught BOTH errors and panics would silently capture test bugs (a panic from a typo in the test code) and count them as "yes it failed as expected." Test passes; production bug ships. **Bad.**
+A single assertion that accepted BOTH errors and panics would silently count a panic from a typo in the test code as "yes it failed as expected." Test passes; production bug ships. **Bad.**
 
-By separating: panics from test bugs ALWAYS propagate to the test runner with full stack trace. The dev sees exactly where the test broke. Debuggability stays high.
+By separating: a panic from a test bug outside `assertPanics` ALWAYS stops the test and reaches the test runner with its full stack trace. The dev sees exactly where the test broke. Debuggability stays high.
 
 **Return shape (both):**
 - `.message` — error or panic message
 - `.trace` — call path
 - `.source` — `{ file, line }` of origin
 
-**Test functions do NOT need to be marked `errors`.** `assertFails` handles its own scope — it suppresses auto-propagation for the wrapped expression only. The test function itself remains a normal function.
+**Test functions do NOT need to be marked `errors`.** `assertFails` handles its own scope — the error stops flowing up out of the wrapped expression and nowhere else. The test function itself remains a normal function.
 
 **Compile error for unhandled `errors` calls in tests:**
 
@@ -187,14 +188,12 @@ test `should fail on bad input` {
 }
 ```
 
-**Typed error matching** (`assertFails(expr, ValidationError)`) deferred until Yinz has typed error variants. For now, message-based inspection covers what tests need.
-
 ---
 
 ## Parallelization — Files Parallel, Tests Sequential
 
 By default:
-- **Files run in parallel** — `users.test.ynz` and `orders.test.ynz` execute on separate threads simultaneously
+- **Files run in parallel** — `users.test.ynz` and `orders.test.ynz` run as separate tasks at the same time
 - **Tests within a file run sequentially** — setup/teardown ordering depends on this
 
 **Flags:**
@@ -206,13 +205,9 @@ By default:
 - The file is the natural parallelism unit (per group scope decision above)
 - Within-file parallelism would race on `setup`/`teardown` per-test ordering
 - Files naturally have isolated state (each `setup file { db.connect(...) }` opens its own connection)
-- Auto-parallelization (v0.3) doesn't apply directly — it analyzes pure-code dependencies, but tests touch external state the compiler can't see
+- Auto-parallelization does not apply directly — it analyzes pure-code dependencies, but tests touch external state the compiler can't see
 
-**Deferred to v0.14+ (NOT v0.13):**
-- `parallel file` declaration at top of file to enable within-file parallelism
-- ``sequential `resource-name` `` declarations to serialize files sharing a resource
-
-For v0.13, users are responsible for test isolation — the runner does NOT auto-sandbox files (no isolated DB schemas per file, etc.). The typical pattern is for `setup file` to scope its own state. Refinement features ship if real demand surfaces.
+Users are responsible for test isolation — the runner does NOT auto-sandbox files (no isolated DB schemas per file, etc.). The typical pattern is for `setup file` to scope its own state.
 
 ---
 
