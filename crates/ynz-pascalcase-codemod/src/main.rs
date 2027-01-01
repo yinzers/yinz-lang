@@ -8,10 +8,9 @@
 //!
 //! Run it on any checkout: `cargo run -p ynz-pascalcase-codemod -- --help`.
 
-use std::path::PathBuf;
 use std::process::ExitCode;
 
-use ynz_pascalcase_codemod::run::{run_tool, Mode, Options, Tool};
+use ynz_pascalcase_codemod::run::{run_command_line, Tool};
 use ynz_pascalcase_codemod::yinz_source::OldBuiltinNames;
 
 const USAGE: &str = "\
@@ -59,54 +58,10 @@ const FILES_NEVER_REWRITTEN: &[&str] = &[
 ];
 
 fn main() -> ExitCode {
-    let mut dry_run = false;
-    let mut show_leftovers = false;
-    let mut lenient = false;
-    let mut directory_mode = Mode::Ynz;
-    let mut roots: Vec<PathBuf> = Vec::new();
-
-    let mut arguments = std::env::args().skip(1);
-    while let Some(argument) = arguments.next() {
-        match argument.as_str() {
-            "--dry-run" => dry_run = true,
-            "--leftovers" => show_leftovers = true,
-            "--lenient" => lenient = true,
-            "--mode" => {
-                directory_mode = match arguments.next().as_deref() {
-                    Some("ynz") => Mode::Ynz,
-                    Some("markdown" | "md") => Mode::Markdown,
-                    Some("rust" | "rs") => Mode::Rust,
-                    other => {
-                        eprintln!("--mode needs ynz, markdown or rust, got {other:?}\n{USAGE}");
-                        return ExitCode::from(2);
-                    }
-                };
-            }
-            "--help" | "-h" => {
-                println!("{USAGE}");
-                return ExitCode::SUCCESS;
-            }
-            flag if flag.starts_with("--") => {
-                eprintln!("unknown flag {flag}\n{USAGE}");
-                return ExitCode::from(2);
-            }
-            path => roots.push(PathBuf::from(path)),
-        }
-    }
-    if roots.is_empty() {
-        eprintln!("{USAGE}");
-        return ExitCode::from(2);
-    }
-
-    let options = Options {
-        dry_run,
-        show_leftovers,
-        lenient,
-    };
     let tool = Tool {
         rewriter: &OldBuiltinNames,
         directories_never_entered: DIRECTORIES_NEVER_ENTERED,
         files_never_rewritten: FILES_NEVER_REWRITTEN,
     };
-    run_tool(&tool, &options, directory_mode, &roots)
+    run_command_line(USAGE, &tool, true)
 }

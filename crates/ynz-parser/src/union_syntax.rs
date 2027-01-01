@@ -52,23 +52,24 @@ pub(crate) fn pipe_union_error(
         .with_kind(DiagnosticKind::UnionWrittenWithPipe)
 }
 
+fn joined_with_and(items: &[String]) -> String {
+    match items.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => items.join(""),
+    }
+}
+
 pub(crate) fn or_in_when_arm_error(or_span: SourceSpan, listed_names: &[String]) -> Diagnostic {
-    let quoted: Vec<String> = listed_names
+    let quoted_names: Vec<String> = listed_names
         .iter()
         .map(|name| format!("`{name}`"))
         .collect();
-    let names = match quoted.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-        _ => quoted.join(""),
-    };
-    let lines = listed_names
+    let names = joined_with_and(&quoted_names);
+    let one_line_per_case: Vec<String> = listed_names
         .iter()
         .map(|name| format!("`is {name} => …`"))
-        .collect::<Vec<_>>();
-    let lines = match lines.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-        _ => lines.join(""),
-    };
+        .collect();
+    let lines = joined_with_and(&one_line_per_case);
     let slots = HashMap::from([("names", names.as_str()), ("lines", lines.as_str())]);
     let (what, what_instead, why) = ynz_registry::diagnostic_template_parts("OrInWhenArm", &slots)
         .expect("registry missing diagnostic_template 'OrInWhenArm'");

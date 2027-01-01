@@ -3,7 +3,8 @@ use std::collections::BTreeSet;
 use ynz_diagnostics::DiagnosticKind;
 use ynz_parser::find_type_positions;
 use ynz_pascalcase_codemod::yinz_source::{
-    line_of_offset, ParseDiagnostics, Rename, SourceRewriter, Unparseable, YinzRewrite,
+    note_unexpected_parse_problems, ParseDiagnostics, Rename, SourceRewriter, Unparseable,
+    YinzRewrite,
 };
 
 const WORD_THAT_JOINS_UNION_VARIANTS: &str = "or";
@@ -23,19 +24,13 @@ impl SourceRewriter for UnionPipes {
     ) -> Result<YinzRewrite, Unparseable> {
         let found = find_type_positions(file_label, source);
         let mut result = YinzRewrite::default();
-        for diagnostic in found.diagnostics.iter() {
-            if matches!(diagnostic.kind, Some(DiagnosticKind::UnionWrittenWithPipe)) {
-                continue;
-            }
-            let line = line_of_offset(source, diagnostic.span.start);
-            let problem = format!("line {line}: {}", diagnostic.what);
-            match on_diagnostics {
-                ParseDiagnostics::Reject => return Err(Unparseable { reason: problem }),
-                ParseDiagnostics::Tolerate => {
-                    result.tolerated_parse_problem.get_or_insert(problem);
-                }
-            }
-        }
+        note_unexpected_parse_problems(
+            source,
+            &found.diagnostics,
+            |diagnostic| matches!(diagnostic.kind, Some(DiagnosticKind::UnionWrittenWithPipe)),
+            on_diagnostics,
+            &mut result,
+        )?;
 
         let mut seen_starts = BTreeSet::new();
         for span in &found.positions.union_pipes {
