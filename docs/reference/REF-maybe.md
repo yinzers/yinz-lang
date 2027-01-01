@@ -103,8 +103,10 @@ function firstWord(share words: Array<String>) -> Maybe<String> {
 function entrypoint() -> Nothing {
   let words: Array<String> = [`apple`, `pear`]
   let empty: Array<String> = []
-  print(firstWord(words).or(`nothing`))
-  print(firstWord(empty).or(`nothing`))
+  let fromWords = firstWord(words)
+  let fromEmpty = firstWord(empty)
+  print(fromWords.or(`nothing`))
+  print(fromEmpty.or(`nothing`))
 }
 ```
 
@@ -335,9 +337,9 @@ After an early return, the compiler also knows `.value` is safe. You don't need 
 
 ```ynz
 function scoreOr(share scores: Map<String, Int>, name: String) -> Int {
-  let r = scores.get(name)           // Maybe<Int>
-  if (not r.exists()) { return -1 }     // leaves the function — below this line r must have a value
-  return r.value                     // safe: you only get here if r.exists() was true
+  let found = scores.get(name)           // Maybe<Int>
+  if (not found.exists()) { return -1 }  // leaves the function — below this line found must have a value
+  return found.value                     // safe: you only get here if found.exists() was true
 }
 
 function entrypoint() -> Nothing {

@@ -36,7 +36,7 @@ Yinz uses plain English words for its keywords, and capital letters to mark type
 
 ## Capital Letter = Type (Golden Rule 10)
 
-Every type is PascalCase, built-in types included. Everything else is lowercase camelCase — modules, functions, variables, keywords. No exceptions.
+Every type is PascalCase, built-in types included. Everything else is lowercase camelCase — modules, functions, variables, keywords. There are no special cases.
 
 | Name | What it is |
 |------|------------|
@@ -129,8 +129,6 @@ function entrypoint() -> Nothing {
   Give this shape another name, such as `MyString` or one that says what it holds.
   Why: Yinz already has a built-in type called `String`. A shape with the same name would make every `String` in this file ambiguous between your shape and the built-in.
 ```
-
-**Why**: Instant scannability. Any line of code — see a capital letter, it's a type. Don't see one, it's not. Zero ambiguity, no context-reading required. The rule is mechanical and absolute: no threshold, no judgment calls.
 
 ---
 

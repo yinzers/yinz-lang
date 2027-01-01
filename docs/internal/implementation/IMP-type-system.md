@@ -19,7 +19,7 @@ User spec: [`docs/reference/REF-types.md`](../../reference/REF-types.md), [`docs
 
 ## Built-in Type Names Are PascalCase
 
-Every type starts with a capital letter, built-ins included: `Int`, `Float`, `Number`, `Boolean`, `String`, `Range`, `Maybe<T>`, `Array<T>`, `FixedArray<T>`, `Map<K, V>`, `Channel<T>`, `Nothing`. `MapEntry`, `Frame`, `SourceLoc` and `Self` keep their names. Reason: capital letter = type (Golden Rule 10), so no type name needs an exception.
+Every type starts with a capital letter, built-ins included: `Int`, `Float`, `Number`, `Boolean`, `String`, `Range`, `Maybe<T>`, `Array<T>`, `FixedArray<T>`, `Map<K, V>`, `Channel<T>`, `Nothing`. `MapEntry`, `Frame`, `SourceLoc` and `Self` keep their names. Reason: capital letter = type (Golden Rule 10), so no type name needs an exception. A reader tells a type from anything else on any line by its first letter, with no context needed: the rule is mechanical, with no threshold and no judgment call.
 
 - **Functions, modules, methods and variables stay lowercase.** `range(a, b)` is a function that returns a `Range`; `.map(...)` is a method.
 - **Type-attached constants** are read off the type name: `Int.max`, `Number.epsilon`.
