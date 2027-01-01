@@ -1,6 +1,6 @@
 ---
 name: "SCRATCH-stdlib-dates"
-description: "First-class date handling. Intuitive, immutable, timezone-aware. No JavaScript Date nonsense."
+description: "First-class date handling. Intuitive, never changed in place, timezone-aware. No JavaScript Date nonsense."
 tags:
   - "yinz-compiler"
 created_at: "2026-05-12"
@@ -13,7 +13,7 @@ metadata:
 
 # Standard Library — Dates & Time
 
-First-class date handling. Intuitive, immutable, timezone-aware. No JavaScript Date nonsense.
+First-class date handling. Intuitive, never changed in place, timezone-aware. No JavaScript Date nonsense.
 
 Design goals: similar feel to dayjs but built-in, fully typed, compiled.
 
@@ -22,11 +22,11 @@ Design goals: similar feel to dayjs but built-in, fully typed, compiled.
 ## Creating Dates
 
 ```
-let now = date.now()
-let birthday = date.from(1990, 6, 15)                   // year, month, day — NOT zero-indexed
-let withTime = date.from(2026, 5, 11, 14, 30, 0)        // year, month, day, hour, minute, second
-let parsed = date.parse(`2026-05-11`)                    // ISO string
-let parsed2 = date.parse(`May 11, 2026`)                 // natural language
+let now = date.now()                                    // an instant in UTC
+let birthday = date.from(1990, 6, 15, timeZone: `UTC`)     // year, month, day — NOT zero-indexed
+let withTime = date.from(2026, 5, 11, 14, 30, 0, timeZone: `America/New_York`)   // year, month, day, hour, minute, second
+let parsed = date.parse(`2026-05-11`, timeZone: `UTC`)     // ISO string
+let parsed2 = date.parse(`May 11, 2026`, timeZone: `UTC`)  // natural language
 let fromTimestamp = date.fromUnix(1715000000)
 let fromMillis = date.fromMillis(1715000000000)
 ```
@@ -35,7 +35,7 @@ Key decision: months are NOT zero-indexed. May = 5, not 4.
 
 ---
 
-## Manipulating — all methods return a NEW date (immutable)
+## Manipulating — all methods return a NEW date (a date is never changed in place)
 
 ```
 let tomorrow = now.addDays(1)
@@ -68,9 +68,9 @@ if (date1.isSameDay(date2)) { ... }
 if (date1.isSameMonth(date2)) { ... }
 if (date1.isSameYear(date2)) { ... }
 if (now.isBetween(startDate, endDate)) { ... }
-if (now.isToday()) { ... }
-if (now.isPast()) { ... }
-if (now.isFuture()) { ... }
+if (deadline.isSameDay(date.now())) { ... }    // "is it today": the current time is passed in, never read inside a plain-read name
+if (deadline.isBefore(date.now())) { ... }     // "is it in the past"
+if (deadline.isAfter(date.now())) { ... }      // "is it in the future"
 
 let daysBetween = deadline.daysSince(startDate)
 let hoursBetween = endtime.hoursSince(startTime)
@@ -116,7 +116,7 @@ now.format(`dddd`)                      // `Monday`
 now.toISO()                              // `2026-05-11T14:30:00Z`
 now.toUnix()
 now.toMillis()
-now.toRelative()                         // `3 hours ago` / `in 2 days`
+then.toRelative(now)                        // `3 hours ago` / `in 2 days` — the reference date is a parameter
 ```
 
 ---
@@ -127,10 +127,11 @@ now.toRelative()                         // `3 hours ago` / `in 2 days`
 let eastern = now.inTimeZone(`America/New_York`)
 let utc = now.toUTC()
 let tokyo = now.inTimeZone(`Asia/Tokyo`)
-let local = utcDate.toLocal()
 now.timeZone
 now.utcOffset
 ```
+
+The time zone is always an explicit parameter; the platform's zone is never read.
 
 ---
 
@@ -138,13 +139,13 @@ now.utcOffset
 
 ```
 let twoHours = duration.hours(2)
-let meeting = twoHours.minutes(30)
+let meeting = twoHours.addMinutes(30)
 let later = now.add(meeting)
 let remaining = deadline.durationUntil(now)
-print(remaining.humanize())              // `3 days, 4 hours`
+terminal.print(remaining.humanize())              // `3 days, 4 hours`
 
 let ninetySeconds = duration.seconds(90)
-print(ninetySeconds.humanize())          // `1 minute, 30 seconds`
+terminal.print(ninetySeconds.humanize())          // `1 minute, 30 seconds`
 remaining.totalSeconds()
 remaining.totalMinutes()
 remaining.totalHours()
