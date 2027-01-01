@@ -91,7 +91,6 @@ mod tests {
     macro_rules! special_result_cases {
         ($($case:ident: $operation:ident, $left:expr, $right:expr => $expected:expr;)+) => {
             $(
-                // bug: a special operand (NaN, infinity, zero) gives the wrong IEEE 754 result for both decimal128 and decimal_n | tier: High
                 #[test]
                 fn $case() {
                     assert_eq!(special_result(Operation::$operation, $left, $right), $expected);
@@ -109,23 +108,23 @@ mod tests {
     const QUIET_NAN: Option<SpecialResult> = Some(SpecialResult::NotANumber);
 
     special_result_cases! {
-        nan_propagates_through_add: Add, NAN, FINITE => QUIET_NAN;
-        opposite_infinities_added_are_nan: Add, POSITIVE_INFINITY, NEGATIVE_INFINITY => QUIET_NAN;
-        same_infinities_added_keep_their_sign: Add, NEGATIVE_INFINITY, NEGATIVE_INFINITY
+        high_nan_propagates_through_add: Add, NAN, FINITE => QUIET_NAN;
+        high_opposite_infinities_added_are_nan: Add, POSITIVE_INFINITY, NEGATIVE_INFINITY => QUIET_NAN;
+        high_same_infinities_added_keep_their_sign: Add, NEGATIVE_INFINITY, NEGATIVE_INFINITY
             => Some(SpecialResult::Infinity { negative: true });
-        infinity_added_to_finite_is_that_infinity: Add, FINITE, NEGATIVE_INFINITY
+        high_infinity_added_to_finite_is_that_infinity: Add, FINITE, NEGATIVE_INFINITY
             => Some(SpecialResult::Infinity { negative: true });
-        finite_added_to_finite_is_not_special: Add, FINITE, NEGATIVE_FINITE => None;
-        infinity_times_zero_is_nan: Multiply, ZERO, POSITIVE_INFINITY => QUIET_NAN;
-        infinity_times_negative_finite_is_negative_infinity: Multiply, POSITIVE_INFINITY, NEGATIVE_FINITE
+        high_finite_added_to_finite_is_not_special: Add, FINITE, NEGATIVE_FINITE => None;
+        high_infinity_times_zero_is_nan: Multiply, ZERO, POSITIVE_INFINITY => QUIET_NAN;
+        high_infinity_times_negative_finite_is_negative_infinity: Multiply, POSITIVE_INFINITY, NEGATIVE_FINITE
             => Some(SpecialResult::Infinity { negative: true });
-        infinity_divided_by_infinity_is_nan: Divide, POSITIVE_INFINITY, NEGATIVE_INFINITY => QUIET_NAN;
-        zero_divided_by_zero_is_nan: Divide, ZERO, ZERO => QUIET_NAN;
-        finite_divided_by_zero_is_infinity_with_the_product_sign: Divide, NEGATIVE_FINITE, ZERO
+        high_infinity_divided_by_infinity_is_nan: Divide, POSITIVE_INFINITY, NEGATIVE_INFINITY => QUIET_NAN;
+        high_zero_divided_by_zero_is_nan: Divide, ZERO, ZERO => QUIET_NAN;
+        high_finite_divided_by_zero_is_infinity_with_the_product_sign: Divide, NEGATIVE_FINITE, ZERO
             => Some(SpecialResult::Infinity { negative: true });
-        infinity_divided_by_finite_is_infinity: Divide, NEGATIVE_INFINITY, NEGATIVE_FINITE
+        high_infinity_divided_by_finite_is_infinity: Divide, NEGATIVE_INFINITY, NEGATIVE_FINITE
             => Some(SpecialResult::Infinity { negative: false });
-        finite_divided_by_infinity_is_left_to_the_caller: Divide, FINITE, POSITIVE_INFINITY => None;
-        zero_divided_by_finite_is_left_to_the_caller: Divide, ZERO, FINITE => None;
+        high_finite_divided_by_infinity_is_left_to_the_caller: Divide, FINITE, POSITIVE_INFINITY => None;
+        high_zero_divided_by_finite_is_left_to_the_caller: Divide, ZERO, FINITE => None;
     }
 }
