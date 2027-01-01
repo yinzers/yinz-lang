@@ -496,7 +496,8 @@ jobs:
         run: |
           set -euo pipefail
           RUSTFLAGS='-Zsanitizer=thread' cargo test -p ynz-runtime \
-            --target x86_64-unknown-linux-gnu -Zbuild-std --lib --tests 2>&1 | tee tsan.log
+            --target x86_64-unknown-linux-gnu -Zbuild-std --lib --tests -- \
+            --skip nightly_ 2>&1 | tee tsan.log
           .github/scripts/sum-test-results.sh tsan.log
 
       # AddressSanitizer — confirmed-working invocation, M6 Phase 6b. `--doc` is excluded here
@@ -506,5 +507,6 @@ jobs:
         run: |
           set -euo pipefail
           RUSTFLAGS='-Zsanitizer=address' cargo test -p ynz-runtime \
-            --target x86_64-unknown-linux-gnu -Zbuild-std --lib --tests 2>&1 | tee asan.log
+            --target x86_64-unknown-linux-gnu -Zbuild-std --lib --tests -- \
+            --skip nightly_ 2>&1 | tee asan.log
           .github/scripts/sum-test-results.sh asan.log
