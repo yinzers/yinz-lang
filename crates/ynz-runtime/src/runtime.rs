@@ -1338,7 +1338,6 @@ impl Future for SpawnStateFnFuture {
 /// - `arg_drop_ptr` must be null (when `arg_drop_count == 0`) or valid for
 ///   `arg_drop_count * sizeof(BgArgDropEntry)` bytes and exclusively owned by this call.
 ///   May be null when `arg_drop_count == 0` (no heap arg-copies).
-/// - `task_name` must be null or a NUL-terminated string that lives for the whole program.
 #[no_mangle]
 pub unsafe extern "C" fn ynz_rt_spawn(
     resume_fn: unsafe extern "C-unwind" fn(*mut u8, *mut u8) -> i32,

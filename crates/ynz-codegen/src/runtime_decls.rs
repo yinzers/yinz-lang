@@ -1048,8 +1048,7 @@ impl<'ctx> RuntimeDecls<'ctx> {
                 module,
                 "ynz_rt_spawn",
                 // (resume_fn: fn(ptr,ptr)->i32, frame_ptr: ptr, frame_size: i64,
-                //  recursion_slot_offset: i64, arg_drop_ptr: ptr, arg_drop_count: i64,
-                //  task_name: ptr) -> void
+                //  recursion_slot_offset: i64, arg_drop_ptr: ptr, arg_drop_count: i64, task_name: ptr) -> void
                 void.fn_type(
                     &[
                         ptr.into(),

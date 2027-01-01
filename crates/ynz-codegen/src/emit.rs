@@ -27943,7 +27943,7 @@ fn background_task_name_global<'ctx>(
     let global_name = format!(".background.task_name.{callee_name}");
     cg.module
         .get_global(&global_name)
-        .unwrap_or_else(|| build_c_string_global(cg.ctx, &cg.module, callee_name, &global_name))
+        .unwrap_or_else(|| build_c_string_global(cg.ctx, cg.module, callee_name, &global_name))
 }
 
 /// The bignum text (an owned, heap-allocated C string) of a decimal128 value: the one emission of
