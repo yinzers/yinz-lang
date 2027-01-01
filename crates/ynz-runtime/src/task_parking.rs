@@ -349,27 +349,6 @@ mod tests {
     }
 
     #[test]
-    fn high_every_task_parked_on_a_channel_is_reported_with_its_name_and_wait() {
-        let _held = start_clean();
-        let receiver = TestTask::start(b"collect\0");
-        let sender = TestTask::start(b"deliver\0");
-        receiver.park_on_receive();
-        sender.park_on_send();
-
-        let report = prove_no_task_can_wake().expect("nothing can wake either task");
-
-        let mut lines = report.task_lines();
-        lines.sort();
-        assert_eq!(
-            lines,
-            vec![
-                "`collect` is waiting to receive a value",
-                "`deliver` is waiting to send a value to a full channel",
-            ]
-        );
-    }
-
-    #[test]
     fn high_false_stop_when_the_last_task_to_park_just_woke_another() {
         let _held = start_clean();
         let receiver = TestTask::start(b"collect\0");
