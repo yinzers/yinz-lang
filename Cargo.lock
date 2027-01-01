@@ -2651,15 +2651,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ynz-union-codemod"
-version = "0.3.4"
-dependencies = [
- "ynz-diagnostics",
- "ynz-parser",
- "ynz-pascalcase-codemod",
-]
-
-[[package]]
 name = "ynz-watch"
 version = "0.3.4"
 dependencies = [

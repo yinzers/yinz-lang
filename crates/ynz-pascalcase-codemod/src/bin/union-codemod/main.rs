@@ -28,7 +28,7 @@ const DIRECTORIES_NEVER_ENTERED: &[&str] = &[
     "target",
     "node_modules",
     "marketing",
-    "ynz-union-codemod",
+    "ynz-pascalcase-codemod",
 ];
 
 const FILES_NEVER_REWRITTEN: &[&str] = &[

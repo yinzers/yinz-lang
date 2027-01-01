@@ -38,9 +38,6 @@
 1 ynz-typeck->ynz-diagnostics
 1 ynz-typeck->ynz-parser
 1 ynz-typeck->ynz-registry
-1 ynz-union-codemod->ynz-diagnostics
-1 ynz-union-codemod->ynz-parser
-1 ynz-union-codemod->ynz-pascalcase-codemod
 1 ynz-watch->ynz-ast
 1 ynz-watch->ynz-codegen
 1 ynz-watch->ynz-diagnostics
