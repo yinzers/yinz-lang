@@ -528,7 +528,7 @@ function entrypoint() -> Nothing {
 ```
 
 ```
-The lines inside this `if` and the `return` right after it do exactly the same thing, so the condition `bonus` changes nothing.
+The lines inside this `if` and the `return` right after it do exactly the same thing, so which way `bonus` goes changes nothing.
 ```
 
 Delete the `if` and keep the one `return`. When the condition calls a function, the advice keeps the call on a line of its own, so the program still does everything it did before. The same rule fires on a `when` whose cases, `else =>` included, all hold the same lines.
