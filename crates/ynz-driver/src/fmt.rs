@@ -6,7 +6,7 @@ use std::{
 
 use ynz_diagnostics::render;
 
-use crate::load::find_project_root;
+use crate::load::{find_project_root, walk_ynz_files, SymlinkPolicy, WalkedEntry};
 
 const EXIT_OK: i32 = 0;
 const EXIT_SRC_ERROR: i32 = 1;
@@ -143,25 +143,15 @@ fn fmt_all(dir: &Path, check_only: bool) -> i32 {
 /// no symlink cycle detection (formatter is non-destructive) and no diagnostic
 /// emission (infra errors are silently skipped).
 fn collect_ynz_files_for_fmt(root: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = Vec::new();
-    walk_dir_for_fmt(root, &mut files);
+    let mut files: Vec<PathBuf> = walk_ynz_files(root, SymlinkPolicy::FollowSymlinks)
+        .into_iter()
+        .filter_map(|walked| match walked {
+            WalkedEntry::YnzFile(path) => Some(path),
+            WalkedEntry::UnreadableDirectory { .. } | WalkedEntry::SymlinkCycle(_) => None,
+        })
+        .collect();
     files.sort();
     files
-}
-
-fn walk_dir_for_fmt(dir: &Path, out: &mut Vec<PathBuf>) {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return,
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            walk_dir_for_fmt(&path, out);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("ynz") {
-            out.push(path);
-        }
-    }
 }
 
 // ── Stdin mode ────────────────────────────────────────────────────────────────
