@@ -106,7 +106,7 @@ This state is correct + safe for v0.1's workloads. The overhaul lands when one o
 ## Cross-references
 
 - [`docs/reference/REF-strings.md`](../../reference/REF-strings.md) — the user-facing string spec; SSO layout already anticipates this
-- [`docs/internal/implementation/IMP-strings.md`](../implementation/IMP-strings.md) — the design rationale for UTF-8 + SSO + locale-invariant case ops
+- [`docs/internal/implementation/IMP-strings.md`](../implementation/IMP-strings.md) — the design rationale for UTF-8 + locale-invariant case ops; the SSO layout is in [`SCRATCH-future-string-layout.md`](SCRATCH-future-string-layout.md)
 - [`.claude/rules/stdlib-design.md`](../../../.claude/rules/stdlib-design.md) (identical defaults on every platform; text is always UTF-8) — overhaul keeps UTF-8 default
 - [`.claude/rules/stdlib-design.md`](../../../.claude/rules/stdlib-design.md) (SIMD where available) — `{ptr, len}` enables SIMD-friendly bulk byte ops
 - `crates/ynz-parser/src/lexer.rs` (Batch 5a.6 NUL reject) — relax this when the overhaul ships
