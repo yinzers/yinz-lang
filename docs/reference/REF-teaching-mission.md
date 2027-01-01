@@ -31,14 +31,6 @@ A message that doesn't answer all three is incomplete. A suggestion that just sa
 
 ---
 
-## Why this matters
-
-A language can teach you its syntax. Yinz also wants to teach you to be a BETTER PROGRAMMER while you use it.
-
-Yinz combines four things: **easy syntax**, **real systems skills** (ownership, no garbage collector, native compilation), **compile-time safety** (the compiler catches errors before you run the program), and an **editor that explains everything**. The teaching mission ties them together.
-
----
-
 ## What teaching looks like in practice
 
 ### Pattern 1 — Speed suggestions
@@ -120,12 +112,7 @@ function entrypoint() -> Nothing {
 
 Each muted hint shows a tooltip when you hover. The tooltip uses the same WHAT / WHAT-INSTEAD / WHY format as compiler messages, with the same wording, so the explanation is the same whether you meet it as a hint or as a compile error.
 
-**Why both kinds of teaching are needed**:
-
-- **Teaching after a mistake (compiler errors)** starts when you write something wrong. It is useful, but it comes after the mistake.
-- **Teaching before a mistake (IDE muted hints)** shows up on every keystroke of valid code. The developer learns how Yinz works by reading their own code with the compiler's choices written on it.
-
-Both are required. Error messages fix misunderstandings; muted hints prevent them.
+You get both kinds of teaching: a compiler error when you write something wrong, and muted hints on every line of valid code.
 
 **How hints look**:
 
@@ -179,14 +166,3 @@ The teaching mission applies to these docs too:
 - They are written for someone who has never programmed, so they assume no knowledge of any other language
 - Examples use realistic code (Player, User, score, health), not foo/bar/x/y
 - Compiler error messages are SHOWN, not just described
-
----
-
-## How this connects to the golden rules
-
-- **Rule 3 (the compiler is a teacher)** — a direct match. The teaching mission goes beyond explaining errors after the fact: it also teaches through suggestions while your code is valid.
-- **Rule 4 (self-documenting syntax)** — about how code reads. The teaching mission is the next layer: not only readable, but explaining itself as you read.
-- **Rule 5 (human-readable over jargon)** — about the words in the language. The teaching mission holds compiler messages to the same standard.
-- **Rule 8 (compiler does the hard work)** — about speed. The teaching mission adds: tell the user WHAT you did and WHY.
-
-The teaching mission is what ties Rules 3, 4 and 5 into one identity.
