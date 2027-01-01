@@ -1,6 +1,6 @@
 ---
 name: Yinz Inference Protocol
-description: "Applies when designing IDE hints, hover tooltips or anything the compiler works out for the developer, or when choosing between \"infer\" and plain wording."
+description: 'Applies when designing IDE hints, hover tooltips or anything the compiler works out for the developer, or when choosing between "infer" and plain wording.'
 trigger: relevance
 ---
 
@@ -14,8 +14,8 @@ trigger: relevance
 Ask once at design time: "could the user have typed something to make this explicit?" The answer fixes the surface. Why: one renderer per category stays learnable, so never mix surfaces within a category.
 
 - **Addition** (a specific position): muted text appears at that position, and click types it into source. Examples: `: Int` after a variable name, `wait` before a call, the capacity `64` inside empty `Channel<T>()` parens. Why: it has zero source-versus-render ambiguity and is visible without hovering.
-- **Replacement** (replaces existing text): the existing token gets the lesson underline. The alternative form is in the hover, and a rewrite action titled like "Write 'const' instead of 'let'" converts it. Never add an end-of-line comment for a replacement. Examples: `let` to `const`, `Array<T>` to `Fixed<T>`. Why: inline replacement breaks cursor position and makes the screen differ from the file.
-- **Informational** (no source form): a muted comment-style annotation near the expression. Examples: static dispatch, scheduler routing, call-site `share`/`lend`/`give`, auto-`Arc`. Why: these carry multi-clause reasoning that a hover would hide.
+- **Replacement** (replaces existing text): the existing token gets the lesson underline. The alternative form is in the hover, and a rewrite action titled like "Write 'const' instead of 'let'" converts it. Never add an end-of-line comment for a replacement. Examples: `let` to `const`, `Array<T>` to `FixedArray`. Why: inline replacement breaks cursor position and makes the screen differ from the file.
+- **Informational** (no source form): a muted comment-style annotation near the expression. Examples: static dispatch, scheduler routing, `read` on a bare parameter, the call-site `change`/`take` hand-over, auto-`Arc`. Why: these carry multi-clause reasoning that a hover would hide.
 
 ## Styling
 
@@ -26,7 +26,7 @@ Ask once at design time: "could the user have typed something to make this expli
 ## Hover and call sites
 
 - **Give every hover three parts:** WHAT is happening, WHAT INSTEAD the developer could write, and WHY the compiler chose it, tied to this call site. Why: a generic reason teaches nothing.
-- **Never require an annotation at a call site that the signature already settles** (explicit `share` at every call, types on every variable, typed wait points). Signatures do declare `share`, `lend` and `give`. Why: the contract is stated once at the definition, and repeating it at every call is noise.
+- **Never require an annotation at a call site that the signature already settles** (types on every variable, typed wait points). A `change` or `take` hand-over has no typed form at a call site: the signature declares it, and the call site shows only the red-tinted informational hint. `read` is never typed: a bare parameter reads, and the editor shows a muted informational hint on it. Why: the contract is stated once at the definition, and repeating it at every call is noise.
 
 ## Wording
 
