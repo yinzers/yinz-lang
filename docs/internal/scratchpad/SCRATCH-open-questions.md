@@ -415,7 +415,7 @@ Reordering is the default (Golden Rule 7 and the auto-promotion corollary: fast 
 **There is no keyword to pin a shape's field layout.** The layout constraint comes from the boundary, not from the shape:
 1. **FFI to C** — handled by FFI bindings at the boundary.
 2. **Wire protocols / file formats** — handled by compiler-generated specialized serializers per shape ([`.claude/rules/stdlib-design.md`](../../../.claude/rules/stdlib-design.md) Rule 6), which decide wire layout independently of internal layout.
-3. **Memory-mapped hardware** — handled by `--kernel` mode infrastructure (see [`docs/internal/implementation/IMP-no-runtime-mode.md`](IMP-no-runtime-mode.md)).
+3. **Memory-mapped hardware** — handled by `--kernel` mode infrastructure (see [`docs/internal/implementation/IMP-no-runtime-mode.md`](../implementation/IMP-no-runtime-mode.md)).
 
 **IDE teaching surface**: per [`.claude/rules/auto-promotion.md`](../../../.claude/rules/auto-promotion.md), when the compiler reorders fields, the IDE shows a muted hint on the shape declaration:
 

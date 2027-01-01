@@ -202,7 +202,7 @@ triggers = "Writing `f32` or `f64` as a type annotation in Yinz source"
 name = "test"
 substitute = ""
 why = "`test` is reserved for the built-in test framework, so it cannot be used as an identifier."
-design_doc = "docs/internal/implementation/IMP-testing.md"
+design_doc = "docs/internal/scratchpad/SCRATCH-open-questions.md"
 triggers = "Using `test` as an identifier"
 ```
 

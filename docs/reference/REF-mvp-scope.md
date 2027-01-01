@@ -363,7 +363,7 @@ Includes:
 - `--serial` flag to force all-serial execution; `--parallel N` to cap parallelism count
 - Test output mirrors source structure (file → group → tests)
 
-See [`docs/internal/implementation/IMP-testing.md`](../internal/implementation/IMP-testing.md) for the full design.
+See [`docs/internal/scratchpad/SCRATCH-open-questions.md`](../internal/scratchpad/SCRATCH-open-questions.md#built-in-test-runner) ("Built-In Test Runner") for the full design.
 
 ### Within-File Test Parallelization and Cross-File Resource Locks (locked design, deferred from v0.1)
 
@@ -371,7 +371,7 @@ See [`docs/internal/implementation/IMP-testing.md`](../internal/implementation/I
 
 - **Substitute used pre-v0.14+**: Users are responsible for test isolation. `setup file { db.connect(...) }` opens a per-file connection. Files that genuinely share state should be designed differently or use `--serial` mode.
 - **Trigger to land**: v0.14+ if real demand surfaces (e.g., a project with massive test files that need within-file parallelism, or users reporting they can't isolate cross-file state cleanly).
-- **Locked design**: See [`docs/internal/implementation/IMP-testing.md`](../internal/implementation/IMP-testing.md)
+- **Locked design**: See [`docs/internal/scratchpad/SCRATCH-open-questions.md`](../internal/scratchpad/SCRATCH-open-questions.md#built-in-test-runner) ("Built-In Test Runner")
 
 > **⚠️ DO NOT FORGET** (checklist at top): `test` keyword activated in registry (was `[[deferred_language_feature]]` — promote it); `[[primitive_intrinsic]]` entries for all assertion functions; `ynz test` CLI output follows WHAT/WHAT-INSTEAD/WHY format for assertion failures; assertion failures must show actual vs expected values clearly; extension integration (test results in Problems panel); stdlib example with a real test suite; spec + design docs.
 
