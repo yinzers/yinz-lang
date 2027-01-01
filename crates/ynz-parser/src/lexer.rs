@@ -586,8 +586,8 @@ impl<'src> Lexer<'src> {
                     start,
                     self.pos,
                     text,
-                    &entry.what_instead,
-                    &entry.why,
+                    entry.what_instead,
+                    entry.why,
                 );
                 Token::Identifier(text.to_string())
             }
