@@ -21,7 +21,7 @@ User spec: [`docs/reference/REF-sensitive.md`](../../reference/REF-sensitive.md)
 
 `sensitive String` is a modifier on an existing type, like `Maybe`. Not a wrapper type like `Secret<String>`.
 
-**Why**: `Maybe<T>` established the idea of a built-in type modifier in the language — a keyword that changes an existing type's meaning without a wrapper shape. `sensitive String` follows that same idea, with its own bare-prefix syntax (`sensitive T`, no angle brackets — unlike `Maybe<T>`'s generic-style brackets) — readable, composable, consistent. A `Secret<String>` wrapper would require special unwrapping syntax instead of the intuitive `.reveal()`.
+**Why**: `Maybe<T>` established the idea of a built-in type modifier in the language — a keyword that changes an existing type's meaning without a wrapper shape. `sensitive String` follows that same idea, with its own bare-prefix syntax (`sensitive T`, no angle brackets — unlike `Maybe<T>`'s generic-style brackets) — readable, composable, consistent. A `Secret<String>` wrapper would need its own syntax to reach the string, instead of the intuitive `.reveal()`.
 
 ---
 
@@ -49,11 +49,11 @@ An explicit action plus a warning on suspicious usage catches a leak at the poin
 
 ---
 
-## Propagation Through String Operations
+## String Operations Keep the Result Sensitive
 
 String operations on sensitive values return sensitive values. Non-string extractions (`.length`, `.exists()`) return regular types.
 
-**Why**: A developer might think `key.toUpper()` produces a regular string. It doesn't — the uppercased key is just as secret as the original. Automatic propagation prevents leaks through transformation chains.
+**Why**: A developer might think `key.toUpper()` produces a regular string. It doesn't — the uppercased key is just as secret as the original. Keeping the result sensitive prevents leaks through a series of string operations.
 
 **Why `.length` is not sensitive**: The length of a password or API key is not a secret. Treating it as sensitive would break common patterns like checking if an env var was set at all.
 
