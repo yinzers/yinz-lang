@@ -4,10 +4,11 @@
 /// Special-value propagation follows IEEE 754-2008 §6.
 use super::bits::{
     decimal_digits, decode, encode_finite, encode_infinity, round_half_even,
-    round_half_even_by_ordering, round_half_even_sticky, DECIMAL_DIGITS, MAX_COEFFICIENT,
-    MAX_EXPONENT, MIN_EXPONENT, POW10, QUIET_NAN,
+    round_half_even_by_ordering, round_half_even_sticky, D128Value, DECIMAL_DIGITS,
+    MAX_COEFFICIENT, MAX_EXPONENT, MIN_EXPONENT, POW10, QUIET_NAN,
 };
 use super::wide::U256;
+use crate::special::{special_result, Class, Operation, SpecialResult};
 
 /// Add two decimal128 values.
 pub fn add(a: u128, b: u128) -> u128 {
@@ -19,30 +20,38 @@ pub fn sub(a: u128, b: u128) -> u128 {
     add_sub(a, b, true)
 }
 
+fn class_of(value: D128Value, negative: bool) -> Class {
+    if value.is_nan() {
+        Class::NotANumber
+    } else if value.is_infinity() {
+        Class::Infinity { negative }
+    } else if value.is_zero() {
+        Class::Zero { negative }
+    } else {
+        Class::Finite { negative }
+    }
+}
+
+fn encode_special(result: SpecialResult) -> u128 {
+    match result {
+        SpecialResult::NotANumber => QUIET_NAN,
+        SpecialResult::Infinity { negative } => encode_infinity(negative),
+    }
+}
+
 /// Multiply two decimal128 values.
 pub fn mul(a: u128, b: u128) -> u128 {
     let av = decode(a);
     let bv = decode(b);
 
-    // NaN propagation: sNaN first, then qNaN
-    if av.is_nan() || bv.is_nan() {
-        return QUIET_NAN;
+    if let Some(special) = special_result(
+        Operation::Multiply,
+        class_of(av, av.sign),
+        class_of(bv, bv.sign),
+    ) {
+        return encode_special(special);
     }
 
-    // Infinity × 0 = NaN (IEEE §7.2)
-    if av.is_infinity() && bv.is_zero() {
-        return QUIET_NAN;
-    }
-    if bv.is_infinity() && av.is_zero() {
-        return QUIET_NAN;
-    }
-
-    // Infinity × finite (non-zero) or Infinity × Infinity
-    if av.is_infinity() || bv.is_infinity() {
-        return encode_infinity(av.sign ^ bv.sign);
-    }
-
-    // Both finite
     let sign = av.sign ^ bv.sign;
     if av.is_zero() || bv.is_zero() {
         return encode_finite(sign, av.exponent + bv.exponent, 0);
@@ -62,27 +71,16 @@ pub fn div(a: u128, b: u128) -> u128 {
     let av = decode(a);
     let bv = decode(b);
 
-    if av.is_nan() || bv.is_nan() {
-        return QUIET_NAN;
+    if let Some(special) = special_result(
+        Operation::Divide,
+        class_of(av, av.sign),
+        class_of(bv, bv.sign),
+    ) {
+        return encode_special(special);
     }
 
-    // Infinity / Infinity = NaN; 0 / 0 = NaN
-    if av.is_infinity() && bv.is_infinity() {
-        return QUIET_NAN;
-    }
-    if av.is_zero() && bv.is_zero() {
-        return QUIET_NAN;
-    }
-
-    if av.is_infinity() {
-        return encode_infinity(av.sign ^ bv.sign);
-    }
     if bv.is_infinity() {
         return encode_finite(av.sign ^ bv.sign, MIN_EXPONENT, 0); // finite / inf = 0
-    }
-    if bv.is_zero() {
-        // finite / 0 = infinity (IEEE §7.4 division by zero)
-        return encode_infinity(av.sign ^ bv.sign);
     }
     if av.is_zero() {
         // Clamp the preferred exponent to [MIN_EXPONENT, MAX_EXPONENT] per IEEE 754-2008.
@@ -170,24 +168,15 @@ fn add_sub(a: u128, b: u128, negate_b: bool) -> u128 {
     let av = decode(a);
     let bv = decode(b);
 
-    if av.is_nan() || bv.is_nan() {
-        return QUIET_NAN;
-    }
-
     let b_sign = if negate_b { !bv.sign } else { bv.sign };
 
-    // Infinity handling
-    if av.is_infinity() || bv.is_infinity() {
-        if av.is_infinity() && bv.is_infinity() {
-            if av.sign == b_sign {
-                return a;
-            } // same-sign infinities
-            return QUIET_NAN; // inf - inf = NaN
-        }
-        if av.is_infinity() {
-            return a;
-        }
-        return encode_infinity(b_sign);
+    if let Some(special) =
+        special_result(Operation::Add, class_of(av, av.sign), class_of(bv, b_sign))
+    {
+        return match special {
+            SpecialResult::Infinity { .. } if av.is_infinity() => a,
+            other => encode_special(other),
+        };
     }
 
     // Both finite

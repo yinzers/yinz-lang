@@ -11,6 +11,7 @@ pub mod decimal128;
 pub mod decimal_n;
 
 mod literal;
+mod special;
 
 pub use decimal128::bits::{
     decode, encode_finite, encode_infinity, encode_qnan, D128Kind, D128Value, EXPONENT_BIAS,

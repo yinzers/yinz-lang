@@ -3,6 +3,32 @@
 /// All operations round the result to `precision` significant digits using
 /// half-even (banker's) rounding. The result precision is max(a.precision, b.precision).
 use super::bignum::{max_precision, strip_leading_zeros, BigNum};
+use crate::special::{special_result, Class, Operation, SpecialResult};
+
+fn class_of(value: &BigNum) -> Class {
+    if value.is_nan {
+        Class::NotANumber
+    } else if value.is_infinity {
+        Class::Infinity {
+            negative: value.sign,
+        }
+    } else if value.is_zero() {
+        Class::Zero {
+            negative: value.sign,
+        }
+    } else {
+        Class::Finite {
+            negative: value.sign,
+        }
+    }
+}
+
+fn special_bignum(result: SpecialResult, precision: u16) -> BigNum {
+    match result {
+        SpecialResult::NotANumber => BigNum::nan(precision),
+        SpecialResult::Infinity { negative } => BigNum::infinity(precision, negative),
+    }
+}
 
 /// Align two BigNum values to the same exponent for addition/subtraction.
 /// Returns (longer_digits, shorter_digits, common_exponent).
@@ -74,19 +100,8 @@ fn ge_digits(a: &[u8], b: &[u8]) -> bool {
 pub fn add(a: &BigNum, b: &BigNum) -> BigNum {
     let prec = max_precision(a.precision, b.precision);
 
-    if a.is_nan || b.is_nan {
-        return BigNum::nan(prec);
-    }
-    if a.is_infinity || b.is_infinity {
-        if a.is_infinity && b.is_infinity {
-            if a.sign != b.sign {
-                // +inf + -inf = NaN
-                return BigNum::nan(prec);
-            }
-            return BigNum::infinity(prec, a.sign);
-        }
-        let inf = if a.is_infinity { a } else { b };
-        return BigNum::infinity(prec, inf.sign);
+    if let Some(special) = special_result(Operation::Add, class_of(a), class_of(b)) {
+        return special_bignum(special, prec);
     }
 
     let (a_digits, b_digits, common_exp) = align(a, b);
@@ -142,16 +157,8 @@ pub fn sub(a: &BigNum, b: &BigNum) -> BigNum {
 pub fn mul(a: &BigNum, b: &BigNum) -> BigNum {
     let prec = max_precision(a.precision, b.precision);
 
-    if a.is_nan || b.is_nan {
-        return BigNum::nan(prec);
-    }
-    if a.is_infinity || b.is_infinity {
-        let zero_a = !a.is_infinity && a.is_zero();
-        let zero_b = !b.is_infinity && b.is_zero();
-        if zero_a || zero_b {
-            return BigNum::nan(prec);
-        }
-        return BigNum::infinity(prec, a.sign ^ b.sign);
+    if let Some(special) = special_result(Operation::Multiply, class_of(a), class_of(b)) {
+        return special_bignum(special, prec);
     }
 
     // Schoolbook decimal multiplication
@@ -219,20 +226,8 @@ pub fn mul(a: &BigNum, b: &BigNum) -> BigNum {
 pub fn div(a: &BigNum, b: &BigNum) -> BigNum {
     let prec = max_precision(a.precision, b.precision);
 
-    if a.is_nan || b.is_nan {
-        return BigNum::nan(prec);
-    }
-    if b.is_zero() {
-        if a.is_zero() {
-            return BigNum::nan(prec);
-        }
-        return BigNum::infinity(prec, a.sign ^ b.sign);
-    }
-    if a.is_infinity {
-        if b.is_infinity {
-            return BigNum::nan(prec);
-        }
-        return BigNum::infinity(prec, a.sign ^ b.sign);
+    if let Some(special) = special_result(Operation::Divide, class_of(a), class_of(b)) {
+        return special_bignum(special, prec);
     }
     if a.is_zero() {
         return BigNum::zero(prec);
