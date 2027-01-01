@@ -10,7 +10,7 @@ Every user-facing diagnostic, hover, lint suggestion and IDE hint answers three 
 - **WHAT-INSTEAD is a fix the user can do and copy** ("Rename one of them, e.g. `count2`"). A restated rule ("Each parameter must have a unique name") is a WHY in disguise. Why: the test is "can the user do this?"
 - **WHY is contextual and non-circular, and cites no internals:** no runtime names, LLVM terms or restatement of the WHAT ("this fails because it's invalid"). Why: internals mean nothing to the user, and a circular WHY teaches nothing.
 
-**Pass the audience bar:** "Would an 18-year-old JS developer understand this without Googling?" If a slot needs CS jargon, replace the term or drop the sentence. Why: do not gate the explanation behind vocabulary the audience does not have.
+**Pass the audience bar:** "Would someone who has never programmed understand this without looking anything up?" If a slot needs CS jargon, replace the term or drop the sentence. Why: do not gate the explanation behind vocabulary the audience does not have.
 
 **Apply the registry's `[[banned_jargon]]` list to every teaching string.** "infer" and "inference" are the common miss. Why: they are correct in internal text and banned the moment they reach a user.
 
