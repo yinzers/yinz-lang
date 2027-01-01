@@ -23,10 +23,10 @@ When the compiler works something out for you, the IDE shows what it decided as 
 |---|---|---|
 | The type of a variable | `let score = 42` | `: Int` after `score` |
 | Who holds a value at a call | `printName(player)` | `share`, `lend` or `give` after `player`. Click jumps to `printName`'s signature, where the word is written. |
-| A store that hands a value over | `list.add(a)` | `handed to` and the place |
+| A store that hands a value over | `roster.add(player)` | `handed to` and the place |
 | A copy of a small value | `let n: Int = 5` | `.copy()` where the copy happens |
 | A pause on a slow call | `fetchFeed(user)` | `wait` before the call |
-| Where a `background` task runs | `background process(order)` | which pool the task runs on |
+| Where a `background` task runs | `background process(order)` | where the task runs |
 | Statements that run at the same time | `let hits = crunchStat(2)` | `// runs at the same time as line 12` |
 | A channel's default capacity | `Channel<Int>()` | `64` inside the parentheses |
 | A value shared across tasks by counting | `background render(scene)` | `// shared by reference count with 2 tasks — read-only` |
@@ -72,6 +72,12 @@ function entrypoint() -> Nothing {
 }
 ```
 
+Output:
+
+```text
+Patrick
+```
+
 ---
 
 ## Hover tooltip format
@@ -82,7 +88,7 @@ Hovering the muted `share` in the example above shows:
 
 > **WHAT**: Shows who holds a value at this line. After a call it is the ownership word the compiler picked: `share` (the function only reads it), `lend` (the function may change it, you keep it) or `give` (the function takes it over). After a store it reads `handed to` and the place: storing a value hands it over, so that place is now its one owner and the name before the hint cannot be read after this line.
 >
-> **WHAT INSTEAD**: Nothing to type for a call; write `share`, `lend` or `give` in the function's signature to make the choice visible. For a store, if you read the value again, store a copy instead (`list.add(a.copy())`), or move the line that reads it above the store.
+> **WHAT INSTEAD**: Nothing to type for a call; write `share`, `lend` or `give` in the function's signature to make the choice visible. For a store, if you read the value again, store a copy instead (`roster.add(player.copy())`), or move the line that reads it above the store.
 >
 > **WHY**: Every value has one owner, and the owner frees the value when it is done with it. If two names could reach one value, one of them would free it under the other, so a store hands the value over and a call tells you whether you still hold it. A copy is a separate value, so both names can keep theirs.
 
@@ -127,6 +133,12 @@ function entrypoint() -> Nothing {
 }
 ```
 
+Output:
+
+```text
+90
+```
+
 The *Write a shape instead of a Map* action changes every place that needs to change in one step: it declares `shape Scores` above the function, writes `Scores` as the type of the variable, writes the keys in the list as field names, and writes each read and write as a field.
 
 ```ynz
@@ -140,6 +152,12 @@ function entrypoint() -> Nothing {
   scores.bob = 88
   print(scores.alice)
 }
+```
+
+Output:
+
+```text
+90
 ```
 
 A `Map` that is read with a key held in a variable, counted, looped over or passed to a function has no underline and no rewrite.

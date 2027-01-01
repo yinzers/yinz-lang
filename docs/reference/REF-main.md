@@ -19,10 +19,16 @@ Every Yinz program starts at `function entrypoint()`. The compiler looks for it 
 
 ## Basic
 
-```
+```ynz
 function entrypoint() -> Nothing {
   print(`Hello from the Burgh`)
 }
+```
+
+Output:
+
+```text
+Hello from the Burgh
 ```
 
 ---
@@ -31,7 +37,7 @@ function entrypoint() -> Nothing {
 
 `entrypoint` always returns `Nothing`, and you cannot add `errors` to it. Handle every call that can fail inside it. Here `.or(0)` supplies a fallback value:
 
-```
+```ynz
 function loadScore() -> Int errors {
   return 42
 }
@@ -43,15 +49,34 @@ function entrypoint() -> Nothing {
 }
 ```
 
+Output:
+
+```text
+42
+```
+
 Adding `errors` to `entrypoint` is a compile error:
 
-```
+```ynz error
 function entrypoint() -> Nothing errors {
   print(`Hello`)
 }
-// COMPILE ERROR: `entrypoint` must return `Nothing`, but this declares it returns `Nothing errors`.
-// Change the return type to `Nothing`: `function entrypoint() -> Nothing`
-// `entrypoint` is where the program starts. It runs and exits — it does not return a value to a caller.
+```
+
+The compiler stops with:
+
+```text
+Error: `entrypoint` must return `Nothing`, but this declares it returns `Nothing errors`.
+   ╭─[ main.ynz:1:1 ]
+   │
+ 1 │ ╭─▶ function entrypoint() -> Nothing errors {
+   ┆ ┆   
+ 3 │ ├─▶ }
+   │ │       
+   │ ╰─────── Change the return type to `Nothing`: `function entrypoint() -> Nothing`
+   │     
+   │     Note: `entrypoint` is where the program starts. It runs and exits — it does not return a value to a caller.
+───╯
 ```
 
 See [Errors](REF-errors.md) for the other ways to handle a failure.

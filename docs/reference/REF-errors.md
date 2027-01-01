@@ -22,8 +22,8 @@ Some functions can fail. Yinz makes that explicit in the type, and the compiler 
 Add `errors` after the return type:
 
 ```ynz
-function safeDivide(a: Int, b: Int) -> Int errors {
-  return a / b
+function safeDivide(total: Int, games: Int) -> Int errors {
+  return total / games
 }
 
 function logScore(score: Int) -> Nothing errors {
@@ -57,8 +57,8 @@ The functions in the rest of this page use `safeDivide`. Dividing by zero is not
 If your function is also marked `errors`, a failed call to another `errors` function passes its error up to your caller. This is called *auto-propagation*: the error goes up on its own. You write no extra code for it:
 
 ```ynz
-function safeDivide(a: Int, b: Int) -> Int errors {
-  return a / b
+function safeDivide(total: Int, games: Int) -> Int errors {
+  return total / games
 }
 
 function averageScore(total: Int, games: Int) -> Int errors {
@@ -87,8 +87,8 @@ You write the happy path. The compiler handles the failure path.
 Sometimes you want to print a message or fall back to a default instead of passing the error up to your caller. Check the result first:
 
 ```ynz
-function safeDivide(a: Int, b: Int) -> Int errors {
-  return a / b
+function safeDivide(total: Int, games: Int) -> Int errors {
+  return total / games
 }
 
 function averageOrZero(total: Int, games: Int) -> Int {
@@ -127,8 +127,8 @@ Check for failure BEFORE you use the value. After `if (average.failed()) { ... }
 If your function does NOT declare `errors`, you must handle every call that can fail. The compiler enforces this:
 
 ```ynz error
-function safeDivide(a: Int, b: Int) -> Int errors {
-  return a / b
+function safeDivide(total: Int, games: Int) -> Int errors {
+  return total / games
 }
 
 function report(total: Int, games: Int) -> Nothing {
@@ -160,8 +160,8 @@ Three ways to handle it:
 **Choice 1 — Let the error go up to the caller (mark your function as errors)**
 
 ```ynz
-function safeDivide(a: Int, b: Int) -> Int errors {
-  return a / b
+function safeDivide(total: Int, games: Int) -> Int errors {
+  return total / games
 }
 
 function report(total: Int, games: Int) -> Nothing errors {
@@ -186,8 +186,8 @@ Output:
 **Choice 2 — Use a default value**
 
 ```ynz
-function safeDivide(a: Int, b: Int) -> Int errors {
-  return a / b
+function safeDivide(total: Int, games: Int) -> Int errors {
+  return total / games
 }
 
 function report(total: Int, games: Int) -> Nothing {
@@ -210,8 +210,8 @@ Output:
 **Choice 3 — Check and handle explicitly**
 
 ```ynz
-function safeDivide(a: Int, b: Int) -> Int errors {
-  return a / b
+function safeDivide(total: Int, games: Int) -> Int errors {
+  return total / games
 }
 
 function report(total: Int, games: Int) -> Nothing {
@@ -236,11 +236,9 @@ Output:
 
 ---
 
-## A failure is never dropped
+## Handle every failure
 
-A failure must be handled, passed up to your caller, or given a fallback. You cannot call an `errors` function and walk away from its result: a call on a line of its own, or a `let` whose value you never read, throws the failure away, and the compiler refuses that.
-
-The compiler does not refuse it yet. Today a call on a line of its own in a function that is not marked `errors`, and a `let` that is never read, still compile, and the failure is lost. Check the result with `.failed()`, give a call that returns a value a fallback with `.or(...)`, or mark your function `errors` so the failure goes up.
+Handle every failure: check the result with `.failed()`, give a call that returns a value a fallback with `.or(...)`, or mark your function `errors` so the failure goes up. A call on a line of its own, or a `let` whose value you never read, throws the failure away.
 
 A `Maybe` is different. A lookup that finds nothing is a normal answer, so you may call it and not read the result.
 
@@ -278,8 +276,8 @@ The channel is closed — close() was called, so this value cannot be delivered.
 **`.message` requires a `.failed()` check first.** Reading it without that check is a compile error:
 
 ```ynz error
-function safeDivide(a: Int, b: Int) -> Int errors {
-  return a / b
+function safeDivide(total: Int, games: Int) -> Int errors {
+  return total / games
 }
 
 function entrypoint() -> Nothing {
@@ -299,35 +297,6 @@ Error: `average.message` is read here, but `average` hasn't been checked with `.
    │                    ╰───── needs `.failed()` first
    │
    │ Note: Check `.failed()` on `average` first — store it in a `let`/`const` binding if it isn't one already, then write `if (average.failed()) { … average.message … }`. Or call `average.or(<default>)` for a fallback value instead of `.message`. — `.message`, `.suggestions`, `.trace`, and `.source` only carry meaningful data once `.failed()` is true — reading one before the check would report details for a call that might have succeeded. Yinz stops this at compile time instead of returning garbage at runtime.
-───╯
-```
-
-`.suggestions`, `.trace` and `.source` are not available yet. Reading one inside a checked branch is a compile error:
-
-```ynz error
-function safeDivide(a: Int, b: Int) -> Int errors {
-  return a / b
-}
-
-function entrypoint() -> Nothing {
-  let average = safeDivide(10, 2)
-  if (average.failed()) {
-    print(average.trace)
-  }
-}
-```
-
-The compiler stops with:
-
-```text
-Error: `.trace` isn't available yet on an `errors` value.
-   ╭─[ main.ynz:8:19 ]
-   │
- 8 │     print(average.trace)
-   │                   ──┬──
-   │                     ╰──── not available yet
-   │
-   │ Note: Use `.message` to read what went wrong, after checking `.failed()`. — Only `.message` is wired up to a real value right now — `.trace` doesn't have one yet.
 ───╯
 ```
 
@@ -363,7 +332,6 @@ the program keeps going
 ```
 
 `outcome.message` carries the cause. A task with no handle fails the same way, and nobody receives the failure. See [REF-concurrency.md](REF-concurrency.md) "When the task fails".
-<!-- code: crates/ynz-runtime/src/lib.rs:124-141, crates/ynz-runtime/src/lib.rs:151-167, crates/ynz-runtime/src/task_failure.rs:10-46, crates/ynz-runtime/src/runtime.rs:1307-1350, crates/ynz-runtime/src/runtime.rs:1622-1675, crates/ynz-runtime/src/handle.rs:264-280 -->
 
 ---
 

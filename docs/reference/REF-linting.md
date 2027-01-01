@@ -159,7 +159,7 @@ function entrypoint() -> Nothing {
 
 ```ynz error
 function entrypoint() -> Nothing {
-  let stuff = [42, `hello`]
+  let mixedValues = [42, `hello`]
 }
 ```
 
@@ -173,8 +173,8 @@ All elements of an array must have the same type.
 
 ```ynz error
 function entrypoint() -> Nothing {
-  let nums: Fixed<Int> = [1, 2, 3]
-  nums.add(4)
+  let scores: Fixed<Int> = [1, 2, 3]
+  scores.add(4)
 }
 ```
 
@@ -625,25 +625,25 @@ Write `const maxHealth = 100`. If you do need to change the value later, keep `l
 
 ```ynz
 shape Report {
-  a: Int
-  b: Int
-  c: Int
-  d: Int
-  e: Int
-  f: Int
-  g: Int
-  h: Int
-  i: Int
+  points: Int
+  rebounds: Int
+  assists: Int
+  steals: Int
+  blocks: Int
+  turnovers: Int
+  fouls: Int
+  minutes: Int
+  games: Int
 }
 
 function summarize(report: Report) -> Nothing {
-  print(`${report.a}`)
+  print(`${report.points}`)
 }
 
 function entrypoint() -> Nothing {
-  let report: Report = { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9 }
+  let report: Report = { points: 1, rebounds: 2, assists: 3, steals: 4, blocks: 5, turnovers: 6, fouls: 7, minutes: 8, games: 9 }
   background summarize(report)
-  print(`${report.b}`)
+  print(`${report.rebounds}`)
 }
 ```
 
@@ -710,34 +710,7 @@ function entrypoint() -> Nothing {
 `sleepBlocking` parks the current thread — it sits idle and runs nothing else until the time is up.
 ```
 
-Write `wait sleep(100)` instead. Your function pauses just the same, and the thread stays free to run other tasks.
-
-**Shapes used by different background tasks.** The rule `cross-thread-fields-not-padded` fires when different `background` tasks use fields of a shape whose layout the compiler cannot pad because another file can see it:
-
-```ynz
-export shape Counters {
-  hits: Int
-  misses: Int
-}
-
-function record(give counters: Counters) -> Nothing {
-  wait sleep(1)
-  print(counters.hits.toString())
-}
-
-function entrypoint() -> Nothing {
-  let counters: Counters = { hits: 3, misses: 1 }
-  background record(counters)
-}
-```
-
-```
-Fields of `Counters` are used by different background tasks, but the compiler could not add cache-line padding to it.
-```
-
-Keep hot cross-task state in a shape declared in the same file and not exported. The compiler pads that kind of shape automatically.
-
-**Arrays stored as separate per-field arrays.** The rule `array-using-soa-layout` tells you when the compiler stores a large, never-grown `Array` of shape values as one block of memory per field because your loops read at most two fields. There is nothing to change. The program behaves the same either way.
+Write `wait sleep(100)` instead. Your function pauses just the same, and other tasks keep running.
 
 **Money stored as a `Float`.** The rule `avoid-float-for-finance` fires on a `let` or `const` annotated `Float`, set from a decimal literal, whose name holds a money word such as `price`, `cost`, `tax` or `fee`:
 
@@ -780,7 +753,7 @@ Group the parameters into a shape and take one value of it instead. The message 
 
 Move the named block into its own function, give that function a name that says what the block does, and call it from the long function.
 
-**Blocks nested too deep.** The rule `max-nesting-depth` fires on a block that sits inside more than four other `if`, `while`, `for` or `match` blocks. It fires once, on the block that opens the fifth level:
+**Blocks nested too deep.** The rule `max-nesting-depth` fires on a block that sits inside more than four other `if`, `while`, `for` or `when` blocks. It fires once, on the block that opens the fifth level:
 
 ```ynz
 function check(share ready: Boolean) -> Nothing {
@@ -859,9 +832,3 @@ Write `const healthLimit = 25` on the line above and use `healthLimit` where the
 ```
 
 Keep one function and call it from both places. The rule compares functions within one file only. A function that differs in a number, a word or an operator is not a copy.
-
-**Overflow checks the compiler left out.** The rule `int-overflow-checks-removed` fires once for each function where the compiler proved from a loop's fixed limit that some `Int` additions, subtractions or multiplications in the loop can never overflow, so it left out their overflow check. There is nothing to change. To keep the speed when you change the loop, write its limit as a number or as a `let` you never change; a limit only known while the program runs gives its calculations their check back.
-
-**Overflow checked once after a loop.** The rule `int-loop-checks-batched` fires once for each loop over a long list that only adds and subtracts `Int` values, where the compiler checks for overflow once after the loop instead of on every addition. There is nothing to change: the program gives the same answer and stops with the same error on the same line. To keep the speed when you change the loop, keep its body to additions and subtractions of the item's fields, plain numbers and values the loop never changes. A multiplication, an `if`, a call or a write to the list inside the loop makes the compiler check every addition again.
-
-**Two turns of a loop at a time.** The rule `loop-unrolled-by-two` fires once for each loop that reads the items of a list, makes no calls and does not run a small, fixed number of times. The compiler does two turns of the loop's work each time round, so it counts and checks half as often. There is nothing to change: the program gives the same answer, and a turn that fails stops with the same error on the same line. To keep the speed when you change the loop, keep its body to calculations, comparisons, `let`, `if`, reading the fields of the item, reading an item of a list and `.count()` of a list or text. A call, a write into a list, a second loop inside it or a `return` makes the compiler leave the loop as it is, and so does a loop that is known to run 32 times or fewer.
