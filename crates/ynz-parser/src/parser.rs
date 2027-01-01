@@ -1751,6 +1751,36 @@ impl<'a> Parser<'a> {
     /// - `}`: empty simple if
     /// - literal or `else` followed by `=>`: an old multi-case `if`, reported as an error
     /// - anything else: simple if (parse statements until `}`)
+    fn parse_condition(&mut self, keyword: &str) -> Expr {
+        let condition = self.parse_expr(0);
+        if *self.peek() != Token::Eq {
+            return condition;
+        }
+        let equals_sign = self.current_span();
+        self.advance();
+        let _assigned_value = self.parse_expr(0);
+        let target = match &condition {
+            Expr::Ident(name, _) => name.as_str(),
+            _ => "the value",
+        };
+        let store_where = if keyword == "while" {
+            "before the loop, or inside it"
+        } else {
+            "before the `if`"
+        };
+        let vars = std::collections::HashMap::from([
+            ("keyword", keyword),
+            ("target", target),
+            ("store_where", store_where),
+        ]);
+        let (what, what_instead, why) =
+            ynz_registry::diagnostic_template_parts("AssignmentInCondition", &vars)
+                .expect("registry missing diagnostic_template 'AssignmentInCondition'");
+        self.diags
+            .push(Diagnostic::error(equals_sign, what, what_instead, why));
+        condition
+    }
+
     fn parse_if(&mut self) -> Stmt {
         let start = self.current_span().start;
         self.advance(); // consume `if`
@@ -1764,7 +1794,7 @@ impl<'a> Parser<'a> {
             ));
         }
 
-        let cond = self.parse_expr(0);
+        let cond = self.parse_condition("if");
 
         if self.expect(&Token::RParen).is_none() {
             self.diags.push(Diagnostic::error(
@@ -2117,7 +2147,7 @@ impl<'a> Parser<'a> {
             ));
         }
 
-        let cond = self.parse_expr(0);
+        let cond = self.parse_condition("while");
 
         if self.expect(&Token::RParen).is_none() {
             self.diags.push(Diagnostic::error(

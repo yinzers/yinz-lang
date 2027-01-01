@@ -84,6 +84,23 @@ function entrypoint() -> Nothing {
 This value is `String`, but `count` is declared as `Int`.
 ```
 
+**Assigning inside a condition:**
+
+```ynz error
+function entrypoint() -> Nothing {
+  let score = 1
+  if (score = 5) {
+    print(score)
+  }
+}
+```
+
+```
+This `if` condition uses `=`, which stores a value instead of asking a question.
+```
+
+Write `==` to compare: change `score = ...` into `score == ...`. To change `score`, put the assignment `score = ...` on its own line before the `if`. A `while` condition gets the same error.
+
 **A failure that nothing handles:**
 
 ```ynz error
@@ -307,10 +324,10 @@ function entrypoint() -> Nothing {
 ```
 
 ```
-This code will never run.
+This code will never run, because the `return` before it ends the function.
 ```
 
-Remove the code after `return`, or move the `return` below it.
+Delete the code after `return`, or move the `return` below the code you want to keep. Several lines in a row after a `return` give one warning, not one each. The rule `dead-code` reports the other provable cases: lines after a `when` that covers every case and returns in each, and lines after `while (true)`, which has no way out but a `return`.
 
 **Unused import:**
 
@@ -514,7 +531,7 @@ function entrypoint() -> Nothing {
 The lines inside this `if` and the `return` right after it do exactly the same thing, so the condition `bonus` changes nothing.
 ```
 
-Delete the `if` and keep the one `return`. The same rule fires on a multi-case `if` whose cases, `else =>` included, all hold the same lines.
+Delete the `if` and keep the one `return`. The same rule fires on a `when` whose cases, `else =>` included, all hold the same lines.
 
 **A condition that never changes:**
 

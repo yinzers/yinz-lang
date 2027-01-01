@@ -245,7 +245,7 @@ fn medium_empty_error_handling_fires_on_an_empty_failed_block_only() {
 
 const IDENTICAL_BRANCHES_PROGRAM: &str = r#"
 function sameEverywhere(code: Int) -> Nothing {
-  if (code) {
+  when (code) {
     200 => print(`handled`)
     404 => print(`handled`)
     else => print(`handled`)
@@ -253,7 +253,7 @@ function sameEverywhere(code: Int) -> Nothing {
 }
 
 function differentCases(code: Int) -> Nothing {
-  if (code) {
+  when (code) {
     200 => print(`ok`)
     else => print(`not ok`)
   }
@@ -287,7 +287,7 @@ fn medium_identical_branches_fire_when_every_way_does_the_same_thing() {
     assert_teaches("identical-branches", &lints, Severity::Warning);
     let flagged = flagged_text("identical-branches", IDENTICAL_BRANCHES_PROGRAM);
     assert_eq!(flagged.len(), 2, "{flagged:#?}");
-    assert!(flagged[0].starts_with("if (code)"), "{}", flagged[0]);
+    assert!(flagged[0].starts_with("when (code)"), "{}", flagged[0]);
     assert!(flagged[1].starts_with("if (flag)"), "{}", flagged[1]);
     assert!(
         lints[0].what_instead.contains("`print(`handled`)`"),
@@ -412,7 +412,7 @@ fn medium_taught_fixes_build_and_stay_quiet() {
     assert_eq!(
         lints_named("identical-branches", &written_once).len(),
         1,
-        "only the multi-case `if` is left"
+        "only the `when` is left"
     );
 
     let renamed = SHADOWING_PROGRAM.replace(
@@ -429,4 +429,95 @@ fn medium_taught_fixes_build_and_stay_quiet() {
         lints_named("constant-condition", &changing_condition).len(),
         3
     );
+}
+
+const UNREACHABLE_PROGRAM: &str = r#"
+function finish() -> String {
+  return `done`
+  print(`after return`)
+  print(`and again`)
+}
+
+function fine(flag: Boolean) -> Nothing {
+  if (flag) {
+    return
+  }
+  print(`three`)
+}
+
+function entrypoint() -> Nothing {
+  print(finish())
+  fine(true)
+}
+"#;
+
+// bug: statements after a `return` go unreported, are reported once each instead of once per block, or a `return` inside an `if` condemns the lines after the `if` | tier: Medium
+#[test]
+fn medium_unreachable_after_return_fires_once_per_block() {
+    let lints = lints_named("unreachable-after-return", UNREACHABLE_PROGRAM);
+    assert_teaches("unreachable-after-return", &lints, Severity::Warning);
+    assert_eq!(
+        flagged_text("unreachable-after-return", UNREACHABLE_PROGRAM),
+        ["print(`after return`)\n  print(`and again`)"]
+    );
+    assert!(
+        lints[0]
+            .what_instead
+            .contains("`print(`after return`)` and the 1 statements after it"),
+        "{}",
+        lints[0].what_instead
+    );
+    assert!(lints_named("dead-code", UNREACHABLE_PROGRAM).is_empty());
+}
+
+const DEAD_CODE_PROGRAM: &str = r#"
+options Status { active, banned }
+
+function label(status: Status) -> String {
+  when (status) {
+    active => return `on`
+    banned => return `off`
+  }
+  return `never`
+}
+
+function partial(status: Status) -> String {
+  when (status) {
+    active => return `on`
+    banned => print(`off`)
+  }
+  return `reachable`
+}
+
+function spin() -> Nothing {
+  while (true) {
+    print(`again`)
+  }
+  print(`never`)
+}
+
+function entrypoint() -> Nothing {
+  print(label(Status.active))
+  print(partial(Status.banned))
+}
+"#;
+
+// bug: code after a `when` that returns in every case or after `while (true)` goes unreported, or code after a `when` with a falling-through case is reported | tier: Medium
+#[test]
+fn medium_dead_code_fires_after_a_covering_returning_when_and_an_endless_loop() {
+    let lints = lints_named("dead-code", DEAD_CODE_PROGRAM);
+    assert_teaches("dead-code", &lints, Severity::Warning);
+    assert_eq!(
+        flagged_text("dead-code", DEAD_CODE_PROGRAM),
+        ["return `never`", "print(`never`)"]
+    );
+    assert!(
+        lints[0]
+            .why
+            .contains("Every case of the `when` above ends with a `return`"),
+        "{}",
+        lints[0].why
+    );
+    assert!(lints[1].why.contains("`while (true)`"), "{}", lints[1].why);
+    assert!(lints_named("unreachable-after-return", DEAD_CODE_PROGRAM).is_empty());
 }

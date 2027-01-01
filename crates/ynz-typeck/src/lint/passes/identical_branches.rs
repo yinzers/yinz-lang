@@ -73,9 +73,9 @@ fn check_multi_case_branches(context: &LintContext, branching: &MatchNode) {
     ) else {
         return;
     };
-    let branches = "Every case of this multi-case `if`, including `else =>`,";
+    let branches = "Every case of this `when`, including `else =>`,";
     let fix = format!(
-        "Delete the whole multi-case `if` and keep one copy of the lines every case runs: `{kept_lines}`."
+        "Delete the whole `when` and keep one copy of the lines every case runs: `{kept_lines}`."
     );
     let vars = HashMap::from([
         ("branches", branches),

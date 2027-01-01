@@ -49,6 +49,7 @@ pub fn lint_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Vec<Di
         effective_ownership: &check.effective_ownership,
         suspends_set: &check.suspends_set,
         non_suspending_functions: &non_suspending_functions,
+        covering_matches: &check.typed_module.union_flow.covering_matches,
         let_to_const_hints: &let_to_const_hints,
         functions_pausing_with_auto_parallel: promotion.hosts.pausing_when_auto_parallel_is_on(),
         layout: &layout,

@@ -2854,14 +2854,6 @@ impl<'b> Checker<'b> {
                     "Every path through the function must produce a value. A path that falls off the end produces no value, which is a bug.",
                 ));
             }
-            for dead_span in analysis.dead_code {
-                self.diags.push(Diagnostic::warning(
-                    dead_span,
-                    "This code will never run.",
-                    "Remove the unreachable code, or move the `return` statement after it.",
-                    "A `return` statement ends the function immediately. Any code after it in the same block is never reached.",
-                ));
-            }
         }
     }
 

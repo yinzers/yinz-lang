@@ -42,6 +42,7 @@ const TEMPLATES_WITHOUT_A_VARIANT: &[&str] = &[
     "UnawaitedSleepAsync",
     "WaitRequiredOnStateMachineCall",
     "StatementNestingTooDeep",
+    "AssignmentInCondition",
     "UnionWhereVariantExpectedNameIt",
     "UnionWhereVariantExpectedNoIsArm",
     "SpawnArgNotIndependentHandedOver",

@@ -1,5 +1,7 @@
 mod avoid_float_for_finance;
 mod constant_condition;
+mod dead_code;
+mod dead_statements;
 mod duplicate_code;
 mod empty_error_handling;
 mod function_fingerprint;
@@ -22,6 +24,7 @@ mod source_view;
 mod string_appended_in_place;
 mod type_naming;
 mod unnecessary_wait;
+mod unreachable_after_return;
 mod unused_follows;
 mod unused_function_parameters;
 mod unused_imports;
@@ -62,6 +65,8 @@ pub fn builtin_passes() -> Vec<Box<dyn LintPass>> {
         Box::new(identical_branches::IdenticalBranches),
         Box::new(constant_condition::ConstantConditionCheck),
         Box::new(unnecessary_wait::UnnecessaryWait),
+        Box::new(unreachable_after_return::UnreachableAfterReturn),
+        Box::new(dead_code::DeadCode),
     ]
 }
 

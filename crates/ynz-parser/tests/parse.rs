@@ -946,6 +946,12 @@ ast_cases! {
 }
 
 recovery_cases! {
+    // `if (x = 5)` gives one teaching error at the `=`, not three unrelated ones.
+    assignment_in_if_condition_is_one_teaching_error: "function entrypoint() -> Nothing { let score = 1 if (score = 5) { print(score) } }" => 1,
+        says what_instead "change `score = ...` into `score == ...`",
+        then |output| { assert_eq!(output.module.items.len(), 1); };
+    assignment_in_while_condition_is_one_teaching_error: "function entrypoint() -> Nothing { let score = 1 while (score = 5) { print(score) } }" => 1,
+        says what "This `while` condition uses `=`";
     // ── missing or malformed pieces: one diagnostic, the module still has its item ──
     missing_rhs_recovers: "function entrypoint() -> Nothing { let x = 1 + }" => 1,
         then |output| { assert_eq!(output.module.items.len(), 1); };
