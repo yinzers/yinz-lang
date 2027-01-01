@@ -25,7 +25,7 @@ function entrypoint() -> Nothing {
   let either: Big | Other = big
   let tiny: Tiny = { flag: true }
   let chosen = withTiny(either, tiny)
-  if (chosen) {
+  when (chosen) {
     is Big => {
       print(`big`)
     }

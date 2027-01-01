@@ -22,7 +22,7 @@ shape Holder {
 }
 
 function describe(share thing: Thing) -> String {
-  if (thing) {
+  when (thing) {
     is Tiny => {
       return `tiny`
     }
@@ -30,7 +30,6 @@ function describe(share thing: Thing) -> String {
       return `big ${thing.label}`
     }
   }
-  return `none`
 }
 
 function build() -> Holder {

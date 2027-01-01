@@ -37,7 +37,7 @@ function overHalf2(n: Int) -> Boolean {
 function combine() -> Boolean {
   let pick = 1
   let result = false
-  if (pick) {
+  when (pick) {
     1 => {
       let lo = overHalf(3)
       let hi = overHalf2(6)

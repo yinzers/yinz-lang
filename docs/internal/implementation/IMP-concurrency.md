@@ -1320,7 +1320,7 @@ This is the one breaking change, and it is deliberate. Today `let v = ch.receive
 
 **The handle's `receive()` stays `T errors` — do not "unify" the two.** `h.receive()` delivers a message reply or the task's completion value, and a task can FAIL; that failure has to travel somewhere, and the handle's error arm is where it goes. `ch.receive()` has no task behind it: a channel ends, it does not fail. The two share a name because they share a verb (take the next thing out) and differ in return type because a task can go wrong while a channel can only run out. A future reader proposing "one `.receive()` type" is proposing either to lose the task's error (handle → `Maybe<T>`) or to manufacture a failure that never happened (channel → `T errors`); both are worse than two honest types.
 
-**The end-of-stream consumer loop, in real syntax.** There is no `break` keyword and no standalone `else` block (`REF-control-flow.md` — only `else =>` inside a multi-case `if`), so the loop runs on a flag that is re-read from the delivery — this is the form the spec and demo teach:
+**The end-of-stream consumer loop, in real syntax.** There is no `break` keyword and no standalone `else` block (`REF-control-flow.md` — only `else =>` inside a `when`), so the loop runs on a flag that is re-read from the delivery — this is the form the spec and demo teach:
 
 ```ynz
 function tallyScores(lend wire: Channel<Int>) -> Int {

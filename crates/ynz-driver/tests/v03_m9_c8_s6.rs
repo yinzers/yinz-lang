@@ -613,7 +613,7 @@ const RECEIVE_AND_NARROW: &str = "  let got = pending.receive()
   let spare: Tiny = { flag: true }
   let fallback: Thing = spare
   let value = got.or(fallback)
-  if (value) {
+  when (value) {
     is Big => {
       print(value.label)
       print(value.count)
@@ -754,7 +754,7 @@ const RECEIVE_MAYBE_UNION: &str = "  let pending = background make(false)
   print(held.exists())
   if (held.exists()) {
     let value = held.value
-    if (value) {
+    when (value) {
       is Big => {
         print(value.label)
         print(value.count)
@@ -1159,7 +1159,7 @@ function make() -> Thing {
 
 function entrypoint() -> Nothing {
   let value = make()
-  if (value) {
+  when (value) {
     is Big => {
       print(value.label)
     }

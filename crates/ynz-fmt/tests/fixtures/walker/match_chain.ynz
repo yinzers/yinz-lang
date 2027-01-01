@@ -1,5 +1,5 @@
 function describe(x: Int) -> String {
-  if (x) {
+  when (x) {
     1 => {
       return `one`
     }
@@ -10,5 +10,4 @@ function describe(x: Int) -> String {
       return `other`
     }
   }
-  return `zero`
 }

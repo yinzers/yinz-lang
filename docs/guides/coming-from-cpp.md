@@ -53,12 +53,12 @@ The table and the traps below follow this list, in this order:
 | Functions | `void heal(Player& player, int amount) { }`<br>`std::string show(const Player& player) { }` | `function heal(lend self: Player, amount: Int) -> Nothing { }`<br>`function show(share self: Player) -> String { }` |
 | Missing values | `nullptr`, `std::optional<std::string>`<br>`nickname.value_or("...")` | `Maybe<String>`, `none`<br>`nickname.value` after `if (nickname.exists()) { }` |
 | Failures | `throw std::runtime_error("...")`<br>`try { } catch (const std::runtime_error&) { }` | `function load() -> String errors { }`<br>`content.failed()`, `content.or(...)` |
-| Choosing between kinds of values | `std::variant<Circle, Square>`<br>`std::visit(visitor, shape)` | `shape Shape = Circle \| Square`<br>`if (shape) { is Circle => ... }` |
+| Choosing between kinds of values | `std::variant<Circle, Square>`<br>`std::visit(visitor, shape)` | `shape Shape = Circle \| Square`<br>`when (shape) { is Circle => ... }` |
 | Named value sets | `enum class Status { Active, Banned };` | `options Status { active, banned }` |
 | Collections and reading by position | `std::vector<int>`, `std::array<int, 3>`, `std::map<std::string, int>`<br>`scores[5]` is undefined behavior; `scores.at(5)` throws | `Array<Int>`, `Fixed<Int>`, `Map<String, Int>`<br>`scores[5]` stops the task with an error<br>`hitLeaders[key]` is a `Maybe<Int>` |
 | Numbers | `int`, `long long`, `unsigned`, `double`<br>signed overflow is undefined behavior | `Int`, `Number`, `Float`<br>overflow stops the program |
 | Operators | `&&`, `\|\|`, `!`, `==`<br>`score++`, `score += 5` | `and`, `or`, `not`, `==`<br>`score = score + 5` |
-| Branching | `if { } else if { } else { }`<br>`switch (code) { case 200: ... break; default: ... }` | early `return`<br>`if (code) { 200 => ... else => ... }` |
+| Branching | `if { } else if { } else { }`<br>`switch (code) { case 200: ... break; default: ... }` | early `return`<br>`when (code) { 200 => ... else => ... }` |
 | Chaining | `players \| std::views::filter(isAlive) \| std::views::transform(toName)` | a `for` loop, one named step per line |
 | Files and imports | `#include "services/users.hpp"`<br>a header (`.hpp`) plus a source file (`.cpp`), `namespace`<br>`int main()` | `` import { fetchUser } from `services/users` ``<br>`export function`, one file<br>`function entrypoint()` |
 | Slow work | `std::thread`, `std::async`, `std::future`<br>`std::mutex`, `join()` | plain `function`; `wait` and `background` only when you need them<br>`Channel<Int>` |
@@ -480,7 +480,7 @@ shape Triangle {
 shape Shape = Circle | Square | Triangle
 
 function describe(share outline: Shape) -> Nothing {
-  if (outline) {
+  when (outline) {
     is Circle => {
       print(`circle, radius ${outline.radius}`)
     }
@@ -520,12 +520,12 @@ shape Triangle {
 shape Shape = Circle | Square | Triangle
 
 function describe(share outline: Shape) -> Nothing {
-  if (outline) {
+  when (outline) {
     is Circle => { print(`circle`) }
     is Square => { print(`square`) }
   }
 }
-// COMPILE ERROR: Non-exhaustive union multi-case — 1 variant is not handled: Triangle.
+// COMPILE ERROR: Non-exhaustive union `when` — 1 variant is not handled: Triangle.
 // Add the missing arms (e.g. `is Triangle =>`) or add an `else =>` default arm.
 ```
 
@@ -565,7 +565,7 @@ options Status {
 
 function entrypoint() -> Nothing {
   let status: Status = Status.active
-  if (status) {
+  when (status) {
     active => {
       print(`online`)
     }
@@ -851,7 +851,7 @@ print(message)
 
 The `?:` operator gives a misleading error, because the compiler reads the `?` as a `Maybe` marker. Remember the rule: there is no `?:`, so use the `let` and `if` form above.
 
-To compare one value against several cases, use a multi-case `if`. Each arm is its own block, so you write no `break`, and one arm never runs into the next. `else =>` is the catch-all, like C++'s `default:`:
+To compare one value against several cases, use `when`. Each arm is its own block, so you write no `break`, and one arm never runs into the next. `else =>` is the catch-all, like C++'s `default:`:
 
 ```cpp
 #include <iostream>
@@ -872,7 +872,7 @@ void describeStatus(int statusCode) {
 
 ```ynz
 function describeStatus(statusCode: Int) -> Nothing {
-  if (statusCode) {
+  when (statusCode) {
     200 => {
       print(`ok`)
     }
@@ -891,7 +891,7 @@ Writing `switch` gives errors, and among them this warning:
 ```ynz error
 switch (statusCode) {
 // COMPILE WARNING: `switch` is not a keyword in Yinz.
-// Use multi-case `if` with `=>` arms: `if (value) { 1 => ...; 2 => ...; else => ... }`
+// To check one type, write `if (x is Shape)`. To pick one of several cases, write `when (x) { is Shape => ... }`.
 ```
 
 ### Chaining: a ranges pipeline becomes named steps

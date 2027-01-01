@@ -1,4 +1,4 @@
-// v0.3-M9 C3a fixture: multi-case `if` on a `number>34` value. The arm test compared the
+// v0.3-M9 C3a fixture: `when` on a `number>34` value. The arm test compared the
 // bignum text and the pattern as decimal128 cells.
 //
 // The `2.50` arm must match the value `2.5`: equal numbers, different text.
@@ -6,7 +6,7 @@
 // Expected: two-five / ten / other
 
 function describe(value: Number<50>) -> Nothing {
-  if (value) {
+  when (value) {
     1.5 => print(`one-five`)
     2.50 => print(`two-five`)
     10.0 => print(`ten`)

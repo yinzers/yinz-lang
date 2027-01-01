@@ -29,7 +29,7 @@ shape Wrapper {
 }
 
 function describe(share figure: Figure) -> String {
-  if (figure) {
+  when (figure) {
     is Circle => {
       return `circle ${figure.label} ${figure.radius.toString()}`
     }
@@ -37,7 +37,6 @@ function describe(share figure: Figure) -> String {
       return `square ${figure.side.toString()}`
     }
   }
-  return `none`
 }
 
 function pickFigure(share figures: Map<Int, Figure>, index: Int) -> Maybe<Figure> {

@@ -19,7 +19,7 @@ shape Big {
 shape Thing = Tiny | Big
 
 function describe(share t: Thing) -> String {
-  if (t) {
+  when (t) {
     is Tiny => {
       return `tiny`
     }
@@ -27,7 +27,6 @@ function describe(share t: Thing) -> String {
       return `big ${t.label}`
     }
   }
-  return `none`
 }
 
 function makeBig() -> Thing {

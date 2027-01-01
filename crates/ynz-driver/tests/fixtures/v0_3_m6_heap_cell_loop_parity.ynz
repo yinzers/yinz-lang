@@ -35,7 +35,7 @@ function pick(m: Maybe<Int>) -> Int {
 
 function describe(figure: Figure) -> String {
   wait sleep(2)
-  if (figure) {
+  when (figure) {
     is Circle => {
       return `circle`
     }
@@ -43,7 +43,6 @@ function describe(figure: Figure) -> String {
       return `square`
     }
   }
-  return `unknown`
 }
 
 function entrypoint() -> Nothing {

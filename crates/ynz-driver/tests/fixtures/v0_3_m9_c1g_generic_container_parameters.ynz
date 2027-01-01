@@ -40,7 +40,7 @@ function entrypoint() -> Nothing {
   let big: Big = { label: `hello`, count: 3 }
   let tiny: Tiny = { flag: true }
   let out = pickOrTiny(tiny, big)
-  if (out) {
+  when (out) {
     is Big => {
       print(out.label)
     }

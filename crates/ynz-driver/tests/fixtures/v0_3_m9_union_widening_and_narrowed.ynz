@@ -42,7 +42,7 @@ function fallback<T>(share first: T, share second: T) -> T {
 }
 
 function describe(share t: Thing) -> String {
-  if (t) {
+  when (t) {
     is Tiny => {
       return `tiny`
     }
@@ -50,7 +50,6 @@ function describe(share t: Thing) -> String {
       return `big`
     }
   }
-  return `none`
 }
 
 function describeTable(share table: Map<String, String> | Nothing) -> String {
@@ -62,7 +61,7 @@ function entrypoint() -> Nothing {
   let tiny: Tiny = { flag: true }
   let thing: Thing = big.copy()
   let other: Thing = tiny
-  if (thing) {
+  when (thing) {
     is Big => {
       print(showBig(thing))
       print(big.useBig(thing))

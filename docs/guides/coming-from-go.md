@@ -53,12 +53,12 @@ The table and the traps below follow this list, in this order:
 | Functions | `func (player *Player) Heal(amount int) { }`<br>`func (player Player) Show() string { }` | `function heal(lend self: Player, amount: Int) -> Nothing { }`<br>`function show(share self: Player) -> String { }` |
 | Missing values | `nil`, `*string`<br>`value, found := scores["Alice"]` | `Maybe<String>`, `none`<br>`nickname.value` after `if (nickname.exists()) { }` |
 | Failures | `(int, error)`, `errors.New("...")`<br>`if err != nil { return 0, err }`, `panic("...")` | `function load() -> String errors { }`<br>`content.failed()`, `content.or(...)` |
-| Choosing between kinds of values | `switch circle := outline.(type) { case Circle: ... }`<br>`interface`, `any` | `shape Shape = Circle \| Square`<br>`if (shape) { is Circle => ... }` |
+| Choosing between kinds of values | `switch circle := outline.(type) { case Circle: ... }`<br>`interface`, `any` | `shape Shape = Circle \| Square`<br>`when (shape) { is Circle => ... }` |
 | Named value sets | `const ( StatusActive Status = iota; StatusBanned )` | `options Status { active, banned }` |
 | Collections and reading by position | `[]int`, `[3]int`, `map[string]int`<br>`scores[5]` panics; a missing map key gives `0` | `Array<Int>`, `Fixed<Int>`, `Map<String, Int>`<br>`scores[5]` stops the task with an error<br>`hitLeaders[key]` is a `Maybe<Int>` |
 | Numbers | `int`, `int32`, `uint8`, `float64`<br>overflow wraps around silently | `Int`, `Number`, `Float`<br>overflow stops the program |
 | Operators | `&&`, `\|\|`, `!`, `==`<br>`score++`, `score += 5` | `and`, `or`, `not`, `==`<br>`score = score + 5` |
-| Branching | `if { } else if { } else { }`<br>`switch code { case 200: ... default: ... }` | early `return`<br>`if (code) { 200 => ... else => ... }` |
+| Branching | `if { } else if { } else { }`<br>`switch code { case 200: ... default: ... }` | early `return`<br>`when (code) { 200 => ... else => ... }` |
 | Chaining | Go has no filter-and-map chains; you write a `for` loop with `append` | a `for` loop, one named step per line |
 | Files and imports | `package services`<br>`import "myapp/services"`<br>`FetchUser` (capital letter exports), `func main()` | `` import { fetchUser } from `services/users` ``<br>`export function`<br>`function entrypoint()` |
 | Slow work | `go fetch()`, `sync.WaitGroup`<br>`chan int`, `wire <- 2`, `<-wire` | plain `function`; `wait` and `background` only when you need them<br>`Channel<Int>`, `wire.send(2)`, `wire.receive()` |
@@ -463,7 +463,7 @@ shape Triangle {
 shape Shape = Circle | Square | Triangle
 
 function describe(share outline: Shape) -> Nothing {
-  if (outline) {
+  when (outline) {
     is Circle => {
       print(`circle, radius ${outline.radius}`)
     }
@@ -503,12 +503,12 @@ shape Triangle {
 shape Shape = Circle | Square | Triangle
 
 function describe(share outline: Shape) -> Nothing {
-  if (outline) {
+  when (outline) {
     is Circle => { print(`circle`) }
     is Square => { print(`square`) }
   }
 }
-// COMPILE ERROR: Non-exhaustive union multi-case — 1 variant is not handled: Triangle.
+// COMPILE ERROR: Non-exhaustive union `when` — 1 variant is not handled: Triangle.
 // Add the missing arms (e.g. `is Triangle =>`) or add an `else =>` default arm.
 ```
 
@@ -517,7 +517,7 @@ Go's type switch is not valid. Writing `switch outline.(type) {` gives errors, a
 ```ynz error
 switch outline.(type) {
 // COMPILE WARNING: `switch` is not a keyword in Yinz.
-// Use multi-case `if` with `=>` arms: `if (value) { 1 => ...; 2 => ...; else => ... }`
+// To check one type, write `if (x is Shape)`. To pick one of several cases, write `when (x) { is Shape => ... }`.
 ```
 
 A Go `interface` also describes what a value can do, such as having a `Heal` method. That is a separate topic in Yinz, called contracts and written with `follows`. This guide does not cover it.
@@ -561,7 +561,7 @@ options Status {
 
 function entrypoint() -> Nothing {
   let status: Status = Status.active
-  if (status) {
+  when (status) {
     active => {
       print(`online`)
     }
@@ -848,7 +848,7 @@ if (health > 50) {
 print(message)
 ```
 
-To compare one value against several cases, use a multi-case `if`. `else =>` is the catch-all, like Go's `default:`:
+To compare one value against several cases, use `when`. `else =>` is the catch-all, like Go's `default:`:
 
 ```go
 package main
@@ -869,7 +869,7 @@ func describeStatus(statusCode int) {
 
 ```ynz
 function describeStatus(statusCode: Int) -> Nothing {
-  if (statusCode) {
+  when (statusCode) {
     200 => {
       print(`ok`)
     }
@@ -888,7 +888,7 @@ Writing `switch` gives errors, and among them this warning:
 ```ynz error
 switch statusCode {
 // COMPILE WARNING: `switch` is not a keyword in Yinz.
-// Use multi-case `if` with `=>` arms: `if (value) { 1 => ...; 2 => ...; else => ... }`
+// To check one type, write `if (x is Shape)`. To pick one of several cases, write `when (x) { is Shape => ... }`.
 ```
 
 ### Chaining: a loop with `append` becomes named steps

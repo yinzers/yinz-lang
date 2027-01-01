@@ -23,7 +23,7 @@ function entrypoint() -> Nothing {
   let first: Big = { label: `hello`.toUpperCase(), items: [1] }
   let second: Big = { label: `bye`.toUpperCase(), items: [2] }
   let wrapped = wrap(first, second)
-  if (wrapped) {
+  when (wrapped) {
     is Big => {
       print(wrapped.label.toLowerCase())
     }
@@ -34,7 +34,7 @@ function entrypoint() -> Nothing {
   let third: Big = { label: `hello`.toUpperCase(), items: [1] }
   let fourth: Big = { label: `bye`.toUpperCase(), items: [2] }
   let wrappedOther = wrapOther(third, fourth)
-  if (wrappedOther) {
+  when (wrappedOther) {
     is Big => {
       print(wrappedOther.label.toLowerCase())
     }

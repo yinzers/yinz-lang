@@ -1,6 +1,6 @@
 ---
 name: "REF-control-flow"
-description: "Two forms of if. Loops. Early returns. That's it."
+description: "If, when, loops and early returns. That's it."
 tags:
   - "yinz-compiler"
 created_at: "2026-05-12"
@@ -14,7 +14,7 @@ metadata:
 
 # Control Flow
 
-Two forms of `if`. Loops. Early returns. That's it.
+`if` asks a yes/no question. `when` picks one of several cases. Loops. Early returns. That's it.
 
 Most examples on this page use this shape:
 
@@ -234,11 +234,9 @@ A single `|` is for union types (`shape Figure = Circle | Square`), not for "or"
 
 ---
 
-## Multi-case `if` — compare one value to several cases
+## `when` — pick one of several cases
 
-When you want to compare one value against several cases, use a multi-case `if`, with `=>` arrows inside the block. It is the same `if` keyword in a different form.
-
-The compiler tells them apart: `=>` inside the block means multi-case.
+When you want to pick one of several cases by a value, use `when`, with `=>` arrows inside the block. `if` asks one yes/no question; `when` picks one case from a list.
 
 **Comparing `options` values:**
 
@@ -247,7 +245,7 @@ options Status { active, inactive, banned }
 
 function entrypoint() -> Nothing {
   let status: Status = Status.inactive
-  if (status) {
+  when (status) {
     active => print(`online`)
     inactive => print(`offline`)
     banned => print(`banned`)
@@ -275,11 +273,10 @@ shape Square {
 shape Figure = Circle | Square
 
 function getArea(share figure: Figure) -> Number {
-  if (figure) {
+  when (figure) {
     is Circle => return figure.radius * figure.radius * 3.14159
     is Square => return figure.side * figure.side
   }
-  return 0.0
 }
 
 function entrypoint() -> Nothing {
@@ -295,13 +292,13 @@ Output:
 9.00
 ```
 
-After `is Circle`, the compiler knows `figure` is a `Circle`. Use `.radius` directly — no conversion and no `.value`. A function that returns a value needs a `return` after the multi-case `if`. See [Union Types](REF-unions.md).
+After `is Circle`, the compiler knows `figure` is a `Circle`. Use `.radius` directly — no conversion and no `.value`. When every arm of a `when` over a union or `options` value returns, the `when` covers every case and the function needs no `return` after it. See [Union Types](REF-unions.md).
 
 **Comparing plain values — use `else =>` for everything else:**
 
 ```ynz
 function report(statusCode: Int) -> Nothing {
-  if (statusCode) {
+  when (statusCode) {
     200 => print(`ok`)
     404 => print(`not found`)
     500 => print(`server error`)
@@ -322,7 +319,7 @@ not found
 unexpected: 418
 ```
 
-`else =>` is only valid inside multi-case `if` blocks. It is never a standalone `else { }` block.
+`else =>` is only valid inside `when` blocks. It is never a standalone `else { }` block.
 
 **A case with several lines — use curly braces:**
 
@@ -338,7 +335,7 @@ shape Square {
 shape Figure = Circle | Square
 
 function getSide(share figure: Figure) -> Number {
-  if (figure) {
+  when (figure) {
     is Circle => {
       let radius = figure.radius
       return radius * 2.0
@@ -347,7 +344,6 @@ function getSide(share figure: Figure) -> Number {
       return figure.side
     }
   }
-  return 0.0
 }
 
 function entrypoint() -> Nothing {
@@ -381,7 +377,7 @@ shape Square {
 shape Figure = Circle | Square
 
 function sideCount(share figure: Figure) -> Int {
-  if (figure) {
+  when (figure) {
     is Circle => return 0
   }
   return -1
@@ -397,12 +393,12 @@ function entrypoint() -> Nothing {
 The compiler stops with:
 
 ```text
-Error: Non-exhaustive union multi-case — 1 variant is not handled: Square.
-    ╭─[ main.ynz:12:7 ]
+Error: Non-exhaustive union `when` — 1 variant is not handled: Square.
+    ╭─[ main.ynz:12:9 ]
     │
- 12 │   if (figure) {
-    │       ───┬──
-    │          ╰──── Add the missing arms (e.g. `is Square =>`) or add an `else =>` default arm.
+ 12 │   when (figure) {
+    │         ───┬──
+    │            ╰──── Add the missing arms (e.g. `is Square =>`) or add an `else =>` default arm.
     │
     │ Note: The compiler knows every union variant at compile time. A missing arm means some values silently fall through — likely a bug.
 ────╯
@@ -415,7 +411,7 @@ options Status { active, inactive, banned }
 
 function entrypoint() -> Nothing {
   let status: Status = Status.active
-  if (status) {
+  when (status) {
     active => print(`online`)
   }
 }
@@ -424,12 +420,12 @@ function entrypoint() -> Nothing {
 The compiler stops with:
 
 ```text
-Error: Non-exhaustive options multi-case — `Status` has 3 variants; 2 are not handled: inactive, banned.
-   ╭─[ main.ynz:5:7 ]
+Error: Non-exhaustive options `when` — `Status` has 3 variants; 2 are not handled: inactive, banned.
+   ╭─[ main.ynz:5:9 ]
    │
- 5 │   if (status) {
-   │       ───┬──
-   │          ╰──── Add the missing arms (e.g. `inactive =>`) or add an `else =>` default arm.
+ 5 │   when (status) {
+   │         ───┬──
+   │            ╰──── Add the missing arms (e.g. `inactive =>`) or add an `else =>` default arm.
    │
    │ Note: The compiler knows every variant at compile time. A missing arm means some values would silently fall through — likely a bug.
 ───╯

@@ -397,7 +397,7 @@ fn emit_stmt(s: &Stmt, ind: usize) -> String {
                 })
                 .unwrap_or_default();
             format!(
-                "{prefix}if ({}) {{\n{arms_s}{else_s}\n{prefix}}}",
+                "{prefix}when ({}) {{\n{arms_s}{else_s}\n{prefix}}}",
                 emit_expr(scrutinee, 0)
             )
         }
@@ -1374,7 +1374,7 @@ fn emit_stmt_with_inline(s: &Stmt, ind: usize, ctx: &CommentContext<'_>, inline:
             };
 
             format!(
-                "{prefix}if ({}) {{\n{arms_s}{else_s}{trailing_part}\n{prefix}}}",
+                "{prefix}when ({}) {{\n{arms_s}{else_s}{trailing_part}\n{prefix}}}",
                 emit_expr(scrutinee, 0)
             )
         }

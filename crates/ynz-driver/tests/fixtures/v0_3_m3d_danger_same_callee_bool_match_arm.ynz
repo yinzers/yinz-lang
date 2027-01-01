@@ -26,7 +26,7 @@ function over(n: Int) -> Boolean {
 function combine() -> Boolean {
   let pick = 1
   let result = false
-  if (pick) {
+  when (pick) {
     1 => {
       let lo = over(3)
       let hi = over(6)

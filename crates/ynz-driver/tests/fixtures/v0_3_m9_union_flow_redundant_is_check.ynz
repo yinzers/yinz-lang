@@ -39,7 +39,7 @@ function entrypoint() -> Nothing {
     }
     print(fig.label)
   }
-  if (fig) {
+  when (fig) {
     is Circle => {
       if (fig is Circle) {
         print(`arm`)

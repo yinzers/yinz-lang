@@ -536,7 +536,7 @@ pub unsafe extern "C" fn ynz_decimal_append(builder: *mut u8, decimal: *const D1
 /// Compare two null-terminated UTF-8 strings for NFC canonical equivalence.
 ///
 /// Returns 1 if NFC-normalized forms are equal, 0 otherwise. Used by codegen for
-/// multi-case `if` on string scrutinees and `==` on strings.
+/// `when` on string scrutinees and `==` on strings.
 ///
 /// Fast path: pointer equality or ASCII-only inputs (ASCII is always NFC). Slow path:
 /// normalize both to NFC then compare — closes the M3 catch-up obligation for Unicode

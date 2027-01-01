@@ -1,0 +1,29 @@
+// v0.4 `when` error gallery: `when` picks one of several cases, and `if` asks one yes/no question.
+//
+// Every block below intentionally triggers one error.
+// Run `ynz build v0_4_when_errors.ynz` to see all the diagnostics.
+
+options Mood {
+  happy
+  sad
+}
+
+function entrypoint() -> Nothing {
+  const mood: Mood = Mood.happy
+
+  // WHY: arms with `=>` belong under `when`; the error says to write `when` instead of `if`.
+  if (mood) {
+    happy => print(`smiling`)
+    sad => print(`frowning`)
+  }
+
+  // WHY: the value a `when` picks by goes in parentheses, the same as in `if (`.
+  when mood {
+    happy => print(`smiling`)
+    sad => print(`frowning`)
+  }
+
+  // WHY: a `when` with no arms picks nothing.
+  when (mood) {
+  }
+}

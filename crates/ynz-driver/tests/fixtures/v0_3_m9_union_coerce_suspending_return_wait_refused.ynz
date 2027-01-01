@@ -21,7 +21,7 @@ function pick() -> Mixed {
 
 function entrypoint() -> Nothing {
   let m = pick()
-  if (m) {
+  when (m) {
     is Circle => {
       print(`circle ${m.name}`)
     }

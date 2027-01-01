@@ -505,27 +505,27 @@ ast_cases! {
         }
     }
 
-    // ── multi-case `if` becomes a match ──────────────────────────────────────
-    multi_case_if_with_value_arms: wrap("if (x) { 1 => print(1) 2 => print(2) }") => |output| {
+    // ── `when` becomes a match ──────────────────────────────────────
+    when_with_value_arms: wrap("when (x) { 1 => print(1) 2 => print(2) }") => |output| {
         match &body_stmts(&output)[0] {
             Stmt::Match { arms, else_arm: None, .. } => assert_eq!(arms.len(), 2),
             other => panic!("expected Match, got {other:?}"),
         }
     }
-    multi_case_if_with_else_arm: wrap("if (x) { 1 => print(1) else => print(0) }") => |output| {
+    when_with_else_arm: wrap("when (x) { 1 => print(1) else => print(0) }") => |output| {
         match &body_stmts(&output)[0] {
             Stmt::Match { arms, else_arm: Some(_), .. } => assert_eq!(arms.len(), 1),
             other => panic!("expected Match with else_arm, got {other:?}"),
         }
     }
-    multi_case_if_with_only_else_arm: wrap("if (x) { else => print(0) }") => |output| {
+    when_with_only_else_arm: wrap("when (x) { else => print(0) }") => |output| {
         match &body_stmts(&output)[0] {
             Stmt::Match { arms, else_arm: Some(_), .. } => assert_eq!(arms.len(), 0),
             other => panic!("expected Match with else_arm only, got {other:?}"),
         }
     }
     // Typeck and codegen key on `MatchPatternKind::Is` for union narrowing.
-    multi_case_if_is_arm_is_an_is_pattern: wrap("if (value) { is Circle => print(1) }") => |output| {
+    when_is_arm_is_an_is_pattern: wrap("when (value) { is Circle => print(1) }") => |output| {
         let found = body_stmts(&output).iter().any(|stmt| match stmt {
             Stmt::Match { arms, .. } => arms
                 .iter()
@@ -579,7 +579,7 @@ ast_cases! {
             other => panic!("expected `or` at the top, got {other:?}"),
         }
     }
-    is_arm_after_an_expression_arm_body_is_not_an_is_check: wrap("if (value) { is Circle => print(1) is Square => print(2) }") => |output| {
+    is_arm_after_an_expression_arm_body_is_not_an_is_check: wrap("when (value) { is Circle => print(1) is Square => print(2) }") => |output| {
         match &body_stmts(&output)[0] {
             Stmt::Match { arms, .. } => assert_eq!(arms.len(), 2),
             other => panic!("expected a Match with two is arms, got {other:?}"),
@@ -963,6 +963,20 @@ recovery_cases! {
     if_without_parens_is_reported: "function entrypoint() -> Nothing { if x > 0 { print(x) } }" => AtLeast(1);
     duplicate_param_name_is_reported: "function foo(a: Int, a: Int) -> Int { return a }" => AtLeast(1),
         says what "Duplicate";
+
+    if_holding_value_arms_points_to_when: wrap("if (x) { 1 => print(1) else => print(0) }") => 1,
+        says what_instead "Write `when` instead of `if`",
+        then |output| {
+            assert!(matches!(&body_stmts(output)[0], Stmt::Match { arms, .. } if arms.len() == 1));
+        };
+    if_holding_is_arms_points_to_when: wrap("if (figure) { is Circle => print(1) is Square => print(2) }") => 1,
+        says what "An `if` block cannot hold `=>` arms.";
+    when_without_parentheses_is_reported: wrap("when x { 1 => print(1) }") => AtLeast(1),
+        says what "Expected `(` after `when`.";
+    when_without_arms_is_reported: wrap("when (x) { }") => 1,
+        says what "This `when` has no arms.";
+    when_with_a_statement_instead_of_an_arm_is_reported: wrap("when (x) { 1 => print(1) print(2) }") => AtLeast(1),
+        says what "every entry must be a `pattern => body` arm";
 
     // ── teaching diagnostics for syntax from other languages ─────────────────
     prefix_form_struct_literal_is_one_teaching_diagnostic:

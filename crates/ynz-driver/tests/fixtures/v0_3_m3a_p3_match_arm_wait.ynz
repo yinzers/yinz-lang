@@ -5,7 +5,7 @@
 // Expected output: two
 function entrypoint() -> Nothing {
   let x: Int = 2
-  if (x) {
+  when (x) {
     1 => {
       print(`one`)
     }

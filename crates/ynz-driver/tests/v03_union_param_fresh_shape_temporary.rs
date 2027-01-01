@@ -34,7 +34,7 @@ function make() -> Big {
   return b
 }
 function describe(share f: Figure) -> Int {
-  if (f) {
+  when (f) {
     is Big => {
       return f.label.count() + f.rows.count() + f.table.count()
     }

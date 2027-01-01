@@ -65,7 +65,7 @@ fn union_spawn_program(callee: Callee, argument: Argument, tasks: usize) -> Stri
     };
     format!(
         "{DECLARATIONS}\nfunction eat(held: Circle | Tag) -> Nothing {{\n{wait_for_the_spawner}  \
-         if (held) {{\n    is Tag => {{\n      print(`task sees ${{held.name}}`)\n    }}\n    \
+         when (held) {{\n    is Tag => {{\n      print(`task sees ${{held.name}}`)\n    }}\n    \
          is Circle => {{\n      print(`task sees circle`)\n    }}\n  }}\n}}\n\n\
          function clobber(seed: Int) -> Int {{\n  let plusOne = seed + 1\n  \
          let doubled = plusOne * 2\n  return doubled + plusOne\n}}\n\n\
