@@ -30,5 +30,5 @@ A replaced design is deleted from its doc. Docs hold no "superseded" sections; g
 - A breaking change ships as a major version bump.
 - There are no backwards-compatibility shims and no "acceptable for now" compatibility layers.
 - A version number tells callers whether to update; a clean codebase beats a padded API.
-- Renaming a language name (for example the built-in types to PascalCase) is a breaking change like any other: the old spelling becomes a teaching error with an editor quick-fix, never an alias.
+- Renaming a language name (for example the built-in types to PascalCase) is a breaking change like any other: the old spelling becomes a teaching error with an editor quick-fix, never accepted as a second spelling.
 - When a major version will remove something, the version before it marks it `deprecated`: one major version of warning. The deprecated thing is not kept beyond that.
