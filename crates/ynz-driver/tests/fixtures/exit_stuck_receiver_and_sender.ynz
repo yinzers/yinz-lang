@@ -1,0 +1,18 @@
+function collect(inbox: Channel<Int>) -> Nothing {
+  let got = inbox.receive()
+  print(`collect: got ${got.or(0).toString()}`)
+}
+
+function deliver(outbox: Channel<Int>) -> Nothing {
+  outbox.send(1)
+  outbox.send(2)
+  print(`deliver: done`)
+}
+
+function entrypoint() -> Nothing {
+  let inbox: Channel<Int> = Channel<Int>(4)
+  let outbox: Channel<Int> = Channel<Int>(1)
+  background collect(inbox)
+  background deliver(outbox)
+  print(`entrypoint: returning`)
+}

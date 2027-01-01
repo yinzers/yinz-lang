@@ -53,6 +53,7 @@ const TEMPLATES_WITHOUT_A_VARIANT: &[&str] = &[
     "WalkedCollectionRemovedFromInLoopMap",
     "UnionWrittenWithPipe",
     "OrInWhenArm",
+    "StuckBackgroundTasksAtExit",
 ];
 
 /// PRE-EXISTING variant-backed templates whose emit sites still hand-write their text

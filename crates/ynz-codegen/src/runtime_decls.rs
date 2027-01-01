@@ -312,7 +312,7 @@ pub struct RuntimeDecls<'ctx> {
     //   arg1 = waker_ctx (*mut u8 — type-erased &mut Context<'_>)
     //   returns: 0 = Ready, 1 = Pending
     //
-    // ynz_rt_spawn(resume_fn, frame_ptr, frame_size, rec_slot_offset, arg_drop_ptr, arg_drop_count) → void
+    // ynz_rt_spawn(resume_fn, frame_ptr, frame_size, rec_slot_offset, arg_drop_ptr, arg_drop_count, task_name) → void
     //   Schedule a state-machine Future on the Tokio I/O worker pool.
     //   arg_drop_ptr: ptr to ynz_alloc'd BgArgDropEntry array (null when arg_drop_count=0)
     //   arg_drop_count: number of entries (0 = no heap arg-copies to free)
@@ -1048,7 +1048,7 @@ impl<'ctx> RuntimeDecls<'ctx> {
                 module,
                 "ynz_rt_spawn",
                 // (resume_fn: fn(ptr,ptr)->i32, frame_ptr: ptr, frame_size: i64,
-                //  recursion_slot_offset: i64, arg_drop_ptr: ptr, arg_drop_count: i64) -> void
+                //  recursion_slot_offset: i64, arg_drop_ptr: ptr, arg_drop_count: i64, task_name: ptr) -> void
                 void.fn_type(
                     &[
                         ptr.into(),
@@ -1057,6 +1057,7 @@ impl<'ctx> RuntimeDecls<'ctx> {
                         i64.into(),
                         ptr.into(),
                         i64.into(),
+                        ptr.into(),
                     ],
                     false,
                 ),

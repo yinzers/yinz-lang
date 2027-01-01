@@ -558,7 +558,10 @@ pub extern "C" fn ynz_rt_shutdown_release() {
 const DEFAULT_SHUTDOWN_TIMEOUT_MS: u64 = 5000;
 
 fn stop_runtime(timeout_ms: u64) -> bool {
-    crate::live_tasks::wait_for_all_then_close();
+    if let crate::live_tasks::ExitWait::Stuck(report) = crate::live_tasks::wait_for_all_then_close()
+    {
+        crate::stuck_task_error::stop_program_with(&report);
+    }
 
     // Close admission FIRST, before anything else in this function — see
     // `SHUTDOWN_STARTED`'s doc comment and `PendingBlockingGuard::try_new`'s SeqCst
@@ -1343,6 +1346,7 @@ pub unsafe extern "C" fn ynz_rt_spawn(
     recursion_slot_offset: i64,
     arg_drop_ptr: *const BgArgDropEntry,
     arg_drop_count: i64,
+    task_name: *const u8,
 ) {
     let future = SpawnStateFnFuture {
         resume_fn,
@@ -1366,6 +1370,7 @@ pub unsafe extern "C" fn ynz_rt_spawn(
     let _ = spawn_on_runtime(
         CountedFuture {
             inner: future,
+            tracking: crate::task_parking::TaskTracking::register(task_name),
             _live: live,
         },
         "ynz_rt_spawn",
@@ -1374,6 +1379,7 @@ pub unsafe extern "C" fn ynz_rt_spawn(
 
 struct CountedFuture {
     inner: SpawnStateFnFuture,
+    tracking: crate::task_parking::TaskTracking,
     _live: crate::live_tasks::LiveTaskGuard,
 }
 
@@ -1381,7 +1387,14 @@ impl Future for CountedFuture {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        Pin::new(&mut self.inner).poll(cx)
+        let this = &mut *self;
+        this.tracking.begin_poll(cx.waker());
+        let mut tracked_context = Context::from_waker(&this.tracking.waker);
+        let poll = Pin::new(&mut this.inner).poll(&mut tracked_context);
+        if poll.is_pending() {
+            this.tracking.end_poll_pending();
+        }
+        poll
     }
 }
 
@@ -1958,7 +1971,9 @@ pub unsafe extern "C" fn ynz_rt_spawn_blocking_joinable(
     let finish_signal = child_finish_gate
         .clone()
         .map(crate::scoped_wait::FinishSignal);
+    let uncounted_work = crate::live_tasks::UncountedWorkGuard::enter();
     let join_handle = handle.spawn_blocking(move || {
+        let _uncounted_work = uncounted_work;
         let _finish_signal = finish_signal;
         // Drop `_pending` FIRST — see the identical rationale in `ynz_rt_spawn_blocking`,
         // above. This is exactly the mechanism the recursion-chain spike-cancellation
