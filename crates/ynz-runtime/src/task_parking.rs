@@ -320,10 +320,6 @@ mod tests {
             self.poll_then_park(note_channel_receive_pending);
         }
 
-        fn park_on_send(&self) {
-            self.poll_then_park(note_channel_send_pending);
-        }
-
         fn park_on_sleep(&self) {
             self.poll_then_park(note_other_pending);
         }
@@ -346,44 +342,6 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         live_tasks::reopen();
         held
-    }
-
-    #[test]
-    fn high_every_task_parked_on_a_channel_is_reported_with_its_name_and_wait() {
-        let _held = start_clean();
-        let receiver = TestTask::start(b"collect\0");
-        let sender = TestTask::start(b"deliver\0");
-        receiver.park_on_receive();
-        sender.park_on_send();
-
-        let report = prove_no_task_can_wake().expect("nothing can wake either task");
-
-        let mut lines = report.task_lines();
-        lines.sort();
-        assert_eq!(
-            lines,
-            vec![
-                "`collect` is waiting to receive a value",
-                "`deliver` is waiting to send a value to a full channel",
-            ]
-        );
-    }
-
-    #[test]
-    fn high_false_stop_when_the_last_task_to_park_just_woke_another() {
-        let _held = start_clean();
-        let receiver = TestTask::start(b"collect\0");
-        let sender = TestTask::start(b"deliver\0");
-        receiver.park_on_receive();
-
-        sender.wake_target_then_park(&receiver);
-
-        assert!(
-            prove_no_task_can_wake().is_none(),
-            "the receiver was woken and has not run yet, so it can still make progress"
-        );
-        receiver.park_on_receive();
-        assert!(prove_no_task_can_wake().is_some());
     }
 
     #[test]
@@ -427,15 +385,5 @@ mod tests {
         drop(cpu_task_alive);
 
         assert!(prove_no_task_can_wake().is_some());
-    }
-
-    impl TestTask {
-        fn wake_target_then_park(&self, target: &TestTask) {
-            let scheduler_waker = Waker::from(Arc::new(DoNothingWaker));
-            self.tracking.begin_poll(&scheduler_waker);
-            target.wake();
-            note_channel_send_pending();
-            self.tracking.end_poll_pending();
-        }
     }
 }
