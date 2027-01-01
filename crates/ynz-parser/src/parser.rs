@@ -92,6 +92,15 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn advance_past_union_joiner(&mut self, first_pipe: &mut Option<SourceSpan>) {
+        if matches!(self.peek(), Token::Pipe) {
+            let pipe_span = self.current_span();
+            self.record_union_pipe(&pipe_span);
+            first_pipe.get_or_insert(pipe_span);
+        }
+        self.advance();
+    }
+
     fn record_type_name(&mut self, span: &SourceSpan) {
         if let Some(positions) = &mut self.type_positions {
             positions.type_names.push(span.clone());
@@ -944,12 +953,7 @@ impl<'a> Parser<'a> {
         let mut variants = vec![first];
         let mut first_pipe: Option<SourceSpan> = None;
         while matches!(self.peek(), Token::Or | Token::Pipe) {
-            if matches!(self.peek(), Token::Pipe) {
-                let pipe_span = self.current_span();
-                self.record_union_pipe(&pipe_span);
-                first_pipe.get_or_insert(pipe_span);
-            }
-            self.advance();
+            self.advance_past_union_joiner(&mut first_pipe);
             let next = self.parse_type_with_depth(depth);
             variants.push(next);
         }
@@ -2853,12 +2857,7 @@ impl<'a> Parser<'a> {
         while matches!(self.peek(), Token::Or | Token::Pipe)
             && names_a_listed_type(self.peek_ahead(1), self.peek_ahead(2))
         {
-            if matches!(self.peek(), Token::Pipe) {
-                let pipe_span = self.current_span();
-                self.record_union_pipe(&pipe_span);
-                first_pipe.get_or_insert(pipe_span);
-            }
-            self.advance();
+            self.advance_past_union_joiner(&mut first_pipe);
             let name_span = self.current_span();
             let Token::Identifier(name) = self.peek().clone() else {
                 break;
