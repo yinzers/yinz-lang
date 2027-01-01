@@ -593,3 +593,39 @@ What the compiler does instead for a membership-checked `FixedArray`:
 - **Genuinely large `FixedArray` + heavy membership** → a `set` *could* win, but that's a size-threshold heuristic, not a clean promotion; flagged as a possible `--release` analysis, not a default.
 
 So: `Array → Set` is a real promotion (arrays are heap and variable-size already, so set storage is a lateral-or-better move); `FixedArray → Set` is declined in favor of zero-alloc membership strategies for small or constant fixeds.
+
+## Database Writes and Concurrency (design, not built)
+
+No database library exists. The concurrency rules it would follow:
+
+**Same connection = sequential** (compiler sees same `change` target):
+```
+function saveOrder(change db: Database, order: Order) -> Nothing errors {
+  db.insert(`orders`, order)           // sequential — same change target
+  db.insert(`auditLog`, order.log)     // sequential — same change target
+}
+```
+
+**Two connections = concurrent by default** (different `change` targets):
+```
+function crossDbSync(change db1: Database, change db2: Database) -> Nothing errors {
+  db1.insert(`users`, user)            // concurrent with db2 — different change targets
+  db2.insert(`usersBackup`, user)      // concurrent with db1
+}
+```
+
+Use `wait` if ordering between connections matters:
+```
+wait db1.insert(`users`, user)
+db2.insert(`usersBackup`, user)
+```
+
+**Connection pool**: pool-managed connections are handled by the pool — the compiler doesn't control which physical connection each call gets. Pooled calls to the same logical database may parallelize. Transactions handle ordering within a connection at the DB level; the compiler's auto-sequencing aligns naturally with transaction behavior.
+
+The full database stdlib design (connection pooling, transactions, query builder, migrations) is not written.
+
+## Channel Close: Designs Not Built (moved from IMP-concurrency)
+
+**Auto-close on last-producer drop.** WHAT: the channel closes itself when the last binding that can `send()` goes out of scope, so a producer that simply returns ends the stream without writing `close()`. WHY not built: it needs (1) a per-binding producer/consumer role analysis, and (2) a split of the runtime's single `Arc` holder count into producer and holder counts; the scope-exit release pass cannot tell a producer's release from a consumer's. COST: medium: a `send`-reachability classification per channel binding and task, a producer count (one `AtomicUsize` decremented from the drop ladder for producer-classified holders), and a rule that explicit `close()` and auto-close compose (close-once makes that trivial). TRIGGER: a real workload where forgetting `close()` produced a hang.
+
+**Handle-side close, `h.close()`.** WHAT: a close forwarded to the task handle's command channel (`ynz_channel_close(handle.msg_chan)`). WHY not built: the compile error `HandleChannelArgNeedsBinding` makes every handle spawn's command channel a named binding, so `commands.close()` is always available, and `h.close()` would add only the conflation of the task's lifetime with the channel's. The call-materialized shape (`background doubler(makeWire())`) is taught nowhere; every spec and demo example binds the channel first. COST: small: one non-suspending conduit method on the handle receiver, its typeck arm and one fixture. TRIGGER: a real program for which binding the channel first is the wrong shape (none is known).
