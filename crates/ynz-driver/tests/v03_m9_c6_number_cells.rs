@@ -352,7 +352,7 @@ number_cells_high_case! {
     union_variant_holding_a_number_survives_container_return_and_spawn => {
         let source = program(
             "shape Circle {\n  radius: Float\n}\nshape Boxed {\n  value: Number\n}\n\
-             shape Thing = Circle | Boxed\n\n\
+             shape Thing = Circle or Boxed\n\n\
              function describe(share held: Thing) -> Number {\n  let fallback: Number = 0.0\n  \
              when (held) {\n    is Boxed => {\n      return held.value\n    }\n    is Circle => {\n      \
              return fallback\n    }\n  }\n  return fallback\n}\n\n\

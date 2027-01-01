@@ -4,7 +4,7 @@ shape Tiny {
 shape Big {
   label: String
 }
-shape Thing = Tiny | Big
+shape Thing = Tiny or Big
 
 function name(share t: Thing) -> String {
   if (t is Tiny) {

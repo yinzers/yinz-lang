@@ -7,7 +7,7 @@ shape Square {
   side: Float
 }
 
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
 function buildFigures() -> Map<Int, Figure> {
   let circle: Circle = { radius: 3.0, label: `round` }

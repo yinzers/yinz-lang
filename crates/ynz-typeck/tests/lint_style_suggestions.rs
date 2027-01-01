@@ -174,7 +174,7 @@ fn medium_duplicate_code_tells_apart_functions_that_differ_only_in_an_operator()
     assert!(lints_named("duplicate-code", &source).is_empty());
 }
 
-const FIGURES: &str = "shape Circle {\n  radius: Number\n}\n\nshape Square {\n  side: Number\n}\n\nshape Figure = Circle | Square\n\nfunction make() -> Figure {\n  let circle: Circle = { radius: 1.0 }\n  return circle\n}\n";
+const FIGURES: &str = "shape Circle {\n  radius: Number\n}\n\nshape Square {\n  side: Number\n}\n\nshape Figure = Circle or Square\n\nfunction make() -> Figure {\n  let circle: Circle = { radius: 1.0 }\n  return circle\n}\n";
 
 #[test]
 fn medium_prefer_no_redundant_is_fires_on_a_value_already_known_to_be_that_type_and_stays_quiet_on_a_real_union_check(

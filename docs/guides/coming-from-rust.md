@@ -51,7 +51,7 @@ The table and the traps below follow this list, in this order:
 | Functions | `fn heal(&mut self, amount: i32) { }`<br>`fn show(&self) -> String { }` | `function heal(lend self: Player, amount: Int) -> Nothing { }`<br>`function show(share self: Player) -> String { }` |
 | Missing values | `Option<String>`, `None`, `Some(name)`<br>`nickname.unwrap()` | `Maybe<String>`, `none`<br>`nickname.value` after `if (nickname.exists()) { }` |
 | Failures | `Result<i32, String>`, `Err(...)`, `?`<br>`panic!("...")` | `function load() -> String errors { }`<br>`content.failed()`, `content.or(...)` |
-| Choosing between kinds of values | `enum Shape { Circle { radius: i32 }, Square { side: i32 } }`<br>`match shape { Shape::Circle { .. } => ... }` | `shape Shape = Circle \| Square`<br>`when (shape) { is Circle => ... }` |
+| Choosing between kinds of values | `enum Shape { Circle { radius: i32 }, Square { side: i32 } }`<br>`match shape { Shape::Circle { .. } => ... }` | `shape Shape = Circle or Square`<br>`when (shape) { is Circle => ... }` |
 | Named value sets | `enum Status { Active, Banned }` | `options Status { active, banned }` |
 | Collections and reading by position | `Vec<i32>`, `[i32; 3]`, `HashMap<String, i32>`<br>`scores[5]` panics; `scores.get(5)` is an `Option` | `Array<Int>`, `Fixed<Int>`, `Map<String, Int>`<br>`scores[5]` stops the task with an error<br>`hitLeaders[key]` is a `Maybe<Int>` |
 | Numbers | `i32`, `i64`, `u8`, `usize`, `f64`<br>`0.1 + 0.2` is `0.30000000000000004` | `Int`, `Number`, `Float`<br>`0.1 + 0.2` is `0.3` |
@@ -395,7 +395,7 @@ RUNTIME ERROR: Int overflow in '*' at …
 
 ### Choosing between kinds of values: a union of shapes replaces `enum` with data
 
-In Rust, an `enum` variant can carry data, and `match` picks it apart. In Yinz, each kind is its own `shape`, and a union joins them with `|`. You check the kind with `is` inside an `if` with one arm per kind. Inside an arm, the value already has the right kind, so you read its fields directly.
+In Rust, an `enum` variant can carry data, and `match` picks it apart. In Yinz, each kind is its own `shape`, and a union joins them with `or`. You check the kind with `is` inside an `if` with one arm per kind. Inside an arm, the value already has the right kind, so you read its fields directly.
 
 Rust:
 
@@ -431,7 +431,7 @@ shape Triangle {
   height: Int
 }
 
-shape Shape = Circle | Square | Triangle
+shape Shape = Circle or Square or Triangle
 
 function describe(share outline: Shape) -> Nothing {
   when (outline) {
@@ -464,7 +464,7 @@ shape Triangle {
   height: Int
 }
 
-shape Shape = Circle | Square | Triangle
+shape Shape = Circle or Square or Triangle
 
 function describe(share outline: Shape) -> Nothing {
   when (outline) {
@@ -476,7 +476,7 @@ function describe(share outline: Shape) -> Nothing {
 // Add the missing arms (e.g. `is Triangle =>`) or add an `else =>` default arm.
 ```
 
-`match` and `enum Shape { Circle { radius: Int } }` are not valid. Write unions with `|`; words such as `or` do not work. Writing `match` gives errors, and among them you also get this warning:
+`match` and `enum Shape { Circle { radius: Int } }` are not valid. Write unions with the word `or`: `shape Shape = Circle or Square`. Writing `match` gives errors, and among them you also get this warning:
 
 ```ynz error
 match outline {
@@ -670,7 +670,7 @@ function canEnter(score: Int, banned: Boolean, isAdmin: Boolean) -> Boolean {
 }
 ```
 
-A single `|` is for unions, not for "or". Writing `&&`, `||` or `!` is a compile error that names the word to use. `!=` is unchanged.
+A single `|` is the bit operation on numbers, not "or". Writing `&&`, `||` or `!` is a compile error that names the word to use. `!=` is unchanged.
 
 As in Rust, `==` never converts types silently, and comparing different types is an error:
 

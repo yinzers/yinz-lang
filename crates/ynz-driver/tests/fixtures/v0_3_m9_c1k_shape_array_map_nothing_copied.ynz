@@ -4,8 +4,8 @@
 
 shape Holder {
   label: String
-  nums: Array<Int> | Nothing
-  table: Map<String, Int> | Nothing
+  nums: Array<Int> or Nothing
+  table: Map<String, Int> or Nothing
 }
 
 function show(h: Holder) -> Nothing {

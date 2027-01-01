@@ -1,6 +1,6 @@
 [package]
 name = "ynz-pascalcase-codemod"
-description = "Dev tool: renames old lowercase Yinz built-in type names (int, map, ...) to PascalCase, only in type positions, across a tree"
+description = "Dev tools: rename old lowercase Yinz built-in type names (int, map, ...) to PascalCase, and write union `|` as `or`, only where the parser reads them, across a tree"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,10 @@ publish = false
 [[bin]]
 name = "pascalcase-codemod"
 path = "src/main.rs"
+
+[[bin]]
+name = "union-codemod"
+path = "src/bin/union-codemod/main.rs"
 
 [dependencies]
 ynz-parser      = { workspace = true }

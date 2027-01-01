@@ -11,10 +11,10 @@ shape End {
 }
 shape Node {
   value: Int
-  next: Node | End
+  next: Node or End
 }
 shape Holder {
-  chain: Node | End
+  chain: Node or End
   id: Int
 }
 shape Outer {
@@ -22,7 +22,7 @@ shape Outer {
   tag: Int
 }
 
-function length(share chain: Node | End) -> Int {
+function length(share chain: Node or End) -> Int {
   when (chain) {
     is Node => {
       return 1 + length(chain.next)
@@ -56,14 +56,14 @@ function shortChain() -> Node {
 function entrypoint() -> Nothing {
   let original = buildChain()
   let copied = original.copy()
-  let replacement: Node | End = shortChain()
+  let replacement: Node or End = shortChain()
   copied.next = replacement
   print(`${length(original.next) + 1} ${length(copied.next) + 1}`)
 
   let holder = makeHolder()
   let outer: Outer = { inner: holder, tag: 2 }
   let rebound = outer.inner
-  let shorter: Node | End = shortChain()
+  let shorter: Node or End = shortChain()
   rebound.chain = shorter
   print(`${length(outer.inner.chain)} ${length(rebound.chain)}`)
 
@@ -73,7 +73,7 @@ function entrypoint() -> Nothing {
   holders.add(pushed)
   let fromArray = holders.get(0)
   let element = fromArray.copy()
-  let another: Node | End = shortChain()
+  let another: Node or End = shortChain()
   element.chain = another
   let again = holders.get(0)
   print(`${length(again.chain)} ${length(element.chain)}`)

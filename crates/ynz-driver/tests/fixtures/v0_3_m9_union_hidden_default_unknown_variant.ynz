@@ -9,7 +9,7 @@ shape Big {
 
 shape Holder {
   name: String
-  hidden extra: Big | Missing = 4096
+  hidden extra: Big or Missing = 4096
 }
 
 function entrypoint() -> Nothing {

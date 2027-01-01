@@ -10,7 +10,7 @@ shape Triangle {
   baseLength: Int
 }
 
-shape Figure = Circle | Square | Triangle
+shape Figure = Circle or Square or Triangle
 
 function sideCount(share figure: Figure) -> Int {
   when (figure) {

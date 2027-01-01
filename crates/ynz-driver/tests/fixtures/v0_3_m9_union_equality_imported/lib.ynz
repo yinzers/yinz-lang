@@ -9,7 +9,7 @@ shape Tiny {
   flag: Boolean
 }
 export shape Holder {
-  slot: Big | Tiny
+  slot: Big or Tiny
   id: Int
 }
 export function makeBig(first: Int) -> Holder {

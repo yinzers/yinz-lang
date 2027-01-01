@@ -18,7 +18,7 @@ shape Square {
   side: Float
 }
 
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
 function describe(figure: Figure) -> String {
   wait sleep(10)

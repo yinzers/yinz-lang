@@ -47,7 +47,7 @@ function entrypoint() -> Nothing {
   // WHY: CopyNotIndependent on a union — which choice is live is only settled while the
   // program runs, and the two choices are different sizes.
   let run: Delivery = { miles: 9 }
-  let either: Delivery | Pickup = run
+  let either: Delivery or Pickup = run
   let bothWays = either.copy()
 
   // WHY: CopyNotIndependent on a map entry — the loop rewrites that view on its next turn, so

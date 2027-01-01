@@ -32,6 +32,7 @@ pub mod queries;
 pub mod token;
 pub mod trivia;
 pub mod type_positions;
+mod union_syntax;
 pub use parser::{infix_bp, IS_CHECK_BP};
 
 pub use db::{BuildMode, BuildModeFlags, CompilerDb, ProjectFiles, SourceFile, SourceFileRegistry};

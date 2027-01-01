@@ -6,7 +6,7 @@
 
 shape Holder {
   label: String
-  name: String | Nothing
+  name: String or Nothing
 }
 
 function entrypoint() -> Nothing {

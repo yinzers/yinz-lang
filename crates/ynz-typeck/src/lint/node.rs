@@ -392,7 +392,7 @@ pub struct MapLiteralNode<'a> {
 
 pub struct IsNode<'a> {
     pub expression: ExprRef<'a>,
-    pub type_name: &'a str,
+    pub type_names: Vec<&'a str>,
     pub span: &'a SourceSpan,
 }
 

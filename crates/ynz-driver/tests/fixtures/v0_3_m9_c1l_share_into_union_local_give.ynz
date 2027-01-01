@@ -3,7 +3,7 @@
 // Expected output: `kept`.
 
 function keep<T>(give first: T) -> Nothing {
-  let held: T | Nothing = first
+  let held: T or Nothing = first
   print(`kept`)
 }
 

@@ -2,10 +2,7 @@
 //! content is a complete Yinz source file. Offsets inside the decoded text are mapped back to
 //! source offsets, so escapes elsewhere in the literal are preserved byte for byte.
 
-use crate::yinz_source::{
-    apply_renames, line_of_offset, mentions_old_builtin_name, rewrite_yinz_source,
-    ParseDiagnostics, Rename,
-};
+use crate::yinz_source::{apply_renames, line_of_offset, ParseDiagnostics, Rename, SourceRewriter};
 
 #[derive(Debug, Default)]
 pub struct RustRewrite {
@@ -32,7 +29,11 @@ struct StringLiteral {
 }
 
 /// O(n) time and memory in the file length plus the parse cost of each candidate string.
-pub fn rewrite_rust_file(file_label: &str, source: &str) -> RustRewrite {
+pub fn rewrite_rust_file(
+    rewriter: &dyn SourceRewriter,
+    file_label: &str,
+    source: &str,
+) -> RustRewrite {
     let mut result = RustRewrite::default();
     let literals = find_string_literals(source);
     let mut source_renames: Vec<Rename> = Vec::new();
@@ -42,7 +43,7 @@ pub fn rewrite_rust_file(file_label: &str, source: &str) -> RustRewrite {
             continue;
         }
         let content_source = &source[literal.content_start..literal.content_end];
-        if !mentions_old_builtin_name(content_source) {
+        if !rewriter.mentions_candidate(content_source) {
             continue;
         }
         let decoded = if literal.is_raw {
@@ -57,7 +58,7 @@ pub fn rewrite_rust_file(file_label: &str, source: &str) -> RustRewrite {
             }
         };
         let line = line_of_offset(source, literal.literal_start);
-        match rewrite_yinz_source(file_label, &decoded.text, ParseDiagnostics::Reject) {
+        match rewriter.rewrite(file_label, &decoded.text, ParseDiagnostics::Reject) {
             Err(unparseable) => {
                 result.strings_skipped += 1;
                 let looks_like_yinz = ["function ", "shape ", "let ", "const "]
@@ -386,7 +387,7 @@ mod tests {
     fn renames_land_on_the_right_bytes_after_escapes() {
         let source =
             r#"let src = "function f(x: int) -> int {\n  return x\n}\nshape S { a: string }\n";"#;
-        let rewrite = rewrite_rust_file("t.rs", source);
+        let rewrite = rewrite_rust_file(&crate::yinz_source::OldBuiltinNames, "t.rs", source);
         assert_eq!(
             rewrite.new_text,
             r#"let src = "function f(x: Int) -> Int {\n  return x\n}\nshape S { a: String }\n";"#
@@ -398,7 +399,7 @@ mod tests {
     #[test]
     fn text_that_is_not_a_whole_yinz_file_is_left_alone() {
         let source = r#"assert!(message.contains("`int` is not a type name"));"#;
-        let rewrite = rewrite_rust_file("t.rs", source);
+        let rewrite = rewrite_rust_file(&crate::yinz_source::OldBuiltinNames, "t.rs", source);
         assert_eq!(rewrite.new_text, source);
         assert_eq!(rewrite.renames, 0);
     }

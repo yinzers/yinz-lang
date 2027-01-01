@@ -48,7 +48,7 @@ c6b_decision_high_case! {
     union_argument_to_a_generic_background_callee_is_refused => {
         assert_refused_with(
             "v0_3_m9_c6b_background_union_generic_refused.ynz",
-            &["Cannot give the union `Circle | Tag` to `eat`'s generic parameter `held`"],
+            &["Cannot give the union `Circle or Tag` to `eat`'s generic parameter `held`"],
         );
     }
     // case: an off-by-one in the 34-digit limit (`<` for `<=`) accepting a `number<35>` key

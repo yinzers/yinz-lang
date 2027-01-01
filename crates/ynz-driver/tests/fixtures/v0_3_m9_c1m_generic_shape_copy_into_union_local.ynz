@@ -11,7 +11,7 @@ shape Pt {
 }
 
 function keep<T>(share first: T) -> Nothing {
-  let held: T | Nothing = first.copy()
+  let held: T or Nothing = first.copy()
   print(`kept`)
 }
 

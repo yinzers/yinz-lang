@@ -14,11 +14,11 @@ shape Names {
 }
 
 shape Bag {
-  choice: Circle | Names
+  choice: Circle or Names
   id: Int
 }
 
-function f(choice: Circle | Names) -> Nothing {
+function f(choice: Circle or Names) -> Nothing {
   wait sleep(100)
   when (choice) {
     is Circle => {

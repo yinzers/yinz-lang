@@ -8,7 +8,7 @@ shape Square {
   side: Float
 }
 
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
 function sleepWithUnion(v: Int) -> Nothing {
   let c: Circle = { radius: 3.0 }

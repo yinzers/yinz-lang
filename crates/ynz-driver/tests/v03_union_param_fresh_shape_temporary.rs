@@ -11,7 +11,7 @@ const FIGURES: &str = "shape Circle {
 shape Square {
   side: Int
 }
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 function make() -> Circle {
   let c: Circle = { label: `round` }
   return c
@@ -28,7 +28,7 @@ const BIG_FIGURES: &str = "shape Big {
 shape Square {
   side: Int
 }
-shape Figure = Big | Square
+shape Figure = Big or Square
 function make() -> Big {
   let b: Big = { n: 1, f: 2.5, label: `round`, rows: [`a`, `b`], table: { `k`: 1 } }
   return b

@@ -9,7 +9,7 @@ shape Square {
   side: Number
 }
 
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
 function entrypoint() -> Nothing {
   let c: Circle = { radius: 5.0, label: `round`, area: 78.5, tag: `t` }

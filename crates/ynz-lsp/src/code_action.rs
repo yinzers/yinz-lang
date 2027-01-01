@@ -85,6 +85,12 @@ pub fn code_action_response(
                 old_name,
                 state.encoding,
             ),
+            DiagnosticKind::UnionWrittenWithPipe => Some(quick_fix(
+                "Write `or` instead of `|`".to_string(),
+                uri,
+                table.span_to_range(text, diag.span.start, diag.span.end, state.encoding),
+                "or".to_string(),
+            )),
             DiagnosticKind::NotDefined => {
                 let name = text
                     .get(diag.span.start..diag.span.end.min(text.len()))

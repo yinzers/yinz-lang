@@ -93,8 +93,6 @@ Every keyword, function, and pattern should read clearly to someone who has neve
 
 *Why*: Yinz is meant to be learnable by someone who has never programmed. Every term that needs computer-science background is a barrier. Plain English words are easy to remember and to guess, and need no prior knowledge.
 
-**Exception — union syntax uses `|`, not `or`**: Yinz writes union types as `shape Outcome = Success | Failure`. `|` keeps a list of types short, and `or` already means a yes/no check, so each keeps one job. Boolean checks are the words `and`, `or` and `not`.
-
 ---
 
 **6. Zero-cost abstractions**

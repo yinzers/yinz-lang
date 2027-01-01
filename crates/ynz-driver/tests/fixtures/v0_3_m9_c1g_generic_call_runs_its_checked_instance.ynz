@@ -13,10 +13,10 @@ shape Big {
   label: String
   count: Int
 }
-function pickA<T>(share first: T | Tiny, share second: T) -> T | Tiny {
+function pickA<T>(share first: T or Tiny, share second: T) -> T or Tiny {
   return second
 }
-function show(share picked: Big | Tiny) -> Nothing {
+function show(share picked: Big or Tiny) -> Nothing {
   when (picked) {
     is Big => {
       print(picked.label)
@@ -29,8 +29,8 @@ function show(share picked: Big | Tiny) -> Nothing {
 function entrypoint() -> Nothing {
   let big: Big = { label: `hello`, count: 3 }
   let tiny: Tiny = { flag: true }
-  let u: Big | Tiny = big.copy()
-  let v: Big | Tiny = tiny.copy()
+  let u: Big or Tiny = big.copy()
+  let v: Big or Tiny = tiny.copy()
   show(pickA(tiny, big))
   show(pickA(u, u))
   show(pickA(u, v))

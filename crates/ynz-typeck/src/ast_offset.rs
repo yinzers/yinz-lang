@@ -313,9 +313,12 @@ fn ident_in_expr(expr: &Expr, offset: usize) -> Option<(String, SourceSpan)> {
             }
             None
         }
-        Expr::Is { expr, ty, .. } => {
-            if span_contains(&ty.span, offset) {
-                return Some((ty.name.clone(), ty.span.clone()));
+        Expr::Is { expr, types, .. } => {
+            if let Some(hit) = types
+                .iter()
+                .find(|listed| span_contains(&listed.span, offset))
+            {
+                return Some((hit.name.clone(), hit.span.clone()));
             }
             ident_in_expr(expr, offset)
         }

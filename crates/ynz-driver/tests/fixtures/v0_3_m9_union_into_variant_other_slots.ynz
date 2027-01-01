@@ -9,7 +9,7 @@ shape Big {
   label: String
   count: Int
 }
-shape Thing = Tiny | Big
+shape Thing = Tiny or Big
 shape Holder {
   inner: Big
 }

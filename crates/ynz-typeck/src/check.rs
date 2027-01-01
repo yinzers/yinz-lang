@@ -687,7 +687,11 @@ fn expr_source_text(expr: &Expr) -> String {
             };
             format!("{symbol}{}", operand_text(operand))
         }
-        Expr::Is { expr, ty, .. } => format!("{} is {}", operand_text(expr), ty.name),
+        Expr::Is { expr, types, .. } => format!(
+            "{} is {}",
+            operand_text(expr),
+            ynz_ast::join_union_variants(types.iter().map(|listed| listed.name.as_str()))
+        ),
         Expr::Error(..) => "this value".to_string(),
     }
 }
@@ -1215,6 +1219,7 @@ pub fn check(
     imported_fn_names: &HashSet<String>,
     kernel_mode: bool,
     no_auto_parallel: bool,
+    unreadable_arm_list_spans: &[SourceSpan],
 ) -> (
     TypedModule,
     MonomorphizationTable,
@@ -1247,6 +1252,7 @@ pub fn check(
             &inferred_returns,
             kernel_mode,
             no_auto_parallel,
+            unreadable_arm_list_spans,
         );
         if worked_out == inferred_returns || passes > function_count {
             typed.inferred_return_types = worked_out.into_iter().collect();
@@ -1274,6 +1280,7 @@ fn check_one_pass(
     inferred_returns: &HashMap<String, Type>,
     kernel_mode: bool,
     no_auto_parallel: bool,
+    unreadable_arm_list_spans: &[SourceSpan],
 ) -> (
     TypedModule,
     MonomorphizationTable,
@@ -1327,6 +1334,7 @@ fn check_one_pass(
         referenced_names: HashSet::new(),
         kernel_mode,
         no_auto_parallel,
+        unreadable_arm_list_spans,
         inside_wait: false,
         inside_background: false,
         current_fn_suspends: false,
@@ -1529,6 +1537,7 @@ pub fn check_with_kernel_mode(
         referenced_names: HashSet::new(),
         kernel_mode: true,
         no_auto_parallel: false,
+        unreadable_arm_list_spans: &[],
         inside_wait: false,
         inside_background: false,
         current_fn_suspends: false,
@@ -1976,6 +1985,7 @@ struct Checker<'b> {
     /// Set from the tracked build-mode input (or by `check_with_kernel_mode`).
     kernel_mode: bool,
     no_auto_parallel: bool,
+    unreadable_arm_list_spans: &'b [SourceSpan],
 
     // ── Flow-sensitive sets (reset per function; persist through if/else branches) ──
     //
@@ -5216,7 +5226,13 @@ impl<'b> Checker<'b> {
                     }
                 })
                 .collect();
-            if else_arm.is_none() {
+            let has_unreadable_arm_list = arms.iter().any(|arm| {
+                self.unreadable_arm_list_spans.iter().any(|unreadable| {
+                    arm.pattern.span.start <= unreadable.start
+                        && unreadable.end <= arm.pattern.span.end
+                })
+            });
+            if else_arm.is_none() && !has_unreadable_arm_list {
                 // Every variant an `is` arm does not name is unhandled, shape or not. Two
                 // exemptions, each because no arm CAN name the variant:
                 //   - `nothing` is the absent case of `T | nothing`; there is no `is nothing`
@@ -6285,9 +6301,9 @@ impl<'b> Checker<'b> {
             // M6: `x is Foo` type-narrowing predicate — returns bool.
             Expr::Is {
                 expr: inner,
-                ty: type_path,
+                types,
                 span,
-            } => self.check_is_expr(inner, type_path, span),
+            } => self.check_is_expr(inner, types, span),
             // M7 P3b: interpolated string — validate that each ${...} expression
             // has a stringifiable type. Primitive types are always valid; shapes
             // require a standalone `toString` function.
@@ -10045,11 +10061,7 @@ impl<'b> Checker<'b> {
             return false;
         };
         let join = |variants: Vec<&Type>| {
-            variants
-                .into_iter()
-                .map(type_name)
-                .collect::<Vec<_>>()
-                .join(" | ")
+            ynz_ast::join_union_variants(variants.into_iter().map(type_name))
         };
         let before = join(declared_variants[..position].iter().collect());
         let reordered = join(
@@ -12994,16 +13006,7 @@ impl<'b> Checker<'b> {
     ) {
         match scrutinee_ty {
             Type::Union { variants } => {
-                let valid: Vec<String> = variants
-                    .iter()
-                    .filter_map(|v| {
-                        if let Type::Shape { name } = v {
-                            Some(name.clone())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
+                let valid = shape_variant_names(variants);
                 // Record the variant name as referenced so an import used exclusively
                 // via `is TypeName` arm pattern is not flagged as unused.
                 if !type_path.name.is_empty() {
@@ -13023,7 +13026,7 @@ impl<'b> Checker<'b> {
                 self.diags.push(Diagnostic::error(
                     span.clone(),
                     format!("`is {}` used on `{}` which is not a union type.", type_path.name, type_name(other)),
-                    "The `is TypeName =>` arm form is for union types: `shape S = A | B`.",
+                    "The `is TypeName =>` arm form is for union types: `shape S = A or B`.",
                     "Union types have multiple variants — `is` checks which variant a value is at runtime. \
                      Use `variantName =>` for options types.",
                 ));
@@ -13044,28 +13047,37 @@ impl<'b> Checker<'b> {
     fn check_is_expr(
         &mut self,
         inner: &Expr,
-        type_path: &ynz_ast::nodes::TypePath,
+        types: &[ynz_ast::nodes::TypePath],
         _span: &SourceSpan,
     ) -> Type {
         let scrutinee_ty = self.infer_expr(inner, None);
-        if type_path.name.is_empty() {
-            return Type::Bool; // parse error already emitted
+        let mut already_listed: Vec<&str> = Vec::new();
+        for type_path in types {
+            if type_path.name.is_empty() {
+                continue; // parse error already emitted
+            }
+            if already_listed.contains(&type_path.name.as_str()) {
+                self.diags.push(Diagnostic::error(
+                    type_path.span.clone(),
+                    format!("`{}` is listed twice.", type_path.name),
+                    format!("Remove the second `{}`.", type_path.name),
+                    "A value has one type, so a repeat adds no case.",
+                ));
+                continue;
+            }
+            already_listed.push(&type_path.name);
+            self.check_is_listed_name(&scrutinee_ty, type_path);
         }
+        Type::Bool
+    }
+
+    fn check_is_listed_name(&mut self, scrutinee_ty: &Type, type_path: &ynz_ast::nodes::TypePath) {
         // Record the variant type name as referenced so an import used exclusively
         // via `is TypeName` expression is not flagged as unused.
         self.referenced_names.insert(type_path.name.clone());
-        match &scrutinee_ty {
+        match scrutinee_ty {
             Type::Union { variants } => {
-                let variant_names: Vec<String> = variants
-                    .iter()
-                    .filter_map(|v| {
-                        if let Type::Shape { name } = v {
-                            Some(name.clone())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
+                let variant_names = shape_variant_names(variants);
                 if !variant_names.contains(&type_path.name) {
                     self.diags.push(Diagnostic::error(
                         type_path.span.clone(),
@@ -13081,12 +13093,11 @@ impl<'b> Checker<'b> {
                 self.diags.push(Diagnostic::error(
                     type_path.span.clone(),
                     format!("`is {}` used on `{}` which is not a union type.", type_path.name, type_name(other)),
-                    "The `is TypeName` check is for union types: `shape S = A | B`.",
+                    "The `is TypeName` check is for union types: `shape S = A or B`.",
                     "Union types have multiple variants — `is` checks which variant a value is at runtime.",
                 ));
             }
         }
-        Type::Bool
     }
 
     // ── M6: options typeck helpers ────────────────────────────────────────────
@@ -13515,14 +13526,22 @@ pub(crate) fn suspending_union_diagnostics_in_function(
 /// `number` for every precision), so a refusal that is about two precisions can tell them apart.
 ///
 /// Time: O(v) for v variants  Space: O(size of the type name)
+fn shape_variant_names(variants: &[Type]) -> Vec<String> {
+    variants
+        .iter()
+        .filter_map(|variant| match variant {
+            Type::Shape { name } => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn number_precision_name(ty: &Type) -> String {
     match ty {
         Type::Number { precision } if *precision != 34 => format!("Number<{precision}>"),
-        Type::Union { variants } => variants
-            .iter()
-            .map(number_precision_name)
-            .collect::<Vec<_>>()
-            .join(" | "),
+        Type::Union { variants } => {
+            ynz_ast::join_union_variants(variants.iter().map(number_precision_name))
+        }
         other => type_name(other),
     }
 }
@@ -18151,8 +18170,7 @@ fn render_ast_type(ty: &ynz_ast::nodes::Type) -> String {
             format!("{}<{}>", name, arg_str.join(", "))
         }
         AstType::Union { variants, .. } => {
-            let parts: Vec<_> = variants.iter().map(render_ast_type).collect();
-            parts.join(" | ")
+            ynz_ast::join_union_variants(variants.iter().map(render_ast_type))
         }
         AstType::ErrorCapable { inner, .. } => format!("{} errors", render_ast_type(inner)),
         AstType::Sensitive(inner) => format!("sensitive {}", render_ast_type(inner)),

@@ -12,7 +12,7 @@ shape Big {
 
 shape Holder {
   name: String
-  hidden extra: Tiny | Big = { flag: true }
+  hidden extra: Tiny or Big = { flag: true }
 }
 
 function entrypoint() -> Nothing {

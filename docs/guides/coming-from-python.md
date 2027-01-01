@@ -51,7 +51,7 @@ The table and the traps below follow this list, in this order:
 | Functions | `def heal(player, amount):`<br>`return None` | `function heal(lend self: Player, amount: Int) -> Nothing { }` |
 | Missing values | `None`, `Optional[str]`<br>`if nickname is None:` | `Maybe<String>`, `none`<br>`if (nickname.exists()) { }` |
 | Failures | `raise ValueError("no file")`<br>`try:` … `except:` | `function load() -> String errors { }`<br>`content.failed()`, `content.or(...)` |
-| Choosing between kinds of values | `Shape = Circle \| Square`<br>`isinstance(shape, Circle)` | `shape Shape = Circle \| Square`<br>`when (shape) { is Circle => ... }` |
+| Choosing between kinds of values | `Shape = Circle \| Square`<br>`isinstance(shape, Circle)` | `shape Shape = Circle or Square`<br>`when (shape) { is Circle => ... }` |
 | Named value sets | `class Status(Enum):`<br>`ACTIVE = 1` | `options Status { active, banned }` |
 | Collections and reading by position | `list[str]`, `dict[str, int]`<br>`scores[3]` raises `IndexError` | `Array<String>`, `Fixed<String>`, `Map<String, Int>`<br>`scores[3]` stops the task with an error<br>`hit_leaders[key]` is a `Maybe<Int>` |
 | Numbers | `0.1 + 0.2` is `0.30000000000000004`<br>`7 / 2` is `3.5`, `7 // 2` is `3` | `0.1 + 0.2` is `0.3`<br>`7 / 2` is `3`; `//` starts a comment |
@@ -341,7 +341,7 @@ function entrypoint() -> Nothing {
 
 ### Choosing between kinds of values: `is` replaces `isinstance`
 
-A union uses `|`, as in Python 3.10 and later. You check the kind with `is` inside an `if` that has one arm per kind. Inside an arm, the value already has the right kind, so you read its fields directly.
+Python 3.10 and later write a union with `|`. Yinz writes it with the word `or`. You check the kind with `is` inside an `if` that has one arm per kind. Inside an arm, the value already has the right kind, so you read its fields directly.
 
 Python:
 
@@ -381,7 +381,7 @@ shape Triangle {
   height: Int
 }
 
-shape Shape = Circle | Square | Triangle
+shape Shape = Circle or Square or Triangle
 
 function describe(outline: Shape) -> Nothing {
   when (outline) {
@@ -414,7 +414,7 @@ shape Triangle {
   height: Int
 }
 
-shape Shape = Circle | Square | Triangle
+shape Shape = Circle or Square or Triangle
 
 function describe(share outline: Shape) -> Nothing {
   when (outline) {
@@ -564,7 +564,7 @@ function canEnter(score: Int, banned: Boolean, isAdmin: Boolean) -> Boolean {
 }
 ```
 
-A single `|` is for unions, not for "or".
+A single `|` is the bit operation on numbers, not "or".
 
 `==` compares values and never converts types silently. Python's `"5" == 5` is `False` and nothing warns you. In Yinz, comparing different types is an error:
 

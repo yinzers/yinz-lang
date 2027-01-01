@@ -19,7 +19,7 @@ shape Tag {{
   name: String
 }}
 shape Box {{
-  choice: Circle | Tag
+  choice: Circle or Tag
   id: Int
 }}
 
@@ -27,7 +27,7 @@ function makeTag() -> Tag {{
   return {{ name: `made` }}
 }}
 
-function eat({give}held: Circle | Tag) -> Nothing {{
+function eat({give}held: Circle or Tag) -> Nothing {{
   {pause}
   print(777)
 }}
@@ -60,7 +60,7 @@ const SPAWN_SHAPE_USED_AFTER: &str = "  let tag: Tag = { name: `boxed` }
     print(0)
   }";
 const SPAWN_CONSUMED_UNION_LOCAL: &str = "  let tag: Tag = { name: `boxed` }
-  let held: Circle | Tag = tag
+  let held: Circle or Tag = tag
   background eat(held)";
 const SPAWN_UNION_FIELD: &str = "  let tag: Tag = { name: `boxed` }
   let box: Box = { choice: tag, id: 1 }
@@ -381,7 +381,7 @@ shape Big {
   label: String
   count: Int
 }
-shape Thing = Tiny | Big
+shape Thing = Tiny or Big
 ";
     let ErrorsInner {
         name,

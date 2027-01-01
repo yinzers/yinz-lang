@@ -72,7 +72,7 @@ if (active and (isAdmin or isModerator) and not banned) {
 
 The symbols `&&`, `||` and `!` are not Yinz. Writing one is a compile error that tells you which word to use. `!=` still means "is not equal to".
 
-A single `|` is for **union types**, not for "or": `shape Shape = Circle | Square`. In conditions, use `or`.
+A single `|` is the bit operation on numbers. Union types use the word `or`: `shape Shape = Circle or Square`.
 
 ---
 

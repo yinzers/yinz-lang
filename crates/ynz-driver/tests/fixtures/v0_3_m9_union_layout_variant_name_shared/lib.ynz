@@ -10,9 +10,9 @@ export shape Big {
 export shape Tiny {
   flag: Boolean
 }
-shape Slot = Big | Tiny
+shape Slot = Big or Tiny
 export shape Holder {
-  slot: Big | Tiny
+  slot: Big or Tiny
   id: Int
 }
 export function fillHolder(lend holder: Holder) -> Nothing {

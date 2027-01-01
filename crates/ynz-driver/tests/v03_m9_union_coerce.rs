@@ -78,7 +78,7 @@ const PROMOTED_CALLEE_PROGRAM: &str = r#"
 shape Circle {
   name: String
 }
-shape Mixed = Circle | Int
+shape Mixed = Circle or Int
 
 function show(share m: Mixed) -> String {
   when (m) {
@@ -128,7 +128,7 @@ union_coerce_refusal_high_case! {
     a_union_channel_element_is_refused => {
         assert_refused_with(
             "v0_3_m9_union_coerce_channel_refused.ynz",
-            &["`Channel<Tiny | Big>` is not supported yet"],
+            &["`Channel<Tiny or Big>` is not supported yet"],
         );
     }
     // case: a `number<10>` into a `number<40>` variant was wrapped as if it were the wide pointer representation, so the callee read the narrow slot as a wide decimal

@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 use ynz_diagnostics::builtin_type_names::{
     old_builtin_type_names, pascal_case_name_for_old_builtin_type,
 };
-use ynz_diagnostics::DiagnosticKind;
-use ynz_parser::{find_type_positions, lexer, Spanned, Token};
+use ynz_diagnostics::{Diagnostic, DiagnosticKind};
+use ynz_parser::{find_type_positions, lexer, Spanned, Token, TypePositionsOutput};
 
 /// Old lowercase built-in types that are also written as a constructor call
 /// (`channel<Int>(8)`, `channel()`). Every other callee (`range(0, 3)`, `pick<Int>(x)`) is a
@@ -27,6 +27,42 @@ pub fn new_name_for(old_name: &str) -> Option<&'static str> {
 /// True when `text` contains the spelling of any old built-in name. A cheap pre-filter.
 pub fn mentions_old_builtin_name(text: &str) -> bool {
     old_builtin_type_names().any(|old| text.contains(old))
+}
+
+pub trait SourceRewriter: Sync {
+    fn mentions_candidate(&self, text: &str) -> bool;
+
+    fn rewrite(
+        &self,
+        file_label: &str,
+        source: &str,
+        on_diagnostics: ParseDiagnostics,
+    ) -> Result<YinzRewrite, Unparseable>;
+
+    fn leftovers(&self, _source: &str, _renames: &[Rename]) -> Vec<Leftover> {
+        Vec::new()
+    }
+}
+
+pub struct OldBuiltinNames;
+
+impl SourceRewriter for OldBuiltinNames {
+    fn mentions_candidate(&self, text: &str) -> bool {
+        mentions_old_builtin_name(text)
+    }
+
+    fn rewrite(
+        &self,
+        file_label: &str,
+        source: &str,
+        on_diagnostics: ParseDiagnostics,
+    ) -> Result<YinzRewrite, Unparseable> {
+        rewrite_yinz_source(file_label, source, on_diagnostics)
+    }
+
+    fn leftovers(&self, source: &str, renames: &[Rename]) -> Vec<Leftover> {
+        leftovers_after(source, renames)
+    }
 }
 
 /// One renamed token, in byte offsets of the text that was given to `rewrite_yinz_source`.
@@ -61,22 +97,16 @@ pub struct Unparseable {
     pub reason: String,
 }
 
-/// O(n) time and memory in the source length: lex, parse, then one pass over the recorded spans.
-pub fn rewrite_yinz_source(
+pub fn find_type_positions_noting_parse_problems(
     file_label: &str,
     source: &str,
+    is_expected_input: impl Fn(&Diagnostic) -> bool,
     on_diagnostics: ParseDiagnostics,
-) -> Result<YinzRewrite, Unparseable> {
+) -> Result<(TypePositionsOutput, YinzRewrite), Unparseable> {
     let found = find_type_positions(file_label, source);
-
     let mut result = YinzRewrite::default();
     for diagnostic in found.diagnostics.iter() {
-        // The teaching error for the old spelling is the input of this tool, not a failure.
-        let is_expected_input = matches!(
-            diagnostic.kind,
-            Some(DiagnosticKind::OldBuiltinTypeName { .. })
-        ) || diagnostic.what.starts_with(TOLERATED_DIAGNOSTIC_PREFIX);
-        if is_expected_input {
+        if is_expected_input(diagnostic) {
             continue;
         }
         let line = line_of_offset(source, diagnostic.span.start);
@@ -88,6 +118,26 @@ pub fn rewrite_yinz_source(
             }
         }
     }
+    Ok((found, result))
+}
+
+/// O(n) time and memory in the source length: lex, parse, then one pass over the recorded spans.
+pub fn rewrite_yinz_source(
+    file_label: &str,
+    source: &str,
+    on_diagnostics: ParseDiagnostics,
+) -> Result<YinzRewrite, Unparseable> {
+    let (found, mut result) = find_type_positions_noting_parse_problems(
+        file_label,
+        source,
+        |diagnostic| {
+            matches!(
+                diagnostic.kind,
+                Some(DiagnosticKind::OldBuiltinTypeName { .. })
+            ) || diagnostic.what.starts_with(TOLERATED_DIAGNOSTIC_PREFIX)
+        },
+        on_diagnostics,
+    )?;
 
     let mut seen_starts = BTreeSet::new();
     let mut rename_if_old_spelling = |start: usize, end: usize, only: Option<&[&str]>| {

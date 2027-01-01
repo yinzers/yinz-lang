@@ -19,7 +19,7 @@ shape Big {
   label: String
   count: Int
 }
-shape Thing = Tiny | Big
+shape Thing = Tiny or Big
 
 function showBig(share b: Big) -> String {
   return b.label
@@ -52,7 +52,7 @@ function describe(share t: Thing) -> String {
   }
 }
 
-function describeTable(share table: Map<String, String> | Nothing) -> String {
+function describeTable(share table: Map<String, String> or Nothing) -> String {
   return `ok`
 }
 
@@ -76,7 +76,7 @@ function entrypoint() -> Nothing {
   print(describe(same(thing, other)))
   let table: Map<String, String> = { `a`: `b` }
   print(describeTable(table))
-  let maybeTable: Map<String, String> | Nothing = table.copy()
+  let maybeTable: Map<String, String> or Nothing = table.copy()
   print(describeTable(fallback(maybeTable, table)))
   print(`end`)
 }

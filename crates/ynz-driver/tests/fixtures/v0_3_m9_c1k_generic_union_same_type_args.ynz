@@ -11,7 +11,7 @@ shape Big {
   items: Array<Int>
 }
 
-function pick<T, U>(give first: T, share second: U) -> T | U {
+function pick<T, U>(give first: T, share second: U) -> T or U {
   return first
 }
 

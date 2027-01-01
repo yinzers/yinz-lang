@@ -8,10 +8,10 @@ shape End {
 }
 shape Node {
   value: Int
-  next: Node | End
+  next: Node or End
 }
 shape Holder {
-  chain: Node | End
+  chain: Node or End
   id: Int
 }
 shape Outer {

@@ -13,11 +13,11 @@ shape Tag {
 }
 
 shape Bag {
-  choice: Circle | Tag
+  choice: Circle or Tag
   id: Int
 }
 
-function f(choice: Circle | Tag) -> Nothing {
+function f(choice: Circle or Tag) -> Nothing {
   wait sleep(100)
   when (choice) {
     is Circle => {

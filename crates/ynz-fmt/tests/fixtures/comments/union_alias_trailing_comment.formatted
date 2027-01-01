@@ -6,7 +6,7 @@ shape B {
   y: Int
 }
 
-shape U = A | B
+shape U = A or B
 
 // comment after union alias — must survive
 function entrypoint() -> Nothing {

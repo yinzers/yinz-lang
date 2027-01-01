@@ -159,7 +159,7 @@ shape Circle {
 shape Square {
   side: Int
 }
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 function describe(give figure: Figure) -> Int {
   when (figure) {
     is Circle => {
@@ -242,7 +242,7 @@ shape Circle {
 shape Square {
   side: Int
 }
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 function entrypoint() -> Nothing {
   let total: Int = 0
   for (index in range(0, 50)) {

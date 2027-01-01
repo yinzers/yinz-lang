@@ -13,14 +13,14 @@ shape Big {
   label: String
   count: Int
 }
-shape Thing = Tiny | Big
-shape Reversed = Big | Tiny
+shape Thing = Tiny or Big
+shape Reversed = Big or Tiny
 
 shape Holder {
-  inner: Tiny | Big
+  inner: Tiny or Big
 }
 shape Flipped {
-  inner: Big | Tiny
+  inner: Big or Tiny
 }
 
 function describe(share t: Thing) -> String {

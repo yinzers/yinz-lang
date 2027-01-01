@@ -16,7 +16,7 @@ shape Circle {
 shape Square {
   side: Int
 }
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
 shape Inner {
   v: Int

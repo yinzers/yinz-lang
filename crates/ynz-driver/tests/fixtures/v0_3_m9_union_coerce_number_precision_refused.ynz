@@ -7,7 +7,7 @@ shape Circle {
   radius: Int
 }
 
-function describe(share value: Circle | Number<40>) -> String {
+function describe(share value: Circle or Number<40>) -> String {
   return `ok`
 }
 

@@ -230,7 +230,7 @@ Boolean conditions use three words:
 | `or` | at least one side must be true |
 | `not` | flips true to false and false to true |
 
-A single `|` is for union types (`shape Figure = Circle | Square`), not for "or". In conditions, use `or`.
+Between two types, `or` builds a union (`shape Figure = Circle or Square`). Between two conditions, it is the yes/no check above.
 
 ---
 
@@ -270,7 +270,7 @@ shape Square {
   side: Number
 }
 
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
 function getArea(share figure: Figure) -> Number {
   when (figure) {
@@ -332,7 +332,7 @@ shape Square {
   side: Number
 }
 
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
 function getSide(share figure: Figure) -> Number {
   when (figure) {
@@ -374,7 +374,7 @@ shape Square {
   side: Number
 }
 
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
 function sideCount(share figure: Figure) -> Int {
   when (figure) {

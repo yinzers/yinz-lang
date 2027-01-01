@@ -10,10 +10,10 @@
 shape Circle {
   radius: Float
 }
-shape Mixed = Circle | Int
+shape Mixed = Circle or Int
 
 shape Box {
-  held: Circle | Int
+  held: Circle or Int
 }
 
 function show(share fig: Mixed) -> String {

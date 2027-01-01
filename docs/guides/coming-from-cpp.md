@@ -53,7 +53,7 @@ The table and the traps below follow this list, in this order:
 | Functions | `void heal(Player& player, int amount) { }`<br>`std::string show(const Player& player) { }` | `function heal(lend self: Player, amount: Int) -> Nothing { }`<br>`function show(share self: Player) -> String { }` |
 | Missing values | `nullptr`, `std::optional<std::string>`<br>`nickname.value_or("...")` | `Maybe<String>`, `none`<br>`nickname.value` after `if (nickname.exists()) { }` |
 | Failures | `throw std::runtime_error("...")`<br>`try { } catch (const std::runtime_error&) { }` | `function load() -> String errors { }`<br>`content.failed()`, `content.or(...)` |
-| Choosing between kinds of values | `std::variant<Circle, Square>`<br>`std::visit(visitor, shape)` | `shape Shape = Circle \| Square`<br>`when (shape) { is Circle => ... }` |
+| Choosing between kinds of values | `std::variant<Circle, Square>`<br>`std::visit(visitor, shape)` | `shape Shape = Circle or Square`<br>`when (shape) { is Circle => ... }` |
 | Named value sets | `enum class Status { Active, Banned };` | `options Status { active, banned }` |
 | Collections and reading by position | `std::vector<int>`, `std::array<int, 3>`, `std::map<std::string, int>`<br>`scores[5]` is undefined behavior; `scores.at(5)` throws | `Array<Int>`, `Fixed<Int>`, `Map<String, Int>`<br>`scores[5]` stops the task with an error<br>`hitLeaders[key]` is a `Maybe<Int>` |
 | Numbers | `int`, `long long`, `unsigned`, `double`<br>signed overflow is undefined behavior | `Int`, `Number`, `Float`<br>overflow stops the program |
@@ -430,7 +430,7 @@ function entrypoint() -> Nothing {
 
 ### Choosing between kinds of values: a union of shapes replaces `std::variant` and `std::visit`
 
-In C++, `std::variant<Circle, Square, Triangle>` holds one of several types, and `std::visit` runs one function for whichever it holds. The visitor is a struct with one `operator()` per kind, a function-call operator that lets the struct be called like a function. In Yinz, each kind is its own `shape`, and a union joins them with `|`. You check the kind with `is` inside an `if` with one arm per kind. Inside an arm, the value already has the right kind, so you read its fields directly.
+In C++, `std::variant<Circle, Square, Triangle>` holds one of several types, and `std::visit` runs one function for whichever it holds. The visitor is a struct with one `operator()` per kind, a function-call operator that lets the struct be called like a function. In Yinz, each kind is its own `shape`, and a union joins them with `or`. You check the kind with `is` inside an `if` with one arm per kind. Inside an arm, the value already has the right kind, so you read its fields directly.
 
 C++:
 
@@ -477,7 +477,7 @@ shape Triangle {
   height: Int
 }
 
-shape Shape = Circle | Square | Triangle
+shape Shape = Circle or Square or Triangle
 
 function describe(share outline: Shape) -> Nothing {
   when (outline) {
@@ -517,7 +517,7 @@ shape Triangle {
   height: Int
 }
 
-shape Shape = Circle | Square | Triangle
+shape Shape = Circle or Square or Triangle
 
 function describe(share outline: Shape) -> Nothing {
   when (outline) {
@@ -529,7 +529,7 @@ function describe(share outline: Shape) -> Nothing {
 // Add the missing arms (e.g. `is Triangle =>`) or add an `else =>` default arm.
 ```
 
-`std::variant` and `std::visit` do not exist. The compiler gives only general errors for them, so remember the rule: write a union with `|` and check the kind with `is`, as above.
+`std::variant` and `std::visit` do not exist. The compiler gives only general errors for them, so remember the rule: write a union with `or` and check the kind with `is`, as above.
 
 ### Named value sets: `options` replaces `enum class`
 
@@ -751,7 +751,7 @@ function canEnter(score: Int, banned: Boolean, isAdmin: Boolean) -> Boolean {
 }
 ```
 
-A single `|` is for unions, not for "or". Writing `&&`, `||` or `!` is a compile error that names the word to use. `!=` is unchanged.
+A single `|` is the bit operation on numbers, not "or". Writing `&&`, `||` or `!` is a compile error that names the word to use. `!=` is unchanged.
 
 C++ converts types silently when it compares, so `5 == 5.0` is `true`, and comparing a signed number with an unsigned one can give a wrong answer. In Yinz, comparing different types is an error:
 
@@ -896,7 +896,7 @@ switch (statusCode) {
 
 ### Chaining: a ranges pipeline becomes named steps
 
-C++20 ranges join steps with `|`. Yinz code puts one step on each line and gives each result a name (golden rule: *step-by-step over chaining*), so you can inspect every value. A single `|` in Yinz is for unions, not for joining steps. A `for` loop builds the result one item at a time.
+C++20 ranges join steps with `|`. Yinz code puts one step on each line and gives each result a name (golden rule: *step-by-step over chaining*), so you can inspect every value. A single `|` in Yinz is the bit operation on numbers, not a way to join steps. A `for` loop builds the result one item at a time.
 
 C++:
 

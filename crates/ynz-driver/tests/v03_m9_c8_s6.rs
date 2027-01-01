@@ -524,7 +524,7 @@ shape Big {{
   label: String
   count: Int
 }}
-shape Thing = Tiny | Big
+shape Thing = Tiny or Big
 
 function quick() -> {return_type} {{
   wait sleep(1)
@@ -565,7 +565,7 @@ shape Big {{
   label: String
   count: Int
 }}
-shape Thing = Tiny | Big
+shape Thing = Tiny or Big
 
 function make() -> {return_type} {{
   wait sleep(1)
@@ -592,7 +592,7 @@ shape Big {{
   label: String
   count: Int
 }}
-shape Thing = Tiny | Big
+shape Thing = Tiny or Big
 
 function make() -> {return_type} {{
   wait sleep(1)
@@ -640,7 +640,7 @@ shape Big {{
   label: String
   count: Int
 }}
-shape Thing = Tiny | Big
+shape Thing = Tiny or Big
 
 function make() -> Thing errors {{
   let status = wait __testFallibleAsync(true)
@@ -699,7 +699,7 @@ shape Big {{
   label: String
   count: Int
 }}
-shape Thing = Tiny | Big
+shape Thing = Tiny or Big
 
 function make(flag: Boolean) -> {return_type} {{
   wait sleep(1)
@@ -1149,7 +1149,7 @@ shape Big {
   label: String
   count: Int
 }
-shape Thing = Tiny | Big
+shape Thing = Tiny or Big
 
 function make() -> Thing {
   wait sleep(1)

@@ -247,7 +247,7 @@ const FIXED_OF_SHAPES: Case = Case {
 
 const SHAPE_WITH_A_UNION_FIELD: Case = Case {
     declarations:
-        "shape Circle {\n  radius: Float\n}\nshape Box {\n  held: Circle | String\n  id: Int\n}\n",
+        "shape Circle {\n  radius: Float\n}\nshape Box {\n  held: Circle or String\n  id: Int\n}\n",
     value_type: "Box",
     setup: "  let value: Box = { held: `boxed`, id: 1 }\n",
     read: "  print(value.id)\n",

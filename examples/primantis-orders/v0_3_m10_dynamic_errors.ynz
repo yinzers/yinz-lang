@@ -54,7 +54,7 @@ function keyedOne(held: Map<String, dynamic Speaker>) -> Nothing {
   print(`keyed`)
 }
 
-function eitherOne(held: dynamic Speaker | Int) -> Nothing {
+function eitherOne(held: dynamic Speaker or Int) -> Nothing {
   print(`either`)
 }
 

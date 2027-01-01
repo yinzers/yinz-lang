@@ -320,7 +320,7 @@ let secondLine = orders.copy()
 // Pass the channel itself to the task and every task holding it reads and writes the same line. If you want a second, separate line, make one: `let replies: Channel<Int> = Channel<Int>()`. — A second channel holding the same messages would not help you: the task on the other end is listening on the first one. Anything you sent into the copy would go nowhere, and nothing would tell you.
 ```
 
-The same happens for a task handle (it names one running task), for a value written with `|` (which of the two it is, is only settled while the program runs), for a `dynamic` value, for a loop's map entry, and for an `errors` value you have not checked with `.failed()` yet. Every one of those errors tells you what to do instead.
+The same happens for a task handle (it names one running task), for a union value (which of the two it is, is only settled while the program runs), for a `dynamic` value, for a loop's map entry, and for an `errors` value you have not checked with `.failed()` yet. Every one of those errors tells you what to do instead.
 
 ---
 

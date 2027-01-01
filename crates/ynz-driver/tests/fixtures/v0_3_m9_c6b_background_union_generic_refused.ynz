@@ -17,7 +17,7 @@ function eat<T>(held: T) -> Nothing {
 
 function entrypoint() -> Nothing {
   let tag: Tag = { name: `boxed` }
-  let choice: Circle | Tag = tag
+  let choice: Circle or Tag = tag
   background eat(choice)
   wait sleep(50)
 }

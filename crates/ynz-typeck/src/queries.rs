@@ -1,7 +1,7 @@
 use std::{collections::HashSet, sync::Arc};
 
 use ynz_ast::nodes::{ImportDecl, Item, Module};
-use ynz_diagnostics::{Diagnostic, DiagnosticBucket};
+use ynz_diagnostics::{Diagnostic, DiagnosticBucket, DiagnosticKind, SourceSpan};
 use ynz_parser::{parse_query, SourceFile, SourceFileRegistry};
 
 use crate::{
@@ -552,6 +552,12 @@ pub fn check_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Check
         }
     }
 
+    let unreadable_arm_list_spans: Vec<SourceSpan> = parse
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| matches!(diagnostic.kind, Some(DiagnosticKind::OrInWhenArm)))
+        .map(|diagnostic| diagnostic.span.clone())
+        .collect();
     let (typed, mono_table, check_diags, referenced_names) = check(
         &parse.module,
         &merged_sig_table,
@@ -564,6 +570,7 @@ pub fn check_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Check
         &imported_fn_names,
         kernel_mode_input(db),
         no_auto_parallel_input(db),
+        &unreadable_arm_list_spans,
     );
     for d in check_diags.into_iter() {
         all_diags.push(d);
@@ -1074,7 +1081,7 @@ function fib(n: Int) -> Int {
     // Case bug: a host whose result a caller stores straight into a union slot is promoted, and the pausing call is then refused (a compile error that `--no-auto-parallel` does not give).
     promotion_case!(
         a_host_bound_straight_into_a_union_let_declines,
-        source: [FIB, "shape Circle {\n    name: String\n}\nshape Mixed = Circle | Int\nfunction host() -> Int {\n    let a = fib(20)\n    let b = fib(21)\n    return a + b\n}\nfunction entrypoint() -> Nothing {\n    wait sleep(1)\n    let m: Mixed = host()\n    print(1)\n}\n"].concat(),
+        source: [FIB, "shape Circle {\n    name: String\n}\nshape Mixed = Circle or Int\nfunction host() -> Int {\n    let a = fib(20)\n    let b = fib(21)\n    return a + b\n}\nfunction entrypoint() -> Nothing {\n    wait sleep(1)\n    let m: Mixed = host()\n    print(1)\n}\n"].concat(),
         promoted: [],
         declined: ["host"]
     );

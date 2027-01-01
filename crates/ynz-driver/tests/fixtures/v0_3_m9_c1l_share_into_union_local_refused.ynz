@@ -4,7 +4,7 @@
 // Pinned as it behaves today, pending the Chief's ruling on this refusal.
 
 function keep<T>(share first: T) -> Nothing {
-  let held: T | Nothing = first
+  let held: T or Nothing = first
   print(`kept`)
 }
 

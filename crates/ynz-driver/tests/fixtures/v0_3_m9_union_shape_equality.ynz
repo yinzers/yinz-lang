@@ -13,10 +13,10 @@ shape Big {
   count: Int
   weight: Int
 }
-shape Thing = Tiny | Big
+shape Thing = Tiny or Big
 
 shape Holder {
-  slot: Tiny | Big
+  slot: Tiny or Big
 }
 
 function build_big(count: Int) -> Holder {

@@ -77,7 +77,7 @@ The absolute minimum: the language compiles and runs a hello-world program. No s
 - Functions (with ownership modifiers: `share`/`lend`/`give`/`copy`/`.freeze`)
 - Shapes (data fields plus contract signatures; behavior lives in standalone functions)
 - Options (named value sets, replaces enums)
-- Unions (`shape Foo = A | B | C`)
+- Unions (`shape Foo = A or B or C`)
 - Maybe types (`Maybe<T>`, `none`, `.exists()`, `.value`, `.or(default)`)
 - Generics — both **type generics** (`Array<T>`, `Map<K,V>`) AND **function generics** (`function foo<T>(...)`)
 - Collections (`Fixed<T>`, `Array<T>`, `Map<K,V>`) with bracket sugar for `.get()` / `.set()`

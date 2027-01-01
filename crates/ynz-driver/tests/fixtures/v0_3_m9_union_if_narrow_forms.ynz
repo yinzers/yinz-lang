@@ -10,9 +10,9 @@ shape Triangle {
   width: Number
 }
 
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
-shape Solid = Circle | Square | Triangle
+shape Solid = Circle or Square or Triangle
 
 function entrypoint() -> Nothing {
   let c: Circle = { radius: 5.0 }

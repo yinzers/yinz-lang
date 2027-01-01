@@ -11,7 +11,7 @@ shape Big {
   label: String
   count: Int
 }
-shape Thing = Tiny | Big
+shape Thing = Tiny or Big
 
 function producer(lend wire: Channel<Thing>) -> Nothing {
   let big: Big = { label: `hello`, count: 3 }

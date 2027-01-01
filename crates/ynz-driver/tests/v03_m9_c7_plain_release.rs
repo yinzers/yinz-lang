@@ -342,7 +342,7 @@ shape Circle {
 shape Square {
   side: Int
 }
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 function mk(index: Int) -> Figure {
   if (index % 2 == 0) {
     let circle: Circle = { label: `circle${index}` }

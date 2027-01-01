@@ -4,7 +4,7 @@
 // the one spawn refusal, never as a backend error.
 
 shape Bag {
-  items: Array<Int> | Nothing
+  items: Array<Int> or Nothing
   label: String
 }
 
@@ -12,7 +12,7 @@ function make() -> Bag {
   return { items: [1, 2].copy(), label: `l`.toUpperCase() }
 }
 
-function crunch(items: Array<Int> | Nothing) -> Nothing {
+function crunch(items: Array<Int> or Nothing) -> Nothing {
   print(`task`)
 }
 

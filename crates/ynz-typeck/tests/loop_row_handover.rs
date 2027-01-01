@@ -271,7 +271,7 @@ function keep(give holder: Holder) -> Array<Array<Int>> {
     rows_of_a_fixed_list_of_unions_keep_the_copy_refusal:
         "shape Big { name: String }
 shape Tiny { flag: Boolean }
-shape Thing = Big | Tiny
+shape Thing = Big or Tiny
 function keep(give matrix: Fixed<Thing>) -> Array<Thing> {
   let kept: Array<Thing> = []
   for (row in matrix) {

@@ -9,7 +9,7 @@ const CHANNEL_PRELUDE: &str = "
 shape Circle {
   radius: Number
 }
-shape Mixed = Circle | Int
+shape Mixed = Circle or Int
 
 function feed(lend wire: Channel<Int>) -> Nothing {
   wire.send(5)

@@ -416,7 +416,7 @@ fn low_v0_3_hardening_gallery_loses_copy_refusal_or_its_what_instead() {
     for (label, phrase) in [
         ("channel", "a channel is the line two tasks talk over"),
         ("task handle", "a handle names one running task"),
-        ("union", "cannot make a separate `Delivery | Pickup` value"),
+        ("union", "cannot make a separate `Delivery or Pickup` value"),
         ("map entry", "the loop's view of one slot"),
         (
             "unchecked `errors` value",
@@ -515,7 +515,7 @@ fn low_v0_3_m9_gallery_loses_union_store_or_map_key_refusal() {
         ),
         (
             "union given to a generic task parameter (C6)",
-            "Cannot give the union `Plain | Special` to `eat`'s generic parameter `held`",
+            "Cannot give the union `Plain or Special` to `eat`'s generic parameter `held`",
         ),
         (
             "row of a list read again after the loop, sent (W1)",

@@ -10,7 +10,7 @@ shape Big {
   count: Int
   weight: Int
 }
-shape Thing = Tiny | Big
+shape Thing = Tiny or Big
 
 function weigh(share thing: Thing) -> Int {
   when (thing) {

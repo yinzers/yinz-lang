@@ -14,7 +14,7 @@ metadata:
 
 # Coming from TypeScript
 
-If you write TypeScript, most of Yinz already looks familiar. You still use `let`, `const`, template strings with `${}`, and `|` for unions. A few things work differently. This guide lists them, shows both sides, and shows the compiler message you get when an old habit slips in.
+If you write TypeScript, most of Yinz already looks familiar. You still use `let`, `const` and template strings with `${}`. Unions use the word `or` where TypeScript uses `|`. A few things work differently. This guide lists them, shows both sides, and shows the compiler message you get when an old habit slips in.
 
 The compiler teaches as you go. Every message below says what is wrong, what to write instead, and why.
 
@@ -51,7 +51,7 @@ The table and the traps below follow this list, in this order:
 | Functions | `function heal(player: Player): void { }` | `function heal(lend player: Player) -> Nothing { }` |
 | Missing values | `string \| null`, `undefined` | `Maybe<String>`, `none` |
 | Failures | `throw new Error('no file')`<br>`try { } catch (err) { }` | `function load() -> String errors { }`<br>`content.failed()`, `content.or(...)` |
-| Choosing between kinds of values | `type Shape = Circle \| Square`<br>`if (shape instanceof Circle)` | `shape Shape = Circle \| Square`<br>`when (shape) { is Circle => ... }` |
+| Choosing between kinds of values | `type Shape = Circle \| Square`<br>`if (shape instanceof Circle)` | `shape Shape = Circle or Square`<br>`when (shape) { is Circle => ... }` |
 | Named value sets | `enum Status { Active, Banned }` | `options Status { active, banned }` |
 | Collections and reading by position | `string[]`, `Array<string>`<br>`Record<string, number>`<br>`scores[3]` is a number | `Array<String>`, `Fixed<String>`<br>`Map<String, Number>`<br>`scores[3]` stops the task with an error<br>`hitLeaders[key]` is a `Maybe<Number>` |
 | Numbers | `0.1 + 0.2` is `0.30000000000000004` | `0.1 + 0.2` is `0.3` |
@@ -222,7 +222,7 @@ To pass the failure up instead, mark the calling function `errors` too. Using th
 
 ### Choosing between kinds of values: `is`, not `instanceof`
 
-A union uses `|`, as in TypeScript. You check the kind with `is` inside an `if` that has one arm per kind. Inside an arm, the value already has the right kind, so you read its fields directly.
+TypeScript writes a union with `|`. Yinz writes it with the word `or`. You check the kind with `is` inside an `if` that has one arm per kind. Inside an arm, the value already has the right kind, so you read its fields directly.
 
 ```ynz
 shape Circle {
@@ -237,7 +237,7 @@ shape Triangle {
   width: Int
 }
 
-shape Shape = Circle | Square | Triangle
+shape Shape = Circle or Square or Triangle
 
 function describe(share outline: Shape) -> Nothing {
   when (outline) {
@@ -263,7 +263,7 @@ shape Triangle {
   width: Int
 }
 
-shape Shape = Circle | Square | Triangle
+shape Shape = Circle or Square or Triangle
 
 function describe(share outline: Shape) -> Nothing {
   when (outline) {
@@ -275,7 +275,7 @@ function describe(share outline: Shape) -> Nothing {
 // Add the missing arms (e.g. `is Triangle =>`) or add an `else =>` default arm.
 ```
 
-Write unions with `|`. Words such as `or` do not work.
+Write unions with the word `or`: `shape Shape = Circle or Square`. A `|` between shapes is a compile error that shows the same union written with `or`.
 
 ### Named value sets: `options` replaces `enum`
 
@@ -391,7 +391,7 @@ function canEnter(score: Int, banned: Boolean, isAdmin: Boolean) -> Boolean {
 }
 ```
 
-Writing `&&`, `||` or `!` is a compile error that names the word to use. `!=` is unchanged. A single `|` is for unions.
+Writing `&&`, `||` or `!` is a compile error that names the word to use. `!=` is unchanged. A single `|` is the bit operation on numbers.
 
 `==` compares values and never converts types silently. Comparing different types is an error:
 

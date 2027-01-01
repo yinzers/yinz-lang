@@ -1,0 +1,32 @@
+shape Circle {
+  radius: Number
+}
+
+shape Square {
+  side: Number
+}
+
+shape Triangle {
+  width: Number
+}
+
+shape Figure = Circle or Square or Triangle
+
+function describe(share figure: Figure) -> String {
+  if (figure is Circle or Square) {
+    return `round or square`
+  }
+  return `triangle of width ${figure.width}`
+}
+
+function entrypoint() -> Nothing {
+  let circle: Circle = { radius: 1.0 }
+  let square: Square = { side: 2.0 }
+  let triangle: Triangle = { width: 3.0 }
+  let first: Figure = circle
+  let second: Figure = square
+  let third: Figure = triangle
+  print(describe(first))
+  print(describe(second))
+  print(describe(third))
+}

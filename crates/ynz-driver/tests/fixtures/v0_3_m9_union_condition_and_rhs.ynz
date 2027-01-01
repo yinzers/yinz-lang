@@ -6,7 +6,7 @@ shape Square {
   side: Number
 }
 
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
 function bigCircle(share fig: Figure) -> Boolean {
   return fig is Circle and fig.radius > 4.0

@@ -309,7 +309,7 @@ shape Big {
   label: String
   count: Int
 }
-shape Thing = Tiny | Big
+shape Thing = Tiny or Big
 
 function find(share things: Map<Int, Thing>, index: Int) -> Maybe<Thing> {
   let found = things.get(index)

@@ -12,8 +12,8 @@ shape Circle {
 shape Square {
   side: Float
 }
-shape WithInt = Circle | Int
-shape Pair = Circle | Square
+shape WithInt = Circle or Int
+shape Pair = Circle or Square
 
 function withElse(share fig: WithInt) -> String {
   when (fig) {
@@ -37,7 +37,7 @@ function bothShapes(share fig: Pair) -> String {
   }
 }
 
-function onlyIfPresent(share fig: Circle | Nothing) -> String {
+function onlyIfPresent(share fig: Circle or Nothing) -> String {
   when (fig) {
     is Circle => {
       return `circle`
@@ -55,7 +55,7 @@ function entrypoint() -> Nothing {
   print(bothShapes(first))
   let second: Pair = square
   print(bothShapes(second))
-  let optional: Circle | Nothing = circle
+  let optional: Circle or Nothing = circle
   print(onlyIfPresent(optional))
   print(`end`)
 }

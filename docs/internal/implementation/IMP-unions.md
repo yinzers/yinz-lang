@@ -31,7 +31,7 @@ See [`docs/reference/REF-unions.md`](../../reference/REF-unions.md) for the user
 
 ## `or` in a Type Position
 
-**Designed, not built** (build card #4816). The compiler reads only `|` today. Every example in the internal docs already reads `or`.
+**Built.** The compiler reads `or` in a type position and in an `is` list. A `|` there is a teaching error with a quick fix.
 
 ### Grammar
 
@@ -40,7 +40,7 @@ union_type = type ('or' type)*
 is_check   = expr 'is' Type ('or' Type)*
 ```
 
-- **Declarations and annotations.** `parse_type_at_depth` (`crates/ynz-parser/src/parser.rs`) collects variants on `or` where it collects them on `|` today. The alias form `shape X = A or B`, a `let` or field annotation, a parameter and a return type all reach it. The AST is unchanged: `Type::Union { variants }`.
+- **Declarations and annotations.** `parse_type_at_depth` (`crates/ynz-parser/src/parser.rs`) collects variants on `or`, and raises the teaching error on a `|` between types. The alias form `shape X = A or B`, a `let` or field annotation, a parameter and a return type all reach it. The AST is unchanged: `Type::Union { variants }`.
 - **Where a union is not read.** A generic argument (`Array<A or B>`) and a generic call's type arguments stay union-free, as today, so `a < B or C > (d)` still fails the speculative generic-call parse and stays a comparison.
 - **No new ambiguity in a declaration.** A type is followed by `or` only in a union or in an `is` list, so the type position needs no lookahead.
 - **`|` stays the bit operation.** `Token::Pipe` and its binding power are unchanged (`IMP-operators.md`).

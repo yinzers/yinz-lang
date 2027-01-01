@@ -7,7 +7,7 @@ shape Square {
   side: Number
 }
 
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
 function roundLabel(share circle: Circle) -> Boolean {
   return circle.label == `round`

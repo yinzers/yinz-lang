@@ -6,7 +6,7 @@ shape Tiny {
   flag: Boolean
 }
 export shape HolderB {
-  slot: Big | Tiny
+  slot: Big or Tiny
   id: Int
 }
 export function makeB() -> HolderB {

@@ -136,7 +136,7 @@ fn emit_shape(s: &ShapeDecl, ind: usize) -> String {
     let base = if s.is_base { "base " } else { "" };
     let generics = emit_generics(&s.generics);
 
-    // Union type alias: `shape Foo = A | B`
+    // Union type alias: `shape Foo = A or B`
     if let Some(alias) = &s.alias_ty {
         return format!(
             "{prefix}{export}shape {}{generics} = {}",
@@ -746,8 +746,10 @@ pub fn emit_expr(e: &Expr, min_bp: u8) -> String {
             s
         }
 
-        Expr::Is { expr, ty, .. } => {
-            let inner = format!("{} is {}", emit_expr(expr, IS_CHECK_BP + 1), ty.name);
+        Expr::Is { expr, types, .. } => {
+            let listed =
+                ynz_ast::join_union_variants(types.iter().map(|listed| listed.name.as_str()));
+            let inner = format!("{} is {listed}", emit_expr(expr, IS_CHECK_BP + 1));
             if IS_CHECK_BP < min_bp {
                 format!("({inner})")
             } else {
@@ -803,11 +805,9 @@ pub fn emit_type(ty: &Type) -> String {
             let a = args.iter().map(emit_type).collect::<Vec<_>>().join(", ");
             close_generic(name, &a)
         }
-        Type::Union { variants, .. } => variants
-            .iter()
-            .map(emit_type)
-            .collect::<Vec<_>>()
-            .join(" | "),
+        Type::Union { variants, .. } => {
+            ynz_ast::join_union_variants(variants.iter().map(emit_type))
+        }
         Type::Dynamic { contract, .. } => format!("dynamic {contract}"),
         Type::TypeParam { name, .. } => name.clone(),
         Type::ErrorCapable { inner, .. } => format!("{} errors", emit_type(inner)),

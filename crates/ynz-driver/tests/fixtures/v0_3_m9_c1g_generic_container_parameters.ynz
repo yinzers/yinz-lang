@@ -17,7 +17,7 @@ shape Big {
   count: Int
 }
 
-function pickOrTiny<T>(share first: T | Tiny, share second: T) -> T | Tiny {
+function pickOrTiny<T>(share first: T or Tiny, share second: T) -> T or Tiny {
   return first
 }
 

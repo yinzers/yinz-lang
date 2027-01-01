@@ -34,7 +34,7 @@ shape Triangle {
   height: Number
 }
 
-shape Figure = Circle | Square | Triangle
+shape Figure = Circle or Square or Triangle
 
 function entrypoint() -> Nothing {
   let circle: Circle = { radius: 2.0 }
@@ -49,7 +49,7 @@ Output:
 stored a figure
 ```
 
-`|` separates the variants. It reads as "Circle or Square or Triangle."
+`or` separates the variants. It reads as "Circle or Square or Triangle."
 
 Put a shape value into a union with a `let` that names the union (`let figure: Figure = circle` above).
 
@@ -71,7 +71,7 @@ shape Triangle {
   height: Number
 }
 
-shape Figure = Circle | Square | Triangle
+shape Figure = Circle or Square or Triangle
 
 function getArea(share figure: Figure) -> Number {
   when (figure) {
@@ -118,7 +118,7 @@ shape Square {
   side: Number
 }
 
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
 function entrypoint() -> Nothing {
   let circle: Circle = { radius: 2.0 }
@@ -150,7 +150,7 @@ shape Square {
   side: Number
 }
 
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
 function radiusOf(share figure: Figure) -> Number {
   if (not (figure is Circle)) {
@@ -173,7 +173,7 @@ shape Square {
   side: Number
 }
 
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
 function entrypoint() -> Nothing {
   let circle: Circle = { radius: 5.0 }
@@ -192,7 +192,46 @@ Output:
 
 The right side of `or` knows the opposite: in `not (figure is Square) or figure.side > 2.0`, the `figure.side` part runs only when `figure` is a `Square`.
 
-After you store a value in `figure`, the compiler knows what `figure` holds from that line on. Store a plain `Square` and `figure` is a `Square` there, so `figure.side` works and `figure.radius` is an error that marks the assignment. Store a `Circle | Square` value and `figure` is a `Circle | Square` again, so you check it before reading a field. This also holds inside a loop: if any pass of the loop stores a new value, `figure` is a `Circle | Square` at the top of the loop and after it, and you check it again there. After an `if` or `match` in which one path stored a new value, `figure` is a `Circle | Square` too. If `figure` shouldn't change, declare it with `const`, so it can't be replaced.
+After you store a value in `figure`, the compiler knows what `figure` holds from that line on. Store a plain `Square` and `figure` is a `Square` there, so `figure.side` works and `figure.radius` is an error that marks the assignment. Store a `Circle or Square` value and `figure` is a `Circle or Square` again, so you check it before reading a field. This also holds inside a loop: if any pass of the loop stores a new value, `figure` is a `Circle or Square` at the top of the loop and after it, and you check it again there. After an `if` or `match` in which one path stored a new value, `figure` is a `Circle or Square` too. If `figure` shouldn't change, declare it with `const`, so it can't be replaced.
+
+To ask "is it either of these?", list the types after one `is`:
+
+```ynz
+shape Circle {
+  radius: Number
+}
+
+shape Square {
+  side: Number
+}
+
+shape Triangle {
+  baseLength: Number
+  height: Number
+}
+
+shape Figure = Circle or Square or Triangle
+
+function entrypoint() -> Nothing {
+  let square: Square = { side: 2.0 }
+  let figure: Figure = square
+  if (figure is Circle or Square) {
+    print(`round or square`)
+  }
+}
+```
+
+Output:
+
+```text
+round or square
+```
+
+`figure is Circle or Square` is `true` when the value is a `Circle` or a `Square`. It means the same as `(figure is Circle) or (figure is Square)` and runs just as fast. Name each type once. `figure is Circle or Circle` is an error, because a repeat adds no case.
+
+After `or`, a capitalised name that is not followed by a `.` continues the list. Anything else is the yes/no `or`: `figure is Circle or ready` asks `figure is Circle`, then `ready`, and `figure is Circle or other is Square` joins two separate checks.
+
+A `when` takes one type per `is` line. `is Circle or Square =>` is a compile error that asks for one `is` line per case.
 
 `is` narrows only when the check alone decides the type. `figure is Circle or other is Circle` does not, because either side could be the one that is true, so `figure.radius` is still refused inside it.
 
@@ -212,7 +251,7 @@ shape Admin extends User {
   permissions: Fixed<String, 1>
 }
 
-shape AnyUser = Admin | User
+shape AnyUser = Admin or User
 
 function describe(share user: AnyUser) -> String {
   when (user) {
@@ -260,7 +299,7 @@ shape Guest extends User {
   expiresAt: Number
 }
 
-shape AnyUser = Admin | Guest | User
+shape AnyUser = Admin or Guest or User
 
 function getAccess(share user: AnyUser) -> String {
   when (user) {
@@ -310,7 +349,7 @@ shape Triangle {
   height: Number
 }
 
-shape Figure = Circle | Square | Triangle
+shape Figure = Circle or Square or Triangle
 
 function describeCircle(share circle: Circle) -> String {
   return `a circle`
@@ -330,14 +369,14 @@ function entrypoint() -> Nothing {
 The compiler stops with:
 
 ```text
-Error: `figure` is a `Circle | Square | Triangle` — it might hold any one of those — but `describeCircle` expects a `Circle` here.
+Error: `figure` is a `Circle or Square or Triangle` — it might hold any one of those — but `describeCircle` expects a `Circle` here.
     ╭─[ main.ynz:21:25 ]
     │
  21 │   return describeCircle(figure)
     │                         ───┬──
     │                            ╰──── might be a different type
     │
-    │ Note: Check which variant it holds first, then use it inside that arm: `when (figure) { is Circle => { … } }` — inside the arm, `figure` is a `Circle`. Handle the other variants in their own `is` arms, or in an `else =>` arm. — A `Circle | Square | Triangle` is a box with a tag saying which variant is inside. Code that expects a plain `Circle` reads the box's bytes as `Circle` fields, which is only right when the tag says `Circle` — for any other variant it reads the wrong bytes, or memory past the box, and can crash. Inside an `is Circle` arm the compiler knows the tag matched, so `figure` is a `Circle` there and can be passed on.
+    │ Note: Check which variant it holds first, then use it inside that arm: `when (figure) { is Circle => { … } }` — inside the arm, `figure` is a `Circle`. Handle the other variants in their own `is` arms, or in an `else =>` arm. — A `Circle or Square or Triangle` is a box with a tag saying which variant is inside. Code that expects a plain `Circle` reads the box's bytes as `Circle` fields, which is only right when the tag says `Circle` — for any other variant it reads the wrong bytes, or memory past the box, and can crash. Inside an `is Circle` arm the compiler knows the tag matched, so `figure` is a `Circle` there and can be passed on.
 ────╯
 ```
 
@@ -346,7 +385,7 @@ Inside `is Circle =>`, `figure` is a `Circle`, so `describeCircle(figure)` compi
 The suggestion changes with what can be checked. An `is` arm checks a name and names a shape variant, so:
 
 - A value that is not a name (`holder.inner`, `pick()`): the error asks you to bind it first, `let checked = holder.inner`, then check `checked`.
-- A variant that is not a shape (`Int`, `String`), or a union with no shape variant (`Map<String, String> | Nothing`): no `is` arm can name the variant, so the error suggests making the receiving function accept the union, or keeping the value as the variant from where it is created.
+- A variant that is not a shape (`Int`, `String`), or a union with no shape variant (`Map<String, String> or Nothing`): no `is` arm can name the variant, so the error suggests making the receiving function accept the union, or keeping the value as the variant from where it is created.
 
 ---
 
@@ -368,7 +407,7 @@ shape Triangle {
   height: Number
 }
 
-shape Figure = Circle | Square | Triangle
+shape Figure = Circle or Square or Triangle
 
 function sidesOf(share figure: Figure) -> Int {
   when (figure) {
@@ -403,11 +442,11 @@ Error: Non-exhaustive union `when` — 1 variant is not handled: Triangle.
 ────╯
 ```
 
-A variant that is not a shape (`Int`, `String`, …) counts too: `is` arms name shape variants only, so for `Circle | Int` the missing `Int` is handled with `else =>`. `Nothing` is the one exemption: in `T | Nothing` a match with only the arms for `T` is complete, because no arm can name `Nothing` and skipping the absent case drops no data.
+A variant that is not a shape (`Int`, `String`, …) counts too: `is` arms name shape variants only, so for `Circle or Int` the missing `Int` is handled with `else =>`. `Nothing` is the one exemption: in `T or Nothing` a match with only the arms for `T` is complete, because no arm can name `Nothing` and skipping the absent case drops no data.
 
 ---
 
-## Write unions with `|`
+## Write unions with `or`
 
 ```ynz
 shape Circle {
@@ -423,7 +462,7 @@ shape Triangle {
   height: Number
 }
 
-shape Figure = Circle | Square | Triangle
+shape Figure = Circle or Square or Triangle
 
 function entrypoint() -> Nothing {
   let triangle: Triangle = { baseLength: 3.0, height: 4.0 }
@@ -438,4 +477,4 @@ Output:
 ok
 ```
 
-Use the `|` symbol between variants.
+Use the word `or` between variants. Writing `Circle | Square` is a compile error that shows the same union written with `or`, and the editor offers a quick-fix. A `|` between two numbers is still the bit operation.

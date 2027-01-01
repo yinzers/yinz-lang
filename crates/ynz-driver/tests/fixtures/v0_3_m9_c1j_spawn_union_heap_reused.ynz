@@ -14,7 +14,7 @@ shape Names {
   label: String
 }
 
-function f(choice: Circle | Names) -> Nothing {
+function f(choice: Circle or Names) -> Nothing {
   wait sleep(100)
   when (choice) {
     is Circle => {
@@ -30,7 +30,7 @@ function f(choice: Circle | Names) -> Nothing {
 
 function launch() -> Nothing {
   let names: Names = { items: [`a`.toUpperCase(), `b`.toUpperCase()], label: `l`.toUpperCase() }
-  let choice: Circle | Names = names
+  let choice: Circle or Names = names
   background f(choice)
   when (choice) {
     is Circle => {

@@ -26,7 +26,7 @@ Yinz uses plain English words for its keywords, and capital letters to mark type
 | `options` | A fixed set of named choices | `options Status { active, banned }` |
 | `base` | A shape that other shapes build on and that you never create directly | `base shape` |
 | `follows` | A shape provides the functions a contract lists (a contract is a list of function signatures) | "Player follows Damageable" |
-| `\|` | A value can be one of several shapes | `Circle \| Square` |
+| `or` | Between shapes, a value can be one of them | `Circle or Square` |
 | `is` | Asks which kind a union value is (a union is a value that can be one of several shapes) | "if shape is Circle" |
 | `function` | Declares a function | `function heal(...)` |
 | `share` and `lend` | How a function uses a value it receives (`share` reads it, `lend` may change it); written in function signatures only | `share player: Player` |

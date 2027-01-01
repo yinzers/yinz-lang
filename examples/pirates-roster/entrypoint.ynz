@@ -421,7 +421,7 @@ shape OnInjuredList {
   injury: String
 }
 
-shape RosterDecision = StartingLineup | OnBench | OnInjuredList
+shape RosterDecision = StartingLineup or OnBench or OnInjuredList
 
 function classifyRoster(decision: RosterDecision) -> String {
   when (decision) {
@@ -718,7 +718,7 @@ shape LocalVenueEvent {
   venue: String
 }
 
-shape PghMarketEvent = StripeDistrictEvent | LocalVenueEvent
+shape PghMarketEvent = StripeDistrictEvent or LocalVenueEvent
 
 function describeMarketEvent(e: PghMarketEvent) -> String {
   when (e) {
@@ -737,7 +737,7 @@ function describeMarketEvent(e: PghMarketEvent) -> String {
 // check_module now calls collect_referenced_names_in_ast_type on alias_ty, so
 // union members are visible to referenced_names even though no function body
 // references them. The driver calls the same check_query path as the unit tests.
-shape RiverEvent = SouthSideEvent | LocalVenueEvent
+shape RiverEvent = SouthSideEvent or LocalVenueEvent
 
 // Pattern 7 — dynamic contract (Bug 2.4).
 // Announceable is imported and used as `dynamic Announceable` in a parameter

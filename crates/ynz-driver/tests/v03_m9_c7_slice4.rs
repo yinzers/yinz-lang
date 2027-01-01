@@ -38,20 +38,20 @@ function entrypoint() -> Nothing {
 
 const THE_REPRODUCER: &str = "
 function entrypoint() -> Nothing {
-  let a: String | Array<Int> = `x`
-  let b: String | Array<Int> = [1, 2]
+  let a: String or Array<Int> = `x`
+  let b: String or Array<Int> = [1, 2]
   print(1)
 }
 ";
 
 const A_UNION_HOLDING_A_CHANNEL: &str = "
-function keep(share value: String | Channel<Int>) -> Int {
+function keep(share value: String or Channel<Int>) -> Int {
   return 1
 }
-function relay(share value: String | Channel<Int>) -> String | Channel<Int> {
+function relay(share value: String or Channel<Int>) -> String or Channel<Int> {
   return value
 }
-function make(flag: Boolean) -> String | Channel<Int> {
+function make(flag: Boolean) -> String or Channel<Int> {
   if (flag) {
     return `hello`
   }
@@ -61,13 +61,13 @@ function make(flag: Boolean) -> String | Channel<Int> {
 function entrypoint() -> Nothing {
   let total: Int = 0
   for (round in range(0, 5)) {
-    let a: String | Channel<Int> = Channel<Int>()
-    let b: String | Channel<Int> = `x${round}`
+    let a: String or Channel<Int> = Channel<Int>()
+    let b: String or Channel<Int> = `x${round}`
     let ch: Channel<Int> = Channel<Int>()
-    let c: String | Channel<Int> = ch
-    let d: String | Channel<Int> = make(false)
-    let e: String | Channel<Int> = make(true)
-    let f: String | Channel<Int> = relay(a)
+    let c: String or Channel<Int> = ch
+    let d: String or Channel<Int> = make(false)
+    let e: String or Channel<Int> = make(true)
+    let f: String or Channel<Int> = relay(a)
     total = total + keep(a) + keep(b) + keep(c) + keep(d) + keep(e) + keep(f)
   }
   print(total)
@@ -76,32 +76,32 @@ function entrypoint() -> Nothing {
 
 const PARAMETER_RETURN_STORE_AND_REASSIGN: &str = "
 shape Holder {
-  held: String | Array<Int>
+  held: String or Array<Int>
   label: String
 }
-function keep(share value: String | Array<Int>) -> Int {
+function keep(share value: String or Array<Int>) -> Int {
   return 1
 }
-function consume(give value: String | Array<Int>) -> Int {
+function consume(give value: String or Array<Int>) -> Int {
   return 2
 }
-function make(flag: Boolean) -> String | Array<Int> {
+function make(flag: Boolean) -> String or Array<Int> {
   if (flag) {
     return `hello`
   }
   return [1, 2, 3]
 }
-function relay(share value: String | Array<Int>) -> String | Array<Int> {
+function relay(share value: String or Array<Int>) -> String or Array<Int> {
   return value
 }
 function entrypoint() -> Nothing {
   let total: Int = 0
   for (round in range(0, 20)) {
-    let a: String | Array<Int> = make(true)
-    let b: String | Array<Int> = make(false)
+    let a: String or Array<Int> = make(true)
+    let b: String or Array<Int> = make(false)
     total = total + keep(a) + keep(b)
-    let c: String | Array<Int> = relay(a)
-    let d: String | Array<Int> = `d${round}`
+    let c: String or Array<Int> = relay(a)
+    let d: String or Array<Int> = `d${round}`
     total = total + consume(d)
     let holder: Holder = { held: b, label: `l${round}` }
     a = make(false)
@@ -115,23 +115,23 @@ const A_SHARED_UNION_RETURNED: &str = "
 shape Circle {
   radius: Int
 }
-function relay(share value: Circle | String) -> Circle | String {
+function relay(share value: Circle or String) -> Circle or String {
   return value
 }
 function entrypoint() -> Nothing {
-  let a: Circle | String = `x${1}`
-  let c: Circle | String = relay(a)
+  let a: Circle or String = `x${1}`
+  let c: Circle or String = relay(a)
   print(1)
 }
 ";
 
 const A_UNION_OF_A_STRING_AND_AN_INT: &str = "
-function keep(share value: String | Int) -> Int {
+function keep(share value: String or Int) -> Int {
   return 1
 }
 function entrypoint() -> Nothing {
-  let a: String | Int = 5
-  let b: String | Int = `x`
+  let a: String or Int = 5
+  let b: String or Int = `x`
   print(keep(a) + keep(b))
 }
 ";
@@ -143,7 +143,7 @@ shape End {
 shape Node {
   value: Int
   label: String
-  next: Node | End
+  next: Node or End
 }
 function entrypoint() -> Nothing {
   let total: Int = 0
@@ -152,7 +152,7 @@ function entrypoint() -> Nothing {
     let tail: End = { flag: false }
     let head: Node = { value: 1, label: `head${round}`, next: stop }
     let second: Node = { value: 9, label: `second${round}`, next: tail }
-    let wrapped: Node | End = second
+    let wrapped: Node or End = second
     head.next = wrapped
     total = total + head.value
   }
@@ -162,34 +162,34 @@ function entrypoint() -> Nothing {
 
 const SUSPENDING_FUNCTIONS_PASS_AND_RETURN_A_HEAP_UNION: &str = "
 shape Holder {
-  held: String | Array<Int>
+  held: String or Array<Int>
   label: String
 }
-function keep(share value: String | Array<Int>) -> Int {
+function keep(share value: String or Array<Int>) -> Int {
   wait sleep(1)
   return 1
 }
-function make(flag: Boolean) -> String | Array<Int> {
+function make(flag: Boolean) -> String or Array<Int> {
   wait sleep(1)
   if (flag) {
     return `hello`
   }
   return [1, 2, 3]
 }
-function take(give value: String | Array<Int>) -> Int {
+function take(give value: String or Array<Int>) -> Int {
   wait sleep(1)
   return 2
 }
-function relay(share value: String | Array<Int>) -> String | Array<Int> {
+function relay(share value: String or Array<Int>) -> String or Array<Int> {
   wait sleep(1)
   return value
 }
 function entrypoint() -> Nothing {
   wait sleep(1)
   wait make(true)
-  let a: String | Array<Int> = `x`
+  let a: String or Array<Int> = `x`
   let first: Int = wait keep(a)
-  let b: String | Array<Int> = [1]
+  let b: String or Array<Int> = [1]
   let second: Int = wait take(b)
   let h: Holder = { held: `s`, label: `l` }
   print(first + second)
@@ -203,12 +203,12 @@ shape End {
 shape Node {
   value: Int
   label: String
-  next: Node | End
+  next: Node or End
 }
-function build(round: Int) -> Node | End {
+function build(round: Int) -> Node or End {
   let tail: End = { flag: false }
   let second: Node = { value: 9, label: `second${round}`, next: tail }
-  let wrapped: Node | End = second
+  let wrapped: Node or End = second
   return wrapped
 }
 function entrypoint() -> Nothing {
@@ -217,7 +217,7 @@ function entrypoint() -> Nothing {
     let stop: End = { flag: true }
     let head: Node = { value: 1, label: `head${round}`, next: stop }
     head.next = build(round)
-    let again: Node | End = build(round)
+    let again: Node or End = build(round)
     total = total + head.value
   }
   print(total)

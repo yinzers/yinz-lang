@@ -323,9 +323,9 @@ shape End {
 shape Node {
   value: Int
   label: String
-  next: Node | End
+  next: Node or End
 }
-function describe(share link: Node | End) -> Int {
+function describe(share link: Node or End) -> Int {
   when (link) {
     is Node => {
       return link.value + link.label.count()
@@ -346,7 +346,7 @@ function entrypoint() -> Nothing {
     let head: Node = { value: 1, label: `head${round}`, next: last }
     let view = head.next
     let second: Node = { value: 9, label: `second${round}`, next: tail }
-    let wrapped: Node | End = second
+    let wrapped: Node or End = second
     head.next = wrapped
     total = total + describe(view)
     let again = head.next
@@ -411,7 +411,7 @@ shape Circle {
 shape Square {
   side: Int
 }
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 function make(index: Int) -> Figure {
   let circle: Circle = { label: `c${index}` }
   let figure: Figure = circle

@@ -134,7 +134,7 @@ function underTest() -> Nothing {
 }", "the last, false check of a `while` condition gives `numbers` on every path out of the loop; a reassignment in the body hid it (High: double give)";
 
     a_union_with_a_non_shape_variant_is_not_exhaustive: "shape Circle { radius: Number }
-shape Pair = Circle | Int
+shape Pair = Circle or Int
 function underTest(pairValue: Pair) -> Int {
   let numbers: Array<Int> = [1, 2, 3]
   eat(numbers)

@@ -14,19 +14,19 @@ shape Big {
   label: String
   count: Int
 }
-function orElse<T>(share value: T | Nothing, share fallback: T) -> T {
+function orElse<T>(share value: T or Nothing, share fallback: T) -> T {
   return fallback
 }
-function firstOf<T>(share first: T | Tiny, share second: T) -> T | Tiny {
+function firstOf<T>(share first: T or Tiny, share second: T) -> T or Tiny {
   return first
 }
 function entrypoint() -> Nothing {
   let big: Big = { label: `hello`, count: 3 }
   let tiny: Tiny = { flag: true }
-  let u: Big | Tiny = big.copy()
-  let v: Big | Tiny = tiny.copy()
-  let w: Big | Tiny | Nothing = big.copy()
-  let x: Big | Tiny = tiny.copy()
+  let u: Big or Tiny = big.copy()
+  let v: Big or Tiny = tiny.copy()
+  let w: Big or Tiny or Nothing = big.copy()
+  let x: Big or Tiny = tiny.copy()
   let out = firstOf(u, v)
   when (out) {
     is Big => {
