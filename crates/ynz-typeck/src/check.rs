@@ -1219,6 +1219,7 @@ pub fn check(
     imported_fn_names: &HashSet<String>,
     kernel_mode: bool,
     no_auto_parallel: bool,
+    unreadable_arm_list_spans: &[SourceSpan],
 ) -> (
     TypedModule,
     MonomorphizationTable,
@@ -1251,6 +1252,7 @@ pub fn check(
             &inferred_returns,
             kernel_mode,
             no_auto_parallel,
+            unreadable_arm_list_spans,
         );
         if worked_out == inferred_returns || passes > function_count {
             typed.inferred_return_types = worked_out.into_iter().collect();
@@ -1278,6 +1280,7 @@ fn check_one_pass(
     inferred_returns: &HashMap<String, Type>,
     kernel_mode: bool,
     no_auto_parallel: bool,
+    unreadable_arm_list_spans: &[SourceSpan],
 ) -> (
     TypedModule,
     MonomorphizationTable,
@@ -1331,6 +1334,7 @@ fn check_one_pass(
         referenced_names: HashSet::new(),
         kernel_mode,
         no_auto_parallel,
+        unreadable_arm_list_spans,
         inside_wait: false,
         inside_background: false,
         current_fn_suspends: false,
@@ -1533,6 +1537,7 @@ pub fn check_with_kernel_mode(
         referenced_names: HashSet::new(),
         kernel_mode: true,
         no_auto_parallel: false,
+        unreadable_arm_list_spans: &[],
         inside_wait: false,
         inside_background: false,
         current_fn_suspends: false,
@@ -2004,6 +2009,7 @@ struct Checker<'b> {
     /// Set from the tracked build-mode input (or by `check_with_kernel_mode`).
     kernel_mode: bool,
     no_auto_parallel: bool,
+    unreadable_arm_list_spans: &'b [SourceSpan],
 
     // ── Flow-sensitive sets (reset per function; persist through if/else branches) ──
     //
@@ -5252,7 +5258,13 @@ impl<'b> Checker<'b> {
                     }
                 })
                 .collect();
-            if else_arm.is_none() {
+            let has_unreadable_arm_list = arms.iter().any(|arm| {
+                self.unreadable_arm_list_spans.iter().any(|unreadable| {
+                    arm.pattern.span.start <= unreadable.start
+                        && unreadable.end <= arm.pattern.span.end
+                })
+            });
+            if else_arm.is_none() && !has_unreadable_arm_list {
                 // Every variant an `is` arm does not name is unhandled, shape or not. Two
                 // exemptions, each because no arm CAN name the variant:
                 //   - `nothing` is the absent case of `T | nothing`; there is no `is nothing`

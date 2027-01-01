@@ -26,6 +26,33 @@ fn medium_when_missing_a_union_variant_names_it() {
 }
 
 #[test]
+fn medium_when_arm_joining_every_union_variant_with_or_gives_one_error_and_no_exhaustiveness_cascade(
+) {
+    let compiled = compile("v0_4_when_or_arm_refused.ynz");
+    assert!(
+        !compiled.success,
+        "an `is A or B =>` arm must be refused:\n{}",
+        compiled.diagnostics
+    );
+    assert_eq!(
+        compiled.diagnostics.matches("Error:").count(),
+        1,
+        "the `or` arm must be the only error, with no follow-up about missing arms:\n{}",
+        compiled.diagnostics
+    );
+    assert!(
+        compiled.diagnostics.contains("one `is` line per case"),
+        "the one error must be the `or` arm error:\n{}",
+        compiled.diagnostics
+    );
+    assert!(
+        !compiled.diagnostics.contains("Non-exhaustive"),
+        "a joined arm must not also report missing arms:\n{}",
+        compiled.diagnostics
+    );
+}
+
+#[test]
 fn medium_when_over_plain_values_without_else_still_needs_a_return_after_it() {
     assert_refused_with(
         "v0_4_when_values_need_return.ynz",

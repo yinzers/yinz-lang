@@ -1,7 +1,7 @@
 use std::{collections::HashSet, sync::Arc};
 
 use ynz_ast::nodes::{ImportDecl, Item, Module};
-use ynz_diagnostics::{Diagnostic, DiagnosticBucket};
+use ynz_diagnostics::{Diagnostic, DiagnosticBucket, DiagnosticKind, SourceSpan};
 use ynz_parser::{parse_query, SourceFile, SourceFileRegistry};
 
 use crate::{
@@ -552,6 +552,12 @@ pub fn check_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Check
         }
     }
 
+    let unreadable_arm_list_spans: Vec<SourceSpan> = parse
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| matches!(diagnostic.kind, Some(DiagnosticKind::OrInWhenArm)))
+        .map(|diagnostic| diagnostic.span.clone())
+        .collect();
     let (typed, mono_table, check_diags, referenced_names) = check(
         &parse.module,
         &merged_sig_table,
@@ -564,6 +570,7 @@ pub fn check_query(db: &dyn SourceFileRegistry, source: SourceFile) -> Arc<Check
         &imported_fn_names,
         kernel_mode_input(db),
         no_auto_parallel_input(db),
+        &unreadable_arm_list_spans,
     );
     for d in check_diags.into_iter() {
         all_diags.push(d);

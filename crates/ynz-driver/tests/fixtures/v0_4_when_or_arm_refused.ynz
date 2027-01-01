@@ -1,0 +1,23 @@
+shape Circle {
+  radius: Int
+}
+
+shape Square {
+  side: Int
+}
+
+shape Figure = Circle or Square
+
+function describe(share figure: Figure) -> Nothing {
+  when (figure) {
+    is Circle or Square => {
+      print(`a round or square figure`)
+    }
+  }
+}
+
+function entrypoint() -> Nothing {
+  let square: Square = { side: 1 }
+  let figure: Figure = square
+  describe(figure)
+}
