@@ -113,7 +113,7 @@ Add the missing arm (`banned =>`) or add an `else =>` default arm.
 
 ## options vs union types
 
-`options` is for a fixed set of named labels (like states or modes). `|` is for when a value can be one of several different shapes with different fields:
+`options` is for a fixed set of named labels (like states or modes). A union (`or`) is for when a value can be one of several different shapes with different fields:
 
 ```ynz
 options Status {
@@ -140,7 +140,7 @@ function entrypoint() -> Nothing {
 }
 ```
 
-Use `options` when the choices are just labels. Use `|` when they have different data shapes. See [Unions](REF-unions.md).
+Use `options` when the choices are just labels. Use a union when they have different data shapes. See [Unions](REF-unions.md).
 
 ---
 

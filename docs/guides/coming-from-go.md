@@ -53,7 +53,7 @@ The table and the traps below follow this list, in this order:
 | Functions | `func (player *Player) Heal(amount int) { }`<br>`func (player Player) Show() string { }` | `function heal(lend self: Player, amount: Int) -> Nothing { }`<br>`function show(share self: Player) -> String { }` |
 | Missing values | `nil`, `*string`<br>`value, found := scores["Alice"]` | `Maybe<String>`, `none`<br>`nickname.value` after `if (nickname.exists()) { }` |
 | Failures | `(int, error)`, `errors.New("...")`<br>`if err != nil { return 0, err }`, `panic("...")` | `function load() -> String errors { }`<br>`content.failed()`, `content.or(...)` |
-| Choosing between kinds of values | `switch circle := outline.(type) { case Circle: ... }`<br>`interface`, `any` | `shape Shape = Circle \| Square`<br>`when (shape) { is Circle => ... }` |
+| Choosing between kinds of values | `switch circle := outline.(type) { case Circle: ... }`<br>`interface`, `any` | `shape Shape = Circle or Square`<br>`when (shape) { is Circle => ... }` |
 | Named value sets | `const ( StatusActive Status = iota; StatusBanned )` | `options Status { active, banned }` |
 | Collections and reading by position | `[]int`, `[3]int`, `map[string]int`<br>`scores[5]` panics; a missing map key gives `0` | `Array<Int>`, `Fixed<Int>`, `Map<String, Int>`<br>`scores[5]` stops the task with an error<br>`hitLeaders[key]` is a `Maybe<Int>` |
 | Numbers | `int`, `int32`, `uint8`, `float64`<br>overflow wraps around silently | `Int`, `Number`, `Float`<br>overflow stops the program |
@@ -413,7 +413,7 @@ function entrypoint() -> Nothing {
 
 ### Choosing between kinds of values: a union of shapes replaces type switches
 
-In Go, a value that can be one of several types is held in an interface, and a type switch picks it apart. Go's compiler does not tell you when a case is missing from the switch. In Yinz, each kind is its own `shape`, and a union joins them with `|`. You check the kind with `is` inside an `if` with one arm per kind. Inside an arm, the value already has the right kind, so you read its fields directly.
+In Go, a value that can be one of several types is held in an interface, and a type switch picks it apart. Go's compiler does not tell you when a case is missing from the switch. In Yinz, each kind is its own `shape`, and a union joins them with `or`. You check the kind with `is` inside an `if` with one arm per kind. Inside an arm, the value already has the right kind, so you read its fields directly.
 
 Go:
 
@@ -744,7 +744,7 @@ function canEnter(score: Int, banned: Boolean, isAdmin: Boolean) -> Boolean {
 }
 ```
 
-A single `|` is for unions, not for "or". Writing `&&`, `||` or `!` is a compile error that names the word to use. `!=` is unchanged.
+A single `|` is the bit operation on numbers, not "or". Writing `&&`, `||` or `!` is a compile error that names the word to use. `!=` is unchanged.
 
 As in Go, `==` never converts types silently, and comparing different types is an error. Go says `mismatched types string and int`:
 
