@@ -254,3 +254,271 @@ These flags are NOT in the v0.1 driver. Do not document them in `--help` until t
 **Trigger**: a user creates a multi-file project where an imported options type is used in a shape field annotation. The workaround produces "not a known type" diagnostic for the imported options type.
 
 **Removal**: when the proper fix ships, `ShapeTable.options_names` and its pre-scan in `collect_shapes` are deleted — they're superseded by the global type registry.
+
+---
+
+## Locked Designs, Not Built
+
+Designs that are decided but have no code. Each is removed from here when it ships and its IMP doc holds it.
+
+### Built-In Test Runner
+
+No user-facing reference page exists: `ynz test`, `setup` / `teardown`, `group` and the assertions have no code. The `test` keyword is reserved in the parser, so test code parses.
+
+#### Built-In, Not a Framework
+
+Testing is part of the language and compiler. No `npm install`, no framework choice, no configuration files for the test runner.
+
+**Why**: Framework fatigue is real. Every JavaScript project starts with "which test framework?" — Jest, Vitest, Mocha, Jasmine, tap. Built-in testing eliminates the choice, eliminates the config, and means `ynz test` always works in any project.
+
+**Precedent**: Go's `go test`, Rust's `cargo test`, Zig's `zig test`. Compiled languages that build testing in get better adoption because starting a project with tests has zero friction.
+
+**Test files** end in `.test.ynz` and live next to the code they test (`models/player.ynz` beside `models/player.test.ynz`). A test file imports what it tests with the usual backtick import path.
+
+**The command line.** `ynz test` runs every test in the project; `ynz test players` runs the tests whose file path, group name or description contains `players`; `ynz test --watch` reruns when a file changes; `--serial` and `--parallel N` are described under "Parallelization" below.
+
+#### ``test `description` { }`` Keyword
+
+Test functions use a dedicated `test` keyword with a backtick string description (Yinz has one string form), not a function named `testSomething` or a callback passed to a `describe()` function.
+
+**The name is a string description**: readable English sentences produce readable output, and ``test `new player has full health` `` can be read by non-developers.
+
+**`test` is its own keyword, not `function`**: test functions are discovered and run by the test runner, not called by other code. `test` reads like English: "test: new player has full health."
+
+#### Assertions as Functions, Not Methods
+
+`assert(condition)`, `assertEqual(actual, expected)` — standalone functions, not chained methods. The set:
+
+```ynz
+assert(condition)                     // fails if condition is false
+assertEqual(actual, expected)         // fails if not equal — shows the difference
+assertNotEqual(actual, expected)      // fails if equal
+assertGreaterThan(actual, expected)   // fails if actual <= expected
+assertLessThan(actual, expected)      // fails if actual >= expected
+assertContains(collection, item)      // fails if collection doesn't have item
+assertFails(expression)               // fails if expression does NOT fail with an error
+assertPanics(expression)              // fails if expression does NOT panic
+```
+
+`assertEqual(player.health, 100)` reads like an English instruction and follows the language's step-by-step-over-chaining rule (Golden Rule 9).
+
+#### Setup and Teardown — `setup` / `teardown` keywords
+
+Per-test setup runs before each test; per-test teardown runs after each test. Per-file scope uses the `file` modifier — runs once per file regardless of test count.
+
+```ynz
+setup file {
+  db.connect(`test-database`)
+}
+
+teardown file {
+  db.disconnect()
+}
+
+setup {
+  db.clearTables()                // runs before EACH test in this file
+}
+
+teardown {
+  // runs after each test
+}
+
+test `creates a user` {
+  // ...
+}
+```
+
+**Scope hierarchy:** file → group → test.
+- `setup file` runs once before any test in the file
+- `setup` inside a `group` runs before each test in that group
+- `setup` at file level (outside a group) runs before each ungrouped test AND before each test inside any group
+- `teardown` mirrors `setup` semantics in reverse order
+
+**Why `setup` / `teardown` over `beforeEach` / `afterEach`**: Plain English. Matches Golden Rule 5 (human-readable over jargon). A jr dev reads "setup the test environment" / "tear down the test environment" without needing prior context.
+
+**Why parameterless**: Most tests don't need test metadata (current test name, etc.) inside setup.
+
+#### Groups — Optional, Single-Level, No Nesting
+
+Tests can be grouped with ``group `name` { ... }`` blocks. Groups are single-level only — nesting is a compile error:
+
+```ynz
+group `outer` {
+  group `inner` {        // COMPILE ERROR: Cannot nest groups.
+    // ...               //                Use one level per file. Split into
+  }                      //                multiple test files if needed.
+}
+```
+
+```ynz
+group `user creation` {
+  setup {
+    db.clearTables()
+  }
+
+  test `creates a user with valid input` { ... }
+  test `rejects invalid email` { ... }
+}
+
+group `user queries` {
+  setup {
+    db.clearTables()
+    db.seed(`users`, testFixtures)
+  }
+
+  test `finds user by id` { ... }
+}
+
+test `schema validation passes` {           // ungrouped, at file level
+  // ...
+}
+```
+
+**Why single-level**:
+- **Rule 9 spirit** — Yinz rejects deep method chaining because nested code is hard to scan. Same applies to test structure.
+- **Setup/teardown scope is unambiguous** — file → group → test. Three clear layers. With nestable groups, "which setup runs?" becomes a question that requires reading the whole file.
+- **Yinz isn't trying to be Jest** — JS test frameworks went nestable because their syntax trees are flexible and the community wanted maximum structure. Yinz is opinionated. One level is enough for any properly-sized test file; if you need more structure, split into multiple files.
+
+**Why allow groups at all (vs file-as-group only)**: Real test files often have 2-3 logical sections (creation, queries, deletion). Forcing one-group-per-file means artificial file proliferation or no logical grouping anywhere. Optional groups give the structure without forcing it.
+
+**Filter behavior (`ynz test FILTER`):** Substring match against file paths, group names, AND test descriptions. All matching tests run; no count limit.
+
+#### `assertFails` and `assertPanics` — Separate Concerns
+
+Two distinct assertions, each tight in what they report:
+
+```ynz
+// Reports ONLY an `errors` failure of the wrapped expression.
+// A panic in it stops the test.
+let error = assertFails(createUser({ email: `not-an-email` }))
+assert(error.message.contains(`invalid email`))
+
+// Runs the wrapped expression in its own isolated task and reports ONLY a panic of that task.
+// An `errors` failure is not a panic and is not reported.
+let panic = assertPanics(averageScore(totalScore, 0))
+assert(panic.message.contains(`division by zero`))
+```
+
+`assertPanics` does not recover a panic inside the test's own function. The wrapped expression runs as a task of its own (the same isolation every task has), the panic ends only that task, and the test runner, which supervises the task at its boundary, hands the failure back as a value. If the task ends without a panic, the assertion fails.
+
+**Why two functions instead of one:**
+
+A single assertion that accepted BOTH errors and panics would silently count a panic from a typo in the test code as "yes it failed as expected." Test passes; production bug ships. **Bad.**
+
+By separating: a panic from a test bug outside `assertPanics` ALWAYS stops the test and reaches the test runner with its full stack trace. The dev sees exactly where the test broke. Debuggability stays high.
+
+**Return shape (both):**
+- `.message` — error or panic message
+- `.trace` — call path
+- `.source` — `{ file, line }` of origin
+
+**Test functions do NOT need to be marked `errors`.** `assertFails` handles its own scope — the error stops flowing up out of the wrapped expression and nowhere else. The test function itself remains a normal function.
+
+**Compile error for unhandled `errors` calls in tests:**
+
+```ynz
+test `should fail on bad input` {
+  let user = createUser({ email: `bad` })   // createUser is errors
+  // COMPILE ERROR: createUser() can fail but this test is not handling the error.
+  //                Either wrap it in assertFails() to verify the failure:
+  //                  let error = assertFails(createUser({ email: `bad` }))
+  //                Or handle the error explicitly with .failed() / .or().
+}
+```
+
+#### Parallelization — Files Parallel, Tests Sequential
+
+By default:
+- **Files run in parallel** — `users.test.ynz` and `orders.test.ynz` run as separate tasks at the same time
+- **Tests within a file run sequentially** — setup/teardown ordering depends on this
+
+**Flags:**
+- `ynz test --serial` forces all-serial execution (one test at a time, one file at a time) — debugging aid for flaky tests
+- `ynz test --parallel N` caps parallel file count at N (default: number of CPU cores)
+
+**Why files-parallel + tests-sequential is the default:**
+
+- The file is the natural parallelism unit (per group scope decision above)
+- Within-file parallelism would race on `setup`/`teardown` per-test ordering
+- Files naturally have isolated state (each `setup file { db.connect(...) }` opens its own connection)
+- Auto-parallelization does not apply directly — it analyzes pure-code dependencies, but tests touch external state the compiler can't see
+
+Users are responsible for test isolation — the runner does NOT auto-sandbox files (no isolated DB schemas per file, etc.). The typical pattern is for `setup file` to scope its own state.
+
+#### Output Philosophy — Compiler-as-Teacher
+
+Test failure output shows the exact line, the diff, and a hint about what might be wrong. Same philosophy as compiler error messages — every diagnostic follows the WHAT / WHAT-INSTEAD / WHY format per [`docs/reference/REF-teaching-mission.md`](../../reference/REF-teaching-mission.md).
+
+**Why**: A test that fails with "AssertionError" and a stack trace is useless for someone who has never programmed. A test that shows `Expected: 70, Actual: 100` and suggests "did you pass player correctly?" teaches at the moment of failure.
+
+Output mirrors source structure (file → group → tests):
+
+```
+users.test.ynz
+  user creation
+    ✓ creates a user with valid input         (3ms)
+    ✓ rejects invalid email                   (1ms)
+  user queries
+    ✓ finds user by id                        (2ms)
+  ✓ schema validation passes                  (1ms)
+
+Tests: 47 passed, 0 failed, 47 total
+Time:  0.3s
+```
+
+A failing test prints the expected and actual values, the failing line and a hint:
+
+```
+  ✗ schema validation passes                  (1ms)
+
+    FAILED: schema validation passes
+
+      Expected: schema.valid() == true
+      Actual:   schema.valid() == false
+
+      users.test.ynz line 42:
+        let schema = loadSchema(`users`)
+        assert(schema.valid() == true)
+
+      Hint: loadSchema() returned a schema that failed validation —
+            check the test fixture or the schema file itself.
+
+Tests: 46 passed, 1 failed, 47 total
+```
+
+### Dispatch Hints and Lint
+
+The built dispatch design and its compile errors are in [`IMP-type-system.md`](../implementation/IMP-type-system.md). The muted hints and the lint below have no code in the compiler. Each text is the same on every surface that shows it (compiler error, IDE hover, lint).
+
+#### Static dispatch: neutral muted hint
+
+```ynz
+let best = findMax(players)        // muted: // static dispatch (T = Player)
+```
+
+Hover tooltip:
+- **WHAT**: Yinz made a version of `findMax` just for `Player`, and `compare()` is called directly inside it.
+- **WHAT INSTEAD**: to keep different shapes in one array, give them a contract with no `Self` after the first parameter (for example `draw(self)`) and declare `Array<dynamic ThatContract>`.
+- **WHY**: Yinz knew which shape this call gets, so there is no lookup at run time.
+
+#### Dynamic dispatch: cautionary muted hint (red-tinted)
+
+```ynz
+widget.draw()   // muted (red-tinted): // dynamic dispatch — looks up draw each call
+```
+
+Hover tooltip:
+- **WHAT**: this call looks up `draw` while the program runs, because `widget` is a `dynamic Drawable` and the shape behind it can be different each time.
+- **WHAT INSTEAD**: if every value is a `Button`, declare `Array<Button>` and `draw` is called directly.
+- **WHY**: you wrote `dynamic Drawable` so one array can hold buttons and sliders, and that costs one extra lookup for every call to `draw`.
+
+#### Lint when `dynamic` could have been static
+
+```ynz
+let things: Array<dynamic Drawable> = []   // yellow squiggle from `prefer-static-dispatch-when-one-shape`
+things.add(button1)
+things.add(button2)
+// Every item is a Button. The dynamic form is not needed.
+```
+
+The lint fires when the compiler proves the `dynamic` collection only ever holds one shape. Suggested fix: change to `Array<Button>`.

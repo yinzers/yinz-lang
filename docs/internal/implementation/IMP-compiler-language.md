@@ -45,7 +45,7 @@ The cost is more parser code than a declared grammar; the error-message quality 
 
 The compiler binary ships two frontends:
 
-1. **`ynz` CLI:** `ynz build`, `ynz run`, `ynz fmt` and `ynz watch` ship; `ynz test` is designed, not built ([`SCRATCH-future-testing.md`](../scratchpad/SCRATCH-future-testing.md)).
+1. **`ynz` CLI:** `ynz build`, `ynz run`, `ynz fmt` and `ynz watch` ship; `ynz test` is designed, not built ([`SCRATCH-open-questions.md`](../scratchpad/SCRATCH-open-questions.md#built-in-test-runner)).
 2. **`ynz-lsp`:** the language server for editors (autocomplete, hover, go-to-definition, rename, inline errors).
 
 Both run the same work (parse, type-check, analyze). Salsa is a demand-driven query framework: queries such as `parse(file_id) -> AST` and `type_of(node_id) -> Type` are memoized and their dependents are invalidated when inputs change. One code path serves both frontends, so the LSP exposes existing queries over JSON-RPC and no second pipeline exists. Salsa is in from day 1; adding it later would be a large retrofit.

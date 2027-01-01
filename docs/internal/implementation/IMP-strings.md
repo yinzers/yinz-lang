@@ -17,7 +17,7 @@ User spec: [`docs/reference/REF-strings.md`](../../reference/REF-strings.md) (in
 
 This file locks the internal encoding and the SIMD strategy for the built-in `String` type, and records how string memory is owned and released. The user-facing API (`.byteAt()`, `.get()` by code point, `.graphemeAt()`, `.count()`/`.byteCount()`/`.graphemeCount()`) is in [`docs/internal/implementation/IMP-collections.md`](IMP-collections.md) "String Methods" and [`docs/reference/REF-strings.md`](../../reference/REF-strings.md).
 
-The 24-byte inline-or-heap layout, the NFC-known flag and the locale-aware case functions are designs with no code: [`SCRATCH-future-string-layout.md`](../scratchpad/SCRATCH-future-string-layout.md).
+The 24-byte inline-or-heap layout, the NFC-known flag and the locale-aware case functions are designs with no code: [`SCRATCH-future-string-ptr-len-overhaul.md`](../scratchpad/SCRATCH-future-string-ptr-len-overhaul.md#inline-or-heap-layout-nfc-flag-locale-case-and-scalar-fallback-ci-locked-not-built).
 
 ---
 

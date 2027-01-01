@@ -182,7 +182,7 @@ Only when heterogeneity is the feature:
 
 ### Teaching surfaces
 
-The compile errors under "Compile errors" are built (`crates/ynz-typeck/src/dynamic_use.rs`). The muted hints for both dispatch cases and the `dynamic`-could-have-been-static lint have no code: [`SCRATCH-future-dispatch-hints.md`](../scratchpad/SCRATCH-future-dispatch-hints.md). Each text is the same on every surface that shows it (compiler error, IDE hover, lint), and uses plain words ("a version of the function for each shape", "lookup").
+The compile errors under "Compile errors" are built (`crates/ynz-typeck/src/dynamic_use.rs`). The muted hints for both dispatch cases and the `dynamic`-could-have-been-static lint have no code: [`SCRATCH-open-questions.md`](../scratchpad/SCRATCH-open-questions.md#dispatch-hints-and-lint). Each text is the same on every surface that shows it (compiler error, IDE hover, lint), and uses plain words ("a version of the function for each shape", "lookup").
 
 #### Compile errors
 
@@ -272,7 +272,7 @@ All diagnostics follow what / what-instead / why and use plain words ("a version
 
 ### Auto-promotion (per [`.claude/rules/auto-promotion.md`](../../../.claude/rules/auto-promotion.md))
 
-Codegen only: when the compiler proves the concrete type at a call site, it emits the static-dispatch version. There is no lint, because the user wrote ordinary generic code. The muted hint that confirms the pick is in [`SCRATCH-future-dispatch-hints.md`](../scratchpad/SCRATCH-future-dispatch-hints.md).
+Codegen only: when the compiler proves the concrete type at a call site, it emits the static-dispatch version. There is no lint, because the user wrote ordinary generic code. The muted hint that confirms the pick is in [`SCRATCH-open-questions.md`](../scratchpad/SCRATCH-open-questions.md#dispatch-hints-and-lint).
 
 ### Dynamic dispatch — when and how
 
@@ -303,7 +303,7 @@ Codegen only: when the compiler proves the concrete type at a call site, it emit
 **Auto-promotion checklist (per `.claude/rules/auto-promotion.md`).**
 - **Stricter or faster form the compiler can prove fits:** a direct call with no table lookup, when one shape alone can reach a call site. It is provable for a local binding or an `Array` that only ever receives one shape within one function, and for a parameter only by whole-program analysis, which runs in release builds only (compile speed).
 - **Codegen promotion: considered omission.** The user wrote `dynamic`, and the rule for explicit syntax says an explicit form that pins the slower choice is respected, not rewritten. Overriding it would also make the compiled call differ from the written type.
-- **Surfaces that apply:** the IDE hint and the Tier 3 lint, both without code ([`SCRATCH-future-dispatch-hints.md`](../scratchpad/SCRATCH-future-dispatch-hints.md)). There is no codegen surface, for the reason above, so the lint is the one place the difference shows. The explicit form is typeable (`Array<Button>`), so the hint offers it.
+- **Surfaces that apply:** the IDE hint and the Tier 3 lint, both without code ([`SCRATCH-open-questions.md`](../scratchpad/SCRATCH-open-questions.md#dispatch-hints-and-lint)). There is no codegen surface, for the reason above, so the lint is the one place the difference shows. The explicit form is typeable (`Array<Button>`), so the hint offers it.
 - **Lint rule:** `prefer-static-dispatch-when-one-shape`.
 - **Teaching errors when the proof or the contract fails:** the compile errors above.
 - **Overrides.** Force the static pick: write the concrete shape (`Array<Button>`); existing syntax, nothing added. Force the dynamic pick: `dynamic Contract` already is that. Forcing a static call on a value whose shape is unknown is impossible, and forcing dynamic on a `Self` contract is refused (no run-time check). Kernel mode: the pair and table are constants and the release is the shape's own, so `dynamic` adds no runtime dependency.
