@@ -96,7 +96,10 @@ function entrypoint() -> Nothing {
   print(classifyBatter(280))   // .280 — solid
   print(classifyBatter(250))   // .250 — slumping (>=230 but <270)
   print(classifyBatter(180))   // .180 — needs the minors
-  // Multi-case if (M3 match form with else => catch-all)
+  print(isEverydayStarter(280, 140, false))   // hitting well, plays a lot, healthy — true
+  print(isEverydayStarter(280, 140, true))    // injured, so he does not start — false
+  print(needsRest(210, true))                 // injured — true
+  // `when` (M3 match form with else => catch-all)
   const tier = lineupSlot(3)
   print(tier)
   // while loop — count down outs in an inning
@@ -150,10 +153,10 @@ function entrypoint() -> Nothing {
   print(hitLeaders.count())
   // ────── M6: options + unions + narrowing ──────
   print(`M6 — options, unions, narrowing:`)
-  // Options: lineup status — declaration + value use + multi-case
+  // Options: lineup status — declaration + value use + `when`
   let slot: LineupStatus = LineupStatus.starting
   print(slot.toString())
-  if (slot) {
+  when (slot) {
     starting => {
       print(`starting lineup`)
     }
@@ -322,10 +325,20 @@ function classifyBatter(avgThousandths: Int) -> String {
   return `headed for the minors`
 }
 
-// Multi-case `if (value) { arms => ... else => ... }` for lineup slot description.
+// A batter starts every day when he hits well, has played a lot and is not hurt.
+function isEverydayStarter(avgThousandths: Int, gamesPlayed: Int, injured: Boolean) -> Boolean {
+  return avgThousandths >= 270 and gamesPlayed >= 100 and not injured
+}
+
+// A batter sits when he is hurt or has played too many games in a row.
+function needsRest(gamesPlayed: Int, injured: Boolean) -> Boolean {
+  return injured or gamesPlayed > 200
+}
+
+// The `when (value) { arms => ... else => ... }` for lineup slot description.
 function lineupSlot(spot: Int) -> String {
-  // Multi-case form — each arm is a value pattern; `else =>` is the catch-all
-  if (spot) {
+  // `when` form — each arm is a value pattern; `else =>` is the catch-all
+  when (spot) {
     1 => {
       return `leadoff`
     }
@@ -342,7 +355,6 @@ function lineupSlot(spot: Int) -> String {
       return `middle of the order`
     }
   }
-  return `unknown`  // unreachable but typeck requires every path returns
 }
 
 // Classic recursive fib — exercises user-defined function with int param + recursion.
@@ -412,7 +424,7 @@ shape OnInjuredList {
 shape RosterDecision = StartingLineup | OnBench | OnInjuredList
 
 function classifyRoster(decision: RosterDecision) -> String {
-  if (decision) {
+  when (decision) {
     is StartingLineup => {
       return `PLAYING`
     }
@@ -423,7 +435,6 @@ function classifyRoster(decision: RosterDecision) -> String {
       return `IL`
     }
   }
-  return `UNKNOWN`
 }
 
 function firstOrDefault(share nums: Array<Int>) -> Int {
@@ -671,7 +682,7 @@ function recordPittsburghAnalytics(event: String) -> Nothing {
 //
 // Pattern map (import → AST position exercised in this file):
 //   ScheduleDay         → options-variant access  (Bug 1: Timeframe.fiveMinute repro)
-//   StripeDistrictEvent → is-narrowing             (Bug 2.1: multi-case if arm)
+//   StripeDistrictEvent → is-narrowing             (Bug 2.1: `when` arm)
 //   Announceable        → dynamic contract         (Bug 2.4: dynamic Announceable param)
 //   ScheduleDay         → shape field-type         (Bug 2.3: field: ScheduleDay in ShapeDecl)
 //   ScheduleDay         → module-const type        (Bug 2.3: const …: ScheduleDay = …)
@@ -700,7 +711,7 @@ function showOpeningDay() -> Nothing {
 }
 
 // Pattern 2 — is-narrowing (Bug 2.1).
-// StripeDistrictEvent is imported and used only via the multi-case `is` arm.
+// StripeDistrictEvent is imported and used only via the `when` `is` arm.
 // A local shape provides the other union arm; StripeDistrictEvent is the arm
 // whose name is tracked via check_is_arm_pattern (the fixed path).
 shape LocalVenueEvent {
@@ -710,7 +721,7 @@ shape LocalVenueEvent {
 shape PghMarketEvent = StripeDistrictEvent | LocalVenueEvent
 
 function describeMarketEvent(e: PghMarketEvent) -> String {
-  if (e) {
+  when (e) {
     is StripeDistrictEvent => {
       return `Strip District vendor stand`
     }
@@ -718,7 +729,6 @@ function describeMarketEvent(e: PghMarketEvent) -> String {
       return `other Pittsburgh venue`
     }
   }
-  return `unknown`
 }
 
 // Pattern 9 — union-alias RHS member.
@@ -747,12 +757,6 @@ shape ScheduleSlot {
   runsScored: Int
   opponent: String
 }
-
-// Pattern 6 — module-const type annotation (Bug 2.3).
-// ScheduleDay appears as both the type annotation and the initializer value,
-// exercising the check_module ConstDecl arm's collect_referenced_names_in_ast_type
-// and collect_referenced_names_in_expr walks added for Bug 2.3.
-export const openingDaySlot: ScheduleDay = ScheduleDay.home
 
 // Pattern 8 — generic shape with concrete imported field type (Bug 2.5).
 // StatCategory is imported from utils/math_extra and used as a concrete field

@@ -30,7 +30,7 @@ export function peekMore(share self: Child) -> Int {
 
 export function peekExtra(share self: Child) -> String {
   let slot: Big | Int = self.extra
-  if (slot) {
+  when (slot) {
     is Big => {
       return `big ${slot.label}`
     }
@@ -38,5 +38,4 @@ export function peekExtra(share self: Child) -> String {
       return `other`
     }
   }
-  return `none`
 }

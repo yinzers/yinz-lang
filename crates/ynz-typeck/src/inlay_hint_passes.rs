@@ -37,7 +37,7 @@ use ynz_parser::{parse_query, SourceFile, SourceFileRegistry};
 use crate::{
     generics::GenericFnTable,
     intrinsics::PrimitiveIntrinsicTable,
-    queries::{check_query, module_signatures_query},
+    queries::{check_query, cpu_promotion_query, module_signatures_query},
     signatures::{build_effective_suspend_set, FunctionSig, SignatureTable},
     types::{is_trivially_copyable, type_name, Type},
 };
@@ -137,6 +137,7 @@ pub enum PromotionKind {
     ArrayToFixed,
     /// `let` → `const` (binding never reassigned or mutated).
     LetToConst,
+    MapToShape,
 }
 
 /// Auto-promotion opportunity for a `let` binding.
@@ -157,6 +158,7 @@ pub struct PromotionHint {
     /// synthesizes (the loop variables of `for` destructuring and map loops),
     /// or a future inferred-array promotion with no annotation to rewrite.
     pub keyword_span: Option<SourceSpan>,
+    pub rewrite_edits: Vec<crate::static_key_map_rewrite::TextRewrite>,
 }
 
 /// Byte range of the `let` keyword that starts the statement at `stmt_start`,
@@ -1258,8 +1260,46 @@ pub fn array_to_fixed_promotion_hints(
                     kind: PromotionKind::ArrayToFixed,
                     label: "// promoted to fixed — never grown".to_string(),
                     keyword_span: Some(promoted.array_keyword_span),
+                    rewrite_edits: Vec::new(),
                 });
             }
+        }
+    }
+    hints
+}
+
+#[salsa::tracked]
+pub fn map_to_shape_promotion_hints(
+    db: &dyn SourceFileRegistry,
+    source: SourceFile,
+) -> Vec<PromotionHint> {
+    let parse = parse_query(db, source);
+    let text = source.text(db);
+    let promotion = cpu_promotion_query(db, source);
+    let state_machine_functions = promotion.hosts.pausing_when_auto_parallel_is_on();
+    let mut hints = Vec::new();
+    for item in &parse.module.items {
+        let Item::Function(function) = item else {
+            continue;
+        };
+        if state_machine_functions.contains(&function.name) {
+            continue;
+        }
+        for promoted in crate::static_key_map::promoted_static_key_maps_of_function(function) {
+            let Some(rewrite) = crate::static_key_map_rewrite::shape_rewrite_of(&text, &promoted)
+            else {
+                continue;
+            };
+            hints.push(PromotionHint {
+                position: hint_position_end_of_stmt_or_before_comment(
+                    &text,
+                    promoted.let_span.start,
+                ),
+                kind: PromotionKind::MapToShape,
+                label: "// promoted to shape — only its written keys are used".to_string(),
+                keyword_span: Some(promoted.map_keyword_span),
+                rewrite_edits: rewrite.edits,
+            });
         }
     }
     hints
@@ -1341,6 +1381,7 @@ fn let_to_const_hint_for_stmt(
         kind: PromotionKind::LetToConst,
         label: "// effectively const — never reassigned".to_string(),
         keyword_span: let_keyword_span(text, &span.file, span.start),
+        rewrite_edits: Vec::new(),
     })
 }
 
@@ -1735,7 +1776,13 @@ fn collect_background_routing_hints_block(
 ) {
     for_each_stmt_deep(block, &mut |stmt| {
         if let Stmt::Expr(Expr::Background(inner, bg_span)) = stmt {
-            emit_background_routing_hint(inner, bg_span, suspends_set, out);
+            emit_background_routing_hint(
+                inner,
+                bg_span,
+                suspends_set,
+                ExitBehavior::ProgramWaits,
+                out,
+            );
             // Recurse into the inner call's args for nested background/wait sites.
             collect_background_routing_hints_expr(inner, suspends_set, out);
         } else {
@@ -1746,11 +1793,18 @@ fn collect_background_routing_hints_block(
     });
 }
 
+#[derive(Clone, Copy)]
+enum ExitBehavior {
+    ProgramWaits,
+    Unstated,
+}
+
 /// Emit a `BackgroundRoutingHint` for a `background inner` spawn site.
 fn emit_background_routing_hint(
     inner: &Expr,
     bg_span: &SourceSpan,
     suspends_set: &HashSet<String>,
+    exit_behavior: ExitBehavior,
     out: &mut Vec<BackgroundRoutingHint>,
 ) {
     let callee_name = match inner {
@@ -1773,6 +1827,11 @@ fn emit_background_routing_hint(
         "// routed to CPU pool — no may-block calls in call graph".to_string()
     };
 
+    let label = match exit_behavior {
+        ExitBehavior::ProgramWaits => format!("{label}; the program waits for it at exit"),
+        ExitBehavior::Unstated => label,
+    };
+
     out.push(BackgroundRoutingHint {
         position: bg_span.end,
         label,
@@ -1792,7 +1851,7 @@ fn collect_background_routing_hints_expr(
 ) {
     match expr {
         Expr::Background(inner, bg_span) => {
-            emit_background_routing_hint(inner, bg_span, suspends_set, out);
+            emit_background_routing_hint(inner, bg_span, suspends_set, ExitBehavior::Unstated, out);
             collect_background_routing_hints_expr(inner, suspends_set, out);
         }
         Expr::Wait(inner, _) => {

@@ -1,0 +1,24 @@
+options Mood {
+  happy
+  sad
+}
+
+function slowScore(mood: Mood) -> Int {
+  when (mood) {
+    happy => {
+      sleep(1)
+      return 10
+    }
+    sad => {
+      sleep(1)
+      return 0
+    }
+  }
+}
+
+function entrypoint() -> Nothing {
+  let sadScore = slowScore(Mood.sad)
+  print(sadScore)
+  let happyScore = slowScore(Mood.happy)
+  print(happyScore)
+}

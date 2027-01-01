@@ -13,7 +13,7 @@ shape Square {
 shape Figure = Circle | Square
 
 function describe(figure: Figure) -> String {
-  if (figure) {
+  when (figure) {
     is Circle => {
       return `circle`
     }
@@ -21,7 +21,6 @@ function describe(figure: Figure) -> String {
       return `square`
     }
   }
-  return `unknown`
 }
 
 function entrypoint() -> Nothing {

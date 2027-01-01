@@ -154,8 +154,10 @@ token_cases! {
     not_eq_is_one_token: "!=" => [Token::NotEq];
     lt_eq_is_one_token: "<=" => [Token::LtEq];
     gt_eq_is_one_token: ">=" => [Token::GtEq];
-    amp_amp_is_one_token: "&&" => [Token::AmpAmp];
-    pipe_pipe_is_one_token: "||" => [Token::PipePipe];
+    and_is_a_keyword_token: "and" => [Token::And];
+    or_is_a_keyword_token: "or" => [Token::Or];
+    not_is_a_keyword_token: "not" => [Token::Not];
+    when_is_a_keyword_token: "when" => [Token::When];
     shift_left_is_one_token: "<<" => [Token::LtLt];
     shift_right_is_one_token: ">>" => [Token::GtGt];
     fat_arrow_is_one_token: "=>" => [Token::FatArrow];
@@ -303,6 +305,13 @@ diagnostic_cases! {
     increment_plus_plus: "x++" => 1, says what "++";
     decrement_minus_minus: "x--" => 1, says what "--";
 
+    boolean_symbol_double_amp: "a && b" => 1,
+        says what_instead "Write `and`", recovers_with Token::And;
+    boolean_symbol_double_pipe: "a || b" => 1,
+        says what_instead "Write `or`", recovers_with Token::Or;
+    boolean_symbol_bang: "!banned" => 1,
+        says what_instead "Write `not`", recovers_with Token::Not;
+
     // ── foreign-character handlers (teaching-surfaces.md: one case per handler) ─
     foreign_double_quote_string: r#""hello""# => 1,
         says what "Double-quoted", recovers_with Token::BacktickString(vec![]);
@@ -343,9 +352,9 @@ diagnostic_cases! {
     banned_keyword_abstract: "abstract" => 1,
         says what_instead "base shape", recovers_with Token::Identifier("abstract".into());
     banned_keyword_match: "match" => 1,
-        says what_instead "if", recovers_with Token::Identifier("match".into());
+        says what_instead "when (x)", recovers_with Token::Identifier("match".into());
     banned_keyword_switch: "switch" => 1,
-        says what_instead "if", recovers_with Token::Identifier("switch".into());
+        says what_instead "when (x)", recovers_with Token::Identifier("switch".into());
     banned_keyword_async: "async function foo() -> Nothing {}" => 1,
         says what_instead "wait", recovers_with Token::Identifier("async".into());
     banned_keyword_pub: "pub function foo() -> Nothing {}" => 1,
@@ -381,10 +390,10 @@ snapshot_cases! {
   let active = true
   print(price)
   print(count * count - 1)
-  print(active && (count > 0))
+  print(active and (count > 0))
 }"#;
     realistic_control_flow_program: "m3_token_stream",
-        "function fib(n: Int) -> Int {\n  if (n < 2) {\n    return n\n  }\n  return fib(n - 1) + fib(n - 2)\n}\n\nfunction entrypoint() -> Nothing {\n  let result = fib(10)\n  while (result > 0) {\n    result = result - 1\n  }\n  for (i in range(0, 5)) {\n    if (i) {\n      0 => print(`zero`)\n      else => print(`nonzero`)\n    }\n  }\n}";
+        "function fib(n: Int) -> Int {\n  if (n < 2) {\n    return n\n  }\n  return fib(n - 1) + fib(n - 2)\n}\n\nfunction entrypoint() -> Nothing {\n  let result = fib(10)\n  while (result > 0) {\n    result = result - 1\n  }\n  for (i in range(0, 5)) {\n    when (i) {\n      0 => print(`zero`)\n      else => print(`nonzero`)\n    }\n  }\n}";
     realistic_shape_program: "m4_token_stream",
         "base shape Entity {\n  name: String\n}\n\nshape Player extends Entity follows Damageable {\n  hidden cache: Int\n}\n\nfunction greet(share self: Player) -> String {\n  return self.name\n}\n\nfunction example() -> Nothing {\n  let p: Player = { name: `Patrick`, cache: 0 }\n  let d: dynamic Damageable = p\n  print(greet(p))\n}";
 }

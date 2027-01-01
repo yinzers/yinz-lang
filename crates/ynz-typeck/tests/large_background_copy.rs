@@ -34,7 +34,7 @@ macro_rules! large_background_copy_case {
             let warnings = large_copy_warnings($entrypoint_body);
             assert_eq!(warnings.len(), $expected_warnings, "got: {warnings:#?}");
             for warning in &warnings {
-                assert_eq!(warning.severity, Severity::Warning);
+                assert_eq!(warning.severity, Severity::Suggestion);
                 assert!(
                     warning
                         .what

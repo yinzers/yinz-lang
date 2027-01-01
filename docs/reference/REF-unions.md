@@ -74,7 +74,7 @@ shape Triangle {
 shape Figure = Circle | Square | Triangle
 
 function getArea(share figure: Figure) -> Number {
-  if (figure) {
+  when (figure) {
     is Circle => {
       return figure.radius * figure.radius * 3.14159
     }
@@ -85,7 +85,6 @@ function getArea(share figure: Figure) -> Number {
       return (figure.baseLength * figure.height) / 2.0
     }
   }
-  return 0.0
 }
 
 function entrypoint() -> Nothing {
@@ -106,6 +105,97 @@ After `is Circle`, the compiler knows `figure` is a `Circle`. Use `.radius` dire
 
 A function that returns a value needs a `return` after the `if`, even when every variant has its own arm. The compiler does not count the arms as a return on every path.
 
+### Checking one type with `is` in the condition
+
+When you only care about one type, ask with `is` right in the `if` condition. Inside the body, the value is that type:
+
+```ynz
+shape Circle {
+  radius: Number
+}
+
+shape Square {
+  side: Number
+}
+
+shape Figure = Circle | Square
+
+function entrypoint() -> Nothing {
+  let circle: Circle = { radius: 2.0 }
+  let figure: Figure = circle
+  if (figure is Circle) {
+    print(figure.radius)
+  }
+}
+```
+
+Output:
+
+```text
+2.0
+```
+
+`figure is Circle` is `true` when the value is a `Circle`. This is the same check an `is Circle =>` arm makes, and it runs just as fast.
+
+When a union has two types, "not a `Square`" means "a `Circle`", so the body of `if (not (figure is Square))` can use `figure.radius` too. A union of three types needs an arm or a check for each type you want to read.
+
+You can also leave early. When the body always ends with `return`, the rest of the block knows the type:
+
+```ynz
+shape Circle {
+  radius: Number
+}
+
+shape Square {
+  side: Number
+}
+
+shape Figure = Circle | Square
+
+function radiusOf(share figure: Figure) -> Number {
+  if (not (figure is Circle)) {
+    return 0.0
+  }
+  return figure.radius
+}
+```
+
+The type is known only until the end of the block that holds the `if`. After that block closes, `figure` is the whole union again.
+
+The right side of `and` knows the type too, so you can check and use a field in one condition:
+
+```ynz
+shape Circle {
+  radius: Number
+}
+
+shape Square {
+  side: Number
+}
+
+shape Figure = Circle | Square
+
+function entrypoint() -> Nothing {
+  let circle: Circle = { radius: 5.0 }
+  let figure: Figure = circle
+  if (figure is Circle and figure.radius > 4.0) {
+    print(figure.radius)
+  }
+}
+```
+
+Output:
+
+```text
+5.0
+```
+
+The right side of `or` knows the opposite: in `not (figure is Square) or figure.side > 2.0`, the `figure.side` part runs only when `figure` is a `Square`.
+
+After you store a value in `figure`, the compiler knows what `figure` holds from that line on. Store a plain `Square` and `figure` is a `Square` there, so `figure.side` works and `figure.radius` is an error that marks the assignment. Store a `Circle | Square` value and `figure` is a `Circle | Square` again, so you check it before reading a field. This also holds inside a loop: if any pass of the loop stores a new value, `figure` is a `Circle | Square` at the top of the loop and after it, and you check it again there. After an `if` or `match` in which one path stored a new value, `figure` is a `Circle | Square` too. If `figure` shouldn't change, declare it with `const`, so it can't be replaced.
+
+`is` narrows only when the check alone decides the type. `figure is Circle or other is Circle` does not, because either side could be the one that is true, so `figure.radius` is still refused inside it.
+
 ---
 
 ## `is` checks the exact type in a union
@@ -125,7 +215,7 @@ shape Admin extends User {
 shape AnyUser = Admin | User
 
 function describe(share user: AnyUser) -> String {
-  if (user) {
+  when (user) {
     is Admin => {
       return `Admin: ${user.name}`
     }
@@ -133,7 +223,6 @@ function describe(share user: AnyUser) -> String {
       return `User: ${user.name}`
     }
   }
-  return `unknown`
 }
 
 function entrypoint() -> Nothing {
@@ -174,7 +263,7 @@ shape Guest extends User {
 shape AnyUser = Admin | Guest | User
 
 function getAccess(share user: AnyUser) -> String {
-  if (user) {
+  when (user) {
     is Admin => {
       return user.permissions.first()   // an Admin always holds exactly one permission
     }
@@ -185,7 +274,6 @@ function getAccess(share user: AnyUser) -> String {
       return `basic`
     }
   }
-  return `unknown`
 }
 
 function entrypoint() -> Nothing {
@@ -208,7 +296,7 @@ read-only
 
 A `Circle` can go where a `Figure` is expected. A `Figure` cannot go where a `Circle` is expected: it might hold a `Square`, so the compiler refuses it until an `is` arm has checked.
 
-```ynz
+```ynz error
 shape Circle {
   radius: Number
 }
@@ -249,7 +337,7 @@ Error: `figure` is a `Circle | Square | Triangle` — it might hold any one of t
     │                         ───┬──
     │                            ╰──── might be a different type
     │
-    │ Note: Check which variant it holds first, then use it inside that arm: `if (figure) { is Circle => { … } }` — inside the arm, `figure` is a `Circle`. Handle the other variants in their own `is` arms, or in an `else =>` arm. — A `Circle | Square | Triangle` is a box with a tag saying which variant is inside. Code that expects a plain `Circle` reads the box's bytes as `Circle` fields, which is only right when the tag says `Circle` — for any other variant it reads the wrong bytes, or memory past the box, and can crash. Inside an `is Circle` arm the compiler knows the tag matched, so `figure` is a `Circle` there and can be passed on.
+    │ Note: Check which variant it holds first, then use it inside that arm: `when (figure) { is Circle => { … } }` — inside the arm, `figure` is a `Circle`. Handle the other variants in their own `is` arms, or in an `else =>` arm. — A `Circle | Square | Triangle` is a box with a tag saying which variant is inside. Code that expects a plain `Circle` reads the box's bytes as `Circle` fields, which is only right when the tag says `Circle` — for any other variant it reads the wrong bytes, or memory past the box, and can crash. Inside an `is Circle` arm the compiler knows the tag matched, so `figure` is a `Circle` there and can be passed on.
 ────╯
 ```
 
@@ -264,9 +352,9 @@ The suggestion changes with what can be checked. An `is` arm checks a name and n
 
 ## Every variant must be handled
 
-When you use a multi-case `if` on a union, you must cover every variant, or add an `else =>` line for the rest:
+When you use `when` on a union, you must cover every variant, or add an `else =>` line for the rest:
 
-```ynz
+```ynz error
 shape Circle {
   radius: Number
 }
@@ -283,7 +371,7 @@ shape Triangle {
 shape Figure = Circle | Square | Triangle
 
 function sidesOf(share figure: Figure) -> Int {
-  if (figure) {
+  when (figure) {
     is Circle => {
       return 0
     }
@@ -304,12 +392,12 @@ function entrypoint() -> Nothing {
 The compiler stops with:
 
 ```text
-Error: Non-exhaustive union multi-case — 1 variant is not handled: Triangle.
-    ╭─[ main.ynz:17:7 ]
+Error: Non-exhaustive union `when` — 1 variant is not handled: Triangle.
+    ╭─[ main.ynz:17:9 ]
     │
- 17 │   if (figure) {
-    │       ───┬──
-    │          ╰──── Add the missing arms (e.g. `is Triangle =>`) or add an `else =>` default arm.
+ 17 │   when (figure) {
+    │         ───┬──
+    │            ╰──── Add the missing arms (e.g. `is Triangle =>`) or add an `else =>` default arm.
     │
     │ Note: The compiler knows every union variant at compile time. A missing arm means some values silently fall through — likely a bug.
 ────╯

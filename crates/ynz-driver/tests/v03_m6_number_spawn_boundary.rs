@@ -159,7 +159,7 @@ int_literal_number_gate_high_case! {
     v03_m6_int_lit_number_return_errors_is_teaching_error => {
         assert_int_literal_number_refused("v0_3_m6_int_literal_number_return_errors.ynz");
     }
-    // case: multi-case-if arm pattern
+    // case: `when` arm pattern
     v03_m6_int_lit_number_match_arm_is_teaching_error => {
         assert_int_literal_number_refused("v0_3_m6_int_literal_number_match_arm.ynz");
     }

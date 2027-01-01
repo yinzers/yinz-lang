@@ -397,7 +397,7 @@ fn emit_stmt(s: &Stmt, ind: usize) -> String {
                 })
                 .unwrap_or_default();
             format!(
-                "{prefix}if ({}) {{\n{arms_s}{else_s}\n{prefix}}}",
+                "{prefix}when ({}) {{\n{arms_s}{else_s}\n{prefix}}}",
                 emit_expr(scrutinee, 0)
             )
         }
@@ -550,8 +550,8 @@ fn binop_str(op: &BinOpKind) -> &'static str {
         BinOpKind::GtEq => ">=",
         BinOpKind::EqEq => "==",
         BinOpKind::NotEq => "!=",
-        BinOpKind::And => "&&",
-        BinOpKind::Or => "||",
+        BinOpKind::And => "and",
+        BinOpKind::Or => "or",
         BinOpKind::BitAnd => "&",
         BinOpKind::BitOr => "|",
         BinOpKind::BitXor => "^",
@@ -575,6 +575,12 @@ fn emit_postfix_receiver(receiver: &Expr) -> String {
 /// Emit an expression. `min_bp` is the minimum binding power needed to avoid adding
 /// parentheses — pass `0` at the call site. Internal recursive calls pass the parent's
 /// binding power to correctly add parentheses only where semantics require them.
+use ynz_parser::IS_CHECK_BP;
+
+const NOT_OPERAND_MIN_BP: u8 = 5;
+
+const NOT_MAX_CONTEXT_BP: u8 = 5;
+
 pub fn emit_expr(e: &Expr, min_bp: u8) -> String {
     match e {
         Expr::Ident(n, _) => n.clone(),
@@ -599,16 +605,18 @@ pub fn emit_expr(e: &Expr, min_bp: u8) -> String {
             }
         }
 
-        Expr::UnaryOp { op, operand, .. } => {
-            let op_s = match op {
-                UnaryOpKind::Neg => "-",
-                UnaryOpKind::Not => "!",
-                UnaryOpKind::BitNot => "~",
-            };
-            // Unary has higher precedence than all binops; no need to ever add parens around operand
-            // unless it's also a unary or another special case — treat it as highest bp
-            format!("{op_s}{}", emit_expr(operand, 255))
-        }
+        Expr::UnaryOp { op, operand, .. } => match op {
+            UnaryOpKind::Not => {
+                let inner = format!("not {}", emit_expr(operand, NOT_OPERAND_MIN_BP));
+                if min_bp > NOT_MAX_CONTEXT_BP {
+                    format!("({inner})")
+                } else {
+                    inner
+                }
+            }
+            UnaryOpKind::Neg => format!("-{}", emit_expr(operand, 255)),
+            UnaryOpKind::BitNot => format!("~{}", emit_expr(operand, 255)),
+        },
 
         Expr::Call(c) => {
             let args: Vec<String> = c.args.iter().map(|a| emit_expr(a, 0)).collect();
@@ -738,7 +746,14 @@ pub fn emit_expr(e: &Expr, min_bp: u8) -> String {
             s
         }
 
-        Expr::Is { expr, ty, .. } => format!("{} is {}", emit_expr(expr, 0), ty.name),
+        Expr::Is { expr, ty, .. } => {
+            let inner = format!("{} is {}", emit_expr(expr, IS_CHECK_BP + 1), ty.name);
+            if IS_CHECK_BP < min_bp {
+                format!("({inner})")
+            } else {
+                inner
+            }
+        }
 
         Expr::Wait(inner, _) if e.is_implicit_wait() => emit_expr(inner, 0),
         Expr::Wait(inner, _) => format!("wait {}", emit_expr(inner, 0)),
@@ -1359,7 +1374,7 @@ fn emit_stmt_with_inline(s: &Stmt, ind: usize, ctx: &CommentContext<'_>, inline:
             };
 
             format!(
-                "{prefix}if ({}) {{\n{arms_s}{else_s}{trailing_part}\n{prefix}}}",
+                "{prefix}when ({}) {{\n{arms_s}{else_s}{trailing_part}\n{prefix}}}",
                 emit_expr(scrutinee, 0)
             )
         }

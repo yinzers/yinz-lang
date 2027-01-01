@@ -25,7 +25,7 @@ function doubler(lend commands: Channel<Int>) -> Int errors {
 fn arm_around(arm_kind: &str, body: &str) -> String {
     match arm_kind {
         "literal" => format!(
-            "if (code) {{
+            "when (code) {{
     2 => {{
       {body}
     }}
@@ -35,7 +35,7 @@ fn arm_around(arm_kind: &str, body: &str) -> String {
   }}"
         ),
         "else" => format!(
-            "if (code) {{
+            "when (code) {{
     1 => {{
       print(`one`)
     }}
@@ -45,7 +45,7 @@ fn arm_around(arm_kind: &str, body: &str) -> String {
   }}"
         ),
         "is" => format!(
-            "if (mixed) {{
+            "when (mixed) {{
     is Circle => {{
       {body}
     }}

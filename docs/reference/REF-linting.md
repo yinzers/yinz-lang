@@ -4,7 +4,7 @@ description: "The compiler catches problems at three levels. Errors block compil
 tags:
   - "yinz-compiler"
 created_at: "2026-05-12"
-updated_at: "2026-11-20"
+updated_at: "2026-12-31"
 status: "active"
 author: "patrick"
 metadata:
@@ -25,7 +25,7 @@ Each message the compiler prints has three parts: WHAT happened, WHAT to do inst
 
 **A value you gave away:**
 
-```ynz
+```ynz error
 shape Player {
   name: String
   health: Int
@@ -50,7 +50,7 @@ Call `.copy()` before giving the value away if you need it in both places.
 
 **A path that does not return:**
 
-```ynz
+```ynz error
 shape Player {
   name: String
   active: Boolean
@@ -74,7 +74,7 @@ function entrypoint() -> Nothing {
 
 **A value of the wrong type:**
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let count: Int = `hello`
 }
@@ -84,9 +84,26 @@ function entrypoint() -> Nothing {
 This value is `String`, but `count` is declared as `Int`.
 ```
 
+**Assigning inside a condition:**
+
+```ynz error
+function entrypoint() -> Nothing {
+  let score = 1
+  if (score = 5) {
+    print(score)
+  }
+}
+```
+
+```
+This `if` condition uses `=`, which stores a value instead of asking a question.
+```
+
+Write `==` to compare: change `score = ...` into `score == ...`. To change `score`, put the assignment `score = ...` on its own line before the `if`. A `while` condition gets the same error.
+
 **A failure that nothing handles:**
 
-```ynz
+```ynz error
 function loadScore() -> Int errors {
   return 42
 }
@@ -104,7 +121,7 @@ Mark the calling function `errors`, give a fallback with `.or(default)`, or chec
 
 **A `Maybe` used as if it always had a value:**
 
-```ynz
+```ynz error
 shape User {
   name: String
 }
@@ -127,7 +144,7 @@ Check `user.exists()` first and then read `user.value`, or give a fallback with 
 
 **Changing a `const`:**
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   const name = `Patrick`
   name = `Alice`
@@ -140,7 +157,7 @@ function entrypoint() -> Nothing {
 
 **Mixed types in a collection:**
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let stuff = [42, `hello`]
 }
@@ -154,7 +171,7 @@ All elements of an array must have the same type.
 
 **Adding to a fixed array:**
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let nums: Fixed<Int> = [1, 2, 3]
   nums.add(4)
@@ -169,7 +186,7 @@ function entrypoint() -> Nothing {
 
 **Sharing with a background task:**
 
-```ynz
+```ynz error
 shape Report {
   title: String
 }
@@ -243,7 +260,7 @@ Write `fetchUser`, in the declaration and everywhere it is used.
 
 **The same name imported twice:**
 
-```ynz error
+```ynz excerpt
 import { Player } from `models/game`
 import { Player } from `external/legacy`
 
@@ -307,10 +324,10 @@ function entrypoint() -> Nothing {
 ```
 
 ```
-This code will never run.
+This code will never run, because the `return` before it ends the function.
 ```
 
-Remove the code after `return`, or move the `return` below it.
+Delete the code after `return`, or move the `return` below the code you want to keep. Several lines in a row after a `return` give one warning, not one each. The rule `dead-code` reports the other provable cases: lines after a `when` that covers every case and returns in each, and lines after `while (true)`, which has no way out but a `return`.
 
 **Unused import:**
 
@@ -325,7 +342,7 @@ export function createUser(id: Int) -> String {
 }
 ```
 
-```ynz
+```ynz excerpt
 // entrypoint.ynz
 import { fetchUser, createUser } from `services/users`
 
@@ -437,6 +454,122 @@ function entrypoint() -> Nothing {
 
 Delete `follows Greeter`, or use the contract: call `greet`, or take a `dynamic Greeter` parameter. An exported shape is never reported, because other files may use it.
 
+**Unused export:**
+
+```ynz
+export function helper() -> Int {
+  return 1
+}
+```
+
+```
+The function `helper` is exported, but no other file in this project uses it.
+```
+
+Remove `export` if only this file uses it, delete `helper` if nothing uses it, or import it in the file that needs it. Importing the whole file under one name, re-exporting the name, or naming it in the signature of an export that is used all count as using it. The rule runs when you build a project (a folder with a `yinz.toml`) whose files include the `entrypoint` function. A library has no `entrypoint`, so its exports are never reported, and neither is a single file built on its own.
+
+**A name declared twice:**
+
+```ynz
+function entrypoint() -> Nothing {
+  let total = 1
+  if (total > 0) {
+    let total = 2
+    print(total)
+  }
+  print(total)
+}
+```
+
+```
+`total` is declared here, but a variable named `total` is already in use around this line, so the new `total` hides it until this block ends.
+```
+
+Give the inner one another name, such as `total2`, or drop `let` to change the value that already exists. The rule covers a parameter, a variable or a loop variable that an inner block declares again. Two loops in a row that use the same loop variable are fine, because the first one is gone by the time the second starts.
+
+**A failure that nothing reacts to:**
+
+```ynz
+function safeDivide(total: Int, games: Int) -> Int errors {
+  return total / games
+}
+
+function report(total: Int, games: Int) -> Nothing {
+  let average = safeDivide(total, games)
+  if (average.failed()) {
+  }
+  print(`done`)
+}
+
+function entrypoint() -> Nothing {
+  report(10, 2)
+}
+```
+
+```
+`average.failed()` checks for a failure, but the block under it is empty, so the failure is silently ignored.
+```
+
+Put a line in the block that reacts, such as `print(average.message)`, or mark the function `errors` so the failure goes up to the caller.
+
+**Every way does the same thing:**
+
+```ynz
+function score(bonus: Boolean) -> Int {
+  if (bonus) {
+    return 7
+  }
+  return 7
+}
+
+function entrypoint() -> Nothing {
+  print(score(true))
+}
+```
+
+```
+The lines inside this `if` and the `return` right after it do exactly the same thing, so which way `bonus` goes changes nothing.
+```
+
+Delete the `if` and keep the one `return`. When the condition calls a function, the advice keeps the call on a line of its own, so the program still does everything it did before. The same rule fires on a `when` whose cases, `else =>` included, all hold the same lines.
+
+**A condition that never changes:**
+
+```ynz
+function entrypoint() -> Nothing {
+  const debug = false
+  if (debug) {
+    print(`debug on`)
+  }
+  print(`done`)
+}
+```
+
+```
+The condition `debug` is always false (`debug` is a `const` that is always false), so the lines inside never run.
+```
+
+Delete the block, or make the condition depend on a value that can change, such as a parameter. `while (true)` is never reported, because an endless loop is written that way on purpose.
+
+**A `wait` that waits for nothing:**
+
+```ynz
+function double(value: Int) -> Int {
+  return value * 2
+}
+
+function entrypoint() -> Nothing {
+  let doubled = wait double(4)
+  print(doubled)
+}
+```
+
+```
+This `wait` is redundant: `double` does not suspend, so it has already finished when the next line runs.
+```
+
+Remove `wait`. It does no harm, so keeping it for clarity is your choice.
+
 **A banned keyword:**
 
 ```ynz
@@ -451,6 +584,42 @@ function entrypoint() -> Nothing {
 ```
 
 The compiler warns each time the word appears, then reads it as an ordinary name. Declare data with `shape`, not `type`. A declaration that starts with `type Player { ... }` also fails to parse. See [REF-compiler-errors.md](REF-compiler-errors.md).
+
+---
+
+## Suggestions — informational, the build still succeeds
+
+Suggestions are informational. The IDE shows all of them as hints. `ynz build` prints the ones that come from a lint rule as `SUGGESTION:` lines, and the build still succeeds. `ynz build --release` leaves them out.
+
+**An array that never grows, and a variable that never changes.** When a function only reads, counts, writes the items of or loops over an `Array<T>` of `Int`, `Float` or `Boolean` that it creates from a list like `[1, 2, 3]`, and never grows it or passes it on, the compiler stores it as `Fixed<T>`. When nothing reassigns a `let`, the compiler treats it as `const`. The IDE underlines the `Array` or the `let` you wrote with a dotted line. Hover for the explanation. The lightbulb action rewrites the word for you. See [REF-ide-hints.md](REF-ide-hints.md). For the `Array`, the rule `prefer-fixed-when-immutable` also prints a suggestion that says the same thing and shows what to write:
+
+```ynz
+function entrypoint() -> Nothing {
+  let scores: Array<Int> = [10, 20, 30]
+  print(scores[1])
+}
+```
+
+```
+Write `Fixed` instead of `Array` in the annotation: `scores: Fixed<Int>`. If you do need to add items later, keep `Array`.
+```
+
+The rule fires only where the compiler already stores the list as `Fixed<T>`, so it never asks you to give up a list that grows.
+
+The `let` case has its own rule, `mutable-when-const-suffices`, which prints a suggestion that shows the line to write:
+
+```ynz
+function entrypoint() -> Nothing {
+  let maxHealth = 100
+  print(maxHealth)
+}
+```
+
+```
+`maxHealth` is written with `let`, but nothing in this function ever gives it a new value, changes it or lends it out to be changed, so the compiler already treats it as a `const`.
+```
+
+Write `const maxHealth = 100`. If you do need to change the value later, keep `let`.
 
 **A large value copied into a background task.** The rule `large-background-copy` fires when a `background` call copies a value larger than 64 bytes, because you wrote `.copy()` or because you read the value again after the call:
 
@@ -484,26 +653,50 @@ Copying 72 bytes into a background task (the compiler chose to copy because the 
 
 Restructure the code so the value is not read after the `background` call, and the compiler hands it to the task without copying it.
 
----
-
-## Suggestions — informational, the build still succeeds
-
-Suggestions are informational. The IDE shows all of them as hints. `ynz build` prints the ones that come from a lint rule as `SUGGESTION:` lines, and the build still succeeds. `ynz build --release` leaves them out. The hint about a `let` that could be `const` shows in the IDE only.
-
-**An array that never grows, and a variable that never changes.** When a function only reads, counts, writes the items of or loops over an `Array<T>` of `Int`, `Float` or `Boolean` that it creates from a list like `[1, 2, 3]`, and never grows it or passes it on, the compiler stores it as `Fixed<T>`. When nothing reassigns a `let`, the compiler treats it as `const`. The IDE underlines the `Array` or the `let` you wrote with a dotted line. Hover for the explanation. The lightbulb action rewrites the word for you. See [REF-ide-hints.md](REF-ide-hints.md). For the `Array`, the rule `prefer-fixed-when-immutable` also prints a suggestion that says the same thing and shows what to write:
+**A string that a loop grows.** The rule `string-appended-in-place` fires on a `let` string that a loop grows with a line that starts with the string itself. The compiler adds each new piece to the string you already have, instead of building a new string on every pass:
 
 ```ynz
 function entrypoint() -> Nothing {
-  let scores: Array<Int> = [10, 20, 30]
-  print(scores[1])
+  let text = ``
+  for (index in range(0, 100)) {
+    text = `${text}${index},`
+  }
+  print(text)
 }
 ```
 
 ```
-Write `Fixed` instead of `Array` in the annotation: `scores: Fixed<Int>`. If you do need to add items later, keep `Array`.
+`text` is grown by adding to its end inside a loop, and the compiler adds each new piece to the string it already has instead of building a new string on every pass.
 ```
 
-The rule fires only where the compiler already stores the list as `Fixed<T>`, so it never asks you to give up a list that grows.
+Nothing needs to change. To keep this speed, write every change to the string with the string first, and give it no other value after it is created. A change that puts the new text in front, or gives the string another value, builds a new string on every pass, and the rule stays silent.
+
+**A check that cannot fail.** The rule `prefer-no-redundant-is` fires on `value is Circle` when `value` is already known to be a `Circle`: it was declared as one, or an earlier `is` check or assignment showed it:
+
+```ynz
+shape Circle {
+  radius: Number
+}
+
+shape Square {
+  side: Number
+}
+
+shape Figure = Circle | Square
+
+function entrypoint() -> Nothing {
+  let circle: Circle = { radius: 2.0 }
+  if (circle is Circle) {
+    print(circle.radius)
+  }
+}
+```
+
+```
+The check `circle is Circle` is always true: `circle` is already known to be a `Circle` here.
+```
+
+Delete the `if` and keep the lines inside it. The program runs the same either way. Asking `circle is Square` of a `Circle` is an error, because that check is always false.
 
 **Blocking sleep.** The rule `prefer-yielding-sleep` fires on `sleepBlocking` in programs that have a scheduler:
 

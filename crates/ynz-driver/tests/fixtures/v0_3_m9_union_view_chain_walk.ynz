@@ -19,7 +19,7 @@ shape Crate {
 }
 
 function sum(share head: Node | End) -> Int {
-  if (head) {
+  when (head) {
     is Node => {
       let rest = head.next
       return head.value + sum(rest)
@@ -28,7 +28,6 @@ function sum(share head: Node | End) -> Int {
       return 0
     }
   }
-  return 0
 }
 
 function makeCrate(count: Int) -> Crate {

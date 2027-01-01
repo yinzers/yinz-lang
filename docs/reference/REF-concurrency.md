@@ -26,6 +26,8 @@ Two keywords and one type are the whole toolkit:
 
 The compiler maps which line needs which value. Lines that don't need each other run at the same time. A line that needs a value waits for it automatically.
 
+In the examples, `sleep(10)` stands in for slow work such as a network call. The number is in milliseconds: `sleep(10)` pauses for 10 milliseconds, and 1000 milliseconds make one second.
+
 ```ynz
 function fetchCurrentUser() -> Int {
   sleep(10)
@@ -305,11 +307,10 @@ function entrypoint() -> Nothing {
   background sendWelcomeEmail(7)
   background logAnalytics(3)
   // the function carries on right away — these tasks run on their own
-  sleep(50)
 }
 ```
 
-Each task runs on its own. If it fails, it has to deal with the failure itself. The caller never waits and never sees the result. This suits small, non-critical tasks such as sending an email or logging.
+Each task runs on its own. If it fails, it has to deal with the failure itself. The caller never waits and never sees the result. When `entrypoint` returns, the program waits for every task that has no handle to finish before it exits, so the output above always prints in full. This suits small, non-critical tasks such as sending an email or logging.
 
 **Long-running — keep the handle so you can talk to the task:**
 
@@ -385,7 +386,7 @@ Need more room? Pass a bigger number: `Channel<Int>(10000)`. There is deliberate
 
 **The value type is fixed when you create the channel.** A `Channel<Int>` carries `Int` values only:
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let wire: Channel<Int> = Channel<Int>()
   wire.send(`three`)
@@ -402,7 +403,7 @@ Send an `Int` value, or create a `Channel<String>` for this data.
 
 **The capacity must be between 1 and 2,305,843,009,213,693,951 (2^61 - 1):**
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let wire: Channel<Int> = Channel<Int>(0)
 }
@@ -481,7 +482,7 @@ The channel is closed — close() was called, so this value cannot be delivered.
 
 `.close()` never pauses your task and cannot fail, so it can sit anywhere in a function. It belongs to the channel, not to a handle. If you started a task with `let scout = background worker(commands)`, you close `commands`, not `scout`. For that reason the handle form needs the channel stored in a named variable:
 
-```ynz
+```ynz error
 function makeWire() -> Channel<Int> {
   let wire: Channel<Int> = Channel<Int>(4)
   return wire
@@ -508,7 +509,7 @@ Bind the channel first (`let commands = makeWire()`), then spawn with `backgroun
 
 An `Int`, a `String`, or a `Number` is copied into the channel — your variable keeps working after the send. An `Array<T>` or a `Map<K, V>` is different: the channel hands the *same* value to whichever task receives it, so `send()` gives it away and the compiler refuses any later use of that variable:
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let wire: Channel<Array<Int>> = Channel<Array<Int>>(4)
   let rows: Array<Int> = [1, 2, 3]
@@ -555,7 +556,7 @@ function entrypoint() -> Nothing {
 
 Because of that, the function you start must take a channel parameter to receive messages:
 
-```ynz
+```ynz error
 function slowCount() -> Int errors {
   sleep(10)
   return 3
@@ -623,7 +624,25 @@ function entrypoint() -> Nothing {
 }
 ```
 
-If you want the task to finish, keep its handle alive until you have what you need, for example by calling `h.receive()`. A fire-and-forget `background worker()` has no handle, so nothing stops it: it runs until it ends or until `entrypoint` returns.
+If you want the task to finish, keep its handle alive until you have what you need, for example by calling `h.receive()`. A fire-and-forget `background worker()` has no handle, so nothing stops it: when `entrypoint` returns, the program waits for it to finish before it exits. A task that never ends keeps the program running, like any loop that never ends. To say "do not wait for this task", keep its handle: `entrypoint` lets go of its handles when it returns, which stops their tasks. A program that stops because of a runtime error does not wait.
+
+**A task that can never finish stops the program with an error.** If `entrypoint` has returned and every task still running is waiting on a channel that nothing left in the program can use, the program cannot end by itself. Instead of waiting forever, it prints a `RUNTIME ERROR` that names the tasks and what each one waits for, then exits with code 1:
+
+```ynz
+function collect(inbox: Channel<Int>) -> Nothing {
+  let got = inbox.receive()
+  print(`got ${got.or(0).toString()}`)
+}
+
+function entrypoint() -> Nothing {
+  let inbox: Channel<Int> = Channel<Int>(4)
+  background collect(inbox)
+}
+```
+
+Here `collect` waits for a value that no one sends. Send it a value, or call `inbox.close()` before `entrypoint` returns so `.receive()` gives `none` and the task can end.
+
+The error appears only when nothing else can still run. While any task sleeps, loops, does other work, or may still send to a waiting task, the program keeps waiting as before.
 
 ---
 
@@ -635,7 +654,7 @@ The compiler works out whether to give away or copy each argument, so you don't 
 
 **A function whose parameter is `share` cannot be started with `background`:**
 
-```ynz
+```ynz error
 shape Data {
   size: Int
 }
@@ -676,7 +695,6 @@ function report(scores: Array<Int>, count: Int) -> Nothing {
 function entrypoint() -> Nothing {
   let scores: Array<Int> = [70, 80, 90]
   background report(scores, addBonus(scores))
-  sleep(50)
 }
 ```
 
@@ -691,7 +709,7 @@ The same rule holds when you keep the handle (`let h = background report(...)`):
 
 **A union cannot go to a generic parameter of a `background` function.** A task keeps its own copy of a union argument, and it can make that copy only when the function declares the union type. A generic parameter gives the task no union slot to copy into, so the compiler refuses it:
 
-```ynz
+```ynz error
 shape Circle {
   radius: Int
 }
@@ -740,7 +758,6 @@ function entrypoint() -> Nothing {
   let event: WebhookEvent = { id: 1, kind: `push` }
   let status = handleWebhook(event)
   print(status.toString())
-  sleep(50)
 }
 ```
 
@@ -766,7 +783,6 @@ function entrypoint() -> Nothing {
   let event: WebhookEvent = { id: 1, kind: `push` }
   let status = handleWebhook(event)
   print(status.toString())
-  sleep(50)
 }
 ```
 

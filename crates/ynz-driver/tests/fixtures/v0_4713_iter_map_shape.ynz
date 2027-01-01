@@ -1,0 +1,26 @@
+shape Word {
+  text: String
+  length: Int
+}
+
+shape Dictionary {
+  words: Map<Int, Word>
+  hidden position: Int = 0
+}
+
+function next(lend self: Dictionary) -> Maybe<Word> {
+  if (self.position >= self.words.count()) {
+    return none
+  }
+  let result = self.words.get(self.position)
+  self.position = self.position + 1
+  return result
+}
+
+function entrypoint() -> Nothing {
+  let dictionary: Dictionary = { words: { 0: { text: `hi`, length: 2 }, 1: { text: `there`, length: 5 } } }
+  for (word in dictionary) {
+    print(word.text)
+    print(word.length)
+  }
+}

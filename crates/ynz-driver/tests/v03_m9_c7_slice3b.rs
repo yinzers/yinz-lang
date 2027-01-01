@@ -326,7 +326,7 @@ shape Node {
   next: Node | End
 }
 function describe(share link: Node | End) -> Int {
-  if (link) {
+  when (link) {
     is Node => {
       return link.value + link.label.count()
     }
@@ -425,7 +425,7 @@ function pick(share figure: Figure) -> Figure {
   return figure
 }
 function area(share figure: Figure) -> Int {
-  if (figure) {
+  when (figure) {
     is Circle => {
       return figure.label.count()
     }

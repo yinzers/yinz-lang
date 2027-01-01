@@ -38,11 +38,11 @@ const TEMPLATES_WITHOUT_A_VARIANT: &[&str] = &[
     "BackgroundLargeStructCopy",
     "WaitInsideLoop",
     "LocalCrossesWait",
-    "WaitOnNonMayBlockWarning",
     "WaitOnNonCallExpression",
     "UnawaitedSleepAsync",
     "WaitRequiredOnStateMachineCall",
     "StatementNestingTooDeep",
+    "AssignmentInCondition",
     "UnionWhereVariantExpectedNameIt",
     "UnionWhereVariantExpectedNoIsArm",
     "SpawnArgNotIndependentHandedOver",
@@ -51,6 +51,7 @@ const TEMPLATES_WITHOUT_A_VARIANT: &[&str] = &[
     "MapKeyNotStorableWideNumber",
     "MapKeyNotStorableSensitive",
     "WalkedCollectionRemovedFromInLoopMap",
+    "StuckBackgroundTasksAtExit",
 ];
 
 /// PRE-EXISTING variant-backed templates whose emit sites still hand-write their text
@@ -815,7 +816,7 @@ fn union_where_variant_expected_is_rendered_from_the_registry() {
 }
 
 // Golden Rule 3: the WHAT-INSTEAD of `UnionWhereVariantExpected` may only name code that
-// compiles today. The base template names `if (value) { is Variant => … }`; that is wrong for a
+// compiles today. The base template names `when (value) { is Variant => … }`; that is wrong for a
 // value that is not a name, a variant that is not a shape, and a union with no shape variant
 // (it is the variant's own pointer, not a tag box). Each recovery has its own registry template,
 // and each suggestion below is compiled to prove it.
@@ -876,7 +877,7 @@ fn union_where_variant_expected_base_suggestion_compiles() {
          function entrypoint() -> Nothing {\n\
            let big: Big = { label: `hello` }\n\
            let thing: Thing = big\n\
-           if (thing) {\n\
+           when (thing) {\n\
              is Big => { print(showBig(thing)) }\n\
              else => { print(`tiny`) }\n\
            }\n\
@@ -925,7 +926,7 @@ fn union_where_variant_expected_for_a_field_read_suggestion_compiles() {
            let thing: Thing = big\n\
            let holder: Holder = { inner: thing }\n\
            let checked = holder.inner\n\
-           if (checked) {\n\
+           when (checked) {\n\
              is Big => { print(showBig(checked)) }\n\
              else => { print(`tiny`) }\n\
            }\n\

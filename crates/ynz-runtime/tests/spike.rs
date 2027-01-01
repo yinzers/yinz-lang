@@ -38,30 +38,25 @@ fn with_runtime<F: FnOnce()>(f: F) {
 #[test]
 fn spawn_join_main_continues_before_background() {
     static BACKGROUND_DONE: AtomicBool = AtomicBool::new(false);
+    static RELEASE_BACKGROUND: AtomicBool = AtomicBool::new(false);
 
-    extern "C-unwind" fn slow_task(_ctx: *mut u8) {
-        std::thread::sleep(Duration::from_millis(200));
+    extern "C-unwind" fn held_task(_ctx: *mut u8) {
+        let liveness_deadline = Instant::now() + Duration::from_secs(10);
+        while !RELEASE_BACKGROUND.load(Ordering::SeqCst) && Instant::now() < liveness_deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         BACKGROUND_DONE.store(true, Ordering::SeqCst);
     }
 
     with_runtime(|| {
-        let start = Instant::now();
+        // SAFETY: held_task takes no ctx; passing null is safe per its signature.
+        unsafe { ynz_rt_spawn_blocking(held_task, std::ptr::null_mut(), 0) };
 
-        // SAFETY: slow_task takes no ctx; passing null is safe per its signature.
-        unsafe { ynz_rt_spawn_blocking(slow_task, std::ptr::null_mut(), 0) };
-
-        // Main continues immediately — spawn is non-blocking.
-        let after_spawn = start.elapsed();
-        assert!(
-            after_spawn < Duration::from_millis(100),
-            "spawn blocked for {after_spawn:?} — should be < 100ms"
-        );
-
-        // The background task hasn't finished yet.
         assert!(
             !BACKGROUND_DONE.load(Ordering::SeqCst),
-            "background task finished suspiciously fast"
+            "spawn returned only after the background task finished — spawn blocked its caller"
         );
+        RELEASE_BACKGROUND.store(true, Ordering::SeqCst);
     });
 
     // After shutdown, the background task MUST have run.

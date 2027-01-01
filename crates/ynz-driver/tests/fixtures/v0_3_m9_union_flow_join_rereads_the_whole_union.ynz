@@ -1,0 +1,85 @@
+shape Circle {
+  radius: Number
+  label: String
+}
+
+shape Square {
+  side: Number
+  label: String
+}
+
+shape Figure = Circle | Square
+
+function mk(index: Int) -> Figure {
+  if (index % 2 == 0) {
+    let circle: Circle = { radius: 5.0, label: `circle${index}` }
+    return circle
+  }
+  let square: Square = { side: 2.0, label: `square${index}` }
+  return square
+}
+
+
+function afterIf(index: Int) -> Nothing {
+  let fig: Figure = mk(0)
+  if (fig is Circle) {
+    let other: Figure = mk(index)
+    if (index > 0) {
+      fig = other
+    }
+    if (fig is Square) {
+      print(fig.label)
+    }
+    if (fig is Circle) {
+      print(fig.label)
+    }
+  }
+}
+
+function afterMatch(index: Int) -> Nothing {
+  let fig: Figure = mk(0)
+  if (fig is Circle) {
+    let other: Figure = mk(index)
+    when (other) {
+      is Circle => {
+        print(`same`)
+      }
+      is Square => {
+        fig = other
+      }
+    }
+    if (fig is Square) {
+      print(fig.label)
+    }
+    if (fig is Circle) {
+      print(fig.label)
+    }
+  }
+}
+
+function afterSuspendingIf(index: Int) -> Nothing {
+  let fig: Figure = mk(0)
+  if (fig is Circle) {
+    if (index > 0) {
+      fig = mk(index)
+      wait sleep(1)
+    }
+    if (fig is Square) {
+      print(fig.label)
+    }
+    if (fig is Circle) {
+      print(fig.label)
+    }
+  }
+}
+
+function entrypoint() -> Nothing {
+  wait sleep(1)
+  afterIf(0)
+  afterIf(1)
+  afterMatch(0)
+  afterMatch(1)
+  afterSuspendingIf(0)
+  afterSuspendingIf(1)
+  print(`end`)
+}

@@ -47,7 +47,7 @@ A `Float` converts to the digits it prints: `0.1` becomes the `Number` `0.1`, an
 
 ```
 let reading: Float = 9.81
-if (reading >= Float.min && reading <= Float.max) {
+if (reading >= Float.min and reading <= Float.max) {
   let converted = reading.toNumber()
   print(converted)
 }
@@ -102,7 +102,7 @@ shape Square {
 shape Figure = Circle | Square
 
 function describe(share figure: Figure) -> Nothing {
-  if (figure) {
+  when (figure) {
     is Circle => print(figure.radius)    // after `is Circle` the compiler knows it is a Circle
     is Square => print(figure.side)
   }

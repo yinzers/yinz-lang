@@ -135,6 +135,26 @@ name = "is"
 token = "Is"
 since = "M6"
 
+[[keyword]]
+name = "and"
+token = "And"
+since = "v0.4"
+
+[[keyword]]
+name = "or"
+token = "Or"
+since = "v0.4"
+
+[[keyword]]
+name = "not"
+token = "Not"
+since = "v0.4"
+
+[[keyword]]
+name = "when"
+token = "When"
+since = "v0.4"
+
 # M7 keywords
 [[keyword]]
 name = "errors"
@@ -173,7 +193,7 @@ since = "M8"
 # Rule 3 hover docs — v0.3-M3b (give/copy inference + real routing semantics)
 hover_what = "Schedules a function to run as a concurrent task outside the current function's lifetime. The compiler infers whether to move or copy each argument based on whether you use it after the call."
 hover_what_instead = "Write `background fn(value)` — the compiler picks `.give` (zero-copy move) when `value` is not used after, or `.copy` when it is. Write `background fn(value.give)` or `background fn(value.copy)` to be explicit. Functions whose parameter is `share` cannot be called via `background` — a shared borrow would dangle if the caller returns first."
-hover_why = "A `background` task runs concurrently with whatever follows the call. Functions that transitively reach a blocking operation route to the I/O thread pool (cooperative scheduling); functions with no blocking calls route to the CPU thread pool. The IDE shows the routing decision as a muted comment at the call site."
+hover_why = "A `background` task runs concurrently with whatever follows the call. Functions that transitively reach a blocking operation route to the I/O thread pool (cooperative scheduling); functions with no blocking calls route to the CPU thread pool. The IDE shows the routing decision as a muted comment at the call site. A `background` call with no handle runs to its end: when `entrypoint` returns, the program waits for it before it exits. A task bound to a handle (`let h = background fn()`) is stopped when the handle goes out of scope."
 
 # ---------------------------------------------------------------------------
 # [[banned_declaration_keyword]] — keywords from other languages Yinz rejects
@@ -186,14 +206,14 @@ hover_why = "A `background` task runs concurrently with whatever follows the cal
 # M3 banned
 [[banned_declaration_keyword]]
 name = "match"
-what_instead = "Yinz uses `if (x is Shape)` for type-based branching — no `match` keyword needed."
-why = "Type narrowing handles the cases `match` is typically used for, without a separate keyword."
+what_instead = "To check one type, write `if (x is Shape)`. To pick one of several cases, write `when (x) { is Shape => ... }`."
+why = "`if` asks one yes/no question and `when` picks one of several cases, so the two never read alike. Yinz has no `match` keyword because `when` is the plain-English word for this."
 since = "M3"
 
 [[banned_declaration_keyword]]
 name = "switch"
-what_instead = "Yinz uses `if (x is Shape)` for type-based branching — no `switch` keyword needed."
-why = "Type narrowing handles the cases `switch` is typically used for, without a separate keyword."
+what_instead = "To check one type, write `if (x is Shape)`. To pick one of several cases, write `when (x) { is Shape => ... }`."
+why = "`if` asks one yes/no question and `when` picks one of several cases, so the two never read alike. Yinz has no `switch` keyword because `when` is the plain-English word for this."
 since = "M3"
 
 # M4 banned OOP declaration keywords
@@ -649,6 +669,7 @@ kind = "free_fn"
 param_types = ["Int"]
 return_type = "Nothing"
 since = "v0.3-M2"
+doc = "Pauses this task for that many milliseconds: `sleep(10)` pauses for 10 milliseconds, and 1000 milliseconds make one second. Other tasks keep running while this one pauses."
 
 # --- free_fn: some ---
 # `some(value)` turns a plain value into a `Maybe<T>`: the way to return a value from a `next`
@@ -1674,7 +1695,7 @@ why_template = "A task handle can send into its channel (`h.send(value)`) but ca
 [[diagnostic_template]]
 kind_name = "UnionWhereVariantExpected"
 what_template = "`{value}` is a `{union}` — it might hold any one of those — but {needs}."
-what_instead_template = "Check which variant it holds first, then use it inside that arm: `if ({value}) { is {variant} => { … } }` — inside the arm, `{value}` is a `{variant}`. Handle the other variants in their own `is` arms, or in an `else =>` arm."
+what_instead_template = "Check which variant it holds first, then use it inside that arm: `when ({value}) { is {variant} => { … } }` — inside the arm, `{value}` is a `{variant}`. Handle the other variants in their own `is` arms, or in an `else =>` arm."
 why_template = "A `{union}` is a box with a tag saying which variant is inside. Code that expects a plain `{variant}` reads the box's bytes as `{variant}` fields, which is only right when the tag says `{variant}` — for any other variant it reads the wrong bytes, or memory past the box, and can crash. Inside an `is {variant}` arm the compiler knows the tag matched, so `{value}` is a `{variant}` there and can be passed on."
 
 # The two other recoveries of `UnionWhereVariantExpected`, selected by `union_where_variant_expected_diag`
@@ -1688,7 +1709,7 @@ why_template = "A `{union}` is a box with a tag saying which variant is inside. 
 [[diagnostic_template]]
 kind_name = "UnionWhereVariantExpectedNameIt"
 what_template = "`{value}` is a `{union}` — it might hold any one of those — but {needs}."
-what_instead_template = "Give it a name first, then check the name: `let checked = {value}`, then `if (checked) { is {variant} => { … } }` — inside the arm, `checked` is a `{variant}`. Handle the other variants in their own `is` arms, or in an `else =>` arm."
+what_instead_template = "Give it a name first, then check the name: `let checked = {value}`, then `when (checked) { is {variant} => { … } }` — inside the arm, `checked` is a `{variant}`. Handle the other variants in their own `is` arms, or in an `else =>` arm."
 why_template = "A `{union}` is a box with a tag saying which variant is inside. Code that expects a plain `{variant}` reads the box's bytes as `{variant}` fields, which is only right when the tag says `{variant}` — for any other variant it reads the wrong bytes, or memory past the box, and can crash. An `is` arm checks a named binding, not an expression like `{value}`; inside an `is {variant}` arm the compiler knows the tag matched, so the named binding is a `{variant}` there and can be passed on."
 
 # `...NoIsArm`: no `is` arm can hand the value over as the expected variant today — the variant is
@@ -2004,12 +2025,6 @@ why_template = "v0.3-M2 can only preserve function parameters across a `wait` po
 # v0.3-M2 wait-semantics teaching diagnostic templates
 
 [[diagnostic_template]]
-kind_name = "WaitOnNonMayBlockWarning"
-what_template = "`wait` on a function that does not suspend — the `wait` has no effect."
-what_instead_template = "Remove the `wait` keyword — call `{callee_name}({args})` directly."
-why_template = "`wait` only has effect when the expression being waited on can suspend (calls a may-block intrinsic or another function whose body contains `wait`). Calling a purely CPU-bound callee with explicit `wait` is an ordering barrier — it ends any parallel group that `{callee_name}` could have joined — so removing `wait` lets the compiler overlap this call with adjacent independent calls when that is safe."
-
-[[diagnostic_template]]
 kind_name = "WaitOnNonCallExpression"
 what_template = "`wait` must be followed by a function call."
 what_instead_template = "Write `wait someFn()` to wait for `someFn` to complete."
@@ -2032,6 +2047,16 @@ kind_name = "StatementNestingTooDeep"
 what_template = "Nesting too deep (max 256 levels of nested blocks)."
 what_instead_template = "Break this code into smaller functions — Yinz prefers small, focused functions over deeply nested `if`/`while`/`for` bodies anyway."
 why_template = "The compiler tracks one level of nesting at a time, and 256 levels is far more than real code needs — further nesting would crash the compiler. The limit stops both typos (like a code generator repeating an unclosed brace) and adversarial inputs."
+
+# v0.4 (card #4357): the teaching parse error for `=` inside an `if` or `while` condition, where an
+# assignment is a statement and cannot be a condition. `assignment-in-condition` is therefore an error
+# from the parser, not a `[[lint_rule]]`. The parser fills `keyword` (`if` or `while`), `target` (the
+# name written before `=`, or "the value") and `store_where`.
+[[diagnostic_template]]
+kind_name = "AssignmentInCondition"
+what_template = "This `{keyword}` condition uses `=`, which stores a value instead of asking a question."
+what_instead_template = "To compare, write `==`: change `{target} = ...` into `{target} == ...`. To change {target}, put the assignment `{target} = ...` on its own line {store_where}."
+why_template = "A condition is a yes/no question, and `=` does not answer one: it puts a new value into {target}. Writing `=` where `==` was meant is one of the easiest slips to make, so Yinz stops here and asks which one you meant instead of guessing."
 
 # UnawaitedSleepAsync — RETIRED by v0.3-M2 Phase 6 (transitive inference model).
 # Under the inference model, `sleep` without explicit `wait` is correct: the transitive
@@ -2893,7 +2918,7 @@ active_since = "v0.3-M3b"
 [[muted_hint_domain]]
 domain = "background_routing"
 placement_category = "Informational"
-description = "Shows which thread pool a `background` spawn routes to — I/O pool (for callees the may-block analysis marks as suspending) or CPU pool (for callees with no may-block calls in their call graph). Reads the same FunctionSig.suspends flag that drives codegen routing so the hint and the actual routing always agree."
+description = "Shows which thread pool a `background` spawn routes to — I/O pool (for callees the may-block analysis marks as suspending) or CPU pool (for callees with no may-block calls in their call graph). Reads the same FunctionSig.suspends flag that drives codegen routing so the hint and the actual routing always agree. On a `background` call with no handle, the hint also says the program waits for the task at exit."
 example_source = "background process(order)"
 example_hint_rendered = "// routed to I/O pool — calls sleep (may suspend)"
 active_since = "v0.3-M3b"
@@ -2963,6 +2988,16 @@ example_hint_rendered = "`let` carries a dotted underline; hover shows why, and 
 hover_what = "The compiler treats this `let` as a `const`, because nothing in this function ever reassigns it, changes it, or lends it out to be changed."
 hover_what_instead = "Write `const` instead of `let`, for example `const count = 5`, or use the \"Write 'const' instead of 'let'\" action on the underlined word. If you do need to change it later, keep `let`."
 hover_why = "A value that never changes can be treated as fixed for the whole function, and writing `const` tells readers at a glance that it will not change."
+
+[[muted_hint_domain]]
+domain = "map_to_shape_promotion"
+placement_category = "Replacement"
+description = "Marks the `Map` in a `Map<String, V>` annotation with a dotted underline when the compiler stores the value as one fixed slot per key because every read and write names a key written in the literal"
+example_source = "let scores: Map<String, Int> = { `alice`: 90 }"
+example_hint_rendered = "`Map` carries a dotted underline; hover shows why, and the rewrite action declares `shape Scores`, types the binding as `Scores` and writes each key as a field"
+hover_what = "The compiler stores this value as one fixed slot per key instead of a `Map`, because this function only reads and writes the keys you wrote in its literal, never with a key held in a variable, and never counts, loops over or passes the `Map` on."
+hover_what_instead = "Declare a `shape` with one field per key, write the binding with that shape as its type, and write each key as a field, for example `scores.alice` instead of ``scores[`alice`].or(0)``. Use the \"Write a shape instead of a Map\" action on the underlined word to make every one of these changes. If you need keys that change while the program runs, keep `Map`."
+hover_why = "A shape field sits at a fixed place in memory, so reading it is one step, while a `Map` looks the key up every time. Your keys never change, so the shape gives the same answers faster, and writing it tells readers that the keys are fixed."
 
 # v0.3-M4: shows the default capacity the compiler fills in for a `Channel<T>()` construction with
 # no explicit capacity argument. Addition category — the plain muted `64` renders inside the empty
@@ -3103,8 +3138,8 @@ why_template = "A call to `{function}` passes {count} values by position, and tw
 since = "v0.4"
 design_doc = "docs/internal/implementation/IMP-linting.md"
 
-# v0.4 Tier 2 "unused" warnings (card #4356). `unused-exports` is not here: it needs the
-# whole project, and its place in v0.4 waits on Chief (IMP-linting.md "v0.4 Rule Audit").
+# v0.4 Tier 2 "unused" warnings (card #4356). `unused-exports` needs the whole project, so it
+# has no LintPass: `project_lint` reports it (IMP-linting.md "v0.4 Rule Audit").
 [[lint_rule]]
 name = "unused-imports"
 severity = "warning"
@@ -3142,6 +3177,16 @@ description = "A shape or options declaration that is not exported and is never 
 what_template = "The {kind} `{name}` is never used in this file, and it is not exported, so no other file can use it."
 what_instead_template = "Delete `{name}`, use it where a value of it was meant to go, or write `export` before it if other files should use it."
 why_template = "No value of `{name}` is ever made or named anywhere, so it only adds something to read and to keep in step with the code around it."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "unused-exports"
+severity = "warning"
+description = "An exported function, shape, options or constant that no other file in the project imports, in a project that has an `entrypoint`."
+what_template = "The {kind} `{name}` is exported, but no other file in this project uses it."
+what_instead_template = "{fix}{if_only_export}"
+why_template = "This project has an `entrypoint`, so it is a program, not a library: only its own files can import `{name}`, and none of them does. An export that nobody imports suggests to readers that something depends on it, so they hesitate to change or remove it."
 since = "v0.4"
 design_doc = "docs/internal/implementation/IMP-linting.md"
 
@@ -3208,6 +3253,21 @@ why_template = "Each time round a loop costs a little time to count and to check
 since = "v0.3-M9"
 design_doc = "docs/internal/implementation/IMP-control-flow.md"
 
+# v0.4 lint system: an `is` check that cannot be false, because the value is already known to be
+# that type: its declared type is not a union, or an earlier `is` check, `is` arm or assignment showed
+# it. Before this rule the check was a compile error ("not a union type"). The compiler keeps the
+# program as written (the check compiles to `true`); no codegen promotion applies, since removing
+# the check gives the same program.
+[[lint_rule]]
+name = "prefer-no-redundant-is"
+severity = "suggestion"
+description = "An `is` check on a value that is already known to be that type, so the check is always true: suggests dropping the check."
+what_template = "The check `{checked} is {variant}` is always true: `{checked}` is already known to be a `{variant}` here."
+what_instead_template = "Remove the check and use `{checked}` directly: keep the lines inside the `if (...) {{ ... }}` and delete the `if` around them."
+why_template = "`is` tells apart the types a union can hold. `{checked}` is a `{variant}` at this point: it was declared as one, or an earlier check or assignment showed it. So asking again changes nothing and makes a reader look for a case that cannot happen."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-narrowing.md"
+
 [[lint_rule]]
 name = "prefer-fixed-when-immutable"
 severity = "suggestion"
@@ -3215,6 +3275,26 @@ description = "An `Array<T>` of `Int`, `Float` or `Boolean` that is never grown,
 what_template = "The compiler stores this value as a fixed-size `Fixed<T>` instead of a growable `Array<T>`, because this function only reads it, counts it, writes its items in place or loops over it, and never grows it or hands it to anything that expects an `Array`."
 what_instead_template = "Write `Fixed` instead of `Array` in the annotation: `{rewritten_annotation}`. If you do need to add items later, keep `Array`."
 why_template = "A fixed-size list never has to grow, so it is cheaper to create and use than a growable `Array`, and writing `Fixed` tells readers its size will not change."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-collections.md"
+
+[[lint_rule]]
+name = "string-appended-in-place"
+severity = "suggestion"
+description = "A `let` text value that a loop grows with ``name = `${name}...` ``, which the compiler already grows in place instead of copying everything written so far on every pass."
+what_template = "`{name}` is grown by adding to its end inside a loop, and the compiler adds each new piece to the string it already has instead of building a new string on every pass."
+what_instead_template = "Keep writing every change to `{name}` with the string first, as in `{written_line}`, and give it no other value after it is created."
+why_template = "Building a new string on every pass copies everything written so far, so a loop of n passes copies about n times n bytes. Growing the one string copies each piece once. The compiler can only do this while every change to `{name}` starts with `${{{name}}}`: another value, or a change that does not start with the string itself, brings the slow copy back."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-strings.md"
+
+[[lint_rule]]
+name = "prefer-shape-when-static-keys"
+severity = "suggestion"
+description = "A `Map<String, V>` of `Int`, `Float` or `Boolean` built from a literal and used only through those literal keys, which the compiler already stores as one fixed slot per key. Suggests writing the `shape` yourself."
+what_template = "The compiler stores this value as one fixed slot per key instead of a `Map`, because this function only reads and writes the keys you wrote in its literal, never with a key held in a variable, and never counts, loops over or passes the `Map` on."
+what_instead_template = "Declare a `shape` with one field per key, `{shape_declaration}`, write the binding as `{rewritten_let}`, and write each key as a field: `{example_before}` becomes `{example_after}`. If you need keys that change while the program runs, keep `Map`."
+why_template = "A shape field sits at a fixed place in memory, so reading it is one step, while a `Map` looks the key up every time. Your keys never change, so the shape gives the same answers faster, and writing it tells readers that the keys are fixed."
 since = "v0.4"
 design_doc = "docs/internal/implementation/IMP-collections.md"
 
@@ -3324,7 +3404,7 @@ design_doc = "docs/internal/implementation/IMP-linting.md"
 # of copying when it is not read after the spawn, so the promotion this lint teaches exists.
 [[lint_rule]]
 name = "large-background-copy"
-severity = "warning"
+severity = "suggestion"
 description = "A `background` call that copies a value larger than 64 bytes into the task: suggests handing the value over instead of copying it."
 what_template = "Copying {bytes} bytes into a background task{reason}."
 what_instead_template = "{fix}"
@@ -3463,6 +3543,89 @@ why_template = "A `Number<N>` value takes memory in proportion to N, and every c
 since = "v0.4"
 design_doc = "docs/internal/implementation/IMP-numeric-types.md"
 
+# v0.4 flow lints (card #4357). Tier 2 warnings for code that compiles but is probably not what
+# the author meant; `mutable-when-const-suffices` is Tier 3 because the compiler already treats
+# the `let` as a `const` (Auto-Promotion: a promotion's lint is a Tier 3 suggestion).
+[[lint_rule]]
+name = "shadowed-variables"
+severity = "warning"
+description = "A `let`, `const` or loop variable that declares a name already in use in an outer block or as a parameter, so the new one hides the old one until its block ends."
+what_template = "`{name}` is declared here, but {outer_kind} named `{name}` is already in use around this line, so the new `{name}` hides it until this block ends."
+what_instead_template = "Give this one a different name, for example `{suggestion}`, and use that name for the rest of this block.{reassign_hint}"
+why_template = "While both exist, `{name}` means one value before this block and a different value inside it. A reader, or you a month from now, can easily use the wrong one, and the compiler cannot tell which one you meant. Two different names keep every use pointing at the value you chose."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "mutable-when-const-suffices"
+severity = "suggestion"
+description = "A `let` whose value nothing ever reassigns, changes or lends out to be changed, which the compiler already treats as a `const`. Suggests writing `const` yourself."
+what_template = "`{name}` is written with `let`, but nothing in this function ever gives it a new value, changes it or lends it out to be changed, so the compiler already treats it as a `const`."
+what_instead_template = "Write `const` instead of `let`: `{rewritten_line}`. If you do need to change it later, keep `let`."
+why_template = "`const` tells a reader at a glance that the value stays the same for the whole function, so they never have to scan the lines below for a change. The compiler already makes the same choice, so the program runs the same in both cases."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "empty-error-handling"
+severity = "warning"
+description = "An `if (value.failed())` check whose block is empty, so a failure is noticed and then ignored."
+what_template = "`{checked}.failed()` checks for a failure, but the block under it is empty, so the failure is silently ignored."
+what_instead_template = "Put a line in the block that reacts to the failure, for example `print({checked}.message)`, or mark this function `errors` and return the failure to the caller. If all you need is a fallback value, delete the check and write `{checked}.or(<fallback>)`."
+why_template = "When nothing reacts to a failure, the program carries on as if the call had worked. The mistake then shows up later, far from its cause, with no message saying what went wrong."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "identical-branches"
+severity = "warning"
+description = "Every way through an `if` ends in the same lines: all cases of a `when` (with `else =>`) hold identical code, or an `if` that returns a value is followed by the same `return`."
+what_template = "{branches} exactly the same thing, so which way `{condition}` goes changes nothing."
+what_instead_template = "{fix}"
+why_template = "Whichever way the condition turns out, the same lines run. A reader has to work out what the condition was meant to decide, and a later edit to only one copy quietly makes the paths differ without anyone choosing that."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "constant-condition"
+severity = "warning"
+description = "An `if` or `while` whose condition is `true`, `false` or a `const` set to one of them, so one way through is decided before the program runs. `while (true)` is not reported, because an endless loop is written that way on purpose."
+what_template = "The condition `{condition}` is always {value}{reason}, so {consequence}."
+what_instead_template = "{fix}"
+why_template = "The answer is fixed before the program runs, so only one of the two ways can ever happen. Readers still have to read the other way and wonder when it could run."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "unnecessary-wait"
+severity = "warning"
+description = "A `wait` on a call that cannot suspend, so the call has already finished when the next line runs. The `wait` is redundant and fine to keep for clarity."
+what_template = "This `wait` is redundant: `{callee}` does not suspend, so it has already finished when the next line runs."
+what_instead_template = "Remove the `wait` keyword and call `{call}` directly."
+why_template = "`wait` pauses this function until the call it is written on has finished, which only matters when that call can suspend (it calls `sleep`, or a function whose body contains `wait`). `{callee}` cannot suspend, so there is nothing to pause for. Leaving `wait` out also lets the compiler run this call alongside nearby calls that do not depend on it, when that is safe."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "unreachable-after-return"
+severity = "warning"
+description = "Statements in the same block after a `return`, which never run."
+what_template = "This code will never run, because the `return` before it ends the function."
+what_instead_template = "{fix}"
+why_template = "{proof} Nothing after it in the same block can ever run, but everyone who reads this function still has to read those lines and keep them up to date."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "dead-code"
+severity = "warning"
+description = "Statements the compiler can prove never run, because the statement before them never lets the block carry on: a `when` that covers every case and returns in each, or a `while (true)` loop."
+what_template = "This code will never run, because the code before it never lets this block carry on."
+what_instead_template = "{fix}"
+why_template = "{proof} So the lines after it can never run, but everyone who reads this function still has to read them and keep them up to date."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
 [[diagnostic_template]]
 kind_name = "WalkedCollectionRemovedFromInLoop"
 what_template = "The `for` loop over `{walked}` calls `{call}`, which removes an item from `{removedFrom}`. That changes the {walkedKind} the loop is still walking."
@@ -3477,3 +3640,14 @@ kind_name = "WalkedCollectionRemovedFromInLoopMap"
 what_template = "The `for` loop over `{walked}` calls `{call}`, which removes an entry from `{removedFrom}`. That changes the map the loop is still walking."
 what_instead_template = "Walk a copy and remove from the original: `let {copyName} = {walked}.copy()`, then `for ({loopVariable} in {copyName})`. The body can then call `{call}` freely."
 why_template = "A `for` loop over a map takes its entries one at a time, in the order they were added to the map. Removing an entry leaves the map one entry shorter and moves every entry added after it one step earlier in that order, so the loop would skip the entry added right after each one you remove. A copy is a map of its own, so the loop visits every entry of it while the body removes from the original."
+
+# The runtime's exit error when every background task still running is waiting on a channel that
+# nothing left in the program can use (`IMP-concurrency.md`, "Stuck Tasks at Exit"). The runtime
+# crate prints it from `crates/ynz-runtime/src/stuck_task_error.rs`, which holds these three strings
+# as constants; a test in that file fails when they drift from this entry. It has no `DiagnosticKind`
+# variant because the runtime, not the compiler, prints it.
+[[diagnostic_template]]
+kind_name = "StuckBackgroundTasksAtExit"
+what_template = "The program stopped because {count} background {taskWord} can never continue. `entrypoint` has finished, and every background task still running is waiting on a channel that nothing left in the program can use."
+what_instead_template = "Make something send the value a waiting task needs, or call `.close()` on its channel before `entrypoint` returns so `.receive()` gives `none` and the task ends. A task waiting to send needs someone to receive from its full channel, or more room in the channel. If a task should not outlive `entrypoint`, keep its handle (`let handle = background {exampleTask}()`): `entrypoint` lets go of its handles when it returns, which stops their tasks."
+why_template = "The program waits for every background task without a handle to finish, and none of these tasks can finish, so the program would wait forever."

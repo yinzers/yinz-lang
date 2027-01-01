@@ -183,7 +183,7 @@ fn collect_tokens(
 ) -> Vec<RawToken> {
     let mut out = Vec::with_capacity(tokens.len());
 
-    for spanned in tokens {
+    for (token_index, spanned) in tokens.iter().enumerate() {
         let start = spanned.span.start;
         let end = spanned.span.end;
 
@@ -194,7 +194,14 @@ fn collect_tokens(
             }
         }
 
-        let token_type = classify_token(&spanned.value, sig);
+        let is_member_name_after_dot = matches!(spanned.value, Token::And | Token::Or | Token::Not)
+            && token_index > 0
+            && tokens[token_index - 1].value == Token::Dot;
+        let token_type = if is_member_name_after_dot {
+            Some(classify_identifier(&text[start..end], sig))
+        } else {
+            classify_token(&spanned.value, sig)
+        };
         let Some(token_type) = token_type else {
             continue; // structural tokens (parens, arrows, etc.) — no semantic type
         };
@@ -232,6 +239,7 @@ fn classify_token(tok: &Token, sig: &ynz_typeck::queries::SignatureOutput) -> Op
         | Token::Const
         | Token::Return
         | Token::If
+        | Token::When
         | Token::Else
         | Token::While
         | Token::For
@@ -244,6 +252,9 @@ fn classify_token(tok: &Token, sig: &ynz_typeck::queries::SignatureOutput) -> Op
         | Token::Dynamic
         | Token::Options
         | Token::Is
+        | Token::And
+        | Token::Or
+        | Token::Not
         | Token::Import
         | Token::Export
         | Token::Wait
@@ -293,9 +304,6 @@ fn classify_token(tok: &Token, sig: &ynz_typeck::queries::SignatureOutput) -> Op
         | Token::LtEq
         | Token::Gt
         | Token::GtEq
-        | Token::AmpAmp
-        | Token::PipePipe
-        | Token::Bang
         | Token::Amp
         | Token::Pipe
         | Token::Caret

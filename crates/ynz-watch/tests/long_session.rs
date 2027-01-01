@@ -131,11 +131,12 @@ check_rss_case!(
 #[test]
 fn nightly_long_session_10k_rebuilds() {
     serialise_first_rss_call();
-    let path = PathBuf::from("/tmp/long_session_10k_test.ynz");
+    let project_directory = tempfile::tempdir().expect("create project directory");
+    let path = project_directory.path().join("long_session_10k_test.ynz");
     let base_src = "function entrypoint() -> Nothing { print(`iteration 0`) }\n";
     std::fs::write(&path, base_src).unwrap();
 
-    let (mut db, _) = make_db("/tmp/long_session_10k_test.ynz", base_src);
+    let (mut db, _) = make_db(path.to_str().expect("temp path is UTF-8"), base_src);
 
     let mut rss_samples: Vec<(usize, u64)> = Vec::new();
     let sample_iters = [500, 1000, 2000, 5000, 7500, 10000];

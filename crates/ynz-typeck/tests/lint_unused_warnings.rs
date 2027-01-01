@@ -327,3 +327,18 @@ fn medium_each_unused_rules_suggested_fix_builds_and_clears_its_warning() {
         assert_applying_the_fix_builds_and_clears_the_rule(before, after, rule);
     }
 }
+
+#[test]
+fn medium_fix_text_for_unused_background_handle_says_deleting_it_makes_the_program_wait() {
+    let program = "function worker() -> Nothing {\n  wait sleep(1)\n}\n\nfunction entrypoint() -> Nothing {\n  let h = background worker()\n}\n";
+    let lints = lints_for_rule(program, "unused-variables");
+    assert_eq!(lints.len(), 1, "{lints:#?}");
+    assert_teaches(&lints);
+    let fix = &lints[0].what_instead;
+    assert!(
+        fix.contains("the line becomes `background worker()`")
+            && fix.contains("the program waits for it when `entrypoint` returns")
+            && fix.contains("stopped when `h` goes out of scope"),
+        "{fix}"
+    );
+}

@@ -36,6 +36,28 @@ impl BigNum {
         }
     }
 
+    pub fn nan(precision: u16) -> Self {
+        BigNum {
+            precision,
+            sign: false,
+            digits: vec![],
+            exponent: 0,
+            is_infinity: false,
+            is_nan: true,
+        }
+    }
+
+    pub fn infinity(precision: u16, sign: bool) -> Self {
+        BigNum {
+            precision,
+            sign,
+            digits: vec![],
+            exponent: 0,
+            is_infinity: true,
+            is_nan: false,
+        }
+    }
+
     /// Create from a decimal string representation, rounded to `precision` digits.
     ///
     /// Accepts the same format as Python `Decimal(s)`: optional sign, digits,
@@ -77,10 +99,7 @@ impl BigNum {
             self.digits = vec![0];
             return;
         }
-        // Remove leading zeros
-        while self.digits.len() > 1 && self.digits[0] == 0 {
-            self.digits.remove(0);
-        }
+        strip_leading_zeros(&mut self.digits);
         if self.digits.len() > p {
             // Need to round: keep first `p` digits, round based on the (p+1)th digit.
             let round_digit = self.digits[p];
@@ -118,10 +137,7 @@ impl BigNum {
             self.digits.pop();
             self.exponent += 1;
         }
-        // Remove leading zeros
-        while self.digits.len() > 1 && self.digits[0] == 0 {
-            self.digits.remove(0);
-        }
+        strip_leading_zeros(&mut self.digits);
         // Invariant: after normalize(), a non-zero value has digits[0] != 0,
         // so is_zero() can check O(1) via `digits == [0]`.
         debug_assert!(
@@ -165,6 +181,14 @@ impl BigNum {
     pub fn to_string_repr(&self) -> String {
         super::format::format_bignum(self)
     }
+}
+
+pub fn strip_leading_zeros(digits: &mut Vec<u8>) {
+    let first_nonzero = digits
+        .iter()
+        .position(|&digit| digit != 0)
+        .unwrap_or(digits.len().saturating_sub(1));
+    digits.drain(0..first_nonzero);
 }
 
 /// Return the larger of two precisions.

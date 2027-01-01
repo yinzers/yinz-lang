@@ -1,0 +1,21 @@
+shape Index {
+  rows: Map<Int, Array<Int>>
+  hidden position: Int = 0
+}
+
+function next(lend self: Index) -> Maybe<Array<Int>> {
+  if (self.position >= self.rows.count()) {
+    return none
+  }
+  let result = self.rows.get(self.position)
+  self.position = self.position + 1
+  return result
+}
+
+function entrypoint() -> Nothing {
+  let index: Index = { rows: { 0: [1, 2], 1: [3, 4, 5], 2: [6] } }
+  for (row in index) {
+    print(row.count())
+    print(row[0])
+  }
+}

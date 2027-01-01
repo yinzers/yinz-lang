@@ -76,7 +76,7 @@ Each section covers one part of the language. They're self-contained — start w
 - [Unions](REF-unions.md) — values that can be one of several types
 - [Generics](REF-generics.md) — one shape or function that works with many types
 - [Dynamic Contracts](REF-dynamic-dispatch.md) — `dynamic Contract` values, chosen while the program runs
-- [Control Flow](REF-control-flow.md) — if, multi-case if, for, while, early returns
+- [Control Flow](REF-control-flow.md) — if, when, for, while, early returns
 - [Destructuring](REF-destructuring.md) — pulling fields out of shapes
 - [Type Conversion](REF-type-conversion.md) — converting between types with dot methods
 - [Strings](REF-strings.md) — text and interpolation
@@ -89,7 +89,7 @@ Each section covers one part of the language. They're self-contained — start w
 - [Configuration](REF-config.md) — the `yinz.toml` project file
 - [Coming from TypeScript](../guides/coming-from-typescript.md) — a guide to what changes if you already write TypeScript
 - [Tooling](REF-tooling.md) — ynz build, ynz run, ynz watch, ynz fmt
-- [Operators](REF-operators.md) — math, comparison, boolean operators (`&&` `||` `!`), bitwise operators
+- [Operators](REF-operators.md) — math, comparison, boolean operators (`and` `or` `not`), bitwise operators
 - [Sensitive Values](REF-sensitive.md) — hiding secrets automatically with the `sensitive` modifier
 - [Iterables](REF-iterables.md) — making your own shapes work in `for` loops with `follows Iterable`
 - [Linting](REF-linting.md) — errors, warnings, and suggestions the compiler catches

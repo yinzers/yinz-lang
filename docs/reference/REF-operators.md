@@ -25,7 +25,7 @@ metadata:
 ==    !=    <    >    <=    >=
 
 // Boolean
-&&    ||    !
+and    or    not
 
 // Bitwise
 &    |    ^    ~    <<    >>
@@ -46,27 +46,33 @@ let isModerator = true
 let loggedIn = true
 let banned = false
 
-if (active && verified) {
+if (active and verified) {
   print(`Access granted`)
 }
 
-if (isAdmin || isModerator) {
+if (isAdmin or isModerator) {
   print(`Editing allowed`)
 }
 
-if (!loggedIn) {
+if (not loggedIn) {
   print(`Please log in`)
 }
 
 // Combined — add parentheses when it helps
-if (active && (isAdmin || isModerator) && !banned) {
+if (active and (isAdmin or isModerator) and not banned) {
   print(`Full access`)
 }
 ```
 
-`&&` means and. `||` means or. `!` means not.
+`and` is true when both sides are true. `or` is true when at least one side is true. `not` turns true into false and false into true.
 
-A single `|` is for **union types**, not for "or": `shape Shape = Circle | Square`. In conditions, use `||` for "or".
+`and` and `or` stop early. `and` checks its right side only when the left side is true. `or` checks its right side only when the left side is false. A right side that needs the left side to be true is safe: `figure is Circle and figure.radius > 4.0`.
+
+`not` covers everything to its right up to the next `and` or `or`, so `not a == b` means `not (a == b)`. To use the result of `not` as one side of a comparison, put it in parentheses: `x == (not y)`.
+
+The symbols `&&`, `||` and `!` are not Yinz. Writing one is a compile error that tells you which word to use. `!=` still means "is not equal to".
+
+A single `|` is for **union types**, not for "or": `shape Shape = Circle | Square`. In conditions, use `or`.
 
 ---
 
@@ -92,9 +98,9 @@ let halved = value >> 1              // shift right — move bits right, which h
 
 | Purpose | Operator | Example |
 |---------|----------|---------|
-| Boolean and | `&&` | `if (active && verified)` |
-| Boolean or | `\|\|` | `if (admin \|\| mod)` |
-| Boolean not | `!` | `if (!banned)` |
+| Boolean and | `and` | `if (active and verified)` |
+| Boolean or | `or` | `if (admin or mod)` |
+| Boolean not | `not` | `if (not banned)` |
 | Bitwise and | `&` | `value & 0xFF` |
 | Bitwise or | `\|` | `readFlag \| writeFlag` |
 | Bitwise xor | `^` | `value ^ mask` |
@@ -158,7 +164,7 @@ Precedence is the order in which operators run when a line has more than one. Th
 
 ```
 1.  ()                   // parentheses
-2.  !  ~                 // not
+2.  ~                    // bitwise not (a minus sign in front of a value sits at this level too)
 3.  *  /  %              // multiply, divide, remainder
 4.  +  -                 // add, subtract
 5.  <<  >>               // bit shifts
@@ -167,17 +173,18 @@ Precedence is the order in which operators run when a line has more than one. Th
 8.  &                    // bitwise and
 9.  ^                    // bitwise xor
 10. |                    // bitwise or
-11. &&                   // boolean and
-12. ||                   // boolean or
+    not                  // boolean not: covers everything listed above this line
+11. and                  // boolean and
+12. or                   // boolean or
 ```
 
-When in doubt, add parentheses. `&&` runs before `||`, so `isAdmin || isMember && hasTicket` means `isAdmin || (isMember && hasTicket)`:
+When in doubt, add parentheses. `and` runs before `or`, so `isAdmin or isMember and hasTicket` means `isAdmin or (isMember and hasTicket)`:
 
 ```
 let isAdmin = false
 let isMember = true
 let hasTicket = true
-let canEnter = isAdmin || isMember && hasTicket
+let canEnter = isAdmin or isMember and hasTicket
 print(canEnter)    // true
 ```
 

@@ -62,7 +62,7 @@ function entrypoint() -> Nothing {
 
 ## Exhaustiveness — all choices must be handled
 
-When you use a multi-case `if` on an options value, you must handle every choice, or include `else =>`:
+When you use `when` on an options value, you must handle every choice, or include `else =>`:
 
 ```ynz
 options Status {
@@ -74,7 +74,7 @@ options Status {
 function entrypoint() -> Nothing {
   let current: Status = Status.active
 
-  if (current) {
+  when (current) {
     active => print(`active`)
     inactive => print(`inactive`)
     banned => print(`banned`)
@@ -84,7 +84,7 @@ function entrypoint() -> Nothing {
 
 Missing a choice is a compile error. The compiler tells you exactly which ones are missing. With the `banned` arm removed:
 
-```ynz
+```ynz error
 options Status {
   active,
   inactive,
@@ -94,7 +94,7 @@ options Status {
 function entrypoint() -> Nothing {
   let current: Status = Status.active
 
-  if (current) {
+  when (current) {
     active => print(`active`)
     inactive => print(`inactive`)
   }
@@ -104,7 +104,7 @@ function entrypoint() -> Nothing {
 the compiler reports:
 
 ```
-Non-exhaustive options multi-case — `Status` has 3 variants; 1 are not handled: banned.
+Non-exhaustive options `when` — `Status` has 3 variants; 1 are not handled: banned.
 ```
 
 Add the missing arm (`banned =>`) or add an `else =>` default arm.

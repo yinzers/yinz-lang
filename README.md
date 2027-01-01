@@ -48,6 +48,14 @@ Add the `LLVM_SYS_181_PREFIX` export to your shell profile on macOS. On Linux it
 
 **Node.js 22:** needed only to build the VSCode extension in [`tooling/vscode-ynz/`](tooling/vscode-ynz/).
 
+### Git hooks (do this once per clone)
+
+```
+script/install-git-hooks
+```
+
+Every `git push` then runs `script/pre-push-checks`: the non-test check scripts, typos, `cargo fmt --check` and clippy, stopping at the first failure and naming it. It fetches `origin/main` first so the baselines-only-shrink comparison is not stale, and warns when it cannot. A check whose tool is missing (`typos`, `jq`, a real Node for jscpd) is listed as skipped by name, never counted as passed. No tests run in the hook; CI runs them.
+
 ### Build (do this once per compiler change)
 
 ```

@@ -19,7 +19,7 @@ User spec: [`docs/reference/REF-control-flow.md`](../../reference/REF-control-fl
 
 ## No Standalone `else` Block
 
-`else { }` is not valid syntax. The only `else` in the language is `else =>` as a catch-all inside a multi-case `if` block.
+`else { }` is not valid syntax. The only `else` in the language is `else =>` as a catch-all inside a `when` block.
 
 **Two replacement patterns:**
 
@@ -42,21 +42,19 @@ if (condition) {
 
 **Why**: Forces flat code. Every `else` block adds a level of nesting. Early returns keep the happy path at the left margin with edge cases handled first. Pre-assignment is two lines and universally readable. The language philosophy is step-by-step, flat code — eliminating `else` enforces it at the syntax level.
 
-**No `else if` chains either**: Use multi-case `if` instead. Chained `else if` is what multi-case was designed to replace.
+**No `else if` chains either**: Use `when` instead. Chained `else if` is what `when` replaces.
 
 ---
 
-## Multi-Case `if`
+## `when`
 
-Multi-case matching uses the existing `if` keyword with `=>` arrows inside the block. The compiler distinguishes simple `if` from multi-case `if` by the presence of `=>` inside the block. There is no `switch` or `match` keyword: multi-case `if` has no fall-through and no `break`, and it reads like English with a keyword developers already know.
-
-**Zero new keywords added**: The compiler distinguishes the two forms based on `=>` inside the block. One keyword, two forms, no ambiguity.
+The pick-one block is `when (value) { … }`, with `=>` arms. `if` stays a yes/no question, and an `if` block that holds `=>` arms is a compile error that points to `when`. There is no `switch` or `match` keyword: it has no fall-through and no `break`. The decision and its reasons are in [`IMP-unions.md`](IMP-unions.md) "Pick-One: `when`".
 
 ---
 
-## `else =>` as Catch-All Inside Multi-Case
+## `else =>` as Catch-All Inside `when`
 
-The `else =>` inside a multi-case block is the catch-all case. It reads like English ("else, do this"). `else` only exists in this context — never standalone.
+The `else =>` inside a `when` block is the catch-all case. It reads like English ("else, do this"). `else` only exists in this context — never standalone.
 
 Decided: `default =>` and `_ =>` rejected.
 
@@ -64,7 +62,7 @@ Decided: `default =>` and `_ =>` rejected.
 
 ## Exhaustiveness Enforcement
 
-For `options` types and union types (`type Shape = Circle | Square`), the compiler verifies all cases are handled. Missing a variant is a compile error.
+For `options` types and union types (`shape Shape = Circle or Square`), the compiler verifies all cases are handled. Missing a variant is a compile error.
 
 For value matching (numbers, strings), exhaustiveness is not enforced — the set of possible values is infinite. `else =>` serves as the required catch-all when used.
 
@@ -76,13 +74,13 @@ For value matching (numbers, strings), exhaustiveness is not enforced — the se
 
 When the condition of an `if` block proves something about a binding's type (e.g., `x is Circle`, or `m.exists()`), the compiler narrows the binding's type inside the then-block. This is flow-sensitive analysis — the narrowed type is only valid in the scope where the proof holds.
 
-The full narrowing rules table (all forms, including early-return narrowing, `&&`/`||` propagation, reassignment invalidation, and closure non-propagation) lives in [`docs/internal/implementation/IMP-narrowing.md`](IMP-narrowing.md).
+The full narrowing rules table (all forms, including early-return narrowing, `and`/`or` propagation, reassignment invalidation, and closure non-propagation) lives in [`docs/internal/implementation/IMP-narrowing.md`](IMP-narrowing.md).
 
 ---
 
 ## Compiler Optimization
 
-Multi-case `if` blocks compile to jump tables internally — same performance as a traditional switch/match statement. No runtime cost for the readable syntax.
+`when` blocks compile to jump tables internally — same performance as a traditional switch/match statement. No runtime cost for the readable syntax.
 
 ---
 
@@ -96,7 +94,7 @@ Decided (Chief, 2026-12-29, option B on card #4345): the compiler asks LLVM to u
 
 The typeck producer decides all six conditions, once. A loop gets the hint when every one holds:
 
-1. Plain loop: a `while`, or a `for` over a growable `Array<Int | Float | Bool | Shape>` named by a variable or over `range(a, b)`, in a function that does not wait. Loops over a `Fixed`, a `Map`, a `String`, an `Array<String>` and the other iterators have their own lowering and decline.
+1. Plain loop: a `while`, or a `for` over a growable `Array<T>` whose `T` is `Int`, `Float`, `Bool` or a shape named by a variable or over `range(a, b)`, in a function that does not wait. Loops over a `Fixed`, a `Map`, a `String`, an `Array<String>` and the other iterators have their own lowering and decline.
 2. Innermost: its body holds no loop.
 3. Call-free: the body holds only `let`, assignment and `if` statements, whose expressions are literals, variables, operators, a field path (`p.x.y`), an item read from a list variable (`values[i]`) and `.count()` of a list or text variable, all of type `Int`, `Float` or `Bool`. Anything else declines. Why a list of what is allowed and not a scan of the emitted code: the lint must read the same decision as codegen, and codegen reads it from the producer, so one decision has one source. `crates/ynz-driver/tests/loop_unroll_hint.rs` checks the list against the emitted IR: no call stays in the body of a marked loop except an LLVM intrinsic and a panic call.
 4. Not batched: the loop is not one that `IntRangeFacts::batched_loop` returns (the `Int` accumulation loops in `IMP-numeric-types.md`). Its vector loop is left alone and its replay loop is cold.

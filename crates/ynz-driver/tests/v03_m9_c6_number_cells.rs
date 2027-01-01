@@ -354,7 +354,7 @@ number_cells_high_case! {
             "shape Circle {\n  radius: Float\n}\nshape Boxed {\n  value: Number\n}\n\
              shape Thing = Circle | Boxed\n\n\
              function describe(share held: Thing) -> Number {\n  let fallback: Number = 0.0\n  \
-             if (held) {\n    is Boxed => {\n      return held.value\n    }\n    is Circle => {\n      \
+             when (held) {\n    is Boxed => {\n      return held.value\n    }\n    is Circle => {\n      \
              return fallback\n    }\n  }\n  return fallback\n}\n\n\
              function make(seed: Number) -> Array<Thing> {\n  let doubled: Number = seed * 2.0\n  \
              let first: Boxed = { value: seed }\n  let second: Boxed = { value: doubled }\n  \

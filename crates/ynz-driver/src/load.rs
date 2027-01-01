@@ -64,6 +64,14 @@ pub fn find_project_root(start: &Path) -> Option<PathBuf> {
     }
 }
 
+pub fn resolve_project_root(path: &Path) -> Option<PathBuf> {
+    if path.is_dir() {
+        Some(path.to_path_buf())
+    } else {
+        find_project_root(path)
+    }
+}
+
 /// Parse `yinz.toml` (minimal subset: `entry`, `name`, `version`).
 pub fn load_project_config(root: &Path, diags: &mut DiagnosticBucket) -> ProjectConfig {
     let toml_path = root.join("yinz.toml");
@@ -72,12 +80,11 @@ pub fn load_project_config(root: &Path, diags: &mut DiagnosticBucket) -> Project
         Err(_) => return default_config(root),
     };
 
-    let mut entry = "entrypoint.ynz".to_string();
-    let mut name = root
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "project".to_string());
-    let mut version = "0.0.0".to_string();
+    let ProjectConfig {
+        mut entry,
+        mut name,
+        mut version,
+    } = default_config(root);
 
     for line in text.lines() {
         let line = line.trim();
@@ -209,95 +216,131 @@ pub struct SourceEntry {
 /// Returns entries sorted by path for deterministic ordering.
 pub fn load_project(root: &Path, diags: &mut DiagnosticBucket) -> Vec<SourceEntry> {
     let mut entries: Vec<SourceEntry> = Vec::new();
-    let mut visited: HashSet<PathBuf> = HashSet::new();
-    collect_ynz_files(root, root, &mut entries, diags, &mut visited);
+    for walked in walk_ynz_files(root, SymlinkPolicy::SkipSymlinks) {
+        match walked {
+            WalkedEntry::YnzFile(path) => {
+                let module_path = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .with_extension("")
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/");
+
+                match std::fs::read_to_string(&path) {
+                    Ok(text) => entries.push(SourceEntry {
+                        path,
+                        module_path,
+                        text,
+                    }),
+                    Err(e) => {
+                        diags.push(Diagnostic::error(
+                            SourceSpan::new(path.display().to_string(), 0, 0),
+                            format!("Could not read `{}`: {e}", path.display()),
+                            "Check that the file exists and you have read permission.",
+                            "All `.ynz` files under the project root are compiled.",
+                        ));
+                    }
+                }
+            }
+            WalkedEntry::UnreadableDirectory { directory, error } => {
+                diags.push(Diagnostic::error(
+                    SourceSpan::new(directory.display().to_string(), 0, 0),
+                    format!("Cannot read directory `{}`: {error}", directory.display()),
+                    "Check that the directory exists and you have read permission.",
+                    "`ynz build` walks all `.ynz` files from the project root.",
+                ));
+            }
+            WalkedEntry::SymlinkCycle(path) => {
+                diags.push(Diagnostic::error(
+                    SourceSpan::new(path.display().to_string(), 0, 0),
+                    format!(
+                        "Symbolic-link cycle detected in project tree at `{}`.",
+                        path.display()
+                    ),
+                    "Remove the cycle, or replace the symlink with a real directory.",
+                    "Yinz walks the project tree to find `.ynz` source files. \
+                     A cycle of symlinks would loop forever. \
+                     The walk skips symlinks that lead back into the project.",
+                ));
+            }
+        }
+    }
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     entries
 }
 
+#[derive(Clone, Copy)]
+pub enum SymlinkPolicy {
+    SkipSymlinks,
+    FollowSymlinks,
+}
+
+pub enum WalkedEntry {
+    YnzFile(PathBuf),
+    UnreadableDirectory {
+        directory: PathBuf,
+        error: std::io::Error,
+    },
+    SymlinkCycle(PathBuf),
+}
+
 /// Time: O(n) where n = total files in project tree. Space: O(d) where d = max directory depth.
-fn collect_ynz_files(
-    src_root: &Path,
-    dir: &Path,
-    entries: &mut Vec<SourceEntry>,
-    diags: &mut DiagnosticBucket,
+pub fn walk_ynz_files(root: &Path, symlinks: SymlinkPolicy) -> Vec<WalkedEntry> {
+    let mut found = Vec::new();
+    let mut visited: HashSet<PathBuf> = HashSet::new();
+    walk_directory(root, symlinks, &mut visited, &mut found);
+    found
+}
+
+fn walk_directory(
+    directory: &Path,
+    symlinks: SymlinkPolicy,
     visited: &mut HashSet<PathBuf>,
+    found: &mut Vec<WalkedEntry>,
 ) {
-    let read_dir = match std::fs::read_dir(dir) {
-        Ok(r) => r,
-        Err(e) => {
-            diags.push(Diagnostic::error(
-                SourceSpan::new(dir.display().to_string(), 0, 0),
-                format!("Cannot read directory `{}`: {e}", dir.display()),
-                "Check that the directory exists and you have read permission.",
-                "`ynz build` walks all `.ynz` files from the project root.",
-            ));
+    let read_dir = match std::fs::read_dir(directory) {
+        Ok(read_dir) => read_dir,
+        Err(error) => {
+            found.push(WalkedEntry::UnreadableDirectory {
+                directory: directory.to_path_buf(),
+                error,
+            });
             return;
         }
     };
 
     for entry in read_dir.flatten() {
         let path = entry.path();
-        // Use symlink_metadata so we inspect the symlink itself, not its target.
-        // This prevents following symlinks into directories (which can form cycles).
-        let meta = match std::fs::symlink_metadata(&path) {
-            Ok(m) => m,
-            Err(_) => continue,
+        let is_directory = match symlinks {
+            SymlinkPolicy::FollowSymlinks => path.is_dir(),
+            SymlinkPolicy::SkipSymlinks => {
+                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() {
+                    if let Ok(canon) = std::fs::canonicalize(&path) {
+                        if canon.is_dir() && !visited.insert(canon) {
+                            found.push(WalkedEntry::SymlinkCycle(path));
+                        }
+                    }
+                    continue;
+                }
+                if meta.is_dir() {
+                    let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                    if !visited.insert(canon) {
+                        continue;
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
         };
 
-        if meta.file_type().is_symlink() {
-            // Resolve to check for cycles; skip symlinks that point to directories.
-            if let Ok(canon) = std::fs::canonicalize(&path) {
-                if canon.is_dir() && !visited.insert(canon.clone()) {
-                    diags.push(Diagnostic::error(
-                        SourceSpan::new(path.display().to_string(), 0, 0),
-                        format!(
-                            "Symbolic-link cycle detected in project tree at `{}`.",
-                            path.display()
-                        ),
-                        "Remove the cycle, or replace the symlink with a real directory.",
-                        "Yinz walks the project tree to find `.ynz` source files. \
-                         A cycle of symlinks would loop forever. \
-                         The walk skips symlinks that lead back into the project.",
-                    ));
-                    // Skip symlinked directories entirely (cycle or not).
-                }
-                // Symlinks to .ynz files are handled below through the is_dir() == false path.
-            }
-            continue;
-        }
-
-        if meta.is_dir() {
-            // Canonical path for the directory — track to detect hard-link cycles (rare but possible).
-            let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            if !visited.insert(canon) {
-                // Already visited this canonical path — skip to avoid loops.
-                continue;
-            }
-            collect_ynz_files(src_root, &path, entries, diags, visited);
+        if is_directory {
+            walk_directory(&path, symlinks, visited, found);
         } else if path.extension().is_some_and(|e| e == "ynz") {
-            let module_path = path
-                .strip_prefix(src_root)
-                .unwrap_or(&path)
-                .with_extension("")
-                .to_string_lossy()
-                .replace(std::path::MAIN_SEPARATOR, "/");
-
-            match std::fs::read_to_string(&path) {
-                Ok(text) => entries.push(SourceEntry {
-                    path,
-                    module_path,
-                    text,
-                }),
-                Err(e) => {
-                    diags.push(Diagnostic::error(
-                        SourceSpan::new(path.display().to_string(), 0, 0),
-                        format!("Could not read `{}`: {e}", path.display()),
-                        "Check that the file exists and you have read permission.",
-                        "All `.ynz` files under the project root are compiled.",
-                    ));
-                }
-            }
+            found.push(WalkedEntry::YnzFile(path));
         }
     }
 }

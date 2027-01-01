@@ -24,7 +24,7 @@ shape Flipped {
 }
 
 function describe(share t: Thing) -> String {
-  if (t) {
+  when (t) {
     is Tiny => {
       return `tiny`
     }
@@ -32,11 +32,10 @@ function describe(share t: Thing) -> String {
       return `big ${t.label}`
     }
   }
-  return `none`
 }
 
 function describeReversed(share t: Reversed) -> String {
-  if (t) {
+  when (t) {
     is Tiny => {
       return `tiny`
     }
@@ -44,7 +43,6 @@ function describeReversed(share t: Reversed) -> String {
       return `big ${t.label}`
     }
   }
-  return `none`
 }
 
 function entrypoint() -> Nothing {

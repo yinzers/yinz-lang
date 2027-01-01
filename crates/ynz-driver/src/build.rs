@@ -8,11 +8,11 @@ static RUNTIME_LIB_BYTES: &[u8] = include_bytes!(env!("YNZ_RT_LIB_PATH"));
 
 use ynz_codegen::codegen_query;
 use ynz_diagnostics::{render, DiagnosticBucket, SourceSpan};
-use ynz_parser::{parse_query, BuildModeFlags, CompilerDb, SourceFile};
+use ynz_parser::{parse_query, BuildModeFlags, CompilerDb, ProjectFiles, SourceFile};
 
 use crate::{
     json_diagnostic::{collect_diagnostics, emit_json},
-    load::{find_project_root, load_project, load_project_config, load_source},
+    load::{load_project, load_project_config, load_source, resolve_project_root},
 };
 
 const PRINT_SUGGESTIONS_IN_BUILD_OUTPUT: bool = true;
@@ -123,11 +123,7 @@ pub fn build_json(source_path: &Path, mode: BuildModeFlags) -> i32 {
     let source_abs =
         std::fs::canonicalize(source_path).unwrap_or_else(|_| source_path.to_path_buf());
 
-    let project_root = if source_abs.is_dir() {
-        Some(source_abs.clone())
-    } else {
-        find_project_root(&source_abs)
-    };
+    let project_root = resolve_project_root(&source_abs);
 
     let mut infra_diags = DiagnosticBucket::new();
     let sources = if let Some(root) = &project_root {
@@ -165,6 +161,9 @@ pub fn build_json(source_path: &Path, mode: BuildModeFlags) -> i32 {
         source_file_handles.push(sf);
     }
 
+    if project_root.is_some() {
+        db.set_project_files(source_file_handles.clone());
+    }
     let bucket = collect_diagnostics(&db, &source_file_handles);
     emit_json(&bucket)
 }
@@ -179,11 +178,7 @@ fn build_with_output_dir(
     let source_abs =
         std::fs::canonicalize(source_path).unwrap_or_else(|_| source_path.to_path_buf());
 
-    let project_root = if source_abs.is_dir() {
-        Some(source_abs.clone())
-    } else {
-        find_project_root(&source_abs)
-    };
+    let project_root = resolve_project_root(&source_abs);
 
     if let Some(root) = project_root {
         return build_project(&root, output_dir, mode);
@@ -236,6 +231,7 @@ fn build_project(root: &Path, output_dir: Option<&Path>, mode: BuildModeFlags) -
         db.register_source(sf);
         source_files.push((sf, entry));
     }
+    db.set_project_files(source_files.iter().map(|(sf, _)| *sf).collect());
 
     // Pass 1.5: reject projects with more than one `entrypoint` function declaration.
     //
@@ -335,13 +331,14 @@ fn build_project(root: &Path, output_dir: Option<&Path>, mode: BuildModeFlags) -
         let obj_path = obj_dir.path().join(format!("{stem}.o"));
         let guard = CleanupGuard::new(obj_path.clone());
 
-        if let Err(e) = std::fs::write(&obj_path, object_bytes) {
-            diags.push(ynz_diagnostics::Diagnostic::error(
-                SourceSpan::new(entry.path.display().to_string(), 0, 0),
-                format!("Could not write object file `{}`: {e}", obj_path.display()),
-                "Check that your temp directory is writable.",
-                "The compiler writes a temporary object file while linking.",
-            ));
+        if write_object_file(
+            &obj_path,
+            object_bytes,
+            &entry.path.display().to_string(),
+            &mut diags,
+        )
+        .is_err()
+        {
             had_error = true;
             // guard drops here — cleans up the partial .o
         } else {
@@ -353,18 +350,23 @@ fn build_project(root: &Path, output_dir: Option<&Path>, mode: BuildModeFlags) -
         return build_failed_diags(diags, &all_source_texts, FailureKind::CompileError);
     }
 
+    for lint in ynz_typeck::project_lint_query(&db, ProjectFiles::get(&db)).iter() {
+        diags.push(lint.clone());
+    }
+
     // Determine binary output path.
     let binary_path = match output_dir {
         Some(dir) => dir.join("bin"),
         None => root.join("bin").with_extension(""),
     };
 
-    let result = link_objects(
+    let result = link_with_runtime(
         &object_files,
         &binary_path,
         &mut diags,
-        root.display().to_string(),
+        &root.display().to_string(),
         mode.release,
+        LinkerAdvice::Project,
     );
 
     match result {
@@ -383,7 +385,7 @@ fn build_project(root: &Path, output_dir: Option<&Path>, mode: BuildModeFlags) -
                 ir_text,
             }
         }
-        Err(()) => {
+        Err(_) => {
             // Clean up a partial binary if the linker wrote one before failing.
             let _ = std::fs::remove_file(&binary_path);
             build_failed_diags(diags, &all_source_texts, FailureKind::InfraError)
@@ -391,14 +393,44 @@ fn build_project(root: &Path, output_dir: Option<&Path>, mode: BuildModeFlags) -
     }
 }
 
+#[derive(Clone, Copy)]
+enum LinkerAdvice {
+    Project,
+    SingleFile,
+}
+
+enum LinkFailure {
+    LinkerNeverRan,
+    LinkerExitedWithError,
+}
+
+fn write_object_file(
+    obj_path: &Path,
+    object_bytes: &[u8],
+    file_name: &str,
+    diags: &mut DiagnosticBucket,
+) -> Result<(), ()> {
+    if let Err(e) = std::fs::write(obj_path, object_bytes) {
+        diags.push(ynz_diagnostics::Diagnostic::error(
+            SourceSpan::new(file_name, 0, 0),
+            format!("Could not write object file `{}`: {e}", obj_path.display()),
+            "Check that your temp directory is writable.",
+            "The compiler writes a temporary object file while linking.",
+        ));
+        return Err(());
+    }
+    Ok(())
+}
+
 /// Link object files together with the runtime library.
-fn link_objects(
+fn link_with_runtime(
     objects: &[PathBuf],
     binary_path: &Path,
     diags: &mut DiagnosticBucket,
-    file_name: String,
+    file_name: &str,
     release: bool,
-) -> Result<(), ()> {
+    advice: LinkerAdvice,
+) -> Result<(), LinkFailure> {
     // Extract the runtime library to a NamedTempFile with a random name.
     // NamedTempFile uses O_CREAT|O_EXCL internally — no predictable-PID race.
     // The variable must stay alive until the linker finishes (tempfile is deleted on drop).
@@ -411,7 +443,7 @@ fn link_objects(
                 "Check that your temp directory is writable.",
                 "ynz extracts its bundled runtime library to a temp file during linking.",
             ));
-            return Err(());
+            return Err(LinkFailure::LinkerNeverRan);
         }
     };
 
@@ -422,17 +454,29 @@ fn link_objects(
             "Check that your temp directory is writable.",
             "ynz extracts its bundled runtime library to a temp file during linking.",
         ));
-        return Err(());
+        return Err(LinkFailure::LinkerNeverRan);
     }
 
     let Some(linker) = find_linker() else {
+        let (what_instead, why) = match advice {
+            LinkerAdvice::Project => (
+                "Install clang: on Ubuntu: `sudo apt-get install clang-18`.",
+                "`ynz build` links your program against the C runtime.",
+            ),
+            LinkerAdvice::SingleFile => (
+                "Install clang: on Ubuntu: `sudo apt-get install clang-18`; \
+                 on macOS: `xcode-select --install`.",
+                "`ynz build` links your program against the C runtime. \
+                 `clang-18` is the lightest option — it ships with LLVM 18, which ynz already requires.",
+            ),
+        };
         diags.push(ynz_diagnostics::Diagnostic::error(
             SourceSpan::new(file_name, 0, 0),
             "No linker found (tried: clang-18, clang, cc, gcc, g++).",
-            "Install clang: on Ubuntu: `sudo apt-get install clang-18`.",
-            "`ynz build` links your program against the C runtime.",
+            what_instead,
+            why,
         ));
-        return Err(());
+        return Err(LinkFailure::LinkerNeverRan);
     };
 
     let mut cmd = Command::new(linker);
@@ -458,13 +502,19 @@ fn link_objects(
 
     match cc_result {
         Err(e) => {
+            let what_instead = match advice {
+                LinkerAdvice::Project => "Check your PATH and C toolchain installation.",
+                LinkerAdvice::SingleFile => {
+                    "This is unexpected. Check your PATH and C toolchain installation."
+                }
+            };
             diags.push(ynz_diagnostics::Diagnostic::error(
                 SourceSpan::new(file_name, 0, 0),
                 format!("The linker (`{linker}`) failed to start: {e}"),
-                "Check your PATH and C toolchain installation.",
+                what_instead,
                 "The compiler invokes the system linker to produce the final binary.",
             ));
-            Err(())
+            Err(LinkFailure::LinkerNeverRan)
         }
         Ok(output) if !output.status.success() => {
             let linker_stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -474,7 +524,7 @@ fn link_objects(
                 "This is a compiler bug. Please report it with the output below.",
                 format!("Linker stderr:\n{linker_stderr}"),
             ));
-            Err(())
+            Err(LinkFailure::LinkerExitedWithError)
         }
         Ok(_) => Ok(()),
     }
@@ -556,13 +606,7 @@ fn build_single_file(
     let obj_path = obj_dir.path().join("source.o");
     let _obj_guard = CleanupGuard::new(obj_path.clone());
 
-    if let Err(e) = std::fs::write(&obj_path, object_bytes) {
-        diags.push(ynz_diagnostics::Diagnostic::error(
-            SourceSpan::new(&file_name, 0, 0),
-            format!("Could not write object file `{}`: {e}", obj_path.display()),
-            "Check that your temp directory is writable.",
-            "The compiler writes a temporary object file while linking.",
-        ));
+    if write_object_file(&obj_path, object_bytes, &file_name, &mut diags).is_err() {
         return build_failed(diags, source_path, FailureKind::InfraError);
     }
 
@@ -580,92 +624,23 @@ fn build_single_file(
         None => source_path.with_extension(""),
     };
 
-    let rt_lib_tmp = match tempfile::NamedTempFile::new() {
-        Ok(f) => f,
-        Err(e) => {
-            diags.push(ynz_diagnostics::Diagnostic::error(
-                SourceSpan::new(&file_name, 0, 0),
-                format!("Failed to create temp file for runtime library: {e}"),
-                "Check that your temp directory is writable.",
-                "ynz extracts its bundled runtime library to a temp file during linking.",
-            ));
-            return build_failed(diags, source_path, FailureKind::InfraError);
-        }
-    };
-
-    if let Err(e) = std::fs::write(rt_lib_tmp.path(), RUNTIME_LIB_BYTES) {
-        diags.push(ynz_diagnostics::Diagnostic::error(
-            SourceSpan::new(&file_name, 0, 0),
-            format!("Failed to write runtime library to temp file: {e}"),
-            "Check that your temp directory is writable.",
-            "ynz extracts its bundled runtime library to a temp file during linking.",
-        ));
-        return build_failed(diags, source_path, FailureKind::InfraError);
-    }
-
-    let Some(linker) = find_linker() else {
-        diags.push(ynz_diagnostics::Diagnostic::error(
-            SourceSpan::new(&file_name, 0, 0),
-            "No linker found (tried: clang-18, clang, cc, gcc, g++).",
-            "Install clang: on Ubuntu: `sudo apt-get install clang-18`; \
-             on macOS: `xcode-select --install`.",
-            "`ynz build` links your program against the C runtime. \
-             `clang-18` is the lightest option — it ships with LLVM 18, which ynz already requires.",
-        ));
-        return build_failed(diags, source_path, FailureKind::InfraError);
-    };
-
-    let cc_result = Command::new(linker)
-        .arg(&obj_path)
-        .arg(rt_lib_tmp.path())
-        // Modern Linux distros default `cc` to producing PIE executables, but
-        // LLVM emits object files with absolute (non-PIC) relocations for
-        // string-literal references. Linking those against a PIE template
-        // fails with "R_X86_64_32 against .rodata.str1.1 can not be used when
-        // making a PIE object." `-no-pie` tells cc to produce a position-
-        // dependent executable, which matches what the codegen emits. Until
-        // codegen is updated to emit PIC relocations (deferred to v0.2),
-        // this is the load-bearing fix. The non-PIE binary is fully functional
-        // — only loses ASLR, which Yinz programs don't currently need.
-        .arg("-no-pie")
-        .arg("-o")
-        .arg(&binary_path)
-        // Tokio runtime (embedded in libynz_runtime.a) requires:
-        //   -lpthread  — OS thread spawning
-        //   -ldl       — dynamic loading on some platforms
-        //   -lm        — math functions (f64::powf etc.)
-        //   -lrt       — clock_gettime on older glibc (no-op on modern Linux)
-        .arg("-lpthread")
-        .arg("-ldl")
-        .arg("-lm")
-        .arg("-lrt")
-        .args(crate::release::extra_link_arguments(mode.release))
-        .output();
-    // rt_lib_tmp dropped here — linker has already read it.
-
-    match cc_result {
-        Err(e) => {
-            diags.push(ynz_diagnostics::Diagnostic::error(
-                SourceSpan::new(&file_name, 0, 0),
-                format!("The linker (`{linker}`) failed to start: {e}"),
-                "This is unexpected. Check your PATH and C toolchain installation.",
-                "The compiler invokes the system linker to produce the final binary.",
-            ));
+    match link_with_runtime(
+        std::slice::from_ref(&obj_path),
+        &binary_path,
+        &mut diags,
+        &file_name,
+        mode.release,
+        LinkerAdvice::SingleFile,
+    ) {
+        Err(LinkFailure::LinkerNeverRan) => {
             build_failed(diags, source_path, FailureKind::InfraError)
         }
-        Ok(output) if !output.status.success() => {
-            let linker_stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-            diags.push(ynz_diagnostics::Diagnostic::error(
-                SourceSpan::new(&file_name, 0, 0),
-                "The linker failed.",
-                "This is a compiler bug. Please report it with the output below.",
-                format!("Linker stderr:\n{linker_stderr}"),
-            ));
+        Err(LinkFailure::LinkerExitedWithError) => {
             // Clean up partial binary if linker wrote one before failing.
             let _ = std::fs::remove_file(&binary_path);
             build_failed(diags, source_path, FailureKind::InfraError)
         }
-        Ok(_) => {
+        Ok(()) => {
             let sources = std::fs::read_to_string(source_path)
                 .map(|text| std::collections::HashMap::from([(file_name.clone(), text)]))
                 .unwrap_or_default();

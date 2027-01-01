@@ -266,7 +266,7 @@ COMPILE ERROR: A `dynamic Drawable` can't be handed back from a function yet.
 ```
 
 ```
-COMPILE ERROR: A `dynamic Drawable` can't be {stored in a field of a shape | stored inside a `Maybe` | used as a `Map` key or value | used as one choice of a union (`A | B`) | sent through a channel | kept in a `Fixed` list} yet.
+COMPILE ERROR: A `dynamic Drawable` can't be {stored in a field of a shape | stored inside a `Maybe` | used as a `Map` key or value | used as one choice of a union (`A or B`) | sent through a channel | kept in a `Fixed` list} yet.
   Keep it as something a function receives, a local value, or an item in an `Array`, or store the kind itself (for example `Button`). Using it here ships in a later version.
   Yinz can only look after a `dynamic` value in those three places so far, so it stops you here instead of risking a crash.
 ```
@@ -357,11 +357,11 @@ A specialized version per concrete type grows binary size with the number of con
 
 ---
 
-## Union Types with `|`
+## Union Types with `or`
 
-`shape DrawableShape = Circle | Square | Triangle` with `is` for type checking and narrowing.
+`shape DrawableShape = Circle or Square or Triangle` with `is` for type checking and narrowing. Design: [`IMP-unions.md`](IMP-unions.md).
 
-**Why `|` over `or`**: the Golden Rule 5 exception: `or` is a prose word, while `|` is unambiguous. `is` reads as plain English ("if shape is Circle").
+**Why `or`**: Golden Rule 4 and Golden Rule 12. `Circle or Square` reads as the sentence it means, where `|` means nothing to someone who has never programmed. `is` reads as plain English ("if shape is Circle").
 
 **`is` in a union is an exact-type test**: `Admin` does not match `is User` in a union even if `Admin extends User`. Outside unions, normal subtype rules apply. Each variant stays distinct.
 
@@ -373,7 +373,7 @@ No `null`. No `undefined`. Absence is expressed as `none` and tracked by the typ
 
 **Why**: explicit absence moves null errors to compile time (Golden Rule 2).
 
-**`Maybe<T>` and `T | none`** are designed as one type. Built today, `T | none` stays a plain union and is not rewritten to `Maybe<T>`; write `Maybe<T>` where `Maybe` lowering must apply (see [`IMP-maybe.md`](IMP-maybe.md)).
+**`Maybe<T>` and `T or Nothing`** are designed as one type. Built today, `T or Nothing` stays a plain union and is not rewritten to `Maybe<T>`; write `Maybe<T>` where `Maybe` lowering must apply (see [`IMP-maybe.md`](IMP-maybe.md)).
 
 ---
 

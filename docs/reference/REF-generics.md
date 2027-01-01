@@ -91,7 +91,7 @@ The compiler works out `T` from the argument you pass. You almost never write it
 
 When two parameters share a type parameter, every argument for them must have that one type. The first argument that sets `T` (or the explicit `<Type>` you wrote) decides it:
 
-```ynz
+```ynz error
 shape Tiny {
   flag: Boolean
 }
@@ -176,7 +176,7 @@ function entrypoint() -> Nothing {
 
 If you call the function with a shape that does not follow the contract:
 
-```ynz
+```ynz error
 shape Scorable {
   score(share self) -> Int
 }
@@ -227,7 +227,7 @@ function entrypoint() -> Nothing {
 
 Without it the program does not compile:
 
-```ynz
+```ynz error
 function createList<T>() -> Array<T> {
   return []
 }

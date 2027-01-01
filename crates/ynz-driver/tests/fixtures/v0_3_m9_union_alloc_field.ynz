@@ -21,7 +21,7 @@ function weigh(share self: Holder) -> Int {
   let slot: Tiny | Big = self.slot
   let extra: Big | Int = self.extra
   let total = 0
-  if (slot) {
+  when (slot) {
     is Tiny => {
       total = 1
     }
@@ -29,7 +29,7 @@ function weigh(share self: Holder) -> Int {
       total = slot.count + slot.weight
     }
   }
-  if (extra) {
+  when (extra) {
     is Big => {
       total = total + extra.count
     }

@@ -36,7 +36,7 @@ function mend(give self: Square) -> Nothing {
 function spawnStatementForm() -> Nothing {
   let c: Circle = { radius: 5 }
   let fig: Figure = c
-  if (fig) {
+  when (fig) {
     is Circle => {
       background fig.haul()
     }
@@ -50,7 +50,7 @@ function spawnStatementForm() -> Nothing {
 function spawnHandleForm() -> Nothing {
   let s: Square = { side: 2 }
   let shp: Figure = s
-  if (shp) {
+  when (shp) {
     is Square => {
       let h = background shp.mend()
     }

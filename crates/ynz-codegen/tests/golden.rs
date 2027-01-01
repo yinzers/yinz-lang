@@ -57,7 +57,7 @@ const ARITHMETIC_SOURCE: &str = r#"function entrypoint() -> Nothing {
   let active = true
   print(price)
   print(count * count - 1)
-  print(active && (count > 0))
+  print(active and (count > 0))
 }"#;
 
 const FIB_SOURCE: &str = r#"function fib(n: Int) -> Int {
@@ -182,7 +182,7 @@ valid_program_case!(
 valid_program_case!(
     an_if_with_value_arms_and_an_else_arm_compiles_to_an_object,
     file: "m3_multicase.ynz",
-    source: "function entrypoint() -> Nothing { let v: Int = 2\nif (v) { 1 => print(1)\n2 => print(2)\nelse => print(0) } }"
+    source: "function entrypoint() -> Nothing { let v: Int = 2\nwhen (v) { 1 => print(1)\n2 => print(2)\nelse => print(0) } }"
 );
 valid_program_case!(
     mutually_recursive_functions_compile_to_an_object,

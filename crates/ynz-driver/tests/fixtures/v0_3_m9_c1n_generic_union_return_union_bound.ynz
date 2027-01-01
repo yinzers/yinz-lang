@@ -19,7 +19,7 @@ function entrypoint() -> Nothing {
   let big: Big = { label: `hello`.toUpperCase(), items: [1] }
   let choice: Big | Tiny = big
   let got = wrap(choice)
-  if (got) {
+  when (got) {
     is Big => {
       print(got.label.toLowerCase())
     }

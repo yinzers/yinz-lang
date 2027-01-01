@@ -505,27 +505,27 @@ ast_cases! {
         }
     }
 
-    // ── multi-case `if` becomes a match ──────────────────────────────────────
-    multi_case_if_with_value_arms: wrap("if (x) { 1 => print(1) 2 => print(2) }") => |output| {
+    // ── `when` becomes a match ──────────────────────────────────────
+    when_with_value_arms: wrap("when (x) { 1 => print(1) 2 => print(2) }") => |output| {
         match &body_stmts(&output)[0] {
             Stmt::Match { arms, else_arm: None, .. } => assert_eq!(arms.len(), 2),
             other => panic!("expected Match, got {other:?}"),
         }
     }
-    multi_case_if_with_else_arm: wrap("if (x) { 1 => print(1) else => print(0) }") => |output| {
+    when_with_else_arm: wrap("when (x) { 1 => print(1) else => print(0) }") => |output| {
         match &body_stmts(&output)[0] {
             Stmt::Match { arms, else_arm: Some(_), .. } => assert_eq!(arms.len(), 1),
             other => panic!("expected Match with else_arm, got {other:?}"),
         }
     }
-    multi_case_if_with_only_else_arm: wrap("if (x) { else => print(0) }") => |output| {
+    when_with_only_else_arm: wrap("when (x) { else => print(0) }") => |output| {
         match &body_stmts(&output)[0] {
             Stmt::Match { arms, else_arm: Some(_), .. } => assert_eq!(arms.len(), 0),
             other => panic!("expected Match with else_arm only, got {other:?}"),
         }
     }
     // Typeck and codegen key on `MatchPatternKind::Is` for union narrowing.
-    multi_case_if_is_arm_is_an_is_pattern: wrap("if (value) { is Circle => print(1) }") => |output| {
+    when_is_arm_is_an_is_pattern: wrap("when (value) { is Circle => print(1) }") => |output| {
         let found = body_stmts(&output).iter().any(|stmt| match stmt {
             Stmt::Match { arms, .. } => arms
                 .iter()
@@ -535,13 +535,80 @@ ast_cases! {
         assert!(found, "expected an Is arm in {:?}", output.module);
     }
 
+    is_check_inside_a_negation_is_an_is_node: wrap("if (not (x is Circle)) { return }") => |output| {
+        match &body_stmts(&output)[0] {
+            Stmt::If { cond: Expr::UnaryOp { operand, .. }, .. } => {
+                assert!(matches!(operand.as_ref(), Expr::Is { .. }), "got {operand:?}");
+            }
+            other => panic!("expected an if on a negation, got {other:?}"),
+        }
+    }
+    not_binds_looser_than_comparison_and_is: wrap("let a = not x == y and not fig is Circle") => |output| {
+        match first_let_value(&output) {
+            Expr::BinOp { op: BinOpKind::And, lhs, rhs, .. } => {
+                match lhs.as_ref() {
+                    Expr::UnaryOp { op: UnaryOpKind::Not, operand, .. } => {
+                        assert_eq!(binop_kind(operand), Some(&BinOpKind::EqEq), "got {operand:?}");
+                    }
+                    other => panic!("expected `not` over the comparison, got {other:?}"),
+                }
+                match rhs.as_ref() {
+                    Expr::UnaryOp { op: UnaryOpKind::Not, operand, .. } => {
+                        assert!(matches!(operand.as_ref(), Expr::Is { .. }), "got {operand:?}");
+                    }
+                    other => panic!("expected `not` over the is check, got {other:?}"),
+                }
+            }
+            other => panic!("expected `and` at the top, got {other:?}"),
+        }
+    }
+    and_orders_before_or_and_not_may_follow_and: wrap("let a = p or q and not r") => |output| {
+        match first_let_value(&output) {
+            Expr::BinOp { op: BinOpKind::Or, rhs, .. } => {
+                assert_eq!(binop_kind(rhs), Some(&BinOpKind::And), "got {rhs:?}");
+            }
+            other => panic!("expected `or` at the top, got {other:?}"),
+        }
+    }
+    and_or_not_are_member_names_after_a_dot: wrap("let a = maybe.or(0) or flag.not()") => |output| {
+        match first_let_value(&output) {
+            Expr::BinOp { op: BinOpKind::Or, lhs, rhs, .. } => {
+                assert!(matches!(lhs.as_ref(), Expr::MethodCall { method, .. } if method == "or"), "got {lhs:?}");
+                assert!(matches!(rhs.as_ref(), Expr::MethodCall { method, .. } if method == "not"), "got {rhs:?}");
+            }
+            other => panic!("expected `or` at the top, got {other:?}"),
+        }
+    }
+    is_arm_after_an_expression_arm_body_is_not_an_is_check: wrap("when (value) { is Circle => print(1) is Square => print(2) }") => |output| {
+        match &body_stmts(&output)[0] {
+            Stmt::Match { arms, .. } => assert_eq!(arms.len(), 2),
+            other => panic!("expected a Match with two is arms, got {other:?}"),
+        }
+    }
+    is_check_binds_tighter_than_and: wrap("if (ready and x is Circle) { return }") => |output| {
+        match &body_stmts(&output)[0] {
+            Stmt::If { cond: Expr::BinOp { op: BinOpKind::And, rhs, .. }, .. } => {
+                assert!(matches!(rhs.as_ref(), Expr::Is { .. }), "got {rhs:?}");
+            }
+            other => panic!("expected an if on `and`, got {other:?}"),
+        }
+    }
+    is_check_on_a_field_scrutinee_is_an_is_node: wrap("if (holder.figure is Circle) { return }") => |output| {
+        match &body_stmts(&output)[0] {
+            Stmt::If { cond: Expr::Is { expr, .. }, .. } => {
+                assert!(matches!(expr.as_ref(), Expr::FieldAccess { .. }), "got {expr:?}");
+            }
+            other => panic!("expected an if on an is check, got {other:?}"),
+        }
+    }
+
     // ── expressions: precedence, associativity, call shapes ──────────────────
     mul_binds_tighter_than_add: wrap("let x = 1 + 2 * 3") => |output| {
         let (op, _, rhs) = first_let_binop(&output);
         assert_eq!(op, &BinOpKind::Add);
         assert_eq!(binop_kind(rhs), Some(&BinOpKind::Mul));
     }
-    comparison_binds_tighter_than_and: wrap("let x = 1 < 2 && 3 > 4") => |output| {
+    comparison_binds_tighter_than_and: wrap("let x = 1 < 2 and 3 > 4") => |output| {
         let (op, lhs, rhs) = first_let_binop(&output);
         assert_eq!(op, &BinOpKind::And);
         assert_eq!(binop_kind(lhs), Some(&BinOpKind::Lt));
@@ -553,7 +620,7 @@ ast_cases! {
         assert_eq!(binop_kind(lhs), Some(&BinOpKind::Sub));
         assert!(matches!(rhs, Expr::IntLit(3, _)));
     }
-    or_binds_looser_than_and: wrap("let x = a || b && c") => |output| {
+    or_binds_looser_than_and: wrap("let x = a or b and c") => |output| {
         let (op, _, rhs) = first_let_binop(&output);
         assert_eq!(op, &BinOpKind::Or);
         assert_eq!(binop_kind(rhs), Some(&BinOpKind::And));
@@ -879,6 +946,16 @@ ast_cases! {
 }
 
 recovery_cases! {
+    assignment_to_a_field_in_a_condition_names_the_written_target: "function entrypoint() -> Nothing { if (p.score = 5) { print(1) } }" => 1,
+        says what_instead "change `p.score = ...` into `p.score == ...`",
+        then |output| { assert!(output.diagnostics[0].why.contains("puts a new value into p.score")); };
+    assignment_to_an_indexed_item_in_a_condition_names_the_written_target: "function entrypoint() -> Nothing { while (scores[0] = 5) { print(1) } }" => 1,
+        says what_instead "change `scores[0] = ...` into `scores[0] == ...`";
+    assignment_in_if_condition_is_one_teaching_error: "function entrypoint() -> Nothing { let score = 1 if (score = 5) { print(score) } }" => 1,
+        says what_instead "change `score = ...` into `score == ...`",
+        then |output| { assert_eq!(output.module.items.len(), 1); };
+    assignment_in_while_condition_is_one_teaching_error: "function entrypoint() -> Nothing { let score = 1 while (score = 5) { print(score) } }" => 1,
+        says what "This `while` condition uses `=`";
     // ── missing or malformed pieces: one diagnostic, the module still has its item ──
     missing_rhs_recovers: "function entrypoint() -> Nothing { let x = 1 + }" => 1,
         then |output| { assert_eq!(output.module.items.len(), 1); };
@@ -896,6 +973,20 @@ recovery_cases! {
     if_without_parens_is_reported: "function entrypoint() -> Nothing { if x > 0 { print(x) } }" => AtLeast(1);
     duplicate_param_name_is_reported: "function foo(a: Int, a: Int) -> Int { return a }" => AtLeast(1),
         says what "Duplicate";
+
+    if_holding_value_arms_points_to_when: wrap("if (x) { 1 => print(1) else => print(0) }") => 1,
+        says what_instead "Write `when` instead of `if`",
+        then |output| {
+            assert!(matches!(&body_stmts(output)[0], Stmt::Match { arms, .. } if arms.len() == 1));
+        };
+    if_holding_is_arms_points_to_when: wrap("if (figure) { is Circle => print(1) is Square => print(2) }") => 1,
+        says what "An `if` block cannot hold `=>` arms.";
+    when_without_parentheses_is_reported: wrap("when x { 1 => print(1) }") => AtLeast(1),
+        says what "Expected `(` after `when`.";
+    when_without_arms_is_reported: wrap("when (x) { }") => 1,
+        says what "This `when` has no arms.";
+    when_with_a_statement_instead_of_an_arm_is_reported: wrap("when (x) { 1 => print(1) print(2) }") => AtLeast(1),
+        says what "every entry must be a `pattern => body` arm";
 
     // ── teaching diagnostics for syntax from other languages ─────────────────
     prefix_form_struct_literal_is_one_teaching_diagnostic:
@@ -947,6 +1038,9 @@ recovery_cases! {
             assert_eq!(refused, 1, "{:#?}", output.diagnostics);
         };
 
+    not_after_a_comparison_needs_parentheses: wrap("let a = x == not y") => 1,
+        says what_instead "x == (not y)";
+
     // ── `errors` is only a return-type modifier ──────────────────────────────
     errors_in_expression_position_is_rejected: wrap("let x = errors") => AtLeast(1);
     errors_after_a_let_annotation_is_rejected: wrap("let x: String errors = foo") => AtLeast(1);
@@ -970,8 +1064,8 @@ precedence_cases! {
     precedence_bit_and: "&", level 8, Token::Amp;
     precedence_bit_xor: "^", level 9, Token::Caret;
     precedence_bit_or: "|", level 10, Token::Pipe;
-    precedence_logical_and: "&&", level 11, Token::AmpAmp;
-    precedence_logical_or: "||", level 12, Token::PipePipe;
+    precedence_logical_and: "and", level 11, Token::And;
+    precedence_logical_or: "or", level 12, Token::Or;
 }
 
 snapshot_cases! {
@@ -982,7 +1076,7 @@ snapshot_cases! {
   let active = true
   print(price)
   print(count * count - 1)
-  print(active && (count > 0))
+  print(active and (count > 0))
 }"#;
     control_flow_program_snapshot: "m3_ast",
         r#"function fib(n: Int) -> Int {

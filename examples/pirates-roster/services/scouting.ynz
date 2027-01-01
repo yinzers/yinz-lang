@@ -21,7 +21,7 @@ export function fetchScoutGrade(playerName: String, atBats: Int) -> String {
   if (atBats > topGradeAtBats) {
     grade = `A`
   }
-  let summary = `${playerName}: ${grade}`
+  const summary = `${playerName}: ${grade}`
   return summary
 }
 
@@ -32,9 +32,9 @@ export function rankRoster(names: Array<String>, atBats: Array<Int>) -> Int {
   let aGrades: Int = 0
   let i: Int = 0
   while (i < names.count()) {
-    let name = names[i]
-    let ab = atBats[i]
-    let grade = wait fetchScoutGrade(name, ab)
+    const name = names[i]
+    const ab = atBats[i]
+    const grade = wait fetchScoutGrade(name, ab)
     if (grade.endsWith(`A`)) {
       aGrades = aGrades + 1
     }

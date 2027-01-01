@@ -1,6 +1,9 @@
-use ynz_diagnostics::{Diagnostic, DiagnosticKind};
+mod built_lint_support;
+
+use built_lint_support::{assert_builds, lints_of_built_program};
+use ynz_diagnostics::Diagnostic;
 use ynz_parser::{CompilerDb, SourceFile};
-use ynz_typeck::{check_query, lint_query};
+use ynz_typeck::check_query;
 
 fn with_entrypoint(source: &str) -> String {
     if source.contains("function entrypoint") {
@@ -10,36 +13,7 @@ fn with_entrypoint(source: &str) -> String {
 }
 
 fn lints_named(rule_name: &str, source: &str) -> Vec<Diagnostic> {
-    let source = with_entrypoint(source);
-    let source = source.as_str();
-    let mut db = CompilerDb::default();
-    let source_file = SourceFile::new(&db, "style.ynz".to_string(), source.to_string());
-    db.register_source(source_file);
-    let check = check_query(&db, source_file);
-    assert!(
-        !check.diagnostics.has_errors(),
-        "the program must build for lints to run; program:\n{source}\ndiagnostics: {:#?}",
-        check.diagnostics
-    );
-    lint_query(&db, source_file)
-        .iter()
-        .filter(|lint| {
-            matches!(&lint.kind, Some(DiagnosticKind::LintRule { rule }) if *rule == rule_name)
-        })
-        .cloned()
-        .collect()
-}
-
-fn assert_builds(source: &str) {
-    let mut db = CompilerDb::default();
-    let source_file = SourceFile::new(&db, "builds.ynz".to_string(), source.to_string());
-    db.register_source(source_file);
-    let check = check_query(&db, source_file);
-    assert!(
-        !check.diagnostics.has_errors(),
-        "the program must build; program:\n{source}\ndiagnostics: {:#?}",
-        check.diagnostics
-    );
+    lints_of_built_program(rule_name, &with_entrypoint(source))
 }
 
 fn first_backticked_code(text: &str) -> &str {
@@ -198,4 +172,42 @@ fn medium_duplicate_code_tells_apart_functions_that_differ_only_in_an_operator()
         &describe_function("second", "cost", "sum", "9").replace("doubled + sum", "doubled - sum"),
     );
     assert!(lints_named("duplicate-code", &source).is_empty());
+}
+
+const FIGURES: &str = "shape Circle {\n  radius: Number\n}\n\nshape Square {\n  side: Number\n}\n\nshape Figure = Circle | Square\n\nfunction make() -> Figure {\n  let circle: Circle = { radius: 1.0 }\n  return circle\n}\n";
+
+#[test]
+fn medium_prefer_no_redundant_is_fires_on_a_value_already_known_to_be_that_type_and_stays_quiet_on_a_real_union_check(
+) {
+    let plain_shape = format!("{FIGURES}\nfunction entrypoint() -> Nothing {{\n  let circle: Circle = {{ radius: 2.0 }}\n  if (circle is Circle) {{\n    print(`yes`)\n  }}\n}}\n");
+    let inside_check = format!("{FIGURES}\nfunction entrypoint() -> Nothing {{\n  let figure = make()\n  if (figure is Circle) {{\n    if (figure is Circle) {{\n      print(`yes`)\n    }}\n  }}\n}}\n");
+    let after_assignment = format!("{FIGURES}\nfunction entrypoint() -> Nothing {{\n  let figure = make()\n  let square: Square = {{ side: 3.0 }}\n  figure = square\n  if (figure is Square) {{\n    print(`yes`)\n  }}\n}}\n");
+    let real_check = format!("{FIGURES}\nfunction entrypoint() -> Nothing {{\n  let figure = make()\n  if (figure is Circle) {{\n    print(`yes`)\n  }}\n}}\n");
+    for (label, source, checked) in [
+        ("a shape that is not a union", &plain_shape, "circle"),
+        ("inside the same check", &inside_check, "figure"),
+        ("after the assignment", &after_assignment, "figure"),
+    ] {
+        let lints = lints_named("prefer-no-redundant-is", source);
+        assert_eq!(lints.len(), 1, "{label}: {lints:#?}");
+        assert!(
+            lints[0].what.contains(&format!("`{checked} is ")),
+            "{label}: {}",
+            lints[0].what
+        );
+    }
+    assert!(lints_named("prefer-no-redundant-is", &real_check).is_empty());
+}
+
+#[test]
+fn medium_an_is_check_for_a_different_type_than_a_non_union_value_holds_is_still_an_error() {
+    let source = format!("{FIGURES}\nfunction entrypoint() -> Nothing {{\n  let circle: Circle = {{ radius: 2.0 }}\n  if (circle is Square) {{\n    print(`yes`)\n  }}\n}}\n");
+    let mut db = CompilerDb::default();
+    let source_file = SourceFile::new(&db, "mismatch.ynz".to_string(), source);
+    db.register_source(source_file);
+    let check = check_query(&db, source_file);
+    assert!(check
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.what.contains("which is not a union type")));
 }

@@ -5,10 +5,13 @@ static RUNTIME_SOURCE_STAMP: &str = env!("YNZ_RUNTIME_STAMP_TEXT");
 pub mod arc;
 pub mod channel;
 pub mod handle;
+pub(crate) mod live_tasks;
 pub mod runtime;
 pub(crate) mod scoped_wait;
+pub(crate) mod stuck_task_error;
 pub(crate) mod sync;
 pub(crate) mod task_failure;
+pub(crate) mod task_parking;
 pub(crate) mod worker_stack;
 
 /// Loom model-checking harness (v0.3-M8 Phase 3) — compiled ONLY under
@@ -130,7 +133,7 @@ pub extern "C-unwind" fn ynz_decimal_from_float(
         eprintln!(
             "RUNTIME ERROR: {what} at {src}:{line}:{col}\n\n  \
              Check that the Float holds a real value before converting it:\n    \
-             if (value >= Float.min && value <= Float.max) {{ let converted = value.toNumber() }}\n\n  \
+             if (value >= Float.min and value <= Float.max) {{ let converted = value.toNumber() }}\n\n  \
              Why: A `Number` always holds a real value, and this Float holds {kind}. \
              Yinz stops here instead of inventing a `Number` for it."
         );
@@ -706,7 +709,7 @@ pub unsafe extern "C" fn ynz_decimal_append(builder: *mut u8, decimal: *const D1
 /// Compare two null-terminated UTF-8 strings for NFC canonical equivalence.
 ///
 /// Returns 1 if NFC-normalized forms are equal, 0 otherwise. Used by codegen for
-/// multi-case `if` on string scrutinees and `==` on strings.
+/// `when` on string scrutinees and `==` on strings.
 ///
 /// Fast path: pointer equality or ASCII-only inputs (ASCII is always NFC). Slow path:
 /// normalize both to NFC then compare — closes the M3 catch-up obligation for Unicode
@@ -3161,6 +3164,64 @@ pub unsafe extern "C" fn ynz_string_concat(a: *const u8, b: *const u8) -> *const
     buffer as *const u8
 }
 
+#[no_mangle]
+pub extern "C" fn ynz_string_append(
+    string: *const u8,
+    byte_length: i64,
+    piece: *const u8,
+) -> *const u8 {
+    append_piece_to_string(string, byte_length as usize, piece)
+}
+
+fn append_piece_to_string(string: *const u8, byte_length: usize, piece: *const u8) -> *const u8 {
+    unsafe {
+        let piece_bytes = std::ffi::CStr::from_ptr(piece as *const i8).to_bytes();
+        let (existing_length, existing_count) = if string.is_null() {
+            (0, 0)
+        } else {
+            (byte_length, string_code_point_count(string))
+        };
+        let needed = existing_length + piece_bytes.len() + 1;
+        let capacity_word = if string.is_null() {
+            ynz_abi::STATIC_STRING_HEADER
+        } else {
+            string
+                .sub(ynz_abi::STRING_CAPACITY_BACK_OFFSET as usize)
+                .cast::<u64>()
+                .read()
+        };
+        let piece_count = string_code_point_count(piece);
+        if capacity_word != ynz_abi::STATIC_STRING_HEADER && needed as u64 <= capacity_word {
+            let buffer = string as *mut u8;
+            std::ptr::copy_nonoverlapping(
+                piece_bytes.as_ptr(),
+                buffer.add(existing_length),
+                piece_bytes.len(),
+            );
+            *buffer.add(existing_length + piece_bytes.len()) = 0;
+            string
+                .sub(ynz_abi::STRING_COUNT_BACK_OFFSET as usize)
+                .cast::<u64>()
+                .cast_mut()
+                .write(existing_count + piece_count);
+            return string;
+        }
+        let grown_capacity = needed.max((capacity_word as usize).saturating_mul(2));
+        let buffer = heap_string_buffer(grown_capacity, existing_count + piece_count);
+        if !string.is_null() {
+            std::ptr::copy_nonoverlapping(string, buffer, existing_length);
+        }
+        std::ptr::copy_nonoverlapping(
+            piece_bytes.as_ptr(),
+            buffer.add(existing_length),
+            piece_bytes.len(),
+        );
+        *buffer.add(existing_length + piece_bytes.len()) = 0;
+        ynz_string_release(string);
+        buffer as *const u8
+    }
+}
+
 pub(crate) unsafe fn string_code_point_count(string: *const u8) -> u64 {
     string
         .sub(ynz_abi::STRING_COUNT_BACK_OFFSET as usize)
@@ -4002,6 +4063,93 @@ mod m7_string_runtime {
         assert_eq!(string_code_point_count(string), expected_count as u64);
         assert_eq!(ynz_string_count(string), expected_count as i64);
         ynz_string_release(string);
+    }
+
+    unsafe fn append_text(
+        string: *const u8,
+        byte_length: usize,
+        text: &[u8],
+    ) -> (*const u8, usize) {
+        let piece = ynz_string_from_static(text.as_ptr(), text.len() as i64 - 1);
+        let grown = ynz_string_append(string, byte_length as i64, piece);
+        ynz_string_release(piece);
+        (grown, byte_length + text.len() - 1)
+    }
+
+    #[test]
+    fn high_string_append_keeps_the_text_and_writes_its_code_point_count() {
+        unsafe {
+            let mut string = ynz_string_clone(c(b"caf\xC3\xA9\0"));
+            let mut byte_length = 5;
+            for piece in [&b"\xC3\xA9x\0"[..], b"\xF0\x9F\x98\x80\0", b"\0", b"abc\0"] {
+                (string, byte_length) = append_text(string, byte_length, piece);
+            }
+            let expected = "caf\u{e9}\u{e9}x\u{1f600}abc";
+            assert_eq!(
+                std::ffi::CStr::from_ptr(string as *const i8)
+                    .to_str()
+                    .unwrap(),
+                expected
+            );
+            assert_eq!(byte_length, expected.len());
+            assert_eq!(ynz_string_count(string), expected.chars().count() as i64);
+            ynz_string_release(string);
+        }
+    }
+
+    #[test]
+    fn high_string_append_grows_the_capacity_by_doubling_and_keeps_the_pointer_between_growths() {
+        unsafe {
+            let mut string = ynz_string_clone(c(b"\0"));
+            let mut byte_length = 0;
+            let mut distinct_buffers = 0;
+            for _ in 0..1000 {
+                let before = string;
+                (string, byte_length) = append_text(string, byte_length, b"abcd\0");
+                if string != before {
+                    distinct_buffers += 1;
+                }
+            }
+            assert_eq!(byte_length, 4000);
+            assert_eq!(ynz_string_count(string), 4000);
+            assert!(
+                distinct_buffers <= 14,
+                "1000 appends of 4 bytes must move to a new buffer about once per doubling, moved {distinct_buffers} times"
+            );
+            ynz_string_release(string);
+        }
+    }
+
+    #[test]
+    fn high_string_append_copies_a_static_string_instead_of_writing_into_it() {
+        unsafe {
+            let literal = c(b"fixed\0");
+            let (grown, byte_length) = append_text(literal, 5, b"!\0");
+            assert_ne!(grown, literal);
+            assert_eq!(byte_length, 6);
+            assert_eq!(
+                std::ffi::CStr::from_ptr(literal as *const i8).to_bytes(),
+                b"fixed"
+            );
+            assert_eq!(
+                std::ffi::CStr::from_ptr(grown as *const i8).to_bytes(),
+                b"fixed!"
+            );
+            ynz_string_release(grown);
+        }
+    }
+
+    #[test]
+    fn high_string_append_treats_a_taken_string_as_empty() {
+        unsafe {
+            let (grown, _) = append_text(std::ptr::null(), 99, b"ab\0");
+            assert_eq!(ynz_string_count(grown), 2);
+            assert_eq!(
+                std::ffi::CStr::from_ptr(grown as *const i8).to_bytes(),
+                b"ab"
+            );
+            ynz_string_release(grown);
+        }
     }
 
     macro_rules! string_count_case {

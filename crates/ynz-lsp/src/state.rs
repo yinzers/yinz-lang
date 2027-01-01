@@ -5,7 +5,7 @@ use std::{
 
 use lsp_types::Url;
 use salsa::Setter as _;
-use ynz_parser::db::{CompilerDb, SourceFile};
+use ynz_parser::db::{CompilerDb, ProjectFiles, SourceFile, SourceFileRegistry};
 
 use crate::{capabilities::PositionEncoding, position::LineTable};
 
@@ -15,10 +15,11 @@ use crate::{capabilities::PositionEncoding, position::LineTable};
 /// origin-file paths returned by `def_site_for_offset` / `references_for_offset`
 /// back into URIs the LSP client can follow.
 pub fn uri_for_source_file(db: &CompilerDb, sf: SourceFile) -> Url {
-    let path = sf.path(db);
-    Url::from_file_path(&*path).unwrap_or_else(|_| {
-        // Non-filesystem paths (e.g. synthetic test files without a real path):
-        // construct a fallback URI so the client sees something rather than panicking.
+    path_to_uri_or_unknown(&sf.path(db))
+}
+
+pub fn path_to_uri_or_unknown(path: &str) -> Url {
+    Url::from_file_path(path).unwrap_or_else(|_| {
         Url::parse(&format!("file://{path}")).unwrap_or_else(|_| {
             Url::parse("file:///unknown").expect("static fallback URI is valid")
         })
@@ -124,6 +125,20 @@ impl ServerState {
         }
     }
 
+    pub fn project_lints(&mut self) -> Vec<ynz_diagnostics::Diagnostic> {
+        if self.project_root.is_none() {
+            return Vec::new();
+        }
+        let mut paths = SourceFileRegistry::all_source_paths(&self.db);
+        paths.sort();
+        let project_files: Vec<SourceFile> = paths
+            .iter()
+            .filter_map(|path| self.db.source_by_path(path))
+            .collect();
+        self.db.set_project_files(project_files);
+        ynz_typeck::project_lint_query(&self.db, ProjectFiles::get(&self.db)).to_vec()
+    }
+
     /// Register a new document. Creates the salsa SourceFile input and warms
     /// the salsa cache by triggering a parse on the next query.
     pub fn open_document(&mut self, uri: Url, text: String) {
@@ -201,4 +216,24 @@ pub fn import_path_for_file(file_path: &str, project_root: &Path) -> Option<Stri
     let rel = path.strip_prefix(project_root).ok()?;
     let without_ext = rel.with_extension("");
     Some(without_ext.to_string_lossy().replace('\\', "/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn medium_same_path_mapped_to_different_uris_by_fallback_chain() {
+        let cases = [
+            ("/work/app/main.ynz", "file:///work/app/main.ynz"),
+            ("app/main.ynz", "file://app/main.ynz"),
+        ];
+        for (path, expected_uri) in cases {
+            assert_eq!(
+                path_to_uri_or_unknown(path).as_str(),
+                expected_uri,
+                "{path}"
+            );
+        }
+    }
 }

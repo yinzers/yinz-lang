@@ -16,7 +16,7 @@ shape Node {
 function sum(share head: Node) -> Int {
   let total = head.value
   let rest = head.next
-  if (rest) {
+  when (rest) {
     is Node => {
       return total + sum(rest)
     }
@@ -24,12 +24,11 @@ function sum(share head: Node) -> Int {
       return total
     }
   }
-  return total
 }
 
 function depth(share head: Node) -> Int {
   let rest = head.next
-  if (rest) {
+  when (rest) {
     is Node => {
       return 1 + depth(rest)
     }
@@ -37,7 +36,6 @@ function depth(share head: Node) -> Int {
       return 1
     }
   }
-  return 1
 }
 
 function build() -> Node {

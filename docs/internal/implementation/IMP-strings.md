@@ -197,7 +197,7 @@ Both offsets are `ynz-abi` constants (`STRING_CAPACITY_BACK_OFFSET`, `STRING_COU
 | string builder (`${}`, debug text), finalized | the builder sums as it appends: `ynz_string_builder_append_string` adds a Yinz string's header count, `ynz_int_append`/`ynz_float_append`/`ynz_decimal_append` add their ASCII length, and `ynz_string_builder_append_text` (a compiler fragment with no header) scans. Interpolation literals and debug fragments are static strings, so they take the header path |
 | every other producer (from-static, `heap_string_from_bytes`, so toUpperCase, trim, substring, replace, split, grapheme_at) | one scan of the bytes: count the bytes that are not UTF-8 continuation bytes, which the compiler vectorizes |
 
-The count is final when the string exists. No runtime string entry edits a string in place (each returns a new string or a non-string value), so nothing updates it.
+The count is final when the string exists. No runtime string entry edits a string in place (each returns a new string or a non-string value), so nothing updates it, with one exception: `ynz_string_append` (see "Strings Grown in Place by a Loop"), which adds the new text's count to the count word it keeps.
 
 ### Why written at creation, not cached on first read
 
@@ -224,6 +224,37 @@ Tests: `crates/ynz-driver/tests/v03_m9_string_count_header.rs` (every kind of st
 
 ---
 
+## Strings Grown in Place by a Loop (card #4447)
+
+**Decision**: a `let` string that a loop grows with `` name = `${name}...` `` is grown in place: the compiler adds the new text to the end of the string it already owns, doubling the capacity when it is full, instead of building a new string each pass. Yinz has no `+` for strings (`REF-strings.md`) and no builder type, so this assignment is the only way to grow a string, and it copies every earlier byte each pass: n passes copy O(n²) bytes.
+
+**Which code qualifies** (`promoted_string_appends`, one AST walk per function in `ynz-typeck`, beside `array_promotion.rs`; the checker, codegen and the lint all read it):
+
+- A `let name = ...` of type `String` in a non-generic function that never suspends (a function with `wait`, or one that can suspend, keeps the copy: the length word below would have to cross the pause).
+- Every later write to `name` is `` name = `${name}...` ``, whose first non-empty part is exactly `${name}` and whose other parts do not mention `name`, and at least one such write is inside a `for` or `while` body. Any other write (`name = other`, a reset, a write from a nested function) keeps the copy, because the length word would go stale.
+- Reads of `name` anywhere else are allowed: `print`, interpolation, `share` and `lend` arguments, `.count()`. A copy of it is an owned clone, as for every string store, so nothing else holds the buffer.
+- A `for` over `name` that writes `name` is already an error (`WalkedListWrittenInLoop`), so no walk holds the buffer.
+
+**What codegen emits instead**: the promoted binding gets a hidden `i64` beside its slot holding the byte length. The `let` sets it (the literal's length, or one `strlen`). Each append evaluates the other parts into a small piece string as today, then calls `ynz_string_append(string, byte_length, piece) -> string`, stores the returned pointer in the slot and the new length in the hidden word, and releases the piece. The runtime writes the piece after the existing bytes and the NUL, adds the piece's code-point count to the count word, and returns the same pointer when the capacity word allows it. Otherwise it allocates `max(needed, 2 * capacity)` bytes through `heap_string_buffer`, copies, releases the old string (a static string's release is a no-op) and returns the new pointer. Total copying is O(n), amortized. A promoted string keeps up to 2x spare capacity until its owner releases it; a store of it makes an owned clone of exact size.
+
+**Header contract**: "No runtime string entry edits a string in place" (Code-Point Count above) gains one exception, `ynz_string_append`. It is sound because a heap string has exactly one owner (String Ownership and Release), the owner is the binding that appends, and the checks above rule out any other holder. A parameter, a field and an element are never promoted.
+
+**Teaching surface** (Auto-Promotion checklist):
+- A stricter or faster form the compiler can prove fits: yes, the in-place append.
+- Surfaces: codegen promotion and the Tier 3 lint `string-appended-in-place`. No IDE hint: the language has no builder, so there is no typeable explicit form. Same shape as `int-loop-checks-batched`.
+- The lint reads `promoted_string_appends`, so it fires only where the compiler promoted. One per promoted binding, on the first append in a loop. WHAT: the string is grown in place. WHAT INSTEAD: nothing is needed; to keep this speed, write every change to the string as `` name = `${name}...` `` with `${name}` first, and do not give it any other value. WHY: building a new string each pass copies everything written so far, and growing the one you have copies each piece once.
+- The teaching error when the proof fails: none. The program is correct and keeps the copy; the lint stays silent.
+- Overrides: force the append on a string the proof rejects: omitted, the compiler cannot manufacture the single owner or the length word. Force the copy on a promoted string: omitted, no observable difference.
+- `--kernel`: the runtime entry allocates through `heap_string_buffer`, so it is the same dependency every string already has.
+
+**Compile-time cost**: one walk over each function body, O(statements + expressions), no query and no whole-program work.
+
+**Measured against main** (release build, interleaved, median of 5, card #4447): a loop appending a 4-byte piece 100000 times took 12.19 s on main and 0.006 s promoted, and 2000 appends took 0.005 s on main and 0.004 s promoted, which is within the noise of the machine, so the small case does not regress.
+
+**Tests the build carries**: a loop that grows a string runs in linear time (the string allocation byte counter `YNZ_STRING_ALLOC_BYTES` grows with n, not with n squared) and prints what the unpromoted build prints; a write that is not an append keeps the copy; the lint fires on exactly the promoted bindings; the string releases once at both optimization levels under AddressSanitizer.
+
+---
+
 ## NFC-Known Propagation Table (designed, not built)
 
 Today `ynz_string_eq` takes pointer equality, then a byte compare for two ASCII strings, then NFC-normalizes both (`lib.rs:372-390`). The table is what the `is_nfc_known` bit adds: for every string-producing operation, whether the result carries `is_nfc_known = true`:
@@ -231,8 +262,7 @@ Today `ynz_string_eq` takes pointer equality, then a byte compare for two ASCII 
 | Operation | Result `is_nfc_known`? | Why |
 |---|---|---|
 | String literal (parser) | TRUE — compiler pre-normalizes at compile time | The parser runs an NFC pass |
-| Backtick-interpolation result | TRUE only if every segment was NFC-known | One non-NFC segment poisons the result |
-| `s1 + s2` | TRUE only if BOTH were NFC-known AND s2 doesn't start with a combining-class code point | `` `e` + `́` `` produces NFD even if both sides are individually NFC-normal. Conservative: force false when s2 first code point has combining class > 0. |
+| Backtick-interpolation result | TRUE only if every segment was NFC-known AND no segment after the first starts with a combining-class code point | One non-NFC segment poisons the result. `` `${base}${mark}` `` with `base` = `e` and `mark` = U+0301 produces NFD even if both segments are individually NFC-normal, so the result is conservatively false when a later segment's first code point has combining class > 0 |
 | `.substring(start, end)` | TRUE if source was NFC-known AND boundaries are code-point boundaries | Substring of NFC is NFC |
 | `.trim()` | TRUE if source was NFC-known | Trim is byte-level on whitespace; preserves NFC |
 | `.split(sep)` | TRUE for each piece if source was NFC-known | Split is byte-level; preserves NFC per piece |

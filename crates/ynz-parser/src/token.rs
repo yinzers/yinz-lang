@@ -114,16 +114,13 @@ pub enum Token {
     /// `>=`
     GtEq,
 
-    /// `&&`
-    AmpAmp,
-    /// `||`
-    PipePipe,
-    /// `!`
-    Bang,
+    And,
+    Or,
+    Not,
 
-    /// `&` (bitwise AND — distinguished from `&&` by token kind)
+    /// `&` (bitwise AND)
     Amp,
-    /// `|` (bitwise OR — distinguished from `||` by token kind)
+    /// `|` (bitwise OR)
     Pipe,
     /// `^`
     Caret,
@@ -150,7 +147,8 @@ pub enum Token {
 
     /// The `if` keyword.
     If,
-    /// The `else` keyword (used in multi-case `if` arms as `else =>`).
+    When,
+    /// The `else` keyword (used in `when` arms as `else =>`).
     Else,
     /// The `while` keyword.
     While,
@@ -160,7 +158,7 @@ pub enum Token {
     In,
     /// The `return` keyword.
     Return,
-    /// `=>` (fat arrow — multi-case arm separator in `if (value) { 1 => ... }`).
+    /// `=>` (fat arrow — `when` arm separator in `when (value) { 1 => ... }`).
     FatArrow,
 
     // ── M4: shapes, inheritance, contracts, dynamic dispatch ────────────────
@@ -199,7 +197,7 @@ pub enum Token {
     /// The `is` keyword — type-narrowing discriminator in union `if`-arm context.
     ///
     /// Used in two positions:
-    ///   1. As a multi-case arm prefix: `if (x) { is Circle => ... }`
+    ///   1. As a `when` arm prefix: `when (x) { is Circle => ... }`
     ///   2. As a condition in a regular `if`: `if (x is Circle) { ... }`
     ///
     /// `is` looks up the type name in the types-only namespace (same-name value
@@ -228,7 +226,10 @@ pub enum Token {
     /// between this line's terminating `\n` and the next non-trivia content).
     /// When `break_after` is `true`, the parser discards this comment chain — it is not
     /// attached to the following item. Regular `//` comments do NOT count as a break.
-    DocComment { content: String, break_after: bool },
+    DocComment {
+        content: String,
+        break_after: bool,
+    },
 }
 
 impl Token {

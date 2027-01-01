@@ -157,6 +157,7 @@ impl<'a> Parser<'a> {
                 | Token::Base
                 | Token::Options
                 | Token::If
+                | Token::When
                 | Token::While
                 | Token::For
                 | Token::Return
@@ -1436,6 +1437,7 @@ impl<'a> Parser<'a> {
             Token::Let | Token::Const => Some(self.parse_let_or_const()),
             Token::Identifier(_) if *self.peek_ahead(1) == Token::Eq => Some(self.parse_assign()),
             Token::If => Some(self.parse_if()),
+            Token::When => Some(self.parse_when()),
             Token::While => Some(self.parse_while()),
             Token::For => Some(self.parse_for()),
             Token::Return => Some(self.parse_return()),
@@ -1743,11 +1745,63 @@ impl<'a> Parser<'a> {
         Some(params)
     }
 
-    /// Parse `if (cond) { body }` (simple) or `if (scrutinee) { arms }` (multi-case).
+    fn written_target(&self, first_token: usize, last_token_exclusive: usize) -> String {
+        let mut written = String::new();
+        for spanned in &self.tokens[first_token..last_token_exclusive] {
+            match &spanned.value {
+                Token::Identifier(name) => written.push_str(name),
+                Token::IntLit(value) => written.push_str(&value.to_string()),
+                Token::StringLit(_) | Token::BacktickString(_) | Token::NumberLit(_) => {
+                    written.push_str("...")
+                }
+                other => written.push_str(token_display(other)),
+            }
+        }
+        written
+    }
+
+    fn parse_condition(&mut self, keyword: &str) -> Expr {
+        let first_token = self.pos;
+        let condition = self.parse_expr(0);
+        if *self.peek() != Token::Eq {
+            return condition;
+        }
+        let target = self.written_target(first_token, self.pos);
+        let equals_sign = self.current_span();
+        self.advance();
+        let assigned_value = self.parse_expr(0);
+        let store_where = if keyword == "while" {
+            "before the loop, or inside it"
+        } else {
+            "before the `if`"
+        };
+        let vars = std::collections::HashMap::from([
+            ("keyword", keyword),
+            ("target", target.as_str()),
+            ("store_where", store_where),
+        ]);
+        let (what, what_instead, why) =
+            ynz_registry::diagnostic_template_parts("AssignmentInCondition", &vars)
+                .expect("registry missing diagnostic_template 'AssignmentInCondition'");
+        self.diags.push(Diagnostic::error(
+            equals_sign.clone(),
+            what,
+            what_instead,
+            why,
+        ));
+        let whole_assignment = SourceSpan::new(
+            self.file,
+            condition.span().start,
+            assigned_value.span().end.max(equals_sign.end),
+        );
+        Expr::Error(whole_assignment)
+    }
+
+    /// Parse `if (cond) { body }` (simple).
     ///
     /// Disambiguation: after consuming `if (cond) {`, peek at the first token:
     /// - `}`: empty simple if
-    /// - literal or `else` followed by `=>`: multi-case
+    /// - literal or `else` followed by `=>`: an old multi-case `if`, reported as an error
     /// - anything else: simple if (parse statements until `}`)
     fn parse_if(&mut self) -> Stmt {
         let start = self.current_span().start;
@@ -1762,37 +1816,7 @@ impl<'a> Parser<'a> {
             ));
         }
 
-        let mut cond = self.parse_expr(0);
-
-        // M6: `if (x is TypeName)` condition form — wrap as Expr::Is after condition parse.
-        if matches!(self.peek(), Token::Is) {
-            let is_start = cond.span().start;
-            self.advance(); // consume `is`
-            let ty_span = self.current_span();
-            let ty_name = if let Token::Identifier(n) = self.peek().clone() {
-                self.record_type_name(&ty_span);
-                let n2 = n.clone();
-                self.advance();
-                n2
-            } else {
-                self.diags.push(Diagnostic::error(
-                    self.current_span(),
-                    "Expected a type name after `is`.",
-                    "Write `if (x is Circle)` where `Circle` is a union variant type.",
-                    "`is` checks which variant of a union type a value is at runtime.",
-                ));
-                String::new()
-            };
-            let is_end = self.current_span().start;
-            cond = Expr::Is {
-                expr: Box::new(cond),
-                ty: TypePath {
-                    name: ty_name,
-                    span: ty_span,
-                },
-                span: SourceSpan::new(self.file, is_start, is_end),
-            };
-        }
+        let cond = self.parse_condition("if");
 
         if self.expect(&Token::RParen).is_none() {
             self.diags.push(Diagnostic::error(
@@ -1828,10 +1852,16 @@ impl<'a> Parser<'a> {
             .unwrap_or(start);
         let _ = block_open;
 
-        // Disambiguate: is this simple-if or multi-case-if?
+        // Disambiguate: is this simple-if or `when`?
         let is_multi_case = self.peek_is_match_arm_start();
 
         if is_multi_case {
+            self.diags.push(Diagnostic::error(
+                SourceSpan::new(self.file, start, start + "if".len()),
+                "An `if` block cannot hold `=>` arms.",
+                "Write `when` instead of `if`: `when (figure) { is Circle => ... is Square => ... }`.",
+                "`if` asks one yes/no question. `when` picks one of several cases, so the arms belong under `when`.",
+            ));
             self.parse_match_body(cond, start)
         } else {
             let body = self.parse_block();
@@ -1844,7 +1874,60 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// True if the current position looks like the start of a multi-case arm:
+    fn parse_when(&mut self) -> Stmt {
+        let start = self.current_span().start;
+        self.advance();
+
+        let has_open_parenthesis = self.expect(&Token::LParen).is_some();
+        if !has_open_parenthesis {
+            self.diags.push(Diagnostic::error(
+                self.current_span(),
+                "Expected `(` after `when`.",
+                "Write `when (value) { is Circle => ... }` with the value in parentheses.",
+                "The value a `when` picks by must be wrapped in parentheses, the same as in `if (`.",
+            ));
+        }
+
+        let scrutinee = self.parse_expr(0);
+
+        if has_open_parenthesis && self.expect(&Token::RParen).is_none() {
+            self.diags.push(Diagnostic::error(
+                self.current_span(),
+                "Expected `)` to close the `when` value.",
+                "Write `when (value) { ... }` and close the parentheses before the `{`.",
+                "Every `(` after `when` must be matched with a `)`.",
+            ));
+        }
+
+        if self.expect(&Token::LBrace).is_none() {
+            self.diags.push(Diagnostic::error(
+                self.current_span(),
+                "Expected `{` to open the `when` arms.",
+                "Write `when (value) { is Circle => ... }` with curly braces around the arms.",
+                "Curly braces are always required in Yinz.",
+            ));
+            let span = SourceSpan::new(self.file, start, self.current_span().end);
+            return Stmt::Match {
+                scrutinee,
+                arms: vec![],
+                else_arm: None,
+                span,
+            };
+        }
+
+        if matches!(self.peek(), Token::RBrace) {
+            self.diags.push(Diagnostic::error(
+                self.current_span(),
+                "This `when` has no arms.",
+                "Add an arm such as `is Circle => ...` or `else => ...` between the braces.",
+                "A `when` picks one of several cases, so it needs at least one case to pick.",
+            ));
+        }
+
+        self.parse_match_body(scrutinee, start)
+    }
+
+    /// True if the current position looks like the start of a `when` arm:
     /// a literal/`else` token followed by `=>`, OR an `is TypeName =>` triple.
     fn peek_is_match_arm_start(&self) -> bool {
         // Value arm: literal or identifier directly followed by `=>`
@@ -1868,10 +1951,10 @@ impl<'a> Parser<'a> {
         value_arm || is_type_arm
     }
 
-    /// Parse the body of a multi-case `if`: `arms [else_arm] }`.
+    /// Parse the body of a `when`: `arms [else_arm] }`.
     ///
     /// Called after `if (scrutinee) {` has been consumed and we've determined
-    /// the block is multi-case (first token + `=>` pattern).
+    /// the block is `when` (first token + `=>` pattern).
     fn parse_match_body(&mut self, scrutinee: Expr, start: usize) -> Stmt {
         let mut arms: Vec<MatchArm> = Vec::new();
         let mut else_arm: Option<Block> = None;
@@ -1886,7 +1969,7 @@ impl<'a> Parser<'a> {
                     if self.expect(&Token::FatArrow).is_none() {
                         self.diags.push(Diagnostic::error(
                             self.current_span(),
-                            "Expected `=>` after `else` in multi-case `if`.",
+                            "Expected `=>` after `else` in a `when`.",
                             "Write `else => { ... }` for the default arm.",
                             "The `else` default arm must be followed by `=>` and a block.",
                         ));
@@ -1898,8 +1981,8 @@ impl<'a> Parser<'a> {
                     if !matches!(self.peek(), Token::RBrace | Token::Eof) {
                         self.diags.push(Diagnostic::error(
                             self.current_span(),
-                            "The `else =>` arm must be the last arm in a multi-case `if`.",
-                            "Move `else => ...` to the end of the multi-case block.",
+                            "The `else =>` arm must be the last arm in a `when`.",
+                            "Move `else => ...` to the end of the `when` block.",
                             "The `else` default arm matches anything — having more arms after it would be unreachable.",
                         ));
                         while !matches!(self.peek(), Token::RBrace | Token::Eof) {
@@ -1912,11 +1995,11 @@ impl<'a> Parser<'a> {
                     arms.push(self.parse_match_arm());
                 }
                 _ => {
-                    // Non-arm statement inside a committed multi-case block.
+                    // Non-arm statement inside a committed `when` block.
                     self.diags.push(Diagnostic::error(
                         self.current_span(),
                         format!(
-                            "Inside a multi-case `if`, every entry must be a `pattern => body` arm, but found `{}`.",
+                            "Inside a `when`, every entry must be a `pattern => body` arm, but found `{}`.",
                             token_display(self.peek())
                         ),
                         "Write `value => { ... }` or `else => { ... }` for each case.",
@@ -1938,8 +2021,8 @@ impl<'a> Parser<'a> {
         if self.expect(&Token::RBrace).is_none() {
             self.diags.push(Diagnostic::error(
                 self.current_span(),
-                "Missing `}` to close the multi-case `if` block.",
-                "Add `}` at the end of the multi-case block.",
+                "Missing `}` to close the `when` block.",
+                "Add `}` at the end of the `when` block.",
                 "Every `{` must be matched with a `}`.",
             ));
         }
@@ -1952,7 +2035,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Parse a single multi-case arm: `pattern => body`.
+    /// Parse a single `when` arm: `pattern => body`.
     fn parse_match_arm(&mut self) -> MatchArm {
         let pat_start = self.current_span().start;
 
@@ -1972,9 +2055,9 @@ impl<'a> Parser<'a> {
             } else {
                 self.diags.push(Diagnostic::error(
                     self.current_span(),
-                    "Expected a type name after `is` in multi-case arm.",
+                    "Expected a type name after `is` in a `when` arm.",
                     "Write `is Circle =>` where `Circle` is a union variant type.",
-                    "`is` in a multi-case arm checks which union variant a value is.",
+                    "`is` in a `when` arm checks which union variant a value is.",
                 ));
                 String::new()
             };
@@ -2028,9 +2111,9 @@ impl<'a> Parser<'a> {
         if self.expect(&Token::FatArrow).is_none() {
             self.diags.push(Diagnostic::error(
                 self.current_span(),
-                "Expected `=>` after pattern in multi-case `if`.",
+                "Expected `=>` after pattern in a `when`.",
                 "Write `pattern => { ... }` for each arm.",
-                "The `=>` separates the pattern from the body in a multi-case arm.",
+                "The `=>` separates the pattern from the body in a `when` arm.",
             ));
         }
 
@@ -2045,7 +2128,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Parse the body of a multi-case arm: either `{ stmts }` or a single statement.
+    /// Parse the body of a `when` arm: either `{ stmts }` or a single statement.
     ///
     /// The spec allows both `1 => { print(x) }` and `1 => print(x)` (single stmt).
     fn parse_arm_body(&mut self) -> Block {
@@ -2086,7 +2169,7 @@ impl<'a> Parser<'a> {
             ));
         }
 
-        let cond = self.parse_expr(0);
+        let cond = self.parse_condition("while");
 
         if self.expect(&Token::RParen).is_none() {
             self.diags.push(Diagnostic::error(
@@ -2633,13 +2716,13 @@ impl<'a> Parser<'a> {
     /// Parse an expression with the given minimum binding power.
     ///
     /// Binding powers follow the operator precedence table in `spec/operators.md`:
-    ///   `||`=2  `&&`=4  `|`=6  `^`=8  `&`=10  `==`/`!=`=12
+    ///   `or`=2  `and`=4  `|`=6  `^`=8  `&`=10  `==`/`!=`=12
     ///   `<`/`>`/`<=`/`>=`=14  `<<`/`>>`=16  `+`/`-`=18  `*`/`/`/`%`=20
     ///
     /// Call (postfix `(`) and method-call (postfix `.`) have the highest
     /// effective priority: they are consumed greedily before any infix check.
     ///
-    /// Unary prefix operators (`-`, `!`, `~`) use right-BP=21 (higher than `*`/`/`).
+    /// Unary prefix operators (`-`, `~`) use right-BP=21 (higher than `*`/`/`).
     pub fn parse_expr(&mut self, min_bp: u8) -> Expr {
         if self.expr_depth >= 256 {
             let span = self.current_span();
@@ -2661,7 +2744,7 @@ impl<'a> Parser<'a> {
             return Expr::Error(span);
         }
         self.expr_depth += 1;
-        let mut lhs = self.parse_prefix();
+        let mut lhs = self.parse_prefix(min_bp);
 
         loop {
             // Postfix (highest precedence): call `(`, method `.`, index `[`, generic call `<`
@@ -2690,6 +2773,14 @@ impl<'a> Parser<'a> {
                 _ => {}
             }
 
+            if matches!(self.peek(), Token::Is) && !self.peek_is_arm_pattern() {
+                if IS_CHECK_BP <= min_bp {
+                    break;
+                }
+                lhs = self.parse_is_check(lhs);
+                continue;
+            }
+
             // Binary infix
             let Some((lbp, rbp)) = infix_bp(self.peek()) else {
                 break;
@@ -2714,7 +2805,45 @@ impl<'a> Parser<'a> {
         lhs
     }
 
-    fn parse_prefix(&mut self) -> Expr {
+    fn peek_is_arm_pattern(&self) -> bool {
+        matches!(self.peek(), Token::Is)
+            && matches!(self.peek_ahead(1), Token::Identifier(_))
+            && *self.peek_ahead(2) == Token::FatArrow
+    }
+
+    fn parse_is_check(&mut self, lhs: Expr) -> Expr {
+        let is_start = lhs.span().start;
+        self.advance(); // consume `is`
+        let ty_span = self.current_span();
+        let ty_name = if let Token::Identifier(name) = self.peek().clone() {
+            self.record_type_name(&ty_span);
+            self.advance();
+            name
+        } else {
+            self.diags.push(Diagnostic::error(
+                self.current_span(),
+                "Expected a type name after `is`.",
+                "Write `if (x is Circle)` where `Circle` is a union variant type.",
+                "`is` checks which variant of a union type a value is at runtime.",
+            ));
+            String::new()
+        };
+        let is_end = if ty_name.is_empty() {
+            ty_span.start
+        } else {
+            ty_span.end
+        };
+        Expr::Is {
+            expr: Box::new(lhs),
+            ty: TypePath {
+                name: ty_name,
+                span: ty_span,
+            },
+            span: SourceSpan::new(self.file, is_start, is_end),
+        }
+    }
+
+    fn parse_prefix(&mut self, min_bp: u8) -> Expr {
         match self.peek() {
             Token::Minus => {
                 let span = self.current_span();
@@ -2727,10 +2856,18 @@ impl<'a> Parser<'a> {
                     span: SourceSpan::new(self.file, span.start, end),
                 }
             }
-            Token::Bang => {
+            Token::Not => {
                 let span = self.current_span();
+                if min_bp > NOT_OPERAND_MAX_CONTEXT_BP {
+                    self.diags.push(Diagnostic::error(
+                        span.clone(),
+                        "`not` needs parentheses here.",
+                        "Put the `not` part in parentheses: `x == (not y)`.",
+                        "`not` covers everything to its right, so without parentheses it would also cover the rest of the comparison, and the line would not mean what it reads like.",
+                    ));
+                }
                 self.advance();
-                let operand = self.parse_expr(21);
+                let operand = self.parse_expr(NOT_OPERAND_BP);
                 let end = operand.span().end;
                 Expr::UnaryOp {
                     op: UnaryOpKind::Not,
@@ -3380,6 +3517,12 @@ impl<'a> Parser<'a> {
                 let span = self.current_span();
                 self.advance();
                 (n, span)
+            }
+            Token::And | Token::Or | Token::Not => {
+                let span = self.current_span();
+                let word = token_display(self.peek()).to_string();
+                self.advance();
+                (word, span)
             }
             _ => {
                 let span = self.current_span();
@@ -4350,8 +4493,8 @@ impl<'a> Parser<'a> {
             Token::GtEq => BinOpKind::GtEq,
             Token::EqEq => BinOpKind::EqEq,
             Token::NotEq => BinOpKind::NotEq,
-            Token::AmpAmp => BinOpKind::And,
-            Token::PipePipe => BinOpKind::Or,
+            Token::And => BinOpKind::And,
+            Token::Or => BinOpKind::Or,
             Token::Amp => BinOpKind::BitAnd,
             Token::Pipe => BinOpKind::BitOr,
             Token::Caret => BinOpKind::BitXor,
@@ -4371,8 +4514,8 @@ impl<'a> Parser<'a> {
 /// making rbp = lbp + 1 so the same-level operator on the right stops recursion.
 ///
 /// `spec/operators.md` level → BP mapping (level 12 = loosest, level 3 = tightest):
-///   level 12 `||`         → lbp=2,  rbp=3
-///   level 11 `&&`         → lbp=4,  rbp=5
+///   level 12 `or`         → lbp=2,  rbp=3
+///   level 11 `and`        → lbp=4,  rbp=5
 ///   level 10 `|`          → lbp=6,  rbp=7
 ///   level  9 `^`          → lbp=8,  rbp=9
 ///   level  8 `&`          → lbp=10, rbp=11
@@ -4381,10 +4524,16 @@ impl<'a> Parser<'a> {
 ///   level  5 `<<` `>>`    → lbp=16, rbp=17
 ///   level  4 `+` `-`      → lbp=18, rbp=19
 ///   level  3 `*` `/` `%`  → lbp=20, rbp=21
+pub const IS_CHECK_BP: u8 = 12;
+
+const NOT_OPERAND_BP: u8 = 4;
+
+const NOT_OPERAND_MAX_CONTEXT_BP: u8 = 5;
+
 pub fn infix_bp(tok: &Token) -> Option<(u8, u8)> {
     match tok {
-        Token::PipePipe => Some((2, 3)),
-        Token::AmpAmp => Some((4, 5)),
+        Token::Or => Some((2, 3)),
+        Token::And => Some((4, 5)),
         Token::Pipe => Some((6, 7)),
         Token::Caret => Some((8, 9)),
         Token::Amp => Some((10, 11)),
@@ -4407,6 +4556,7 @@ fn token_as_keyword_name(tok: &Token) -> Option<&'static str> {
         Token::True => Some("true"),
         Token::False => Some("false"),
         Token::If => Some("if"),
+        Token::When => Some("when"),
         Token::Else => Some("else"),
         Token::While => Some("while"),
         Token::For => Some("for"),
@@ -4427,6 +4577,9 @@ fn token_as_keyword_name(tok: &Token) -> Option<&'static str> {
         Token::Import => Some("import"),
         Token::Export => Some("export"),
         Token::Sensitive => Some("sensitive"),
+        Token::And => Some("and"),
+        Token::Or => Some("or"),
+        Token::Not => Some("not"),
         _ => None,
     }
 }
@@ -4459,9 +4612,9 @@ fn token_display(tok: &Token) -> &str {
         Token::LtEq => "<=",
         Token::Gt => ">",
         Token::GtEq => ">=",
-        Token::AmpAmp => "&&",
-        Token::PipePipe => "||",
-        Token::Bang => "!",
+        Token::And => "and",
+        Token::Or => "or",
+        Token::Not => "not",
         Token::Amp => "&",
         Token::Pipe => "|",
         Token::Caret => "^",
@@ -4475,6 +4628,7 @@ fn token_display(tok: &Token) -> &str {
         Token::RBracket => "]",
         Token::Comma => ",",
         Token::If => "if",
+        Token::When => "when",
         Token::Else => "else",
         Token::While => "while",
         Token::For => "for",

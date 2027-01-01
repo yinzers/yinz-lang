@@ -30,11 +30,27 @@ See [`docs/reference/REF-maybe.md`](../../reference/REF-maybe.md) for the user-f
 
 ---
 
+## Three ideas, three words
+
+Each idea about "no value" has exactly one word. None folds into another.
+
+| Idea | The one word | Meaning |
+|---|---|---|
+| A value that might not exist | `Maybe<T>` | The type. "No value" is a normal outcome. |
+| The absent value | `none` | What a `Maybe<T>` holds when nothing is there. |
+| A function that gives nothing back | `Nothing` | `-> Nothing`: the function returns no value at all, so there is nothing to be `none`. |
+
+`Nothing` is not `none`. `-> Maybe<Int>` returns a value that may be `none`; `-> Nothing` returns no value. Absence (`Maybe<T>`) and failure (`errors`) are also two ideas, so they keep two vocabularies: `.exists()`, `.value` and `.or(default)` for a `Maybe`; `.failed()`, `.message` and `.or(default)` for an `errors` result (see [`IMP-errors.md`](IMP-errors.md)).
+
+Text a user reads (docs, diagnostics, hovers) names the type `Maybe<T>` or says "a value that might not exist". It never says "optional" or "nullable".
+
+---
+
 ## `Maybe<T>` is a type-system primitive
 
 `Maybe<T>` is the return type of `.get()` on a `Map<K, V>`, so it belongs to the generics engine and not to the narrowing features (unions, `options`, `is Type`). `Map<String, Int>.get(key)` returns `Maybe<Int>`, and a missing key gives `none`, not a runtime panic. A list read (`Array<T>`, `Fixed<T>`) and a string read (`.get()`, `[n]`, `.graphemeAt()`, `.byteAt()`) do not give a `Maybe`: they give the item itself and stop the task on a position that holds no item (Chief's ruling, option B, extended to strings on #4710).
 
-`Maybe<T>` and `T | none` are designed to be one type (the union form rewritten to `Maybe<T>` at type resolution, so there is one encoding). **Built today:** `T | none` stays a plain union (`ast_type_to_type` in `crates/ynz-typeck/src/check.rs` does not rewrite it), so only write `Maybe<T>` where the lowering table below must apply.
+`Maybe<T>` and `T or Nothing` are designed to be one type (the union form rewritten to `Maybe<T>` at type resolution, so there is one encoding). **Built today:** `T or Nothing` stays a plain union (`ast_type_to_type` in `crates/ynz-typeck/src/check.rs` does not rewrite it), so only write `Maybe<T>` where the lowering table below must apply.
 
 ---
 
@@ -90,11 +106,11 @@ The `none` literal produces a type `Maybe<T>` for some unknown T. T is resolved 
 | Form | `.value` permitted? | Notes |
 |---|---|---|
 | `if (m.exists()) { m.value }` | YES — flag set on `m` inside then-block | The bread-and-butter case. |
-| `if (!m.exists()) { ... } else { m.value }` | YES — flag set on `m` inside else-block | Symmetric to positive form. |
-| `if (m.exists() && other) { m.value }` | YES — short-circuit AND propagates the flag | Both RHS and body see `m` narrowed. |
-| `if (other && m.exists()) { m.value }` | YES — same | Order doesn't matter for AND. |
-| `if (m.exists() \|\| other) { m.value }` | NO — OR doesn't guarantee `m` narrows | Compile error suggests `.or(default)`. |
-| `if (a.exists() && b.exists()) { b.value }` | YES — independent flags per binding | Independent maybes each get their own flag. |
+| `if (not m.exists()) { ... } else { m.value }` | YES — flag set on `m` inside else-block | Symmetric to positive form. |
+| `if (m.exists() and other) { m.value }` | YES — short-circuit AND propagates the flag | Both RHS and body see `m` narrowed. |
+| `if (other and m.exists()) { m.value }` | YES — same | Order doesn't matter for AND. |
+| `if (m.exists() or other) { m.value }` | NO — OR doesn't guarantee `m` narrows | Compile error suggests `.or(default)`. |
+| `if (a.exists() and b.exists()) { b.value }` | YES — independent flags per binding | Independent maybes each get their own flag. |
 | `if (m.exists()) { return ... } m.value` | NO — early-return narrowing is M6 | Teaching error points to M6. Workaround: `if (m.exists()) { use(m.value) } else { return ... }`. |
 | `for (i in range(3)) { if (m.exists()) { m.value } }` | YES — flag scoped to if-block | Loop doesn't change `m`. |
 | `if (m.exists()) { m = newMaybe(); m.value }` | NO — reassignment invalidates flag | Compile error citing the offending reassign site. |

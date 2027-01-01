@@ -51,12 +51,12 @@ The table and the traps below follow this list, in this order:
 | Functions | `fn heal(&mut self, amount: i32) { }`<br>`fn show(&self) -> String { }` | `function heal(lend self: Player, amount: Int) -> Nothing { }`<br>`function show(share self: Player) -> String { }` |
 | Missing values | `Option<String>`, `None`, `Some(name)`<br>`nickname.unwrap()` | `Maybe<String>`, `none`<br>`nickname.value` after `if (nickname.exists()) { }` |
 | Failures | `Result<i32, String>`, `Err(...)`, `?`<br>`panic!("...")` | `function load() -> String errors { }`<br>`content.failed()`, `content.or(...)` |
-| Choosing between kinds of values | `enum Shape { Circle { radius: i32 }, Square { side: i32 } }`<br>`match shape { Shape::Circle { .. } => ... }` | `shape Shape = Circle \| Square`<br>`if (shape) { is Circle => ... }` |
+| Choosing between kinds of values | `enum Shape { Circle { radius: i32 }, Square { side: i32 } }`<br>`match shape { Shape::Circle { .. } => ... }` | `shape Shape = Circle \| Square`<br>`when (shape) { is Circle => ... }` |
 | Named value sets | `enum Status { Active, Banned }` | `options Status { active, banned }` |
 | Collections and reading by position | `Vec<i32>`, `[i32; 3]`, `HashMap<String, i32>`<br>`scores[5]` panics; `scores.get(5)` is an `Option` | `Array<Int>`, `Fixed<Int>`, `Map<String, Int>`<br>`scores[5]` stops the task with an error<br>`hitLeaders[key]` is a `Maybe<Int>` |
 | Numbers | `i32`, `i64`, `u8`, `usize`, `f64`<br>`0.1 + 0.2` is `0.30000000000000004` | `Int`, `Number`, `Float`<br>`0.1 + 0.2` is `0.3` |
-| Operators | `&&`, `\|\|`, `!`, `==`<br>`score += 5` | `&&`, `\|\|`, `!`, `==`<br>`score = score + 5` |
-| Branching | `if { } else if { } else { }`<br>`match code { 200 => ..., _ => ... }` | early `return`<br>`if (code) { 200 => ... else => ... }` |
+| Operators | `&&`, `\|\|`, `!`, `==`<br>`score += 5` | `and`, `or`, `not`, `==`<br>`score = score + 5` |
+| Branching | `if { } else if { } else { }`<br>`match code { 200 => ..., _ => ... }` | early `return`<br>`when (code) { 200 => ... else => ... }` |
 | Chaining | `players.iter().filter(is_alive).map(to_name).collect()` | a `for` loop, one named step per line |
 | Files and imports | `mod services;`<br>`use crate::services::users::fetch_user;`<br>`pub fn`, `fn main()` | `` import { fetchUser } from `services/users` ``<br>`export function`<br>`function entrypoint()` |
 | Slow work | `async fn`, `.await`, an async runtime such as `tokio`<br>`tokio::join!(...)` | plain `function`; `wait` and `background` only when you need them |
@@ -80,7 +80,7 @@ fn main() {
 
 Yinz:
 
-```
+```ynz error
 function startRound() -> Nothing {
   const maxPlayers = 10
   maxPlayers = 20
@@ -99,7 +99,7 @@ A capital letter always means a type, so every name that is not a type is camelC
 
 Rust has `&str` (text written in the code), `String` (text you can grow), and `format!` to build text. Yinz has one text type, `String`, and one way to write it: backticks. They support `${}` and run over several lines.
 
-```
+```ynz error
 let greeting = "Hello"
 // COMPILE ERROR: Double-quoted strings don't exist in Yinz.
 // Use backtick strings instead: `` `hello` `` or `` `Hello ${name}` ``
@@ -107,7 +107,7 @@ let greeting = "Hello"
 
 Put what you would write inside `format!` into backticks instead:
 
-```
+```ynz
 let name = `Alice`
 let greeting = `Hello ${name}`
 print(greeting)    // Hello Alice
@@ -115,7 +115,7 @@ print(greeting)    // Hello Alice
 
 `println!` is a macro in Rust. In Yinz, `print` is a normal function that takes exactly one value:
 
-```
+```ynz error
 print("Health: {health}")
 // COMPILE ERROR: Double-quoted strings don't exist in Yinz.
 // Use backtick strings instead: `` `hello` `` or `` `Hello ${name}` ``
@@ -127,7 +127,12 @@ Write ``print(`Health: ${health}`)`` instead.
 
 Comments work as in Rust: `//` for a note and `///` for a doc comment placed directly above a declaration. A doc comment shows in the editor when you hover over the name. There is no `/* */` block comment. In Yinz, `//!` is just a plain comment (Rust uses it for inner doc comments); doc comments are `///`.
 
-```
+```ynz
+shape Player {
+  name: String
+  health: Int
+}
+
 /// Adds `amount` to the player's health.
 function heal(lend self: Player, amount: Int) -> Nothing {
   self.health = self.health + amount
@@ -136,7 +141,7 @@ function heal(lend self: Player, amount: Int) -> Nothing {
 
 In Rust, `;` ends a statement. In Yinz, a newline ends a statement, and a `;` is an error:
 
-```
+```ynz error
 let health = 100;
 // COMPILE ERROR: Semicolons are not used in Yinz.
 // Remove the `;` — Yinz uses newlines to end statements.
@@ -164,18 +169,21 @@ fn main() {
 
 Yinz:
 
-```
+```ynz
 shape Player {
   name: String
   health: Int
 }
 
-let player: Player = { name: `Alice`, health: 50 }
+function entrypoint() -> Nothing {
+  let player: Player = { name: `Alice`, health: 50 }
+  print(player.name)
+}
 ```
 
 Neither Rust form is valid in Yinz. Writing `struct` gives errors, and among them you also get this warning:
 
-```
+```ynz error
 struct Player {
 // COMPILE WARNING: `struct` is not a keyword in Yinz.
 // `struct` not valid here
@@ -224,7 +232,7 @@ fn main() {
 
 Yinz:
 
-```
+```ynz
 shape Player {
   name: String
   health: Int
@@ -243,7 +251,7 @@ function entrypoint() -> Nothing {
 
 `&` and `&mut` in a signature are not valid. The `&mut` gives only generic errors, so remember the rule instead: write `lend` in front of the parameter, with no `&`. The `i32` in the same line does get a message of its own:
 
-```
+```ynz error
 function heal(player: &mut Player, amount: i32) -> Nothing {
 // COMPILE WARNING: `i32` is not a keyword in Yinz.
 // Use `Int` for whole numbers.
@@ -270,7 +278,7 @@ fn main() {
 
 Yinz:
 
-```
+```ynz
 let nickname: Maybe<String> = none
 let display = nickname.or(`Anonymous`)
 
@@ -283,7 +291,7 @@ if (nickname.exists()) {
 
 Skipping the check does not compile:
 
-```
+```ynz error
 let nickname: Maybe<String> = none
 print(nickname.value)
 // COMPILE ERROR: `Maybe.value` requires you to first check `m.exists()`.
@@ -292,7 +300,8 @@ print(nickname.value)
 
 `.unwrap()` does not exist:
 
-```
+```ynz error
+let nickname: Maybe<String> = none
 let name = nickname.unwrap()
 // COMPILE ERROR: `Maybe<String>` does not have a method called `unwrap`.
 // Available methods: exists(), or(default).
@@ -322,7 +331,7 @@ fn main() {
 
 Yinz:
 
-```
+```ynz
 function battingAverage(hits: Int, atBats: Int) -> Int errors {
   return (hits * 1000) / atBats
 }
@@ -338,16 +347,22 @@ The Rust version returns `Err` when `at_bats` is zero, so `unwrap_or(0)` gives 0
 
 To look at the failure yourself, use `.failed()`:
 
-```
-let checked = battingAverage(50, 200)
-if (checked.failed()) {
-  print(`battingAverage failed`)
+```ynz
+function battingAverage(hits: Int, atBats: Int) -> Int errors {
+  return (hits * 1000) / atBats
+}
+
+function entrypoint() -> Nothing {
+  let checked = battingAverage(50, 200)
+  if (checked.failed()) {
+    print(`battingAverage failed`)
+  }
 }
 ```
 
 Rust's `Result<i32, String>` and `?` are not valid in Yinz:
 
-```
+```ynz error
 function report(hits: Int, atBats: Int) -> Result<String, String> {
   let average = battingAverage(hits, atBats)?
   return `average: ${average}`
@@ -359,16 +374,22 @@ The compiler also points at the `errors` keyword. To pass a failure up, write `e
 
 A failure left unhandled is a compile error, so it cannot slip through:
 
-```
-let attempt = battingAverage(127, 400)
-print(attempt)
+```ynz error
+function battingAverage(hits: Int, atBats: Int) -> Int errors {
+  return (hits * 1000) / atBats
+}
+
+function entrypoint() -> Nothing {
+  let attempt = battingAverage(127, 400)
+  print(attempt)
+}
 // COMPILE ERROR: This function can fail, but the failure is not handled here.
 // Three options: (1) Mark this function `-> T errors` to pass failures up. (2) Use `.or(default)` for a fallback. (3) Check `.failed()` explicitly.
 ```
 
 `errors` is for failures the caller can expect, such as a file that is not there. A bug, such as an overflowing `Int`, stops the whole program. You do not write `panic!` for it: `panic!(...)` gives only generic errors. An overflowing `Int` stops the program with a message like this, and the program exits with code 134:
 
-```
+```text
 RUNTIME ERROR: Int overflow in '*' at …
 ```
 
@@ -396,7 +417,7 @@ fn describe(outline: &Shape) {
 
 Yinz:
 
-```
+```ynz
 shape Circle {
   radius: Int
 }
@@ -413,7 +434,7 @@ shape Triangle {
 shape Shape = Circle | Square | Triangle
 
 function describe(share outline: Shape) -> Nothing {
-  if (outline) {
+  when (outline) {
     is Circle => {
       print(`circle, radius ${outline.radius}`)
     }
@@ -429,21 +450,38 @@ function describe(share outline: Shape) -> Nothing {
 
 As in Rust, a forgotten kind is an error, and the compiler names it:
 
-```
-if (outline) {
-  is Circle => { print(`circle`) }
-  is Square => { print(`square`) }
+```ynz error
+shape Circle {
+  radius: Int
 }
-// COMPILE ERROR: Non-exhaustive union multi-case — 1 variant is not handled: Triangle.
+
+shape Square {
+  side: Int
+}
+
+shape Triangle {
+  baseLength: Int
+  height: Int
+}
+
+shape Shape = Circle | Square | Triangle
+
+function describe(share outline: Shape) -> Nothing {
+  when (outline) {
+    is Circle => { print(`circle`) }
+    is Square => { print(`square`) }
+  }
+}
+// COMPILE ERROR: Non-exhaustive union `when` — 1 variant is not handled: Triangle.
 // Add the missing arms (e.g. `is Triangle =>`) or add an `else =>` default arm.
 ```
 
 `match` and `enum Shape { Circle { radius: Int } }` are not valid. Write unions with `|`; words such as `or` do not work. Writing `match` gives errors, and among them you also get this warning:
 
-```
+```ynz error
 match outline {
 // COMPILE WARNING: `match` is not a keyword in Yinz.
-// Use multi-case `if` with `=>` arms: `if (value) { 1 => ...; 2 => ...; else => ... }`
+// To check one type, write `if (x is Shape)`. To pick one of several cases, write `when (x) { is Shape => ... }`.
 ```
 
 ### Named value sets: `options` replaces `enum` without data
@@ -469,7 +507,7 @@ fn main() {
 
 Yinz:
 
-```
+```ynz
 options Status {
   active
   banned
@@ -477,7 +515,7 @@ options Status {
 
 function entrypoint() -> Nothing {
   let status: Status = Status.active
-  if (status) {
+  when (status) {
     active => {
       print(`online`)
     }
@@ -492,7 +530,7 @@ This prints `online`. The compiler checks that your `if` handles every name in t
 
 Writing `enum` gives errors, and among them you also get this warning:
 
-```
+```ynz error
 enum Status {
 // COMPILE WARNING: `enum` is not a keyword in Yinz.
 // Use `options` to declare a set of named values: `options Status { active, inactive, banned }`
@@ -519,11 +557,12 @@ fn main() {
 }
 ```
 
-```
+```ynz
 let scores: Array<Int> = [70, 85, 92]
+let position = 5
 let score = 0
-if (scores.count() > 5) {
-  score = scores[5]
+if (position < scores.count()) {
+  score = scores[position]
 }
 print(score)    // 0
 
@@ -544,7 +583,7 @@ The everyday functions have new names:
 
 Rust's collection names are not valid:
 
-```
+```ynz error
 let scores: Vec<Int> = [70, 85, 92]
 // COMPILE ERROR: `Vec` is not a known type.
 ```
@@ -553,8 +592,15 @@ Use `Array<Int>` instead.
 
 A value written with `{ ... }` is a single shape value, not a collection. Use `[...]` to make one:
 
-```
-let team: Array<Player> = { name: `Alice`, health: 100 }
+```ynz error
+shape Player {
+  name: String
+  health: Int
+}
+
+function entrypoint() -> Nothing {
+  let team: Array<Player> = { name: `Alice`, health: 100 }
+}
 // COMPILE ERROR: `{ ... }` creates a single `Player` value, not an `Array<Player>`.
 // Put it inside `[...]` to make an array: `[{ ... }]`
 ```
@@ -579,7 +625,7 @@ fn main() {
 
 A size such as `i32` is not a Yinz type. You get an error, and among the messages this warning:
 
-```
+```ynz error
 let health: i32 = 100
 // COMPILE ERROR: `i32` is not a known type.
 // COMPILE WARNING: `i32` is not a keyword in Yinz.
@@ -588,7 +634,7 @@ let health: i32 = 100
 
 Whole-number division works as in Rust: `/` on two `Int` values gives an `Int`, and the decimals are cut off. `//` starts a comment, so it is not an operator:
 
-```
+```ynz
 let half = 7 / 2
 print(half)    // 3
 ```
@@ -604,31 +650,31 @@ fn main() {
 }
 ```
 
-```
+```ynz
 let total = 0.1 + 0.2
 print(total)    // 0.3
 ```
 
 Use `Int` for whole numbers, `Number` for anything where the exact value matters, and `Float` only when you want speed and can accept rounding differences.
 
-### Operators: `&&`, `||`, `!` and `==` match Rust, and `+=` does not exist
+### Operators: `and`, `or` and `not` replace `&&`, `||` and `!`, and `+=` does not exist
 
-The logic operators are the same as in Rust:
+The logic operators are words, not symbols:
 
-```
+```ynz
 function canEnter(score: Int, banned: Boolean, isAdmin: Boolean) -> Boolean {
   if (isAdmin) {
     return true
   }
-  return score >= 10 && !banned
+  return score >= 10 and not banned
 }
 ```
 
-A single `|` is for unions, not for "or".
+A single `|` is for unions, not for "or". Writing `&&`, `||` or `!` is a compile error that names the word to use. `!=` is unchanged.
 
 As in Rust, `==` never converts types silently, and comparing different types is an error:
 
-```
+```ynz error
 let input: String = `5`
 let count: Int = 5
 if (input == count) { print(1) }
@@ -638,7 +684,7 @@ if (input == count) { print(1) }
 
 Rust's `input.parse::<i32>()` gives a `Result`. In Yinz, `.toInt()` gives a `Maybe<Int>`:
 
-```
+```ynz
 let input: String = `5`
 let parsed = input.toInt()
 let count = parsed.or(0)
@@ -647,7 +693,7 @@ print(count)    // 5
 
 `+=`, `-=`, `*=`, `/=` and `++` do not exist. Write the assignment out:
 
-```
+```ynz error
 let score = 10
 score += 5
 // COMPILE ERROR: `+=` is not supported in Yinz.
@@ -676,7 +722,7 @@ fn describe(health: i32) -> String {
 
 Yinz:
 
-```
+```ynz
 function describe(health: Int) -> String {
   if (health <= 0) {
     return `dead`
@@ -690,7 +736,7 @@ function describe(health: Int) -> String {
 
 An `else` block is not valid:
 
-```
+```ynz error
 if (health <= 0) {
   return `dead`
 } else {
@@ -703,7 +749,8 @@ Yinz has no `else` block, so end the first branch with `return` and carry on bel
 
 When you cannot return, set a value first and change it. This replaces `let message = if health > 50 { ... } else { ... };`:
 
-```
+```ynz
+let health = 80
 let message = `in danger`
 if (health > 50) {
   message = `healthy`
@@ -711,7 +758,7 @@ if (health > 50) {
 print(message)
 ```
 
-To compare one value against several cases, use a multi-case `if`. `else =>` is the catch-all, like Rust's `_ =>`:
+To compare one value against several cases, use `when`. `else =>` is the catch-all, like Rust's `_ =>`:
 
 ```rust
 fn describe_status(status_code: i32) {
@@ -723,9 +770,9 @@ fn describe_status(status_code: i32) {
 }
 ```
 
-```
+```ynz
 function describeStatus(statusCode: Int) -> Nothing {
-  if (statusCode) {
+  when (statusCode) {
     200 => {
       print(`ok`)
     }
@@ -743,10 +790,10 @@ The catch-all arm does not give the value a new name, so `other` becomes the `st
 
 Writing `match` gives errors, and among them you also get this warning:
 
-```
+```ynz error
 match (statusCode) {
 // COMPILE WARNING: `match` is not a keyword in Yinz.
-// Use multi-case `if` with `=>` arms: `if (value) { 1 => ...; 2 => ...; else => ... }`
+// To check one type, write `if (x is Shape)`. To pick one of several cases, write `when (x) { is Shape => ... }`.
 ```
 
 ### Chaining: an iterator chain becomes named steps
@@ -778,7 +825,7 @@ fn main() {
 
 Yinz:
 
-```
+```ynz
 shape Player {
   name: String
   health: Int
@@ -807,7 +854,7 @@ In Yinz, write each step on its own line and give each result a name, as above.
 
 In Rust, a `mod services;` line adds a file to the program, and `use` brings a name into scope. In Yinz there is no `mod`: a file is found by its path. A single `import` brings in the names you list. Import paths start at your project root and are written in backticks. A leading `./` or `../` is an error:
 
-```
+```ynz error
 import { fetchUser } from `../services/users`
 // COMPILE ERROR: Import paths must be project-root relative, not relative paths.
 // Write `services/users` instead of `../services/users`.
@@ -815,14 +862,14 @@ import { fetchUser } from `../services/users`
 
 The correct form, with the exporting file above it:
 
-```
+```ynz
 // services/users.ynz
 export function fetchUser(userId: Int) -> String {
   return `user ${userId}`
 }
 ```
 
-```
+```ynz excerpt
 // entrypoint.ynz
 import { fetchUser } from `services/users`
 ```
@@ -831,7 +878,7 @@ As in Rust, names are private unless you mark them. Rust's `pub` is `export`, an
 
 Every Yinz program starts at `function entrypoint()`, where Rust has `fn main()`:
 
-```
+```ynz
 function entrypoint() -> Nothing {
   print(`hello, yinz`)
 }
@@ -841,7 +888,7 @@ Rust's `mod` and `use` lines are not valid. They give only generic errors, so re
 
 Two imports cannot use the same name. Yinz stops you and asks you to rename one:
 
-```
+```ynz excerpt
 import { Player } from `models/game`
 import { Player } from `external/legacy`
 // COMPILE ERROR: `Player` is imported twice in this file, so a use of `Player` could mean one import or the other.
@@ -879,7 +926,7 @@ async fn main() {
 
 Yinz:
 
-```
+```ynz
 function fetchLowerBowlPrice() -> Number {
   sleep(60)
   return 24.50
@@ -904,7 +951,7 @@ Your editor shows a muted `wait` hint where a call pauses. Write `wait` yourself
 
 Writing the Rust words gives errors, and among them you also get these warnings:
 
-```
+```ynz error
 async fn fetchPrice() -> Number {
 // COMPILE WARNING: `async` is not a keyword in Yinz.
 // `async` not valid here
@@ -912,7 +959,7 @@ async fn fetchPrice() -> Number {
 
 Write `wait foo()` at the call site — no declaration-level annotation needed.
 
-```
+```ynz error
 let price = fetchPrice().await
 // COMPILE WARNING: `await` is not a keyword in Yinz.
 // Write `wait foo()` at the call site.
@@ -920,7 +967,7 @@ let price = fetchPrice().await
 
 The prefix form `await fetchPrice()` is also not Yinz:
 
-```
+```ynz error
 let price = await fetchPrice()
 // COMPILE WARNING: `await` is not a keyword in Yinz.
 // Write `wait foo()` at the call site.
@@ -943,7 +990,7 @@ fn main() {
 
 Yinz:
 
-```
+```ynz error
 let scores: Array<Int> = [70, 85, 92]
 let backup: Array<Int> = scores
 let total = scores.count()
@@ -953,7 +1000,7 @@ let total = scores.count()
 
 Ask for a second value with `.copy()`:
 
-```
+```ynz
 let scores: Array<Int> = [70, 85, 92]
 let backup = scores.copy()
 backup.add(100)
@@ -963,7 +1010,8 @@ print(total)    // 3
 
 `.clone()` does not exist:
 
-```
+```ynz error
+let scores: Array<Int> = [70, 85, 92]
 let backup = scores.clone()
 // COMPILE ERROR: `Array<Int>` does not have a method called `clone`.
 ```
@@ -972,16 +1020,18 @@ Use `.copy()` instead.
 
 Passing a value to a function is not a store: the signature decides, with `share`, `lend` or `give` as the Functions trap shows. The same hand-over rule applies when you store a shape value in an array:
 
-```
+```ynz
 shape Position {
   x: Int
   y: Int
 }
 
-let path: Array<Position> = []
-let start: Position = { x: 1, y: 2 }
-path.add(start.copy())
-start.x = 99
+function entrypoint() -> Nothing {
+  let path: Array<Position> = []
+  let start: Position = { x: 1, y: 2 }
+  path.add(start.copy())
+  start.x = 99
+}
 ```
 
 To change a stored element, write through the collection: `path[0] = { x: 99, y: 2 }`.

@@ -176,13 +176,13 @@ source_loading_high_case! {
     }
 }
 
-// bug: integer precedence or boolean `&&` lowering prints a wrong value | tier: Medium
+// bug: integer precedence or boolean `and` lowering prints a wrong value | tier: Medium
 #[test]
 fn m2_smoke_prints_expected_stdout() {
     // WHY: this is the M2 success criterion. `0.3` verifies decimal128 exactness
     // (0.1 + 0.2 in floating-point would give 0.30000000000000004). `1763` verifies
     // integer overflow-checked arithmetic + Pratt precedence (* before -). `true`
-    // verifies boolean expression lowering with short-circuit `&&`.
+    // verifies boolean expression lowering with short-circuit `and`.
     let (stdout, stderr, code) = ynz_run_stdout(&fixture("m2_smoke.ynz"));
     assert_eq!(code, 0, "M2 smoke must exit 0; stderr:\n{stderr}");
     assert_eq!(
@@ -344,7 +344,7 @@ banned_syntax_table_high_case! {
     // case: the non-keyword `match` is accepted as a construct
     m3_match_keyword_produces_teaching_diagnostic => {
     // WHY: `match` is not a Yinz keyword — the lexer must teach the user to
-    // use multi-case `if` instead. The identifier `match` is still valid for
+    // use `when` instead. The identifier `match` is still valid for
     // recovery, so the parser doesn't hard-fail.
     let (stdout, stderr, code) = ynz_run_stdout(&fixture("m3_match_keyword_banned.ynz"));
     assert_ne!(code, 0, "match keyword must exit non-zero");
@@ -715,32 +715,32 @@ range_loop_table_medium_case! {
 /// One named test per input class of the `multicase table` unit; each case is a test the runner names.
 macro_rules! multicase_table_medium_case {
     ($($case_name:ident => $case_body:block)+) => { $(
-        // bug: a multi-case `if` picks the wrong arm or fails LLVM verification | tier: Medium
+        // bug: a `when` picks the wrong arm or fails LLVM verification | tier: Medium
         #[test]
         fn $case_name() $case_body
     )+ };
 }
 
 multicase_table_medium_case! {
-    // case: multi-case `if` on an int picks the wrong arm
+    // case: `when` on an int picks the wrong arm
     m3_multicase_int_prints_correct_arms => {
-    // WHY: multi-case if on int scrutinee must dispatch to the right arm.
+    // WHY: `when` on int scrutinee must dispatch to the right arm.
     // describe(1)=one, describe(2)=two, describe(5)=other (else arm).
     let (stdout, stderr, code) = ynz_run_stdout(&fixture("m3_multicase_int.ynz"));
     assert_eq!(code, 0, "exit code must be 0; stderr:\n{stderr}");
     assert_eq!(stdout, "one\ntwo\nother\n");
     }
-    // case: multi-case `if` on a string compares by identity instead of bytes
+    // case: `when` on a string compares by identity instead of bytes
     m3_multicase_string_matches_hello => {
-    // WHY: multi-case if on string scrutinee uses ynz_string_eq (byte equality).
+    // WHY: `when` on string scrutinee uses ynz_string_eq (byte equality).
     // "hello" matches the first arm; must print "got hello".
     let (stdout, stderr, code) = ynz_run_stdout(&fixture("m3_multicase_string.ynz"));
     assert_eq!(code, 0, "exit code must be 0; stderr:\n{stderr}");
     assert_eq!(stdout, "got hello\n");
     }
-    // case: multi-case `if` with an `else` arm picks the wrong arm or fails LLVM verification
+    // case: `when` with an `else` arm picks the wrong arm or fails LLVM verification
     m3_multicase_else_arm_dispatches_correctly => {
-    // WHY: multi-case `if` with `else =>` catch-all must dispatch to the right
+    // WHY: `when` with `else =>` catch-all must dispatch to the right
     // arm. classify(1)=10, classify(2)=20, classify(99)=0 (else arm).
     // Also validates that all-arms-return makes the merge_bb unreachable without
     // triggering an LLVM verify error.
@@ -3957,7 +3957,7 @@ loop_suspension_table_high_case! {
         "all 3 map entries must be visited; got:\n{stdout}"
     );
     }
-    // case: a `wait` inside a multi-case arm resumes into the wrong arm
+    // case: a `wait` inside a `when` arm resumes into the wrong arm
     v03_m3a_p3_match_arm_wait_resumes_correct_arm => {
     // WHY: `wait` inside a match arm resumes into the correct arm and produces correct
     // output. SM match codegen must dispatch to the matching arm's continuation, not fall
@@ -6035,7 +6035,7 @@ cpu_group_fires_table_high_case! {
     }
     // case: a CPU group inside a matching arm takes the non-SM lowering with no spawn-join
     v03_m3d_nested_match_group_fires_byte_identical => {
-    // WHY: a CPU group placed inside a matching arm (`if (pick) { 1 => { ... } }`) must FIRE
+    // WHY: a CPU group placed inside a matching arm (`when (pick) { 1 => { ... } }`) must FIRE
     // (2 spawns) from the arm-body SM lowering, byte-identical to `--no-auto-parallel`, alloc==
     // free. The arm-body routing is separate from the plain-`if` routing, so this locks the
     // match-arm path independently. A 0 here means the arm body took the non-SM `lower_stmt`

@@ -1,0 +1,26 @@
+function say(share label: String, share answer: Boolean) -> Boolean {
+  print(label)
+  return answer
+}
+
+function entrypoint() -> Nothing {
+  const andSkipsRight = say(`and: left false`, false) and say(`and: right skipped`, true)
+  const andRunsRight = say(`and: left true`, true) and say(`and: right runs`, false)
+  const orSkipsRight = say(`or: left true`, true) or say(`or: right skipped`, false)
+  const orRunsRight = say(`or: left false`, false) or say(`or: right runs`, true)
+  print(andSkipsRight)
+  print(andRunsRight)
+  print(orSkipsRight)
+  print(orRunsRight)
+
+  const first = true
+  const second = false
+  const third = false
+  const small = 2
+  const large = 3
+  print(first or second and third)
+  print(not small < large)
+  print(not second and first)
+  print(not (first and second))
+  print(first == (not second))
+}

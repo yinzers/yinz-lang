@@ -119,7 +119,7 @@ function entrypoint() -> Nothing {
 const STRING_LOOP_KEEPS: &str = "
 function firstVowel(word: String) -> String {
   for (letter in word) {
-    if (letter == `e` || letter == `o`) {
+    if (letter == `e` or letter == `o`) {
       return letter
     }
   }
@@ -224,7 +224,7 @@ function makeThing(count: Int) -> Thing errors {
 }
 
 function describe(share thing: Thing) -> Int {
-  if (thing) {
+  when (thing) {
     is Tiny => {
       return 0
     }
@@ -311,7 +311,7 @@ shape Circle {
 shape Mixed = Circle | String
 
 function kindShare(share value: Mixed) -> Int {
-  if (value) {
+  when (value) {
     is Circle => {
       return 1
     }
@@ -322,7 +322,7 @@ function kindShare(share value: Mixed) -> Int {
 }
 
 function kindBare(value: Mixed) -> Int {
-  if (value) {
+  when (value) {
     is Circle => {
       return 1
     }
@@ -333,7 +333,7 @@ function kindBare(value: Mixed) -> Int {
 }
 
 function kindGive(give value: Mixed) -> Int {
-  if (value) {
+  when (value) {
     is Circle => {
       return 1
     }

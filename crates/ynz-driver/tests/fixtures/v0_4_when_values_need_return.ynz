@@ -1,0 +1,14 @@
+function describeCode(code: Int) -> String {
+  when (code) {
+    200 => {
+      return `ok`
+    }
+    404 => {
+      return `not found`
+    }
+  }
+}
+
+function entrypoint() -> Nothing {
+  print(describeCode(200))
+}

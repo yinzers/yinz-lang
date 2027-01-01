@@ -240,6 +240,7 @@ fn start_runtime(worker_threads: usize) {
     // reset, every `ynz_rt_spawn_blocking`/`_joinable` call after the FIRST shutdown in a
     // process would be permanently rejected by `PendingBlockingGuard::try_new`.
     SHUTDOWN_STARTED.store(false, std::sync::atomic::Ordering::SeqCst);
+    crate::live_tasks::reopen();
 
     let mutex = RUNTIME.get_or_init(|| Mutex::new(None));
     let mut lock = mutex.lock().expect("ynz_rt_init: mutex poisoned");
@@ -423,6 +424,12 @@ pub unsafe extern "C" fn ynz_rt_spawn_blocking(
         );
         return;
     };
+    let Some(live_task) = crate::live_tasks::LiveTaskGuard::admit() else {
+        eprintln!(
+            "ynz runtime: ynz_rt_spawn_blocking called after the program finished waiting for its tasks — task discarded"
+        );
+        return;
+    };
 
     // Copy the context bytes onto the heap so they outlive this stack frame.
     // SAFETY: caller guarantees ctx_ptr is valid for ctx_size bytes (this function's own
@@ -439,6 +446,7 @@ pub unsafe extern "C" fn ynz_rt_spawn_blocking(
     };
 
     handle.spawn_blocking(move || {
+        let _live_task = live_task;
         // Drop `_pending` FIRST, before touching ctx or calling `fn_ptr` — the closure
         // has now been popped off the blocking pool's internal queue and started running,
         // which per `PENDING_BLOCKING_TASKS`'s doc comment makes it immune to Tokio's
@@ -504,23 +512,23 @@ pub unsafe extern "C" fn ynz_rt_preempt_wake(waker_ctx: *mut u8) {
     }
 }
 
-/// Shut down the Tokio runtime, draining in-flight background tasks.
+/// Shut down the Tokio runtime after every fire-and-forget task has finished.
 ///
 /// # Flow
-/// 1. Close blocking-task admission (`SHUTDOWN_STARTED`) — see its doc comment for the
+/// 1. Wait, with no deadline, until every fire-and-forget task (`ynz_rt_spawn`,
+///    `ynz_rt_spawn_blocking`) has finished, then close their admission (`live_tasks`).
+/// 2. Close blocking-task admission (`SHUTDOWN_STARTED`) — see its doc comment for the
 ///    increment-then-check protocol this enables in `PendingBlockingGuard::try_new`.
-/// 2. Lock the runtime mutex and take ownership via `Option::take`.
-/// 3. Drain `PENDING_BLOCKING_TASKS` to zero, then call `shutdown_timeout` with
-///    whatever budget remains — tasks get up to `timeout_ms` (5s by default) TOTAL to
-///    finish across both phases combined, not `timeout_ms` for each phase separately;
-///    any remaining are dropped (Tokio semantics per
-///    `tokio::runtime::Runtime::shutdown_timeout`).
-/// 4. If ynz_rt_init was never called, or shutdown was already called, this is a no-op.
+/// 3. Lock the runtime mutex and take ownership via `Option::take`.
+/// 4. Drain `PENDING_BLOCKING_TASKS` to zero, then call `shutdown_timeout` with
+///    whatever budget remains — what is left (tasks with a handle) gets up to `timeout_ms`
+///    (5s by default) TOTAL across both phases combined; any remaining are dropped
+///    (Tokio semantics per `tokio::runtime::Runtime::shutdown_timeout`).
+/// 5. If ynz_rt_init was never called, or shutdown was already called, this is a no-op.
 ///
 /// # Side effects
-/// Joins OS threads. Blocks for up to `timeout_ms` (5s by default) TOTAL if background
-/// tasks are still running — this is one shared budget across the drain-wait and
-/// `shutdown_timeout` phases combined, never `timeout_ms` for each phase separately.
+/// Joins OS threads. Blocks until every fire-and-forget task has finished, then for up to
+/// `timeout_ms` (5s by default) TOTAL if tasks with a handle are still running.
 ///
 /// When `YNZ_ALLOC_COUNTER_OUTPUT` env var is set to a file path, writes final alloc/free
 /// counts to that file (one "alloc=N\nfree=M\n" pair, then the handle_* and string_* pairs).
@@ -528,8 +536,8 @@ pub unsafe extern "C" fn ynz_rt_preempt_wake(waker_ctx: *mut u8) {
 /// runs the fixture, reads the file.
 #[no_mangle]
 pub extern "C" fn ynz_rt_shutdown() {
-    // test-only: `YNZ_SHUTDOWN_TIMEOUT_MS` lets tests shorten the shutdown drain
-    // window to trigger cancellation faster. Production default is 5000ms (5s),
+    // test-only: `YNZ_SHUTDOWN_TIMEOUT_MS` lets tests shorten the window tasks with a handle
+    // get after the wait, to trigger cancellation faster. Production default is 5000ms (5s),
     // which is the correct value for any unset env var. End-user processes that
     // don't set the env var are unaffected. Setting it in production is safe but
     // unsupported — shorter windows risk incomplete task cleanup.
@@ -550,6 +558,11 @@ pub extern "C" fn ynz_rt_shutdown_release() {
 const DEFAULT_SHUTDOWN_TIMEOUT_MS: u64 = 5000;
 
 fn stop_runtime(timeout_ms: u64) -> bool {
+    if let crate::live_tasks::ExitWait::Stuck(report) = crate::live_tasks::wait_for_all_then_close()
+    {
+        crate::stuck_task_error::stop_program_with(&report);
+    }
+
     // Close admission FIRST, before anything else in this function — see
     // `SHUTDOWN_STARTED`'s doc comment and `PendingBlockingGuard::try_new`'s SeqCst
     // total-order proof for why this exact placement (before the drain loop even reads
@@ -1333,6 +1346,7 @@ pub unsafe extern "C" fn ynz_rt_spawn(
     recursion_slot_offset: i64,
     arg_drop_ptr: *const BgArgDropEntry,
     arg_drop_count: i64,
+    task_name: *const u8,
 ) {
     let future = SpawnStateFnFuture {
         resume_fn,
@@ -1346,7 +1360,42 @@ pub unsafe extern "C" fn ynz_rt_spawn(
         task_gen: crate::channel::next_caller_generation(),
         failure: None,
     };
-    let _ = spawn_on_runtime(future, "ynz_rt_spawn");
+    let Some(live) = crate::live_tasks::LiveTaskGuard::admit() else {
+        eprintln!(
+            "ynz runtime: ynz_rt_spawn called after the program finished waiting for its tasks — task discarded"
+        );
+        drop(future);
+        return;
+    };
+    let _ = spawn_on_runtime(
+        CountedFuture {
+            inner: future,
+            tracking: crate::task_parking::TaskTracking::register(task_name),
+            _live: live,
+        },
+        "ynz_rt_spawn",
+    );
+}
+
+struct CountedFuture {
+    inner: SpawnStateFnFuture,
+    tracking: crate::task_parking::TaskTracking,
+    _live: crate::live_tasks::LiveTaskGuard,
+}
+
+impl Future for CountedFuture {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = &mut *self;
+        this.tracking.begin_poll(cx.waker());
+        let mut tracked_context = Context::from_waker(&this.tracking.waker);
+        let poll = Pin::new(&mut this.inner).poll(&mut tracked_context);
+        if poll.is_pending() {
+            this.tracking.end_poll_pending();
+        }
+        poll
+    }
 }
 
 /// Spawn `future` on the global Tokio runtime, returning its `JoinHandle` — the SINGLE
@@ -1922,7 +1971,9 @@ pub unsafe extern "C" fn ynz_rt_spawn_blocking_joinable(
     let finish_signal = child_finish_gate
         .clone()
         .map(crate::scoped_wait::FinishSignal);
+    let uncounted_work = crate::live_tasks::UncountedWorkGuard::enter();
     let join_handle = handle.spawn_blocking(move || {
+        let _uncounted_work = uncounted_work;
         let _finish_signal = finish_signal;
         // Drop `_pending` FIRST — see the identical rationale in `ynz_rt_spawn_blocking`,
         // above. This is exactly the mechanism the recursion-chain spike-cancellation

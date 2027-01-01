@@ -146,7 +146,7 @@ Output:
 
 Passing a list of the wrong length is a compile error:
 
-```ynz
+```ynz error
 function total(share scores: Fixed<Int>) -> Int {
   let sum = 0
   for (score in scores) {
@@ -285,14 +285,18 @@ Alice
 A position the list does not hold (past the end, or below 0) stops your task. The message names the position, how many items the list holds, and the line of the read:
 
 ```ynz
+function readScore(share scores: Array<Int>, position: Int) -> Int {
+  return scores[position]
+}
+
 function entrypoint() -> Nothing {
   let scores: Array<Int> = [10, 20, 30]
-  print(scores[5])
+  print(readScore(scores, 5))
 }
 ```
 
 ```text
-RUNTIME ERROR: array read out of range (index 5, count 3) at main.ynz:3:9
+RUNTIME ERROR: array read out of range (index 5, count 3) at main.ynz:2:10
 
   Check that the item exists before reading it:
     if (position < items.count()) { let item = items[position] }
@@ -306,11 +310,11 @@ When you are not sure the position exists, check it first:
 function entrypoint() -> Nothing {
   let scores: Array<Int> = [10, 20, 30]
   let position = 5
-  if (position < scores.count()) {
-    print(scores[position])
-  } else {
+  if (position >= scores.count()) {
     print(0)
+    return
   }
+  print(scores[position])
 }
 ```
 
@@ -366,14 +370,18 @@ Dana
 Writing to a position the `Array<T>` or `Fixed<T>` does not hold (past the end, or below 0) is a runtime error, for both `items[position] = value` and `.set(position, value)`. The program stops with a message that names the position, how many items the list holds, and the line of the write:
 
 ```ynz
+function writeScore(lend scores: Array<Int>, position: Int) -> Nothing {
+  scores[position] = 99
+}
+
 function entrypoint() -> Nothing {
   let scores: Array<Int> = [10, 20, 30]
-  scores[5] = 99
+  writeScore(scores, 5)
 }
 ```
 
 ```text
-RUNTIME ERROR: array write out of range (index 5, count 3) at main.ynz:3:3
+RUNTIME ERROR: array write out of range (index 5, count 3) at main.ynz:2:3
 
   To add an item at the end, use .add(value). To replace an item, check the position first:
     if (position < items.count()) { items[position] = value }
@@ -390,7 +398,7 @@ Inside a `background` task, only that task stops (see "When the task fails" in t
 When you store a shape value — into an array, a map, or another shape's field — the collection
 becomes its owner. The name you stored it from cannot be used after that line:
 
-```ynz
+```ynz error
 shape Position {
   x: Number
   y: Number
@@ -614,7 +622,7 @@ Output:
 
 Here is what the refusal looks like, when the removing happens inside a function:
 
-```ynz
+```ynz error
 function dropFirst(lend names: Array<String>) -> Nothing {
   names.remove(0)
 }
@@ -713,8 +721,8 @@ Functions you call on a map:
 
 - `.get(key)` — gives a `Maybe<V>` (might not exist — see [Maybe Types](REF-maybe.md)).
 - `.set(key, value)` — add or update one key.
-- `.has(key)` — does the key exist? Gives a `Boolean`.
-- `.remove(key)` — take one entry out and give you its value as a `Maybe<V>`. Gives nothing when the key is not there.
+- `.has(key)` — does the key exist? Gives a `Boolean`. The name changes to `.contains(key)`, the name `Array` and `String` already use for "is it in here?". `.contains` does not work on a map yet, so write `.has` for now.
+- `.remove(key)` — take one entry out and give you its value as a `Maybe<V>`. Gives `none` when the key is not there.
 - `.count()` — number of entries. Gives an `Int`.
 - `.keys()` — all the keys, as an `Array` in the order they were added.
 - `.values()` — all the values, as an `Array` in the order they were added.
@@ -799,7 +807,7 @@ false
 
 **A map keeps each key in one slot.** The slot is 8 bytes for an `Int`, a `Boolean`, a `Float` or a `String`, and 16 bytes for a `Number` of up to 34 digits. Any other key type is refused at compile time. A `Number` of more than 34 digits takes as much memory as its digits need, kept outside the map, so it does not fit the slot; a shape, an array and the other types are made of other values, so a slot could hold only where they live. In both cases a lookup with a key equal to one you stored would miss, because it lives at another address:
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let totals: Map<Number<50>, Int> = {}
   print(totals.count())
@@ -820,7 +828,7 @@ Error: A `Map` cannot be keyed by `Number<50>`.
 ───╯
 ```
 
-```ynz
+```ynz error
 shape Position {
   x: Number
   y: Number
@@ -846,7 +854,7 @@ Error: A `Map` can't be keyed by `Position` yet.
 ───╯
 ```
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let sessions: Map<sensitive String, Int> = {}
   print(sessions.count())
@@ -885,7 +893,7 @@ One rule decides whether to use `.` or `[]`:
 
 Shapes and collections are different things. Using brackets on a shape fails:
 
-```ynz
+```ynz error
 shape Player {
   name: String
   health: Int
@@ -914,7 +922,7 @@ Error: `Player` does not support bracket access.
 
 So does a dot used to read a map key:
 
-```ynz
+```ynz error
 function entrypoint() -> Nothing {
   let scores: Map<String, Int> = { `alice`: 50 }
   let aliceScore = scores.alice
@@ -1053,7 +1061,7 @@ A capital letter always means a type, whether it is built in (`Array`, `Fixed`, 
 
 **A shape value is not an array — use `[...]` to make a collection:**
 
-```ynz
+```ynz error
 shape Player {
   name: String
   health: Int
@@ -1081,7 +1089,7 @@ Error: `{ ... }` creates a single `Player` value, not an `Array<Player>`.
 
 **A shape is not a collection:**
 
-```ynz
+```ynz error
 shape Player {
   name: String
   health: Int

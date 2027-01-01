@@ -18,7 +18,7 @@ shape Derived extends Base {
 }
 
 function describe(share value: Big | Int) -> String {
-  if (value) {
+  when (value) {
     is Big => {
       return `big ${value.label}`
     }
@@ -26,7 +26,6 @@ function describe(share value: Big | Int) -> String {
       return `int`
     }
   }
-  return `none`
 }
 
 function showSlot(share self: Derived) -> String {

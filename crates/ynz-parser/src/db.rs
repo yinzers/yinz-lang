@@ -41,6 +41,11 @@ pub struct BuildMode {
     pub release: bool,
 }
 
+#[salsa::input(singleton)]
+pub struct ProjectFiles {
+    pub files: Vec<SourceFile>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BuildModeFlags {
     pub no_auto_parallel: bool,
@@ -72,6 +77,7 @@ impl Default for CompilerDb {
             source_registry: HashMap::new(),
         };
         BuildMode::new(&db, false, false, false, false);
+        ProjectFiles::new(&db, Vec::new());
         db
     }
 }
@@ -102,6 +108,16 @@ impl CompilerDb {
         }
         if current.release != flags.release {
             mode.set_release(self).to(flags.release);
+        }
+    }
+
+    pub fn project_files(&self) -> Vec<SourceFile> {
+        ProjectFiles::get(self).files(self)
+    }
+
+    pub fn set_project_files(&mut self, files: Vec<SourceFile>) {
+        if self.project_files() != files {
+            ProjectFiles::get(self).set_files(self).to(files);
         }
     }
 

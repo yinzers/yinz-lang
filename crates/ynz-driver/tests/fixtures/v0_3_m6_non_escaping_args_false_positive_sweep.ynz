@@ -53,7 +53,7 @@ function firstOr(m: Maybe<Int>) -> Int {
 }
 
 function tagOf(figure: Figure) -> String {
-  if (figure) {
+  when (figure) {
     is Circle => {
       return `circle`
     }
@@ -61,7 +61,6 @@ function tagOf(figure: Figure) -> String {
       return `square`
     }
   }
-  return `unknown`
 }
 
 function crewOf(ship: Ship) -> Int {
