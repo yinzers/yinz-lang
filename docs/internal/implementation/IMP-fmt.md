@@ -14,7 +14,7 @@ metadata:
 # `ynz fmt` — Formatter Architecture
 
 > Spec counterpart: _none yet (formatter is tooling; no language spec needed)_
-> Related: [`docs/internal/implementation/IMP-lsp.md`](IMP-lsp.md) (format-on-save wiring, shipped in v0.2-M5), [`docs/internal/implementation/IMP-feature-registry.md`](IMP-feature-registry.md) (registry consumer)
+> Related: [`docs/internal/implementation/IMP-lsp.md`](IMP-lsp.md) (format-on-save wiring), [`docs/internal/implementation/IMP-feature-registry.md`](IMP-feature-registry.md) (registry consumer)
 
 ---
 
@@ -58,7 +58,7 @@ Formatted source text
 | `comment_merge` | `ynz-fmt` | Attaches each `Comment` to the nearest AST node by byte-position |
 | `walker` | `ynz-fmt` | AST-to-string emitter; one method per node type; consumes attached comments |
 | `render` | `ynz-fmt` | Primitive renderers: indent, separator, line-break budget |
-| `line_break` | `ynz-fmt` | Long-line handler: when an expression's emitted form exceeds `LINE_WIDTH_LIMIT` (100 chars), split at natural points |
+| `line_break` | `ynz-fmt` | Long-line handler: when an expression's emitted form exceeds `LINE_WIDTH` (100 chars), split at natural points |
 
 ---
 
@@ -67,6 +67,8 @@ Formatted source text
 ```rust
 // crates/ynz-fmt/src/lib.rs
 pub fn format(source: &str) -> Result<String, FmtError>;
+pub fn format_named(source: &str, name: &str) -> Result<String, FmtError>;
+pub fn format_range(source: &str, start_byte: usize, end_byte: usize) -> Result<String, FmtError>;
 pub fn check(source: &str) -> Result<CheckResult, FmtError>;
 
 pub enum CheckResult {
@@ -80,9 +82,9 @@ pub enum FmtError {
 }
 ```
 
-`format(source)` is the only function the LSP `textDocument/formatting` handler needs. It computes a single full-file `TextEdit` (replace `[0..end]` with the formatted output) and returns it. There is no range support.
+`format(source)` is what the LSP `textDocument/formatting` handler needs. It computes a single full-file `TextEdit` (replace `[0..end]` with the formatted output) and returns it.
 
-**Semver stability**: the API above is frozen at the v0.2-M3 tag. Backwards-incompatible changes require a major-version bump once v0.2.0 ships.
+`format_range(source, start_byte, end_byte)` backs `textDocument/rangeFormatting`: it formats the whole file, then returns the lines of the formatted output that match the requested line range (a range that cuts through an item rounds to the nearest item boundary). `format_range(x, 0, x.len()) == format(x)`.
 
 ---
 
@@ -136,10 +138,10 @@ pub enum CommentKind {
 
 **Comment attachment rules** (the main cases):
 
-- **Leading**: a `//` block whose end-byte is immediately before a decl (separated by whitespace + ≤1 blank line) attaches to that decl and moves with it.
+- **Leading**: a `//` block directly above a decl (no blank line between) attaches to that decl and moves with it.
 - **Inline**: a `//` comment on the same line as code, after the code — stays on that line (2 spaces before `//`).
 - **Block**: consecutive `//` lines with no blank between → grouped as one `CommentBlock`.
-- **Floating**: comment too far from the next decl (>1 blank line) — emitted at original byte position, not attached.
+- **Floating**: comment separated from the next decl by a blank line — not attached; emitted before that decl with one blank line before and one after the group.
 
 Doc comments (`///`) are handled separately: the AST already carries them; the walker emits them from the AST directly to avoid double-emission.
 
@@ -155,20 +157,20 @@ Prettier-style: full AST reflow. Original whitespace is discarded. Output is a p
 
 - **Function signatures**: if the single-line form (all params on one line) is ≤100 chars, emit single-line. If >100 chars, emit each param on its own line at +2 indent from the function keyword.
 - **Body statements**: 2-space indent. Each statement on its own line.
-- **Comment attachment**: leading comments (within 2 lines above a stmt, no blank line between) stay with their stmt. Inline comments (on the same source line as code) emit inline with 2 spaces between code and `//`.
+- **Comment attachment**: leading comments (directly above a stmt, no blank line between) stay with their stmt. Inline comments (on the same source line as code) emit inline with 2 spaces between code and `//`.
 - **Backtick strings**: opaque units. Never re-flowed. Reconstructed from AST parts (preserves byte content of all interpolated expressions).
-- **Blank lines**: ≤1 blank line between top-level declarations. Preserved from original if user had 1+; suppressed if user had 0. **Inside function bodies (between statements): blank lines are NOT preserved.** The canonical form produces zero blank lines between statements. Top-level blank lines separate logical sections, so they are kept; blank lines inside bodies are personal style, so the canonical form has none.
+- **Blank lines**: exactly one blank line between top-level declarations, whatever the source had (`emit_module_with_comments` in `walker.rs`). **Inside function bodies (between statements): blank lines are NOT preserved.** The canonical form produces zero blank lines between statements.
 - **Trailing newline**: always added if missing.
 
 ---
 
 ## Line-Width Handling
 
-Long-line constant: `LINE_WIDTH_LIMIT = 100`.
+Long-line constant: `LINE_WIDTH = 100`.
 
 When `emit_expr` produces a string longer than the budget:
 - Function call with N args: each arg on its own line, indented +2.
-- Array / map / shape literal with N elements: each element on its own line.
+- Array / `Map` / shape literal with N elements: each element on its own line.
 - Operator chain (`a + b + c`): break before each operator at +2 indent.
 - Backtick strings: **never re-flowed** — the entire literal is treated as an opaque unit.
 - Single identifier longer than the limit: **emitted unbroken** — no arbitrary break.
@@ -213,14 +215,9 @@ The tempfile MUST be in the same directory as the target (not `/tmp/`) to avoid 
 
 ---
 
-## Future Proofing
+## Format on Save
 
-- **`textDocument/formatting` LSP wiring** — shipped in v0.2-M5; the LSP calls the library API (`format(source: &str) -> Result<String, FmtError>`).
-- **`format_range(source, range)`** — not built; whole-file formatting is what format-on-save uses.
-- **Embedded SQL formatting** — deferred to database stdlib milestone (v0.5+).
-- **Embedded Markdown / regex / JSON** — not designed; v1+ at earliest.
-- **Import sorting** — belongs to Tier 3 lint suggestions (v0.4), not the formatter.
-- **Self-hosting migration** — formatter rewritten in Yinz when self-hosting lands (v2+).
+`textDocument/formatting` and `textDocument/rangeFormatting` in the LSP call the library API (`format`, `format_range`).
 
 ---
 
@@ -228,7 +225,7 @@ The tempfile MUST be in the same directory as the target (not `/tmp/`) to avoid 
 
 - [`docs/internal/implementation/IMP-compiler-language.md`](IMP-compiler-language.md) — Rust compiler stack
 - [`docs/internal/implementation/IMP-feature-registry.md`](IMP-feature-registry.md) — registry schema + carve-out policy (formatter is consumer-only)
-- [`docs/internal/implementation/IMP-lsp.md`](IMP-lsp.md) — format-on-save wiring (`textDocument/formatting`, shipped in v0.2-M5)
+- [`docs/internal/implementation/IMP-lsp.md`](IMP-lsp.md) — format-on-save wiring (`textDocument/formatting`)
 - [`.claude/rules/inference.md`](../../../.claude/rules/inference.md) — muted-hint protocol
 - `crates/ynz-registry/src/lib.rs` — registry consumer adapters
 - `crates/ynz-parser/src/lexer.rs` — comment-handling refactor point
