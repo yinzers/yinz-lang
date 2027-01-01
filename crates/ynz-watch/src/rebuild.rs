@@ -15,7 +15,7 @@ use crate::{
     db::{RebuildOutcome, WatchDb},
     error::{Result, WatchError},
     json_emitter::JsonEmitter,
-    json_events::{ts, BuildOutcome, WatchEvent as JsonEvent},
+    json_events::{BuildOutcome, WatchEvent as JsonEvent},
     ui,
 };
 
@@ -71,12 +71,7 @@ pub fn rebuild_one(
     let text = match fs::read_to_string(changed_path) {
         Ok(t) => t,
         Err(e) => {
-            let msg = format!(
-                "WHAT: Could not read `{}`.\n\
-                 WHAT INSTEAD: Check that the file exists and is readable.\n\
-                 WHY: {e}",
-                changed_path.display()
-            );
+            let msg = could_not_read_message(changed_path, &e);
             eprintln!("{msg}");
             return CycleOutcome::Infra(msg);
         }
@@ -98,27 +93,11 @@ pub fn rebuild_one(
     let mut outcome = db.run_codegen(entry_path);
     let elapsed = start.elapsed().as_millis();
 
-    // Patch elapsed_ms into the outcome (db.run_codegen returns 0 — measured here).
-    match &mut outcome {
-        RebuildOutcome::Success { elapsed_ms, .. } => *elapsed_ms = elapsed,
-        RebuildOutcome::Errors { elapsed_ms, .. } => *elapsed_ms = elapsed,
-        _ => {}
-    }
+    patch_elapsed_ms(&mut outcome, elapsed);
 
     // Text-mode diagnostic rendering.
     if !json_mode {
-        if let RebuildOutcome::Errors {
-            ref diags,
-            ref sources,
-            elapsed_ms,
-        } = outcome
-        {
-            let rendered = render(diags, sources, false);
-            if !rendered.is_empty() {
-                print!("{rendered}");
-            }
-            ui::print_errors(outcome.error_count(), elapsed_ms);
-        }
+        print_rendered_errors(&outcome);
     }
 
     // Shared binary-write + child-spawn step.
@@ -328,16 +307,14 @@ pub fn rebuild_one_with_emitter(
     let json_mode = emitter.is_some();
 
     if let Some(ref mut e) = emitter {
-        let (timestamp, schema_version) = ts();
-        if let Err(err) = e.emit(&JsonEvent::BuildStart {
+        let build_start = e.emit_stamped(|timestamp, schema_version| JsonEvent::BuildStart {
             timestamp,
             schema_version,
             file: entry_path.display().to_string(),
-        }) {
-            if err.kind() == std::io::ErrorKind::BrokenPipe {
-                emit_pipe_closed_to_stderr();
-                return (CycleOutcome::Errors, true);
-            }
+        });
+        if broke_pipe(build_start) {
+            emit_pipe_closed_to_stderr();
+            return (CycleOutcome::Errors, true);
         }
     }
 
@@ -345,15 +322,9 @@ pub fn rebuild_one_with_emitter(
     let text = match fs::read_to_string(changed_path) {
         Ok(t) => t,
         Err(e) => {
-            let msg = format!(
-                "WHAT: Could not read `{}`.\n\
-                 WHAT INSTEAD: Check that the file exists and is readable.\n\
-                 WHY: {e}",
-                changed_path.display()
-            );
+            let msg = could_not_read_message(changed_path, &e);
             if let Some(ref mut e_emitter) = emitter {
-                let (timestamp, schema_version) = ts();
-                let _ = e_emitter.emit(&JsonEvent::BuildEnd {
+                let _ = e_emitter.emit_stamped(|timestamp, schema_version| JsonEvent::BuildEnd {
                     timestamp,
                     schema_version,
                     file: entry_path.display().to_string(),
@@ -382,11 +353,7 @@ pub fn rebuild_one_with_emitter(
 
     let mut raw_outcome = db.run_codegen(entry_path);
     let elapsed_ms = start.elapsed().as_millis();
-    match &mut raw_outcome {
-        RebuildOutcome::Success { elapsed_ms: em, .. } => *em = elapsed_ms,
-        RebuildOutcome::Errors { elapsed_ms: em, .. } => *em = elapsed_ms,
-        _ => {}
-    }
+    patch_elapsed_ms(&mut raw_outcome, elapsed_ms);
 
     // Emit diagnostic events (one per compile error) before build-end.
     if let Some(ref mut e_emitter) = emitter {
@@ -403,8 +370,7 @@ pub fn rebuild_one_with_emitter(
                     Severity::Warning => crate::json_events::DiagnosticSeverity::Warning,
                     Severity::Suggestion => crate::json_events::DiagnosticSeverity::Suggestion,
                 };
-                let (timestamp, schema_version) = ts();
-                let _ = e_emitter.emit(&JsonEvent::Diagnostic {
+                let _ = e_emitter.emit_stamped(|timestamp, schema_version| JsonEvent::Diagnostic {
                     timestamp,
                     schema_version,
                     file: diag.span.file.clone(),
@@ -424,80 +390,34 @@ pub fn rebuild_one_with_emitter(
 
     // Text-mode: render diagnostics before finish_rebuild moves raw_outcome.
     if !json_mode {
-        if let RebuildOutcome::Errors {
-            ref diags,
-            ref sources,
-            elapsed_ms,
-        } = raw_outcome
-        {
-            let rendered = ynz_diagnostics::render(diags, sources, false);
-            if !rendered.is_empty() {
-                print!("{rendered}");
-            }
-            ui::print_errors(raw_outcome.error_count(), elapsed_ms);
-        }
+        print_rendered_errors(&raw_outcome);
     }
 
     // Convert raw outcome to CycleOutcome, handling binary-write + child-spawn.
     let outcome = finish_rebuild(raw_outcome, entry_path, out_dir, check_only, current_child);
 
     if let Some(ref mut e) = emitter {
-        match &outcome {
-            CycleOutcome::Success { .. } => {
-                let (timestamp, schema_version) = ts();
-                if let Err(err) = e.emit(&JsonEvent::BuildEnd {
-                    timestamp,
-                    schema_version,
-                    file: entry_path.display().to_string(),
-                    outcome: BuildOutcome::Ok,
-                    duration_ms: elapsed_ms,
-                }) {
-                    if err.kind() == std::io::ErrorKind::BrokenPipe {
-                        epipe = true;
-                    }
-                }
-                if !epipe && !check_only {
-                    if let Some(ref ch) = current_child {
-                        let (timestamp, schema_version) = ts();
-                        if let Err(err) = e.emit(&JsonEvent::ChildSpawn {
-                            timestamp,
-                            schema_version,
-                            pid: ch.pid(),
-                        }) {
-                            if err.kind() == std::io::ErrorKind::BrokenPipe {
-                                epipe = true;
-                            }
-                        }
-                    }
-                }
-            }
-            CycleOutcome::Errors => {
-                let (timestamp, schema_version) = ts();
-                if let Err(err) = e.emit(&JsonEvent::BuildEnd {
-                    timestamp,
-                    schema_version,
-                    file: entry_path.display().to_string(),
-                    outcome: BuildOutcome::Errors,
-                    duration_ms: elapsed_ms,
-                }) {
-                    if err.kind() == std::io::ErrorKind::BrokenPipe {
-                        epipe = true;
-                    }
-                }
-            }
-            CycleOutcome::Infra(_) => {
-                let (timestamp, schema_version) = ts();
-                if let Err(err) = e.emit(&JsonEvent::BuildEnd {
-                    timestamp,
-                    schema_version,
-                    file: entry_path.display().to_string(),
-                    outcome: BuildOutcome::Errors,
-                    duration_ms: elapsed_ms,
-                }) {
-                    if err.kind() == std::io::ErrorKind::BrokenPipe {
-                        epipe = true;
-                    }
-                }
+        let build_outcome = match &outcome {
+            CycleOutcome::Success { .. } => BuildOutcome::Ok,
+            CycleOutcome::Errors | CycleOutcome::Infra(_) => BuildOutcome::Errors,
+        };
+        let build_end = e.emit_stamped(|timestamp, schema_version| JsonEvent::BuildEnd {
+            timestamp,
+            schema_version,
+            file: entry_path.display().to_string(),
+            outcome: build_outcome,
+            duration_ms: elapsed_ms,
+        });
+        epipe = broke_pipe(build_end);
+        if matches!(outcome, CycleOutcome::Success { .. }) && !epipe && !check_only {
+            if let Some(ref ch) = current_child {
+                let child_spawn =
+                    e.emit_stamped(|timestamp, schema_version| JsonEvent::ChildSpawn {
+                        timestamp,
+                        schema_version,
+                        pid: ch.pid(),
+                    });
+                epipe = broke_pipe(child_spawn);
             }
         }
     }
@@ -508,6 +428,42 @@ pub fn rebuild_one_with_emitter(
     }
 
     (outcome, epipe)
+}
+
+fn could_not_read_message(path: &Path, error: &std::io::Error) -> String {
+    format!(
+        "WHAT: Could not read `{}`.\n\
+         WHAT INSTEAD: Check that the file exists and is readable.\n\
+         WHY: {error}",
+        path.display()
+    )
+}
+
+fn patch_elapsed_ms(outcome: &mut RebuildOutcome, elapsed: u128) {
+    match outcome {
+        RebuildOutcome::Success { elapsed_ms, .. } => *elapsed_ms = elapsed,
+        RebuildOutcome::Errors { elapsed_ms, .. } => *elapsed_ms = elapsed,
+        _ => {}
+    }
+}
+
+fn print_rendered_errors(outcome: &RebuildOutcome) {
+    if let RebuildOutcome::Errors {
+        diags,
+        sources,
+        elapsed_ms,
+    } = outcome
+    {
+        let rendered = render(diags, sources, false);
+        if !rendered.is_empty() {
+            print!("{rendered}");
+        }
+        ui::print_errors(outcome.error_count(), *elapsed_ms);
+    }
+}
+
+fn broke_pipe(emitted: std::io::Result<()>) -> bool {
+    emitted.is_err_and(|error| crate::is_epipe(&error))
 }
 
 /// Emit "pipe-closed" last-ditch message to stderr when EPIPE fires on stdout.

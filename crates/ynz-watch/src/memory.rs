@@ -47,8 +47,8 @@ pub struct MemoryConfig {
 impl Default for MemoryConfig {
     fn default() -> Self {
         Self {
-            warn_mb: read_mb_env("YNZ_WATCH_RSS_WARN_MB", 1024),
-            max_mb: read_mb_env("YNZ_WATCH_MAX_RSS_MB", 4096),
+            warn_mb: read_u64_env("YNZ_WATCH_RSS_WARN_MB", 1024),
+            max_mb: read_u64_env("YNZ_WATCH_MAX_RSS_MB", 4096),
         }
     }
 }
@@ -131,9 +131,4 @@ pub fn read_u64_env(var: &str, default: u64) -> u64 {
         },
         Err(_) => default,
     }
-}
-
-/// Convenience alias for `read_u64_env` — explicitly for MB-denominated env vars.
-pub fn read_mb_env(var: &str, default_mb: u64) -> u64 {
-    read_u64_env(var, default_mb)
 }

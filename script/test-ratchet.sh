@@ -44,15 +44,15 @@ compare_status() {
 
 # High: a count above its baseline lets new debt in unseen.
 expect_equal "grown count fails" "fail" "$(compare_status "2 a.rs" "3 a.rs" "${scratch}/report")"
-grep -q '^GREW   a.rs: 3 now, 2 allowed' "${scratch}/report" || { echo "FAIL grown count report"; failures=$((failures + 1)); }
+expect_output_has "grown count report" "${scratch}/report" '^GREW   a.rs: 3 now, 2 allowed'
 
 # High: a file missing from the baseline has zero allowed, so a new file with debt fails.
 expect_equal "new file fails" "fail" "$(compare_status "2 a.rs" "$(printf '2 a.rs\n1 b.rs')" "${scratch}/report")"
-grep -q '^GREW   b.rs: 1 now, 0 allowed' "${scratch}/report" || { echo "FAIL new file report"; failures=$((failures + 1)); }
+expect_output_has "new file report" "${scratch}/report" '^GREW   b.rs: 1 now, 0 allowed'
 
 # High: a count below its baseline must fail, or the freed room lets the debt grow back.
 expect_equal "shrunk count fails until the baseline is lowered" "fail" "$(compare_status "2 a.rs" "1 a.rs" "${scratch}/report")"
-grep -q '^SHRANK a.rs: 1 now, 2 in the baseline' "${scratch}/report" || { echo "FAIL shrunk count report"; failures=$((failures + 1)); }
+expect_output_has "shrunk count report" "${scratch}/report" '^SHRANK a.rs: 1 now, 2 in the baseline'
 
 # High: a file whose debt is fully removed (absent now) must also demand a lower baseline.
 expect_equal "removed file fails until the baseline is lowered" "fail" "$(compare_status "$(printf '2 a.rs\n1 b.rs')" "2 a.rs" "${scratch}/report")"
@@ -64,7 +64,7 @@ expect_equal "growth-only: shrunk and removed pass" "pass" "$(compare_status "$(
 
 # High: a baseline at zero debt is an empty file; debt that comes back must still be reported as growth.
 expect_equal "empty baseline: a new file fails" "fail" "$(compare_status "" "1 a.rs" "${scratch}/report")"
-grep -q '^GREW   a.rs: 1 now, 0 allowed' "${scratch}/report" || { echo "FAIL empty baseline report: expected a GREW line for a.rs, got:"; sed 's/^/    /' "${scratch}/report"; failures=$((failures + 1)); }
+expect_output_has "empty baseline report" "${scratch}/report" '^GREW   a.rs: 1 now, 0 allowed'
 expect_equal "empty baseline, growth-only: a new path fails" "fail" "$(compare_status "" "1 a.rs" "${scratch}/report" growth-only)"
 expect_equal "empty current against a baseline, growth-only: passes" "pass" "$(compare_status "1 a.rs" "" "${scratch}/report" growth-only)"
 expect_equal "both empty pass" "pass" "$(compare_status "" "" "${scratch}/report")"
