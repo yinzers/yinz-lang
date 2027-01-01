@@ -15,6 +15,7 @@ struct Scenario {
     state: ServerState,
     uri: Url,
     range: lsp_types::Range,
+    _project_directory: Option<tempfile::TempDir>,
 }
 
 fn open_in_project(
@@ -37,6 +38,7 @@ fn open_in_project(
         state,
         uri: Url::from_file_path(root.join(target)).expect("valid path"),
         range: range_of(target_source),
+        _project_directory: None,
     }
 }
 
@@ -48,6 +50,7 @@ fn single_file(path: &str, src: &str, range_of: impl Fn(&str) -> lsp_types::Rang
         state,
         uri,
         range: range_of(src),
+        _project_directory: None,
     }
 }
 
@@ -328,8 +331,9 @@ code_action_case!(
         assert!(imports.is_empty(), "got {imports:?}");
     }
 );
-fn importer_project_on_disk(root: &str, importer_source: &str) -> Scenario {
-    let root = std::path::Path::new(root);
+fn importer_project_on_disk(importer_source: &str) -> Scenario {
+    let project_directory = tempfile::tempdir().expect("create project directory");
+    let root = project_directory.path();
     std::fs::create_dir_all(root.join("utils")).unwrap();
     std::fs::write(root.join("utils/greeting.ynz"), GREET_EXPORTER).unwrap();
     std::fs::write(root.join("entrypoint.ynz"), importer_source).unwrap();
@@ -338,7 +342,7 @@ fn importer_project_on_disk(root: &str, importer_source: &str) -> Scenario {
         "[project]\nname = \"test\"\nentry = \"entrypoint.ynz\"\n",
     )
     .unwrap();
-    open_in_project(
+    let mut scenario = open_in_project(
         root,
         &[
             ("utils/greeting.ynz", GREET_EXPORTER),
@@ -346,13 +350,14 @@ fn importer_project_on_disk(root: &str, importer_source: &str) -> Scenario {
         ],
         "entrypoint.ynz",
         |src| range_at(src, "greet"),
-    )
+    );
+    scenario._project_directory = Some(project_directory);
+    scenario
 }
 
 code_action_case!(
     unused_import_gets_a_fix_deleting_its_line,
     importer_project_on_disk(
-        "/tmp/ynz_unused_import_action",
         "import { greet } from `utils/greeting`\n\nfunction entrypoint() -> Nothing {\n  print(`hi`)\n}\n"
     ),
     |actions, uri| {
@@ -369,7 +374,6 @@ code_action_case!(
 code_action_case!(
     used_import_gets_no_remove_fix,
     importer_project_on_disk(
-        "/tmp/ynz_used_import_no_action",
         "import { greet } from `utils/greeting`\n\nfunction entrypoint() -> Nothing {\n  print(greet(`world`))\n}\n"
     ),
     |actions, _uri| {
