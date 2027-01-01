@@ -1,6 +1,6 @@
 ---
 name: "IMP-collections"
-description: "Design rationale for Yinz's collection types (Fixed<T> vs Array<T>, Map<K,V>), the no-method-chaining rule, collection method naming conventions, by-value inline array element storage, and the auto-SoA layout transform (both v0.3-M5)."
+description: "Design rationale for Yinz's collection types (FixedArray<T> vs Array<T>, Map<K,V>), the no-method-chaining rule, collection method naming conventions, by-value inline array element storage, and the automatic per-field array layout."
 tags:
   - "yinz-compiler"
 created_at: "2026-05-12"
@@ -19,19 +19,19 @@ User spec: [`docs/reference/REF-collections.md`](../../reference/REF-collections
 
 ## Collection Type Names
 
-The collection types are written `Array<T>`, `Fixed<T>`, `Map<K, V>` and `Channel<T>`. Every type name starts with a capital letter, built-ins included, so a reader tells a type from a function or variable by its first letter (Golden Rule 10). `.map(...)` and `range(a, b)` stay lowercase: they are a method and a function, not types.
+The collection types are written `Array<T>`, `FixedArray<T>`, `Map<K, V>` and `Channel<T>`. Every type name starts with a capital letter, built-ins included, so a reader tells a type from a function or variable by its first letter (Golden Rule 10). `.map(...)` and `range(a, b)` stay lowercase: they are a method and a function, not types.
 
-`Channel<T>` also works in call position, like a shape literal: `Channel<Int>(8)` creates a channel with room for 8 values. Old lowercase spellings (`array<T>`, `fixed<T>`, `map<K, V>`, `channel<T>`) are a compile error with a quick-fix, with no alias (IMP-versioning). A user shape named `Array`, `Fixed`, `Map` or `Channel` is refused as a reserved built-in type name.
+`Channel<T>` also works in call position, like a shape literal: `Channel<Int>(8)` creates a channel with room for 8 values. Old lowercase spellings (`array<T>`, `fixedArray<T>`, `map<K, V>`, `channel<T>`) are a compile error with a quick-fix, with no alias (IMP-versioning). A user shape named `Array`, `FixedArray`, `Map` or `Channel` is refused as a reserved built-in type name.
 
 ---
 
 ## `Fixed<T>` and `Array<T>`
 
-`Fixed<T>` = stack-allocated, size-locked at creation. `Array<T>` = heap-allocated, growable.
+`FixedArray<T>` = stack-allocated, size-locked at creation. `Array<T>` = heap-allocated, growable.
 
-**Why**: Golden Rule 7 — the fast default should be the default path. Developers who don't think about performance automatically write fast code. `Fixed<T>` requires no annotation — it's what you get when you declare a collection with known content. `Array<T>` is the explicit opt-in for when you need growth.
+**Why**: Golden Rule 7 — the fast form is chosen for you. A list literal is an `Array<T>`; when the compiler proves the list is never grown it stores it as a `FixedArray<T>` (see "Auto-promotion: `Array<T>` → `FixedArray<T>`" below) and shows the user the explicit form. Writing `FixedArray<T>` yourself says the size will not change.
 
-There is no `collection<T>` type: "collections" is an English umbrella term for `Fixed<T>`, `Array<T>` and `Map<K,V>`, not a type.
+There is no `collection<T>` type: "collections" is an English umbrella term for `FixedArray<T>`, `Array<T>` and `Map<K,V>`, not a type.
 
 **No spread operator**: the compiler handles optimization internally.
 
@@ -43,48 +43,36 @@ Each operation gets its own line with a named variable.
 
 **Why**: Golden Rule 9. Named intermediate results are documentation — the variable name says what that step produces. Every step is debuggable — you can inspect any intermediate value.
 
-**Operation fusion — designed, not built.** The design: when each intermediate result is used only by the next step, the compiler merges a run such as `filter` → `sort` → `limit` → `map` into one loop with no temporary lists, so the readable form costs nothing (Golden Rule 6). No fusion pass exists today, and the steps themselves (`filter`, `map`, `limit`, `sort`) are not lowered (see "Build status" below), so a run of steps does not compile yet.
-
 ---
 
 ## Collection Method Naming
 
 Several method names chosen for plain-English readability over functional programming convention:
 - `.filter(fn)` over `.where(fn)` — more standard, clearer to non-FP developers
-- `.limit(n)` over `.take(n)` — "limit to N results" reads like English; `.take` is FP jargon
-- `.prepend(item)` added — mirrors `.append()`, non-mutating, works on both `Fixed` and `Array`
+- `.limit(n)` over `.take(n)` — "limit to N results" reads like English; `take` is also an ownership word
+- `.prepend(item)` mirrors `.append()`, non-mutating, works on both `FixedArray` and `Array`
 - `.get(index)` over `items[n]` — on a list it returns the item itself and stops the task when the position holds no item; brackets are sugar for `.get()`
-- `.last()` added — mirrors `.first()`, returns the item itself like `.first()`
+- `.last()` mirrors `.first()`, returns the item itself like `.first()`
 
 Plain English names are the rule (Golden Rule 5): `.limit`, `.filter`, `.prepend` are instructions anyone can guess.
 
-**Build status**: `map`, `filter`, `limit`, `append`, `sort`, `unique` and the other methods in the "Designed, not built" column below are designed, not built. The type checker refuses a call to one with a "not built yet" error that says what to write instead (decided: refuse at the type checker, build the lowerings as later roadmap work). Everything in this doc about those methods is a design, not shipped behavior.
+### Method surface
 
-### Method surface: built and designed
+The lowering functions `lower_array_method`, `lower_fixed_method` and `lower_map_method` (`crates/ynz-codegen/src/emit.rs`) handle only the methods below. Every other `Array`, `FixedArray` and `Map` method the registry lists is marked `built = false` in `registry/features.toml`, and the type checker refuses a call to it with a teaching error that says what to write instead (`crates/ynz-typeck/src/unbuilt_collection_methods.rs`). The registry flag is the one source: the refusal reads it, and the parity test `crates/ynz-codegen/tests/collection_method_parity.rs` builds a probe for every method and fails when one is neither lowered nor flagged. Building a lowering means deleting `built = false`, `not_built_instead` and `not_built_example` from its entry.
 
-The lowering functions `lower_array_method`, `lower_fixed_method` and `lower_map_method` (`crates/ynz-codegen/src/emit.rs`) handle only the methods in the "Built" column. Every other `Array`, `Fixed` and `Map` method the registry lists is marked `built = false` in `registry/features.toml`, and the type checker refuses a call to it (`crates/ynz-typeck/src/unbuilt_collection_methods.rs`). The registry flag is the one source: the refusal reads it, and the parity test `crates/ynz-codegen/tests/collection_method_parity.rs` builds a probe for every method and fails when one is neither lowered nor flagged. Building a lowering means deleting `built = false`, `not_built_instead` and `not_built_example` from its entry. `SANCTIONED_GAPS` in that test is empty: a method that is neither lowered nor flagged fails it.
-
-| Type | Built (`ynz build` compiles) | Designed, not built |
-|---|---|---|
-| `Array<T>` | `count`, `add`, `get`, `first`, `last`, `set`, `contains`, `remove`, `copy`, `freeze` | `removeFirst`, `removeLast`, `clear`, `sort`, `sortFast`, `sortStrict`, `filter`, `unique`, `limit`, `map`, `concat`, `append`, `prepend`, `find` (refused) |
-| `Fixed<T>` | `count`, `get`, `first`, `last`, `set`, `copy`, `freeze` | `contains`, `concat`, `append`, `prepend`, `filter`, `sort`, `sortFast`, `sortStrict`, `unique`, `limit`, `find` (refused); `map` (not in the registry, so a call is an unknown method) |
-| `Map<K, V>` | `count`, `has`, `get`, `set`, `remove`, `keys`, `values` (`has` is renamed `contains`, designed, not built) | `clear`, `find`, `entries` (refused); `update`, `filter`, `sort` (not in the registry, so a call is an unknown method) |
+| Type | Methods `ynz build` compiles |
+|---|---|
+| `Array<T>` | `count`, `add`, `get`, `first`, `last`, `set`, `contains`, `remove`, `copy`, `freeze` |
+| `FixedArray<T>` | `count`, `get`, `first`, `last`, `set`, `copy`, `freeze` |
+| `Map<K, V>` | `count`, `has`, `get`, `set`, `remove`, `keys`, `values` |
 
 Array methods that change the array (so only `Array<T>` has them):
 
 - `remove(index)` (built): removes the element at `index` and returns it as a plain `T` (not a `Maybe<T>`); the caller owns it, the array releases nothing, and the later elements move up one place. An index outside `0..count` stops the task with the teaching failure `ynz_panic_array_remove_out_of_range` (Chief's ruling, option B), raised through the same task-isolated path as an out-of-range write and a list read (`raise_unless_array_position_exists`, file:line:col of the call).
-- `removeFirst()` and `removeLast()` (designed, not built): remove and return the first or last element as a plain `T`, and stop the task on an empty array (Chief's ruling, option B, the same as `first()` and `last()`). The registry types them as returning `Nothing`; the registry entry has to change when these are built.
 
-Designed methods that return a new collection and leave the original untouched, on both `Array<T>` and `Fixed<T>` (a `Fixed<T>` is size-locked, so only methods that build a new collection apply to it):
+Map methods:
 
-- `concat(other)`: the two collections joined.
-- `append(item)` and `prepend(item)`: a new collection with `item` at the end or the front.
-- `unique()`, `limit(n)`, `filter(fn)`, `map(fn)`, `sort(fn, order)`: as named above.
-
-Designed map methods:
-
-- `keys()` (built) returns an `Array<K>` and `values()` (built) returns an `Array<V>`, both in the order the entries were added. Each item is a copy of its own (a string, array, map, shape or `maybe` is deep-copied, the way `Map.copy()` copies a value), so the array shares nothing with the map and changing the map afterwards leaves the array as it was. The result is a fresh array (`builtin_method_returns_fresh`, and `temporaries::is_fresh_builtin_result` for a call whose result nothing binds): a binding owns it, an unbound result is released at statement end. Lowering: `lower_map_keys_or_values` reads each entry with `map_iter_get_into`, copies the cell with `copy_what_a_map_cell_owns` (the one cell copy `Map.copy()` also uses) and pushes it. Time O(n) plus the copies, memory O(n).
-- `entries()` (designed, not built) is `Iterable<MapEntry<K, V>>`, the same signature as in `IMP-iterables.md`, not an array. An eager `Array<MapEntry>` would copy every entry up front, and a `MapEntry` must not outlive the `for` loop over its map. The type checker refuses a call with the registry's teaching error, which points to `for (entry in scores)`; building it waits for `Iterable`.
+- `keys()` (built) returns an `Array<K>` and `values()` (built) returns an `Array<V>`, both in the order the entries were added. The result is a fresh array (`builtin_method_returns_fresh`, and `temporaries::is_fresh_builtin_result` for a call whose result nothing binds): a binding owns it, an unbound result is released at statement end. The compiler never copies an item for you (Golden Rule 1): the array shares nothing with the map only if the user wrote `.copy()`, so where an item owns memory (a string, array, map, shape or `Maybe` of one) the call is refused with a teaching error that says to write `.copy()`. Items that own nothing (`Int`, `Float`, `Boolean`) are copied bits.
 - `remove(key)` (built): deletes one key and returns its value as `Maybe<V>`; a key that is absent returns nothing and changes nothing. The caller owns the returned value, and the map releases the key it stored. The remaining entries keep their insertion order (`for` walks that order).
 
 Removal storage (`ynz-runtime`): the key leaves the insertion-order buffer (a shift of the later keys, O(count)); its slot becomes empty when the next slot is empty and deleted otherwise. Deleted slots are counted in the map header (`deleted_slots`; map header 80 bytes, array header 32) and growth fires on live plus deleted slots at the 75% load, so insert/remove churn rebuilds the table instead of leaving it with no empty slot.
