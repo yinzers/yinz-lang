@@ -261,8 +261,27 @@ pub fn decimal_digits(n: u128) -> u32 {
 ///
 /// Safe: remainder < divisor ≤ MAX_COEFFICIENT < 2^113, so 2*remainder < 2^114 << u128::MAX.
 pub fn round_half_even(quotient: u128, remainder: u128, divisor: u128) -> u128 {
-    let double_r = remainder.wrapping_mul(2);
-    match double_r.cmp(&divisor) {
+    round_half_even_sticky(quotient, remainder, divisor, false)
+}
+
+pub(super) fn round_half_even_sticky(
+    quotient: u128,
+    remainder: u128,
+    divisor: u128,
+    sticky: bool,
+) -> u128 {
+    let mut remainder_against_half = remainder.wrapping_mul(2).cmp(&divisor);
+    if sticky && remainder_against_half == std::cmp::Ordering::Equal {
+        remainder_against_half = std::cmp::Ordering::Greater;
+    }
+    round_half_even_by_ordering(quotient, remainder_against_half)
+}
+
+pub(super) fn round_half_even_by_ordering(
+    quotient: u128,
+    dropped_against_half: std::cmp::Ordering,
+) -> u128 {
+    match dropped_against_half {
         std::cmp::Ordering::Less => quotient,
         std::cmp::Ordering::Greater => quotient + 1,
         std::cmp::Ordering::Equal => {

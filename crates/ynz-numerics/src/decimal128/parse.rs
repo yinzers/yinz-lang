@@ -5,8 +5,8 @@
 ///
 /// Returns `None` if the string is not a valid decimal literal.
 use super::bits::{
-    encode_finite, encode_infinity, encode_qnan, round_half_even, MAX_COEFFICIENT, MAX_EXPONENT,
-    MIN_EXPONENT,
+    encode_finite, encode_infinity, encode_qnan, round_half_even, round_half_even_sticky,
+    MAX_COEFFICIENT, MAX_EXPONENT, MIN_EXPONENT,
 };
 use crate::literal::{special_word, split_sign, SpecialWord};
 
@@ -91,19 +91,8 @@ fn digits_to_coefficient(digits: &str) -> (u128, i32) {
     let (head, tail) = digits.split_at(34);
     let mut coef: u128 = head.parse().unwrap_or(0);
     let first_dropped = tail.chars().next().unwrap().to_digit(10).unwrap() as u128;
-    // Simplified round-half-even on the first dropped digit
-    // (for parse, we only need to check if first_dropped >= 5)
-    if first_dropped > 5 {
-        coef += 1;
-    } else if first_dropped == 5 && tail.len() > 1 {
-        // There are more digits — it's > 0.5, round up
-        coef += 1;
-    } else if first_dropped == 5 {
-        // Exactly half — round to even
-        if coef % 2 != 0 {
-            coef += 1;
-        }
-    }
+    let more_digits_follow = tail.len() > 1;
+    coef = round_half_even_sticky(coef, first_dropped, 10, more_digits_follow);
 
     // If rounding caused overflow, adjust
     let extra_exp = if coef > MAX_COEFFICIENT {
@@ -159,6 +148,15 @@ mod tests {
     #[test]
     fn nan_parses_as_nan() {
         assert!(decode(parse("NaN").unwrap()).is_nan());
+    }
+
+    // bug: parse rounds a literal whose first dropped digit is 5 and is followed by zeros as an exact tie, changing values the current parser rounds up | tier: High
+    #[test]
+    fn five_followed_by_more_digits_rounds_up_even_when_they_are_zeros() {
+        assert_eq!(
+            roundtrip("123456789012345678901234567890123450"),
+            roundtrip("1234567890123456789012345678901235e2")
+        );
     }
 
     macro_rules! parse_invalid_cases {

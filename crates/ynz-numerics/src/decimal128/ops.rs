@@ -3,8 +3,9 @@
 /// All operations use round-half-even (IEEE 754 default rounding mode).
 /// Special-value propagation follows IEEE 754-2008 §6.
 use super::bits::{
-    decimal_digits, decode, encode_finite, encode_infinity, round_half_even, DECIMAL_DIGITS,
-    MAX_COEFFICIENT, MAX_EXPONENT, MIN_EXPONENT, POW10, QUIET_NAN,
+    decimal_digits, decode, encode_finite, encode_infinity, round_half_even,
+    round_half_even_by_ordering, round_half_even_sticky, DECIMAL_DIGITS, MAX_COEFFICIENT,
+    MAX_EXPONENT, MIN_EXPONENT, POW10, QUIET_NAN,
 };
 use super::wide::U256;
 
@@ -285,6 +286,14 @@ enum TruncatedTail {
 }
 
 impl TruncatedTail {
+    fn against_half(self) -> std::cmp::Ordering {
+        match self {
+            TruncatedTail::Exact | TruncatedTail::BelowHalf => std::cmp::Ordering::Less,
+            TruncatedTail::Half => std::cmp::Ordering::Equal,
+            TruncatedTail::AboveHalf => std::cmp::Ordering::Greater,
+        }
+    }
+
     /// The class of `1 - f`, used when the tail is subtracted rather than added.
     /// `Exact` never flips (the caller branches on it before borrowing).
     fn flip(self) -> Self {
@@ -300,12 +309,7 @@ impl TruncatedTail {
 /// Round `coef + f` (where `tail` classifies f against half a unit) to the integer
 /// grid, half-even.  `coef` must already fit in 34 digits.
 fn round_tail_to_grid(coef: u128, exp: i32, tail: TruncatedTail) -> (i32, u128) {
-    let increment = match tail {
-        TruncatedTail::Exact | TruncatedTail::BelowHalf => false,
-        TruncatedTail::AboveHalf => true,
-        TruncatedTail::Half => coef % 2 != 0,
-    };
-    let rounded = coef + increment as u128;
+    let rounded = round_half_even_by_ordering(coef, tail.against_half());
     if rounded > MAX_COEFFICIENT {
         // 999…9 + 1 = 10^34 — exact shift, no re-rounding.
         (exp + 1, rounded / 10)
@@ -468,17 +472,7 @@ fn div_finite(sign: bool, a_exp: i32, a_coef: u128, b_exp: i32, b_coef: u128) ->
         let q34 = q / 10;
         let effective = d35 * b_coef + r;
         let threshold = 5 * b_coef;
-        let rounded34 = match effective.cmp(&threshold) {
-            std::cmp::Ordering::Less => q34,
-            std::cmp::Ordering::Greater => q34 + 1,
-            std::cmp::Ordering::Equal => {
-                if q34 % 2 != 0 {
-                    q34 + 1
-                } else {
-                    q34
-                }
-            }
-        };
+        let rounded34 = round_half_even_by_ordering(q34, effective.cmp(&threshold));
         (rounded34, adjusted_exp + 1) // +1: d35 was dropped
     } else {
         // q has ≤ 34 digits: standard single round
@@ -548,13 +542,7 @@ fn clamp_to_34_digits_sticky(coef: u128, exp: i32, sticky: bool) -> (i32, u128) 
     let divisor = POW10[excess as usize];
     let q = coef / divisor;
     let r = coef % divisor;
-    // Half-even on the whole dropped unit; sticky promotes an exact half to
-    // "strictly above half" (the true value carries non-zero digits below r).
-    let rounded = if sticky && r * 2 == divisor {
-        q + 1
-    } else {
-        round_half_even(q, r, divisor)
-    };
+    let rounded = round_half_even_sticky(q, r, divisor, sticky);
     // A round-up can push 999…9 (34 digits) to 10^34 — one exact shift fixes it.
     if rounded > MAX_COEFFICIENT {
         (exp + excess as i32 + 1, rounded / 10)
