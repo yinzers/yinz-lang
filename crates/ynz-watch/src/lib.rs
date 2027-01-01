@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use child::ChildHandle;
 use db::WatchDb;
 use json_emitter::JsonEmitter;
-use json_events::{ts, ShutdownReason, WatchEvent as JsonWatchEvent};
+use json_events::{ShutdownReason, WatchEvent as JsonWatchEvent};
 use memory::{check_rss, hard_stop_message, MemoryConfig, RssCheckResult};
 
 /// Configuration for a `ynz watch` session.
@@ -101,12 +101,11 @@ pub fn run(config: WatchConfig) -> i32 {
     // 4. Build optional JSON emitter; emit watch-ready.
     let mut emitter: Option<JsonEmitter> = if config.json {
         let mut e = JsonEmitter::new_stdout();
-        let (timestamp, schema_version) = ts();
         let watching: Vec<String> = watch_paths
             .iter()
             .map(|p| p.display().to_string())
             .collect();
-        if let Err(err) = e.emit(&JsonWatchEvent::WatchReady {
+        if let Err(err) = e.emit_stamped(|timestamp, schema_version| JsonWatchEvent::WatchReady {
             timestamp,
             schema_version,
             watching,
@@ -201,12 +200,13 @@ pub fn run(config: WatchConfig) -> i32 {
                         );
                     }
                     if let Some(ref mut e) = emitter {
-                        let (timestamp, schema_version) = ts();
-                        let _ = e.emit(&JsonWatchEvent::MemoryWarning {
-                            timestamp,
-                            schema_version,
-                            rss_mb,
-                            threshold_mb,
+                        let _ = e.emit_stamped(|timestamp, schema_version| {
+                            JsonWatchEvent::MemoryWarning {
+                                timestamp,
+                                schema_version,
+                                rss_mb,
+                                threshold_mb,
+                            }
                         });
                     }
                 }
@@ -218,12 +218,13 @@ pub fn run(config: WatchConfig) -> i32 {
                         hard_stop_message(rss_mb, threshold_mb, &config.path.display().to_string());
                     eprintln!("{msg}");
                     if let Some(ref mut e) = emitter {
-                        let (timestamp, schema_version) = ts();
-                        let _ = e.emit(&JsonWatchEvent::MemoryStop {
-                            timestamp,
-                            schema_version,
-                            rss_mb,
-                            threshold_mb,
+                        let _ = e.emit_stamped(|timestamp, schema_version| {
+                            JsonWatchEvent::MemoryStop {
+                                timestamp,
+                                schema_version,
+                                rss_mb,
+                                threshold_mb,
+                            }
                         });
                     }
                     oom_stop.set(true);
@@ -235,11 +236,12 @@ pub fn run(config: WatchConfig) -> i32 {
                                hard-stop disabled for this session"
                     );
                     if let Some(ref mut e) = emitter {
-                        let (timestamp, schema_version) = ts();
-                        let _ = e.emit(&JsonWatchEvent::MemoryUnavailable {
-                            timestamp,
-                            schema_version,
-                            reason: "polling unavailable on this platform".into(),
+                        let _ = e.emit_stamped(|timestamp, schema_version| {
+                            JsonWatchEvent::MemoryUnavailable {
+                                timestamp,
+                                schema_version,
+                                reason: "polling unavailable on this platform".into(),
+                            }
                         });
                     }
                 }
@@ -257,17 +259,18 @@ pub fn run(config: WatchConfig) -> i32 {
         return 2;
     }
     if let Some(ref mut e) = emitter {
-        let (timestamp, schema_version) = ts();
         let reason = if epipe.get() {
             ShutdownReason::PipeClosed
         } else {
             ShutdownReason::CtrlC
         };
-        if let Err(err) = e.emit(&JsonWatchEvent::WatchShutdown {
-            timestamp,
-            schema_version,
-            reason,
-        }) {
+        if let Err(err) =
+            e.emit_stamped(|timestamp, schema_version| JsonWatchEvent::WatchShutdown {
+                timestamp,
+                schema_version,
+                reason,
+            })
+        {
             if is_epipe(&err) {
                 rebuild::emit_pipe_closed_to_stderr();
             }

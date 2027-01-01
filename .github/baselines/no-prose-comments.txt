@@ -32,10 +32,10 @@
 5 crates/ynz-driver/benches/rust-equivalents/src/bin/spawn_probe.rs
 3 crates/ynz-driver/benches/rust-equivalents/src/bin/string_cycle.rs
 63 crates/ynz-driver/benches/soa_calibration.rs
-98 crates/ynz-driver/src/build.rs
+83 crates/ynz-driver/src/build.rs
 30 crates/ynz-driver/src/fmt.rs
 46 crates/ynz-driver/src/json_diagnostic.rs
-57 crates/ynz-driver/src/load.rs
+50 crates/ynz-driver/src/load.rs
 120 crates/ynz-driver/src/main.rs
 36 crates/ynz-driver/src/run.rs
 2 crates/ynz-driver/src/watch.rs
@@ -323,9 +323,9 @@
 25 crates/ynz-watch/src/json_emitter.rs
 46 crates/ynz-watch/src/json_events.rs
 65 crates/ynz-watch/src/lib.rs
-53 crates/ynz-watch/src/memory.rs
+52 crates/ynz-watch/src/memory.rs
 66 crates/ynz-watch/src/project.rs
-97 crates/ynz-watch/src/rebuild.rs
+96 crates/ynz-watch/src/rebuild.rs
 14 crates/ynz-watch/src/ui.rs
 63 crates/ynz-watch/src/watcher.rs
 50 crates/ynz-watch/tests/child_lifecycle.rs

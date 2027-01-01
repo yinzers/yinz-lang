@@ -1,6 +1,6 @@
 use std::io::{self, Write};
 
-use crate::json_events::WatchEvent;
+use crate::json_events::{ts, WatchEvent};
 
 /// Emits NDJSON events to stdout, one JSON object per line.
 ///
@@ -48,5 +48,13 @@ impl JsonEmitter {
         self.out.write_all(json.as_bytes())?;
         self.out.write_all(b"\n")?;
         self.out.flush()
+    }
+
+    pub fn emit_stamped(
+        &mut self,
+        build_event: impl FnOnce(String, String) -> WatchEvent,
+    ) -> io::Result<()> {
+        let (timestamp, schema_version) = ts();
+        self.emit(&build_event(timestamp, schema_version))
     }
 }
