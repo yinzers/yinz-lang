@@ -51,6 +51,7 @@ const TEMPLATES_WITHOUT_A_VARIANT: &[&str] = &[
     "MapKeyNotStorableWideNumber",
     "MapKeyNotStorableSensitive",
     "WalkedCollectionRemovedFromInLoopMap",
+    "StuckBackgroundTasksAtExit",
 ];
 
 /// PRE-EXISTING variant-backed templates whose emit sites still hand-write their text

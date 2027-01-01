@@ -202,6 +202,7 @@ struct HandleStateFnFuture {
     /// Compile-time completion-extraction kind (see the `RET_KIND_*` constants).
     ret_kind: i64,
     shared: Arc<HandleShared>,
+    _uncounted: crate::live_tasks::UncountedWorkGuard,
 }
 
 // SAFETY: owned exclusively by the spawned task, exactly like SpawnStateFnFuture.
@@ -414,6 +415,7 @@ pub unsafe extern "C" fn ynz_rt_spawn_handle(
         outbox_tx: Some(outbox_tx),
         ret_kind,
         shared: Arc::clone(&shared),
+        _uncounted: crate::live_tasks::UncountedWorkGuard::enter(),
     };
     let handle_msg_chan = if msg_chan.is_null() {
         std::ptr::null_mut()
@@ -524,13 +526,17 @@ pub unsafe extern "C" fn ynz_handle_send_poll(
     if handle.msg_chan.is_null() {
         return CHANNEL_CLOSED;
     }
-    channel_send_poll_guarded(
+    let outcome = channel_send_poll_guarded(
         handle.msg_chan,
         value,
         waker_ctx,
         handle_ptr as u64,
         handle.send_gen,
-    )
+    );
+    if outcome == CHANNEL_PENDING {
+        crate::task_parking::note_other_pending();
+    }
+    outcome
 }
 
 /// Free the task handle: abort the child (a no-op when already finished — Tokio delivers the

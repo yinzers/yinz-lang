@@ -27874,6 +27874,7 @@ fn lower_sm_background_spawn<'ctx>(
         return Ok(handle);
     }
 
+    let task_name_global = background_task_name_global(cg, callee_name);
     cg.builder
         .build_call(
             cg.rt.ynz_rt_spawn,
@@ -27884,6 +27885,7 @@ fn lower_sm_background_spawn<'ctx>(
                 rec_slot_offset_val.into(),
                 arg_drop_ptr_val,
                 arg_drop_count_val.into(),
+                task_name_global.as_pointer_value().into(),
             ],
             "sm_spawn",
         )
@@ -27891,6 +27893,16 @@ fn lower_sm_background_spawn<'ctx>(
 
     release_pending_arc_transients(cg)?;
     Ok(cg.i32().const_int(0, false).into())
+}
+
+fn background_task_name_global<'ctx>(
+    cg: &Cg<'ctx, '_>,
+    callee_name: &str,
+) -> inkwell::values::GlobalValue<'ctx> {
+    let global_name = format!(".background.task_name.{callee_name}");
+    cg.module
+        .get_global(&global_name)
+        .unwrap_or_else(|| build_c_string_global(cg.ctx, &cg.module, callee_name, &global_name))
 }
 
 /// The bignum text (an owned, heap-allocated C string) of a decimal128 value: the one emission of

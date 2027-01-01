@@ -1,0 +1,16 @@
+function collect(inbox: Channel<Int>) -> Nothing {
+  let got = inbox.receive()
+  print(`collect: got ${got.or(0).toString()}`)
+}
+
+function burn() -> Nothing {
+  sleepBlocking(700)
+  print(`burn: done`)
+}
+
+function entrypoint() -> Nothing {
+  let inbox: Channel<Int> = Channel<Int>(4)
+  background collect(inbox)
+  background burn()
+  print(`entrypoint: returning`)
+}

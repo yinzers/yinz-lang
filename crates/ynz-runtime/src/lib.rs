@@ -8,8 +8,10 @@ pub mod handle;
 pub(crate) mod live_tasks;
 pub mod runtime;
 pub(crate) mod scoped_wait;
+pub(crate) mod stuck_task_error;
 pub(crate) mod sync;
 pub(crate) mod task_failure;
+pub(crate) mod task_parking;
 pub(crate) mod worker_stack;
 
 /// Loom model-checking harness (v0.3-M8 Phase 3) — compiled ONLY under

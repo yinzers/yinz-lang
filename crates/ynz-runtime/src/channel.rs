@@ -744,7 +744,12 @@ pub(crate) unsafe fn channel_send_poll_guarded(
         }
     });
     match result {
-        Ok(v) => v,
+        Ok(v) => {
+            if v == CHANNEL_PENDING {
+                crate::task_parking::note_channel_send_pending();
+            }
+            v
+        }
         Err(e) => {
             eprintln!(
                 "ynz runtime: channel send poll panicked (returning Pending): {}",
@@ -829,7 +834,12 @@ pub unsafe extern "C" fn ynz_channel_recv_poll(
         }
     });
     match result {
-        Ok(v) => v,
+        Ok(v) => {
+            if v == CHANNEL_PENDING {
+                crate::task_parking::note_channel_receive_pending();
+            }
+            v
+        }
         Err(e) => {
             eprintln!(
                 "ynz runtime: ynz_channel_recv_poll panicked (returning Pending): {}",

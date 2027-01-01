@@ -588,6 +588,7 @@ fn rt_spawn_drives_state_machine_on_io_pool() {
             -1,
             std::ptr::null(),
             0,
+            std::ptr::null(),
         );
     }
 

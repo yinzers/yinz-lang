@@ -626,6 +626,24 @@ function entrypoint() -> Nothing {
 
 If you want the task to finish, keep its handle alive until you have what you need, for example by calling `h.receive()`. A fire-and-forget `background worker()` has no handle, so nothing stops it: when `entrypoint` returns, the program waits for it to finish before it exits. A task that never ends keeps the program running, like any loop that never ends. To say "do not wait for this task", keep its handle: `entrypoint` lets go of its handles when it returns, which stops their tasks. A program that stops because of a runtime error does not wait.
 
+**A task that can never finish stops the program with an error.** If `entrypoint` has returned and every task still running is waiting on a channel that nothing left in the program can use, the program cannot end by itself. Instead of waiting forever, it prints a `RUNTIME ERROR` that names the tasks and what each one waits for, then exits with code 1:
+
+```ynz
+function collect(inbox: Channel<Int>) -> Nothing {
+  let got = inbox.receive()
+  print(`got ${got.or(0).toString()}`)
+}
+
+function entrypoint() -> Nothing {
+  let inbox: Channel<Int> = Channel<Int>(4)
+  background collect(inbox)
+}
+```
+
+Here `collect` waits for a value that no one sends. Send it a value, or call `inbox.close()` before `entrypoint` returns so `.receive()` gives `none` and the task can end.
+
+The error appears only when nothing else can still run. While any task sleeps, loops, does other work, or may still send to a waiting task, the program keeps waiting as before.
+
 ---
 
 ## Ownership with background tasks
