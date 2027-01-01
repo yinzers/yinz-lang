@@ -99,7 +99,7 @@ For language features (not stdlib) — strings, collections, concurrency keyword
 The questions that previously lived in [`docs/internal/scratchpad/SCRATCH-open-questions.md`](SCRATCH-open-questions.md) have been resolved:
 
 - **Package manager design** — RESOLVED. See [`docs/internal/implementation/IMP-packages.md`](../implementation/IMP-packages.md). Ships v0.22.
-- **Testing framework** — RESOLVED. Built into the language as the `test` keyword. See [`docs/internal/implementation/IMP-testing.md`](../implementation/IMP-testing.md). Ships v0.13.
+- **Testing framework** — RESOLVED. Built into the language as the `test` keyword. See [`docs/internal/scratchpad/SCRATCH-open-questions.md`](SCRATCH-open-questions.md#built-in-test-runner). Ships v0.13.
 - **Logging framework** — RESOLVED. Basic `log` ships v0.11; full framework v0.23.
 - **Regex** — Ships v0.14. Engine choice + detailed API designed at that version.
 - **Crypto / hashing** — Ships v0.17.

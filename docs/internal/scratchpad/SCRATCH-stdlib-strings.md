@@ -208,6 +208,6 @@ Uses `StringCodePointIter` wrapper shape. Default = code points. For grapheme it
 ## Cross-References
 
 - [`docs/reference/REF-strings.md`](../../reference/REF-strings.md) — user-facing surface (audience: someone who has never programmed)
-- [`docs/internal/implementation/IMP-strings.md`](../implementation/IMP-strings.md) — SSO layout, NFC propagation table, SIMD crate selection
+- [`docs/internal/implementation/IMP-strings.md`](../implementation/IMP-strings.md) — string ownership, code-point count header, SIMD crate selection; the SSO layout and NFC table are in [`SCRATCH-future-string-ptr-len-overhaul.md`](SCRATCH-future-string-ptr-len-overhaul.md#inline-or-heap-layout-nfc-flag-locale-case-and-scalar-fallback-ci-locked-not-built)
 - [`docs/internal/implementation/IMP-collections.md`](../implementation/IMP-collections.md) — bracket sugar (`s[n]` → `.get(n)`), shared indexing API design
 - `crates/ynz-runtime/src/lib.rs` — implementation of runtime symbols above
