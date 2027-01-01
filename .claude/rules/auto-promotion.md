@@ -1,6 +1,6 @@
 ---
 name: Yinz Auto-Promotion Protocol
-description: "Applies when designing a language feature, stdlib type or compiler optimization where the compiler could pick a stricter or faster form, or users might need to override its pick."
+description: 'Applies when designing a language feature, stdlib type or compiler optimization where the compiler could pick a stricter or faster form, or users might need to override its pick.'
 trigger: relevance
 ---
 
@@ -12,7 +12,7 @@ When the compiler can prove a stricter or faster form fits the user's actual usa
 - **IDE hint:** show it when the explicit form is typeable Yinz syntax. Why: click-to-make-explicit must produce real source.
 - **Tier 3 lint suggestion:** suggest the explicit form when it helps code review. Why: a later edit then breaks compilation instead of silently regressing.
 
-If no typeable explicit form exists (auto struct-of-arrays layout), use codegen plus lint only. If the difference exists only at compile time, use the lint only. Example: an `Array<T>` never grown becomes `Fixed<T>`, with all three surfaces.
+If no typeable explicit form exists (auto struct-of-arrays layout), use codegen plus lint only. If the difference exists only at compile time, use the lint only. Example: an `Array<T>` never grown becomes `FixedArray`, with all three surfaces.
 
 ## When not to auto-promote
 
@@ -35,7 +35,7 @@ Every new feature, stdlib type or optimization answers these in its design doc:
 - Which surfaces apply, by the criteria above?
 - The lint rule name, as `prefer-X-when-Y`.
 - What the IDE hint shows inline, and the hover text (WHAT, WHAT INSTEAD, WHY).
-- The teaching error when the proof fails (`.add()` on a `Fixed<T>` explains why and suggests `Array<T>`).
+- The teaching error when the proof fails (`.add()` on a `FixedArray` explains why and suggests `Array<T>`).
 - The override analysis below.
 
 ## Overrides
@@ -43,7 +43,7 @@ Every new feature, stdlib type or optimization answers these in its design doc:
 When the compiler picks between forms, weigh both directions: force the auto-pick, and force the other pick. Why: users get the pick wrong both ways. Per direction, ask:
 
 - **Is there a real use case?** If not, omit it. Why: an unneeded override is surface to maintain.
-- **Does existing syntax already express it** (`let`/`const`, a `Fixed<T>`/`Array<T>` annotation)? Add nothing. Why: a second way to say it is clutter.
+- **Does existing syntax already express it** (`let`/`const`, a `FixedArray`/`Array<T>` annotation)? Add nothing. Why: a second way to say it is clutter.
 - **Does it make an observable difference?** If not, omit it (map pre-sizing). Why: it would be a knob that changes nothing.
 - **Is the direction possible at all?** Forcing static dispatch on an unknown type is impossible, and forcing `Arc` with no thread crossing is pointless. Why: the compiler cannot manufacture knowledge, and unneeded cost helps no one.
 - **Would it be a second API for the same capability?** That is banned: skip it or redesign it. Why: parallel APIs split the stdlib.
