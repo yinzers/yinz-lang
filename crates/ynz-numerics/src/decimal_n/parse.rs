@@ -1,4 +1,4 @@
-use super::bignum::BigNum;
+use super::bignum::{strip_leading_zeros, BigNum};
 
 /// Parse a decimal string into a BigNum at the given precision.
 ///
@@ -102,9 +102,7 @@ pub fn parse_str(s: &str, precision: u16) -> Option<BigNum> {
         is_nan: false,
     };
     // Remove leading zeros and round to precision
-    while bn.digits.len() > 1 && bn.digits[0] == 0 {
-        bn.digits.remove(0);
-    }
+    strip_leading_zeros(&mut bn.digits);
     bn.round_to_precision();
     Some(bn)
 }
