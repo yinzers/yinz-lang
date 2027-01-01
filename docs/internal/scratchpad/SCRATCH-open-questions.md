@@ -819,3 +819,20 @@ no-internal-imports = { package = "ynz-lint-boundaries", version = "1.0" }
 - Strictness levels, one setting for how much the terminal shows: `level = "balanced"` (`"relaxed"` shows errors only; `"balanced"` shows all three tiers for `ynz build` and in the IDE, and `--release` leaves suggestions out of the terminal, which is what the compiler does now; `"strict"` shows all three tiers in release builds too and treats warnings as errors), plus `treat_warnings_as_errors = false`. The level setting replaces the `PRINT_SUGGESTIONS_IN_BUILD_OUTPUT` switch.
 - Pattern rules (`[lint.custom-rules]`) compile at build time into `LintPass` text-matchers inserted into the same dispatch table; plugins implement `LintPass` and get the same `LintContext`, so anything a built-in rule can check, a plugin can check.
 - When plugins exist, the `lint/` module splits into its own crate.
+
+## Deadlock Detection and Queue Primitives
+
+Moved from `IMP-no-function-coloring.md`.
+
+- Should the runtime detect deadlocks at run time? At compile time? The one case designed so far is the exit wait (`IMP-concurrency.md` "Stuck Tasks at Exit"). Detection while the program is still running, and at compile time, are open.
+- Which queue primitives beyond `Channel<T>` exist: typed concurrent queues for task communication. The design lives in the standard library.
+
+## `--kernel` Mode Details
+
+Moved from `IMP-no-runtime-mode.md`.
+
+- Whether `--bare` or `--no-runtime` become aliases of `--kernel`, the flag name `ynz build` takes today.
+- Runtime-injection API shape: function pointers, contracts, or global static initialization.
+- Cross-compilation targets: which target triples `--kernel` supports (ARM Cortex-M, RISC-V, custom MMIO platforms).
+- Binary size: the no-runtime binary size baseline.
+- Test infrastructure: how CI tests `--kernel` (QEMU, real hardware).

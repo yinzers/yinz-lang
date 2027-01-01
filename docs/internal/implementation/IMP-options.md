@@ -36,19 +36,19 @@ options Timeframe {
 
 ## LLVM Lowering
 
-Every `options` type lowers to an `i8` tag (or smallest fitting type for the variant count). The variants are assigned sequential integer values starting at 0 in declaration order.
+Every `options` type lowers to an `i8` tag. The variants are assigned sequential integer values starting at 0 in declaration order.
 
 | Variant count | LLVM type | Why |
 |---|---|---|
-| 2 to 255 variants | `i8` | One byte covers up to 256 distinct variants |
-| 256+ variants | `i16`, but **COMPILE ERROR** with teaching hint | Avoid 256-variant options in v0.1; hint suggests refactoring. 256+ is almost certainly a design smell — more than the human eye can hold. |
+| 2 to 255 variants | `i8` | The tag is one byte |
+| 256 or more variants | **COMPILE ERROR**: the limit is 255 | The error suggests splitting into several options types, or using an `Int` for that many values. |
 | 0 or 1 variant | **COMPILE ERROR** | See "Single/empty-variant rejection" below |
 
 `==` between two values of the same options type lowers to `icmp eq i8` — no vtable, no string comparison, no hash. Near-zero cost.
 
 `when` over an options scrutinee lowers to LLVM `switch` on the tag byte — the same dense jump-table optimization used for an `Int` `when` (per [`docs/internal/implementation/IMP-control-flow.md`](IMP-control-flow.md)).
 
-`.toString()` on an options value: the compiler emits a per-type LLVM global `[N x *const u8]` array of string literals indexed by tag. The `.toString()` method indexes by tag and calls `ynz_string_from_static(ptr, len)` to return a heap-owned Yinz string.
+`.toString()` on an options value: the compiler emits a per-type LLVM global `[N x *const u8]` array of string literals indexed by tag. `.toString()` indexes by tag and calls `ynz_string_from_static(ptr, len)` to return a Yinz string that the caller owns.
 
 **Display strings**: the `variantName: \`Display String\`` syntax lets the author attach a separate display string to any variant. When present, the display string populates the string table slot instead of the variant identifier. Variants without a display string fall back to the identifier name. This is purely a string-table substitution — the tag value, comparison semantics, and ABI are unchanged. The `OptionsEntry` in the typeck table carries a parallel `display_strings: Vec<Option<String>>` field; `lower_options_to_string` reads `display_strings[i].unwrap_or(&variants[i])` when building the LLVM string global per variant.
 
@@ -94,8 +94,8 @@ COMPILE ERROR: Non-exhaustive options `when` — Status has 3 variants; only 2 a
 When using a bare identifier in a position where an options type is expected, the compiler resolves it via shorthand:
 
 ```ynz
-players.sort(p => p.health, desc)    // shorthand — compiler infers SortOrder.desc
-players.sort(p => p.health, SortOrder.desc)   // explicit form, also valid
+players.sort(player => player.health, desc)    // shorthand — compiler works out SortOrder.desc
+players.sort(player => player.health, SortOrder.desc)   // explicit form, also valid
 ```
 
 (`sort` itself is designed, not built; see IMP-collections "Build status". The shorthand rule applies to any call whose parameter is an options type.) IDE autocomplete lists the variants of the expected options type at the call site.
@@ -122,14 +122,14 @@ not a SortOrder variant.
 
 ---
 
-## `is` Namespace Resolution for `options`
+## Variant Names in a `when` Arm
 
-The `OptionName` form in a `when` arm (`active =>`) resolves against the scrutinee's declared options type — the types-only namespace. A same-name binding in the values namespace does NOT shadow the variant lookup:
+The `OptionName` form in a `when` arm (`active =>`) resolves against the scrutinee's declared options type. A binding with the same name does not change the lookup:
 
 ```ynz
-let active = 5         // binding named 'active' — values namespace
+let active = 5
 when (status) {
-  active => ...        // resolves Status.active — types namespace; the binding is irrelevant here
+  active => ...        // resolves Status.active; the binding `active` is irrelevant here
 }
 ```
 
@@ -172,8 +172,8 @@ See [`docs/internal/implementation/IMP-unions.md`](IMP-unions.md) for the union 
 
 - [`docs/reference/REF-options.md`](../../reference/REF-options.md) — user-facing surface (how to write options types and use them)
 - [`docs/internal/implementation/IMP-unions.md`](IMP-unions.md) — union types (the structural-variant counterpart)
-- [`docs/internal/implementation/IMP-narrowing.md`](IMP-narrowing.md) — flow-sensitive narrowing (applied to union `is` checks; options `when` uses exhaustiveness, not narrowing)
+- [`docs/internal/implementation/IMP-narrowing.md`](IMP-narrowing.md) — flow proofs after a check (applied to union `is` checks; options `when` uses exhaustiveness, not flow proofs)
 - [`docs/internal/implementation/IMP-control-flow.md`](IMP-control-flow.md) — exhaustiveness enforcement for `when`; jump-table lowering
 - [`docs/reference/REF-golden-rules.md`](../../reference/REF-golden-rules.md) Rule 5 — why "options" over "enum"
-- `crates/ynz-typeck/src/options_table.rs` — OptionsTable registry (M6 implementation)
-- `crates/ynz-codegen/src/options.rs` — options codegen helpers (M6 implementation)
+- `crates/ynz-typeck/src/options_table.rs` — OptionsTable registry
+- `crates/ynz-codegen/src/options.rs` — options codegen helpers

@@ -13,7 +13,7 @@ metadata:
 
 # Package Manager — Design Decisions
 
-No user-facing reference page yet: the package manager is not shipped. Its milestone (v0.22) is in [`docs/reference/REF-mvp-scope.md`](../../reference/REF-mvp-scope.md).
+The package manager is not built, so there is no user-facing reference page.
 
 ---
 
@@ -90,8 +90,8 @@ Unused code from packages is stripped at compile time — same mechanism as the 
 - **Diff-able in git.** Code review can see what changed in a PR — a single dep version bumped vs 50 sketchy new transitive deps added. Binary lock files break this entirely ("binary files differ").
 - **Manually editable in emergencies.** Pin a specific version when the registry briefly serves a bad one. Patch a checksum after a republish. Switch a `source = "registry+..."` to `source = "path+./vendored/foo"` for an emergency override. All trivially possible with text; impossible with binary without a dedicated tool.
 - **Same format as `yinz.toml`.** Developers learn one format. The lock file parser is the same parser as the manifest parser.
-- **Every modern ecosystem chose text.** Cargo.lock (TOML), package-lock.json (JSON), poetry.lock (TOML), Gemfile.lock (custom text), pnpm-lock.yaml (YAML). Revealed-preference evidence — if binary were strictly better, someone would have done it by now. Bun's binary lockfile is the outlier and isn't where bun's install speed actually comes from.
-- **Performance "win" of binary is microscopic.** Parse time of a typical lock file: ~5-20ms (TOML) vs ~0.5-2ms (binary). `ynz install` is dominated by network and disk I/O — typically seconds. The lock parse is a rounding error either way.
+- **Every major ecosystem chose text** for its lock file (Cargo.lock, package-lock.json, poetry.lock, pnpm-lock.yaml).
+- **Install time does not depend on the format.** `ynz install` is dominated by network and disk I/O; the lock parse is a rounding error either way.
 
 ---
 
@@ -137,19 +137,16 @@ This is identical to Cargo.lock's encoding — the format is well-tested by Rust
 
 ---
 
-## Install Mechanism — Bun-Class Speed
+## Install Mechanism
 
-The TOML format does not constrain install speed. Speed comes from the install mechanism, which is independent of lock format. Target performance for `ynz install` (v0.2 work):
+The TOML format does not constrain install speed. Speed comes from the install mechanism, which is independent of lock format. The install mechanism for `ynz install`:
 
 - **Content-addressed global cache** at `~/.yinz/cache/`. Every package version stored once on the machine, identified by sha256 of its tarball.
 - **Hard-links from cache to `yinz_modules/`**, not copies. Project's `yinz_modules/json/` points at the same inode as the cache — no file system thrashing for repeated installs across projects.
 - **Parallel resolver and downloader.** Fetch all top-level deps' metadata in parallel; recurse breadth-first; downloads happen concurrently up to a configurable connection cap.
 - **Lazy integrity verification.** Packages already verified in the cache don't get re-hashed every install. Only first-time downloads trigger full verification.
-- **Native binary.** No Node.js startup overhead (npm's slowest 200ms).
 
-These mechanisms together get us to bun-class install times regardless of the text-format lock file.
-
-**Windows note**: hard-links work without administrator elevation on Windows (unlike symlinks). The install mechanism never uses symlinks — hard-links throughout. Before shipping Windows support, verify that the `yinz_modules/` layout does not produce paths exceeding 260 characters (Windows legacy MAX_PATH limit) for deeply nested packages. The flat cache + hard-link model shouldn't create extra nesting, but this must be tested explicitly.
+**Windows note**: hard-links work without administrator elevation on Windows (unlike symlinks). The install mechanism never uses symlinks — hard-links throughout. The flat cache and hard-link model adds no extra nesting to `yinz_modules/` paths, so a path stays short on Windows (legacy MAX_PATH is 260 characters).
 
 ---
 
@@ -157,12 +154,10 @@ These mechanisms together get us to bun-class install times regardless of the te
 
 Published packages are **immutable and permanent**. Once a version is published to the Yinz registry, it cannot be deleted or modified.
 
-- **No unpublish.** There is no `ynz unpublish` command. A published version stays accessible forever. This is the lesson from the npm left-pad incident (March 2016): 11 lines of code that 2.5 million downloads/month depended on, deleted by its author, broke builds at Facebook, Netflix, PayPal, and Spotify within hours. The "author owns existence" model is incompatible with a reliable ecosystem.
-- **Archive instead of delete.** Package authors can mark a package as **archived** — indicating it is no longer maintained. Archived packages remain fully installable; the archive flag is a maintenance-status signal, not a removal. `ynz add` will warn when adding an archived package as a new dependency.
+- **No unpublish.** There is no `ynz unpublish` command. A published version stays accessible forever. The npm left-pad incident (2016) showed the risk: one small package deleted by its author broke builds across many projects. The "author owns existence" model is incompatible with a reliable ecosystem.
+- **Archive instead of delete.** Package authors can mark a package as **archived** — indicating it is no longer maintained. Archived packages remain fully installable; the archive flag is a maintenance-status signal, not a removal. `ynz add` warns when adding an archived package as a new dependency.
 - **Content-addressed storage is the enforcement mechanism.** The lock file records `checksum = "sha256:..."` per package version. The registry stores packages by content hash. There is no registry-side mutation path that could silently serve different bytes under the same version string.
 - **Semver ranges still carry risk.** The lock file + checksums guarantee bit-for-bit reproducibility for committed lock files. For fresh installs against version ranges (before the lock is committed), the registry's immutability means at least the resolved version is always the same bytes. Behavioral changes in new minor/patch versions remain the author's responsibility — the registry cannot enforce semver compliance programmatically.
-
-Full registry design (auth, publishing, search, namespacing) deferred to `docs/internal/implementation/IMP-registry.md` when v0.2+ registry work starts.
 
 ---
 
@@ -172,8 +167,8 @@ Yinz packages **cannot declare code to run at install time**. No `postinstall` s
 
 `ynz install` fetches tarballs, verifies checksums, and hard-links files. It never executes package-provided code. This is not configurable.
 
-**Why**: npm's `postinstall` and Cargo's `build.rs` both allow arbitrary code execution during installation. Both have been used as supply-chain attack vectors — running as the installing user with full filesystem access. The March 2026 Axios npm attack used a malicious dependency's postinstall script to deploy a cross-platform RAT. The pattern cannot be made safe while remaining permissive: pnpm v10 disabled postinstall by default in 2024; npm has not followed suit as of 2025 because too much of the ecosystem depends on it.
+**Why**: npm's `postinstall` and Cargo's `build.rs` both allow arbitrary code execution during installation. Both have been used as supply-chain attack vectors — running as the installing user with full filesystem access. The pattern cannot be made safe while it stays permissive.
 
 Yinz starts from zero. There is no `postinstall` to be backward-compatible with.
 
-**FFI compilation (v2+)**: when FFI ships, native library compilation will be addressed via a sandboxed, opt-in mechanism that the consumer explicitly enables — not a publisher-declared hook that runs silently on install. The FFI design is in [`docs/internal/scratchpad/SCRATCH-open-questions.md`](../scratchpad/SCRATCH-open-questions.md).
+**FFI compilation**: native library compilation is never a publisher-declared hook that runs on install. It is a sandboxed, opt-in step that the consumer enables. The FFI design is "FFI: the `foreign` keyword" in [`docs/internal/scratchpad/SCRATCH-open-questions.md`](../scratchpad/SCRATCH-open-questions.md).

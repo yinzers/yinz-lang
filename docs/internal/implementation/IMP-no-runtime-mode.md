@@ -17,9 +17,9 @@ metadata:
 
 **Built**: `ynz build --kernel` (`crates/ynz-driver/src/main.rs:85-89`) sets `kernel` on the `BuildMode` salsa input (`crates/ynz-driver/src/main.rs:232-235`, `crates/ynz-parser/src/db.rs:36-46`); `ynz run` has no `--kernel` (`main.rs:290-293`). Under it, auto-parallelization and auto-SoA are off (`crates/ynz-typeck/src/cpu_hosts.rs:175-180`, `crates/ynz-typeck/src/soa.rs:343-345`), and these are compile errors with what, what instead and why: `wait` (`crates/ynz-typeck/src/check.rs:5948-5960`), `background` (`check.rs:5986-5996`), `sleep` (`check.rs:7236-7252`), a call to a suspending function (`check.rs:7377-7384`, as a method `check.rs:9989-9997`), `Channel<T>` construction (`check.rs:7903-7910`) and channel operations (`check.rs:7498-7509`).
 
-**Not built**: the other rows of the table below, and the `runtime.set*` functions. A program that uses `Array<T>`, `Map<K, V>`, `String` and `print` still builds and runs against the standard runtime under `--kernel` (checked with `ynz build --kernel`), so no allocator, output or panic primitive is required or injectable, and the binary is not libc-free.
+**Not built**: the other rows of the table below, and the `runtime.set*` functions. A program that uses `Array<T>`, `Map<K, V>`, `String` and `print` still builds and runs against the standard runtime under `--kernel`, so no allocator, output or panic primitive is required or injectable, and the binary is not libc-free.
 
-User spec target: [`docs/reference/REF-tooling.md`](../../reference/REF-tooling.md), which has no `--kernel` section yet.
+User spec target: [`docs/reference/REF-tooling.md`](../../reference/REF-tooling.md), which has no `--kernel` section.
 
 ---
 
@@ -46,7 +46,7 @@ Any language feature or stdlib API that requires the runtime is a compile error 
 | `Array<T>` (growable) | Heap allocation via libc malloc | Compile error unless `.in(myAllocator)` provided |
 | `Map<K, V>` | Heap allocation | Compile error unless allocator provided |
 | `String` (growable) | Heap allocation | Compile error unless allocator provided |
-| `Fixed<T>` | Stack allocation | Always works (no heap needed) |
+| `FixedArray<T>` | Stack allocation | Always works (no heap needed) |
 | `print()` / `println()` | libc stdio | Compile error unless `runtime.setStdout(myWriter)` |
 | `background` (spawn task) | Runtime scheduler | Compile error unless `runtime.setScheduler(myScheduler)` |
 | `wait` (I/O suspension) | Runtime suspension | Compile error unless scheduler provided |
@@ -54,7 +54,7 @@ Any language feature or stdlib API that requires the runtime is a compile error 
 | Auto-`Arc` (cross-thread shared state) | Standard atomic refcount | Compile error unless allocator + thread primitives |
 | `arena {}` blocks | Compiler-managed scratchpad | Always works (uses user-provided allocator if no default) |
 
-`Fixed<T>`, primitive math, control flow, function calls, `shape` declarations and value semantics work in `--kernel` mode because they do not depend on the runtime.
+`FixedArray<T>`, primitive math, control flow, function calls, `shape` declarations and value semantics work in `--kernel` mode because they do not depend on the runtime.
 
 ---
 
@@ -91,10 +91,10 @@ Every kernel-mode error follows Golden Rule 3's three parts (what, what instead,
 let buffer: Array<Int> = []
 // COMPILE ERROR: Array<T> requires a heap allocator — not available in --kernel mode.
 //
-//   Use Fixed<T, N> for stack-allocated storage with a compile-time-known size,
+//   Use FixedArray<T, N> for stack-allocated storage with a compile-time-known size,
 //   or provide a custom allocator: Array<Int>.in(myKernelAllocator).
 //
-//   Kernels don't have an OS-provided allocator. Fixed<T, N> uses stack memory
+//   Kernels don't have an OS-provided allocator. FixedArray<T, N> uses stack memory
 //   (size locked at compile time). For dynamic sizing, plug in your kernel's
 //   allocator via Array<Int>.in(...) — the language ships allocator-injection
 //   for exactly this scenario. See docs/internal/implementation/IMP-no-runtime-mode.md.
@@ -121,17 +121,7 @@ Every new feature states what it needs at runtime and whether it works in `--ker
 - **Safety-critical systems**: avionics, medical devices, industrial control.
 - **Aerospace**: deterministic memory layout and no allocation in the critical path.
 
-Formal verification (for example "this function never allocates after initialization") is a v3+ research project outside `--kernel`. `--kernel` is its prerequisite, because verification needs controlled allocation and runtime dependencies. Tracked in the "Parking Lot" of [`docs/internal/scratchpad/SCRATCH-future-designs-index.md`](../scratchpad/SCRATCH-future-designs-index.md).
-
----
-
-## Open questions
-
-- Whether `--bare` or `--no-runtime` become aliases of `--kernel`, the flag name `ynz build` takes today.
-- Runtime-injection API shape: function pointers, contracts, or global static initialization.
-- Cross-compilation targets: which target triples `--kernel` supports (ARM Cortex-M, RISC-V, custom MMIO platforms).
-- Binary size: the no-runtime binary size baseline.
-- Test infrastructure: how CI tests `--kernel` (QEMU, real hardware).
+Formal verification (for example "this function never allocates after initialization") is outside `--kernel`. `--kernel` is its prerequisite, because verification needs controlled allocation and runtime dependencies. It is tracked in the "Parking Lot" of [`docs/internal/scratchpad/SCRATCH-future-designs-index.md`](../scratchpad/SCRATCH-future-designs-index.md).
 
 ---
 
