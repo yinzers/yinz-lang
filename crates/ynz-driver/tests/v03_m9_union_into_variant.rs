@@ -32,14 +32,14 @@ union_into_variant_high_case! {
     an_argument_into_a_variant_parameter_is_rejected => {
         assert_refused_with(
             "v0_3_m9_union_into_variant_arg.ynz",
-            &["`thing` is a `Tiny | Big`", "`showBig` expects a `Big` here"],
+            &["`thing` is a `Tiny or Big`", "`showBig` expects a `Big` here"],
         );
     }
     // case: the dot-call form `big.useBig(thing)` is the same argument slot, but its non-receiver arguments had no type check at all, so the union compiled and the callee printed a stack address
     a_dot_call_argument_into_a_variant_parameter_is_rejected => {
         assert_refused_with(
             "v0_3_m9_union_into_variant_ufcs_arg.ynz",
-            &["`thing` is a `Tiny | Big`", "`useBig` expects a `Big` here"],
+            &["`thing` is a `Tiny or Big`", "`useBig` expects a `Big` here"],
         );
     }
     // case: the generic call form discarded the mismatch: a concrete `Big` parameter, `T` bound to `Big` by a sibling argument, and an explicit `<int>` all compiled and segfaulted (one fixture holds the three call shapes; the diagnostic must name each callee)
@@ -57,7 +57,7 @@ union_into_variant_high_case! {
     a_union_returned_from_a_variant_function_is_rejected => {
         assert_refused_with(
             "v0_3_m9_union_into_variant_return.ynz",
-            &["`t` is a `Tiny | Big`", "this function must return a `Big`"],
+            &["`t` is a `Tiny or Big`", "this function must return a `Big`"],
         );
     }
     // case: the same symmetric check served the annotated `let` and the shape-literal field, so `let again: Big = thing` and `{ inner: thing }` compiled with the same envelope misread

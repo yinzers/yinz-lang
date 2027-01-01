@@ -60,11 +60,11 @@ macro_rules! hidden_default_refusal_high_case {
 
 hidden_default_refusal_high_case! {
     // case: regression guard (no hole found): typeck compares an index store against the element type strictly, so `things[0] = big` into `array<Thing>` never reaches codegen as a bare store. If that refusal is relaxed, the store must wrap through the one coercion point and this becomes a run fixture
-    a_plain_variant_index_stored_into_a_union_element_is_refused, "v0_3_m9_union_container_index_set_refused.ynz", "This value is `Big`, but the array holds `Tiny | Big`";
+    a_plain_variant_index_stored_into_a_union_element_is_refused, "v0_3_m9_union_container_index_set_refused.ynz", "This value is `Big`, but the array holds `Tiny or Big`";
     // case: `hidden extra: string = 4096` was never checked against its annotation, compiled, and SIGSEGVed reading the raw int as a string
     a_default_of_the_wrong_type_is_refused, "v0_3_m9_union_hidden_default_string_refused.ynz", "Hidden field `extra` expects `String`, but its default is `Int`";
     // case: a shape-literal default into a union-typed hidden field stopped the build with the internal "struct literal with non-shape type Error" instead of a teaching diagnostic
-    a_shape_literal_default_into_a_union_is_refused, "v0_3_m9_union_hidden_default_shape_literal_refused.ynz", "A shape value `{ ... }` cannot produce a `Tiny | Big` value";
+    a_shape_literal_default_into_a_union_is_refused, "v0_3_m9_union_hidden_default_shape_literal_refused.ynz", "A shape value `{ ... }` cannot produce a `Tiny or Big` value";
     // case: `Nope<int>` resolved to an unreported error type, the default check skipped a union holding one, and the program compiled and SIGSEGVed reading the raw int 4096 as the envelope pointer
     an_unknown_generic_variant_is_refused, "v0_3_m9_union_hidden_default_unknown_generic_variant.ynz", "`Nope` is not a known type";
     // case: `map<int>` resolved its missing value type to an unreported error type, with the same compile-then-SIGSEGV as an unknown generic name

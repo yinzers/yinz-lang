@@ -809,7 +809,7 @@ fn union_where_variant_expected_is_rendered_from_the_registry() {
          }",
         &[
             ("value", "thing"),
-            ("union", "Tiny | Big"),
+            ("union", "Tiny or Big"),
             ("variant", "Big"),
             ("needs", "`showBig` expects a `Big` here"),
         ],
@@ -905,7 +905,7 @@ fn union_where_variant_expected_for_a_field_read_asks_for_a_name_first() {
          }",
         &[
             ("value", "holder.inner"),
-            ("union", "Tiny | Big"),
+            ("union", "Tiny or Big"),
             ("variant", "Big"),
             ("needs", "`showBig` expects a `Big` here"),
         ],
@@ -1000,7 +1000,7 @@ fn union_where_variant_expected_for_a_non_shape_variant_suggests_no_is_arm() {
         INT_UNION_SOURCE,
         &[
             ("value", "v"),
-            ("union", "Int | String"),
+            ("union", "Int or String"),
             ("variant", "Int"),
             ("needs", "`takesInt` expects a `Int` here"),
             ("others", "`String`"),
@@ -1070,7 +1070,7 @@ fn a_variant_the_union_box_cannot_hold_is_refused_with_its_registry_text() {
         ),
         &[
             ("value", "small"),
-            ("union", "Circle | Number"),
+            ("union", "Circle or Number"),
             ("variant", "Number"),
         ],
     );
@@ -1109,7 +1109,7 @@ fn a_shorter_number_in_a_wider_number_variant_is_refused_with_its_registry_text(
         &[
             ("value", "small"),
             ("value_ty", "Number<10>"),
-            ("union", "Circle | Number<40>"),
+            ("union", "Circle or Number<40>"),
             ("variant", "Number<40>"),
         ],
     );
@@ -1150,7 +1150,7 @@ fn a_suspending_result_into_a_union_let_is_refused_with_its_registry_text() {
         &[
             ("name", "m"),
             ("call", "wait count()"),
-            ("union", "Circle | Int"),
+            ("union", "Circle or Int"),
         ],
     );
 }
@@ -1183,7 +1183,7 @@ fn a_suspending_result_returned_as_a_union_waiting_is_refused_with_its_registry_
     assert_rendered(
         DiagnosticKind::SuspendingResultIntoUnionReturn,
         &suspending_union_return_program("return wait count()"),
-        &[("call", "wait count()"), ("union", "Circle | Int")],
+        &[("call", "wait count()"), ("union", "Circle or Int")],
     );
 }
 
@@ -1193,7 +1193,7 @@ fn a_suspending_result_returned_as_a_union_without_waiting_is_refused_with_its_r
     assert_rendered(
         DiagnosticKind::SuspendingResultIntoUnionReturn,
         &suspending_union_return_program("return count()"),
-        &[("call", "count()"), ("union", "Circle | Int")],
+        &[("call", "count()"), ("union", "Circle or Int")],
     );
 }
 
@@ -1487,7 +1487,7 @@ fn background_union_to_generic_parameter_is_rendered_from_the_registry() {
         DiagnosticKind::BackgroundUnionToGenericParameter,
         &background_union_program(generic, "choice"),
         &[
-            ("union", "Circle | Tag"),
+            ("union", "Circle or Tag"),
             ("callee", "eat"),
             ("parameter", "held"),
         ],
@@ -1853,13 +1853,13 @@ fn generic_union_bound_out_of_order_is_rendered_for_a_nothing_first_return() {
     // it suggests (the type parameter first) must compile.
     assert_rendered(
         DiagnosticKind::GenericUnionBoundOutOfOrder,
-        &generic_union_bound_program("Nothing | T"),
+        &generic_union_bound_program("Nothing or T"),
         &[
             ("callee", "carry"),
             ("typeParam", "T"),
-            ("bound", "Big | Tiny"),
-            ("declared", "Nothing | T"),
-            ("instance", "Nothing | Big | Tiny"),
+            ("bound", "Big or Tiny"),
+            ("declared", "Nothing or T"),
+            ("instance", "Nothing or Big or Tiny"),
             ("before", "Nothing"),
             ("reordered", "T or Nothing"),
             ("first", "Big"),
@@ -1872,15 +1872,15 @@ fn generic_union_bound_out_of_order_is_rendered_for_a_nothing_first_return() {
 fn generic_union_bound_out_of_order_is_rendered_for_a_variant_first_return() {
     assert_rendered(
         DiagnosticKind::GenericUnionBoundOutOfOrder,
-        &generic_union_bound_program("Tiny | T"),
+        &generic_union_bound_program("Tiny or T"),
         &[
             ("callee", "carry"),
             ("typeParam", "T"),
-            ("bound", "Big | Tiny"),
-            ("declared", "Tiny | T"),
-            ("instance", "Tiny | Big"),
+            ("bound", "Big or Tiny"),
+            ("declared", "Tiny or T"),
+            ("instance", "Tiny or Big"),
             ("before", "Tiny"),
-            ("reordered", "T | Tiny"),
+            ("reordered", "T or Tiny"),
             ("first", "Big"),
         ],
     );
@@ -1895,7 +1895,7 @@ fn generic_union_bound_out_of_order_suggestion_with_nothing_second_compiles() {
 // bug: the WHAT-INSTEAD of GenericUnionBoundOutOfOrder names code that does not compile, so typeck teaches a fix it refuses | tier: Low
 #[test]
 fn generic_union_bound_out_of_order_suggestion_with_the_variant_second_compiles() {
-    assert_compiles(&generic_union_bound_program("T | Tiny"));
+    assert_compiles(&generic_union_bound_program("T or Tiny"));
 }
 
 // ── v0.3-M9 C10 (#387): a `for` loop whose body frees the list it is walking ────────────────

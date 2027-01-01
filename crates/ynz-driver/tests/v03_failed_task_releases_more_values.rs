@@ -38,21 +38,21 @@ const MAYBE: FieldKind = FieldKind {
 };
 const UNION: FieldKind = FieldKind {
     name: "union",
-    declared: "Tag | Ring",
-    local: "Tag | Ring",
+    declared: "Tag or Ring",
+    local: "Tag or Ring",
     setup: "let tag: Tag = { name: `u`.toUpperCase() }\n  ",
     made: "tag.copy()",
 };
 const COERCED_SHAPE_UNION: FieldKind = FieldKind {
     name: "shape coerced into union field",
-    declared: "Tag | Ring",
+    declared: "Tag or Ring",
     local: "Tag",
     setup: "",
     made: "{ name: `u`.toUpperCase() }",
 };
 const COERCED_TEXT_UNION: FieldKind = FieldKind {
     name: "text coerced into union field",
-    declared: "String | Int",
+    declared: "String or Int",
     local: "String",
     setup: "",
     made: "`u`.toUpperCase()",

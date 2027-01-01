@@ -75,10 +75,10 @@ mod tests {
 shape Circle { radius: Int }
 shape Square { side: Int }
 shape Shape = Circle | Square
-function pick(flags: Int, shape: Circle | Square | Nothing) -> Int {
+function pick(flags: Int, figure: Circle | Square | Nothing) -> Int {
   const mask = flags | 4
   const label = `a | b`
-  if (shape is Circle | Square) {
+  if (figure is Circle | Square) {
     return mask
   }
   return 0
@@ -88,10 +88,10 @@ function pick(flags: Int, shape: Circle | Square | Nothing) -> Int {
 shape Circle { radius: Int }
 shape Square { side: Int }
 shape Shape = Circle or Square
-function pick(flags: Int, shape: Circle or Square or Nothing) -> Int {
+function pick(flags: Int, figure: Circle or Square or Nothing) -> Int {
   const mask = flags | 4
   const label = `a | b`
-  if (shape is Circle or Square) {
+  if (figure is Circle or Square) {
     return mask
   }
   return 0

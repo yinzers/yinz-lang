@@ -69,7 +69,7 @@ fn else_only_case(
 fn medium_else_only_match_leaves_the_else_block_without_a_terminator() {
     check_named_cases(vec![
         else_only_case(
-            "else-only on an Int | String union",
+            "else-only on an Int or String union",
             "let u: Int or String = 5",
             "u",
         ),

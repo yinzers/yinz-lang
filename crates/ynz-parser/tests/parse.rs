@@ -750,14 +750,14 @@ ast_cases! {
             other => panic!("expected a nested Generic type, got {other:?}"),
         }
     }
-    union_type_with_two_variants: wrap("let x: Circle | Square = { radius: 5.0 }") => |output| {
+    union_type_with_two_variants: wrap("let x: Circle or Square = { radius: 5.0 }") => |output| {
         match first_let_type(&output) {
             Type::Union { variants, .. } => assert_eq!(variants.len(), 2),
             other => panic!("expected a Union type, got {other:?}"),
         }
     }
     // Codegen relies on one flat variant list for tag assignment, not nested pairs.
-    union_type_with_three_variants_is_flat: wrap("let x: Circle | Square | Triangle = { radius: 5.0 }") => |output| {
+    union_type_with_three_variants_is_flat: wrap("let x: Circle or Square or Triangle = { radius: 5.0 }") => |output| {
         match first_let_type(&output) {
             Type::Union { variants, .. } => assert_eq!(variants.len(), 3),
             other => panic!("expected a Union type, got {other:?}"),
