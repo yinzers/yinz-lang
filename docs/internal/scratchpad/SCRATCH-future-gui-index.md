@@ -50,6 +50,6 @@ These docs capture *what Yinz will build and why*. They are NOT a milestone plan
 ## Cross-references
 
 - [`docs/internal/scratchpad/SCRATCH-future-packages.md`](SCRATCH-future-packages.md) — the package system that will let third parties ship alternative renderers (e.g. a pixel-perfect native UI package) once it exists
-- [`docs/internal/implementation/IMP-gpu.md`](../implementation/IMP-gpu.md) — if Yinz ever builds its own pixel renderer, it builds on the GPU work, not on this webview model
+- "GPU dispatch" in [`docs/internal/scratchpad/SCRATCH-open-questions.md`](SCRATCH-open-questions.md) — if Yinz ever builds its own pixel renderer, it builds on the GPU work, not on this webview model
 - The old standalone WASM-target design is folded into `SCRATCH-future-gui-build-targets.md` here (the web build IS the WASM target)
 - [`.claude/rules/stdlib-design.md`](../../../.claude/rules/stdlib-design.md) — the capability API must follow the stdlib rules (pure-named methods pure, no parallel APIs, bounded-by-default, no platform-default config)

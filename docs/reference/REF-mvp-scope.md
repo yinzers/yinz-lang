@@ -611,7 +611,7 @@ The `foreign` keyword and machinery to call C / C++ / Rust libraries from Yinz.
 
 - **Substitute used pre-v2**: Stdlib modules that need C interop (file I/O, networking, math) call C internally via compiler-private mechanisms. Users don't see this. If a user genuinely needs to call a third-party C library, they have to wait for v2+ or contribute to the stdlib.
 - **Trigger to land**: v2+ work begins OR a stdlib gap creates a real need.
-- **Locked design**: See [`docs/internal/implementation/IMP-ffi.md`](../internal/implementation/IMP-ffi.md)
+- **Locked design**: See [`docs/internal/scratchpad/SCRATCH-open-questions.md`](../internal/scratchpad/SCRATCH-open-questions.md) ("FFI: the `foreign` keyword")
 - **Registry entries**: `[[deferred_language_feature]]` name `foreign` — DONE M1 P5b
 
 ### GPU dispatch (locked design, deferred from v0.1)
@@ -620,7 +620,7 @@ The `gpu` call-site keyword and kernel compilation to GPU shader / compute langu
 
 - **Substitute used pre-v2**: None — `gpu` keyword is reserved but not parseable. Compile error if used.
 - **Trigger to land**: v2+ AND a real ML/compute workload requires it.
-- **Locked design**: See [`docs/internal/implementation/IMP-gpu.md`](../internal/implementation/IMP-gpu.md) and [`docs/reference/REF-concurrency.md`](REF-concurrency.md)
+- **Locked design**: See [`docs/internal/scratchpad/SCRATCH-open-questions.md`](../internal/scratchpad/SCRATCH-open-questions.md) ("GPU dispatch") and [`docs/reference/REF-concurrency.md`](REF-concurrency.md)
 - **Registry entries**: `[[deferred_language_feature]]` name `gpu` — DONE M1 P5b
 
 ### ML stdlib (locked design, deferred from v0.1)
