@@ -178,13 +178,13 @@
 85 crates/ynz-numerics/src/decimal128/bits.rs
 12 crates/ynz-numerics/src/decimal128/format.rs
 1 crates/ynz-numerics/src/decimal128/mod.rs
-161 crates/ynz-numerics/src/decimal128/ops.rs
+154 crates/ynz-numerics/src/decimal128/ops.rs
 26 crates/ynz-numerics/src/decimal128/parse.rs
 44 crates/ynz-numerics/src/decimal128/wide.rs
 53 crates/ynz-numerics/src/decimal_n/bignum.rs
 17 crates/ynz-numerics/src/decimal_n/format.rs
 12 crates/ynz-numerics/src/decimal_n/mod.rs
-83 crates/ynz-numerics/src/decimal_n/ops.rs
+80 crates/ynz-numerics/src/decimal_n/ops.rs
 10 crates/ynz-numerics/src/decimal_n/parse.rs
 8 crates/ynz-numerics/src/lib.rs
 55 crates/ynz-numerics/tests/conformance/mod.rs

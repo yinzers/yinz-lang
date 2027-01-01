@@ -8,7 +8,7 @@ use super::bits::{
     MAX_COEFFICIENT, MAX_EXPONENT, MIN_EXPONENT, POW10, QUIET_NAN,
 };
 use super::wide::U256;
-use crate::special::{special_result, Class, Operation, SpecialResult};
+use crate::special::{order_by_class, special_result, Class, ClassOrder, Operation, SpecialResult};
 
 /// Add two decimal128 values.
 pub fn add(a: u128, b: u128) -> u128 {
@@ -121,46 +121,17 @@ pub fn abs(a: u128) -> u128 {
 pub fn compare(a: u128, b: u128) -> i32 {
     let av = decode(a);
     let bv = decode(b);
-
-    if av.is_nan() || bv.is_nan() {
-        return 2;
-    } // unordered
-
-    // +0 == -0
-    if av.is_zero() && bv.is_zero() {
-        return 0;
-    }
-
-    // Infinity cases
-    if av.is_infinity() && bv.is_infinity() {
-        return if av.sign == bv.sign {
-            0
-        } else if !av.sign {
-            1
-        } else {
-            -1
-        };
-    }
-    if av.is_infinity() {
-        return if av.sign { -1 } else { 1 };
-    }
-    if bv.is_infinity() {
-        return if bv.sign { 1 } else { -1 };
-    }
-
-    // Both finite
-    // Different signs
-    if av.sign != bv.sign {
-        // Negative < positive, but 0 == -0 handled above
-        return if !av.sign { 1 } else { -1 };
-    }
-
-    // Same sign — compare magnitude
-    let cmp = compare_magnitude(av.exponent, av.coefficient, bv.exponent, bv.coefficient);
-    if av.sign {
-        -cmp
-    } else {
-        cmp
+    match order_by_class(class_of(av, av.sign), class_of(bv, bv.sign)) {
+        ClassOrder::Unordered => 2,
+        ClassOrder::Decided(ordering) => ordering as i32,
+        ClassOrder::ByMagnitude { negative } => {
+            let cmp = compare_magnitude(av.exponent, av.coefficient, bv.exponent, bv.coefficient);
+            if negative {
+                -cmp
+            } else {
+                cmp
+            }
+        }
     }
 }
 

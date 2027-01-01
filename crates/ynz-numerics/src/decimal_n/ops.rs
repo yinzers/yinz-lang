@@ -3,7 +3,7 @@
 /// All operations round the result to `precision` significant digits using
 /// half-even (banker's) rounding. The result precision is max(a.precision, b.precision).
 use super::bignum::{max_precision, strip_leading_zeros, BigNum};
-use crate::special::{special_result, Class, Operation, SpecialResult};
+use crate::special::{order_by_class, special_result, Class, ClassOrder, Operation, SpecialResult};
 
 fn class_of(value: &BigNum) -> Class {
     if value.is_nan {
@@ -390,36 +390,29 @@ fn ge_digits_padded(a: &[u8], b: &[u8]) -> bool {
 /// Time O(digits), space O(1): compares the position of the most significant digit first, then
 /// the digits one by one (a missing digit counts as 0), so no operand is aligned or copied.
 pub fn compare(left: &BigNum, right: &BigNum) -> Option<std::cmp::Ordering> {
-    use std::cmp::Ordering;
-    if left.is_nan || right.is_nan {
-        return None;
-    }
-    let left_class = sign_class(left);
-    let right_class = sign_class(right);
-    if left_class != right_class {
-        return Some(left_class.cmp(&right_class));
-    }
-    match left_class {
-        // both -inf, both zero, or both +inf
-        -2 | 0 | 2 => Some(Ordering::Equal),
-        1 => Some(compare_magnitudes(left, right)),
-        // both negative: the larger magnitude is the smaller number
-        _ => Some(compare_magnitudes(right, left)),
+    match order_by_class(class_for_compare(left), class_for_compare(right)) {
+        ClassOrder::Unordered => None,
+        ClassOrder::Decided(ordering) => Some(ordering),
+        ClassOrder::ByMagnitude { negative: false } => Some(compare_magnitudes(left, right)),
+        ClassOrder::ByMagnitude { negative: true } => Some(compare_magnitudes(right, left)),
     }
 }
 
-/// -2 = -infinity, -1 = negative, 0 = zero (of either sign), 1 = positive, 2 = +infinity.
-fn sign_class(value: &BigNum) -> i8 {
-    if value.is_infinity {
-        return if value.sign { -2 } else { 2 };
-    }
-    if value.digits.iter().all(|&digit| digit == 0) {
-        return 0;
-    }
-    if value.sign {
-        -1
+fn class_for_compare(value: &BigNum) -> Class {
+    if value.is_nan {
+        Class::NotANumber
+    } else if value.is_infinity {
+        Class::Infinity {
+            negative: value.sign,
+        }
+    } else if value.digits.iter().all(|&digit| digit == 0) {
+        Class::Zero {
+            negative: value.sign,
+        }
     } else {
-        1
+        Class::Finite {
+            negative: value.sign,
+        }
     }
 }
 

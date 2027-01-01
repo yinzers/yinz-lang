@@ -30,6 +30,39 @@ pub(crate) enum SpecialResult {
     Infinity { negative: bool },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClassOrder {
+    Unordered,
+    Decided(std::cmp::Ordering),
+    ByMagnitude { negative: bool },
+}
+
+pub(crate) fn order_by_class(left: Class, right: Class) -> ClassOrder {
+    if left == Class::NotANumber || right == Class::NotANumber {
+        return ClassOrder::Unordered;
+    }
+    let left_rank = order_rank(left);
+    let right_rank = order_rank(right);
+    if left_rank != right_rank {
+        return ClassOrder::Decided(left_rank.cmp(&right_rank));
+    }
+    match left_rank {
+        -1 => ClassOrder::ByMagnitude { negative: true },
+        1 => ClassOrder::ByMagnitude { negative: false },
+        _ => ClassOrder::Decided(std::cmp::Ordering::Equal),
+    }
+}
+
+fn order_rank(class: Class) -> i8 {
+    match class {
+        Class::NotANumber | Class::Zero { .. } => 0,
+        Class::Infinity { negative: true } => -2,
+        Class::Infinity { negative: false } => 2,
+        Class::Finite { negative: true } => -1,
+        Class::Finite { negative: false } => 1,
+    }
+}
+
 pub(crate) fn special_result(
     operation: Operation,
     left: Class,
@@ -105,6 +138,10 @@ mod tests {
     const ZERO: Class = Class::Zero { negative: false };
     const NEGATIVE_FINITE: Class = Class::Finite { negative: true };
     const FINITE: Class = Class::Finite { negative: false };
+    fn order(left: Class, right: Class) -> ClassOrder {
+        order_by_class(left, right)
+    }
+
     const QUIET_NAN: Option<SpecialResult> = Some(SpecialResult::NotANumber);
 
     special_result_cases! {
@@ -126,5 +163,46 @@ mod tests {
             => Some(SpecialResult::Infinity { negative: false });
         high_finite_divided_by_infinity_is_left_to_the_caller: Divide, FINITE, POSITIVE_INFINITY => None;
         high_zero_divided_by_finite_is_left_to_the_caller: Divide, ZERO, FINITE => None;
+    }
+
+    #[test]
+    fn high_nan_is_unordered_against_everything() {
+        assert_eq!(order(NAN, FINITE), ClassOrder::Unordered);
+        assert_eq!(order(ZERO, NAN), ClassOrder::Unordered);
+    }
+
+    #[test]
+    fn high_zeros_of_either_sign_are_equal() {
+        let negative_zero = Class::Zero { negative: true };
+        assert_eq!(
+            order(ZERO, negative_zero),
+            ClassOrder::Decided(std::cmp::Ordering::Equal)
+        );
+    }
+
+    #[test]
+    fn high_infinities_bracket_every_finite_value_and_zero() {
+        use std::cmp::Ordering::{Greater, Less};
+        assert_eq!(
+            order(NEGATIVE_INFINITY, NEGATIVE_FINITE),
+            ClassOrder::Decided(Less)
+        );
+        assert_eq!(
+            order(POSITIVE_INFINITY, FINITE),
+            ClassOrder::Decided(Greater)
+        );
+        assert_eq!(order(NEGATIVE_FINITE, ZERO), ClassOrder::Decided(Less));
+    }
+
+    #[test]
+    fn high_same_sign_finite_values_are_left_to_the_magnitude_compare() {
+        assert_eq!(
+            order(NEGATIVE_FINITE, NEGATIVE_FINITE),
+            ClassOrder::ByMagnitude { negative: true }
+        );
+        assert_eq!(
+            order(FINITE, FINITE),
+            ClassOrder::ByMagnitude { negative: false }
+        );
     }
 }
