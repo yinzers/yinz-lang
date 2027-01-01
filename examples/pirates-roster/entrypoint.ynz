@@ -758,12 +758,6 @@ shape ScheduleSlot {
   opponent: String
 }
 
-// Pattern 6 — module-const type annotation (Bug 2.3).
-// ScheduleDay appears as both the type annotation and the initializer value,
-// exercising the check_module ConstDecl arm's collect_referenced_names_in_ast_type
-// and collect_referenced_names_in_expr walks added for Bug 2.3.
-export const openingDaySlot: ScheduleDay = ScheduleDay.home
-
 // Pattern 8 — generic shape with concrete imported field type (Bug 2.5).
 // StatCategory is imported from utils/math_extra and used as a concrete field
 // type inside a generic shape. Before the fix, the field-walk in check_module

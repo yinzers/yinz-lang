@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 use lsp_server::{Connection, Message, Notification, Request, Response};
 use lsp_types::{
@@ -799,21 +799,35 @@ fn run_and_publish_diagnostics(
 
     let check_output = ynz_typeck::queries::check_query(&state.db, sf);
     let lints = ynz_typeck::lint_query(&state.db, sf);
+    let project_lints = state.project_lints();
     let encoding = state.encoding;
 
     // Group diagnostics by their span.file (the file where the error physically lives).
     let mut by_file: HashMap<String, Vec<lsp_types::Diagnostic>> = HashMap::new();
-    for d in check_output.diagnostics.iter().chain(lints.iter()) {
+    for d in check_output
+        .diagnostics
+        .iter()
+        .chain(lints.iter())
+        .chain(project_lints.iter())
+    {
         let file_uri = path_to_uri(&d.span.file);
         let file_uri = file_uri.as_ref().unwrap_or(uri); // fall back to editing file
 
-        let file_text = state.open_documents.get(file_uri).map(String::as_str);
-        let text = file_text.unwrap_or_default();
+        let text: Cow<str> = match state.open_documents.get(file_uri) {
+            Some(open_text) => Cow::Borrowed(open_text.as_str()),
+            None => Cow::Owned(
+                state
+                    .db
+                    .source_by_path(&d.span.file)
+                    .map(|file| file.text(&state.db))
+                    .unwrap_or_default(),
+            ),
+        };
         let lsp_d = if let Some(table) = state.line_tables.get(file_uri) {
-            to_lsp_diagnostic(d, text, table, encoding)
+            to_lsp_diagnostic(d, &text, table, encoding)
         } else {
-            let tmp_table = LineTable::new(text);
-            to_lsp_diagnostic(d, text, &tmp_table, encoding)
+            let tmp_table = LineTable::new(&text);
+            to_lsp_diagnostic(d, &text, &tmp_table, encoding)
         };
         by_file.entry(d.span.file.clone()).or_default().push(lsp_d);
     }
@@ -830,9 +844,19 @@ fn run_and_publish_diagnostics(
     this_round.entry(uri.clone()).or_default();
 
     // Publish to each URI affected this round.
-    for (file_uri, diags) in &this_round {
+    let mut other_uris: Vec<&Url> = this_round
+        .keys()
+        .filter(|file_uri| *file_uri != uri)
+        .collect();
+    other_uris.sort_by(|first, second| first.as_str().cmp(second.as_str()));
+    for file_uri in std::iter::once(uri).chain(other_uris) {
         let ver = if file_uri == uri { version } else { None };
-        publish_diagnostics(connection, file_uri.clone(), diags.clone(), ver);
+        publish_diagnostics(
+            connection,
+            file_uri.clone(),
+            this_round[file_uri].clone(),
+            ver,
+        );
     }
 
     // Clear stale URIs from the previous round that have no diagnostics now.

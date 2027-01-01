@@ -4,7 +4,7 @@ description: "The compiler catches problems at three levels. Errors block compil
 tags:
   - "yinz-compiler"
 created_at: "2026-05-12"
-updated_at: "2026-11-20"
+updated_at: "2026-12-31"
 status: "active"
 author: "patrick"
 metadata:
@@ -437,6 +437,20 @@ function entrypoint() -> Nothing {
 
 Delete `follows Greeter`, or use the contract: call `greet`, or take a `dynamic Greeter` parameter. An exported shape is never reported, because other files may use it.
 
+**Unused export:**
+
+```ynz
+export function helper() -> Int {
+  return 1
+}
+```
+
+```
+The function `helper` is exported, but no other file in this project uses it.
+```
+
+Remove `export` if only this file uses it, delete `helper` if nothing uses it, or import it in the file that needs it. Importing the whole file under one name, re-exporting the name, or naming it in the signature of an export that is used all count as using it. The rule runs when you build a project (a folder with a `yinz.toml`) whose files include the `entrypoint` function. A library has no `entrypoint`, so its exports are never reported, and neither is a single file built on its own.
+
 **A banned keyword:**
 
 ```ynz
@@ -451,6 +465,27 @@ function entrypoint() -> Nothing {
 ```
 
 The compiler warns each time the word appears, then reads it as an ordinary name. Declare data with `shape`, not `type`. A declaration that starts with `type Player { ... }` also fails to parse. See [REF-compiler-errors.md](REF-compiler-errors.md).
+
+---
+
+## Suggestions — informational, the build still succeeds
+
+Suggestions are informational. The IDE shows all of them as hints. `ynz build` prints the ones that come from a lint rule as `SUGGESTION:` lines, and the build still succeeds. `ynz build --release` leaves them out. The hint about a `let` that could be `const` shows in the IDE only.
+
+**An array that never grows, and a variable that never changes.** When a function only reads, counts, writes the items of or loops over an `Array<T>` of `Int`, `Float` or `Boolean` that it creates from a list like `[1, 2, 3]`, and never grows it or passes it on, the compiler stores it as `Fixed<T>`. When nothing reassigns a `let`, the compiler treats it as `const`. The IDE underlines the `Array` or the `let` you wrote with a dotted line. Hover for the explanation. The lightbulb action rewrites the word for you. See [REF-ide-hints.md](REF-ide-hints.md). For the `Array`, the rule `prefer-fixed-when-immutable` also prints a suggestion that says the same thing and shows what to write:
+
+```ynz
+function entrypoint() -> Nothing {
+  let scores: Array<Int> = [10, 20, 30]
+  print(scores[1])
+}
+```
+
+```
+Write `Fixed` instead of `Array` in the annotation: `scores: Fixed<Int>`. If you do need to add items later, keep `Array`.
+```
+
+The rule fires only where the compiler already stores the list as `Fixed<T>`, so it never asks you to give up a list that grows.
 
 **A large value copied into a background task.** The rule `large-background-copy` fires when a `background` call copies a value larger than 64 bytes, because you wrote `.copy()` or because you read the value again after the call:
 
@@ -484,26 +519,23 @@ Copying 72 bytes into a background task (the compiler chose to copy because the 
 
 Restructure the code so the value is not read after the `background` call, and the compiler hands it to the task without copying it.
 
----
-
-## Suggestions — informational, the build still succeeds
-
-Suggestions are informational. The IDE shows all of them as hints. `ynz build` prints the ones that come from a lint rule as `SUGGESTION:` lines, and the build still succeeds. `ynz build --release` leaves them out. The hint about a `let` that could be `const` shows in the IDE only.
-
-**An array that never grows, and a variable that never changes.** When a function only reads, counts, writes the items of or loops over an `Array<T>` of `Int`, `Float` or `Boolean` that it creates from a list like `[1, 2, 3]`, and never grows it or passes it on, the compiler stores it as `Fixed<T>`. When nothing reassigns a `let`, the compiler treats it as `const`. The IDE underlines the `Array` or the `let` you wrote with a dotted line. Hover for the explanation. The lightbulb action rewrites the word for you. See [REF-ide-hints.md](REF-ide-hints.md). For the `Array`, the rule `prefer-fixed-when-immutable` also prints a suggestion that says the same thing and shows what to write:
+**A string that a loop grows.** The rule `string-appended-in-place` fires on a `let` string that a loop grows with a line that starts with the string itself. The compiler adds each new piece to the string you already have, instead of building a new string on every pass:
 
 ```ynz
 function entrypoint() -> Nothing {
-  let scores: Array<Int> = [10, 20, 30]
-  print(scores[1])
+  let text = ``
+  for (index in range(0, 100)) {
+    text = `${text}${index},`
+  }
+  print(text)
 }
 ```
 
 ```
-Write `Fixed` instead of `Array` in the annotation: `scores: Fixed<Int>`. If you do need to add items later, keep `Array`.
+`text` is grown by adding to its end inside a loop, and the compiler adds each new piece to the string it already has instead of building a new string on every pass.
 ```
 
-The rule fires only where the compiler already stores the list as `Fixed<T>`, so it never asks you to give up a list that grows.
+Nothing needs to change. To keep this speed, write every change to the string with the string first, and give it no other value after it is created. A change that puts the new text in front, or gives the string another value, builds a new string on every pass, and the rule stays silent.
 
 **A check that cannot fail.** The rule `prefer-no-redundant-is` fires on `value is Circle` when `value` is already known to be a `Circle`: it was declared as one, or an earlier `is` check or assignment showed it:
 

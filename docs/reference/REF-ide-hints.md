@@ -32,6 +32,7 @@ When the compiler works something out for you, the IDE shows what it decided as 
 | A value shared across tasks by counting | `background render(scene)` | `// shared by reference count with 2 tasks — read-only` |
 | An `Array` that never grows | `let scores: Array<Int> = [90, 72]` | a dotted underline on `Array` (see [Replacement hints](#replacement-hints-the-underlined-token)) |
 | A `let` that never changes | `let attempts = 3` | a dotted underline on `let` (same section) |
+| A `Map` used only through the keys you wrote | `let scores: Map<String, Int> = { `alice`: 90 }` | a dotted underline on `Map` (same section) |
 
 ---
 
@@ -115,6 +116,33 @@ function entrypoint() -> Nothing {
 ```
 
 The rewrite is optional: the program already behaves this way. A binding that does change has no underline and no rewrite: a `let attempts = 3` followed by `attempts = 4`, or an `Array` that gets `highScores.add(60)`.
+
+A `Map` that you build from a list of keys and then read and write only with those keys gets the same underline on `Map`:
+
+```ynz
+function entrypoint() -> Nothing {
+  let scores: Map<String, Int> = { `alice`: 90, `bob`: 85 }
+  scores[`bob`] = 88
+  print(scores[`alice`].or(0))
+}
+```
+
+The *Write a shape instead of a Map* action changes every place that needs to change in one step: it declares `shape Scores` above the function, writes `Scores` as the type of the variable, writes the keys in the list as field names, and writes each read and write as a field.
+
+```ynz
+shape Scores {
+  alice: Int
+  bob: Int
+}
+
+function entrypoint() -> Nothing {
+  let scores: Scores = { alice: 90, bob: 85 }
+  scores.bob = 88
+  print(scores.alice)
+}
+```
+
+A `Map` that is read with a key held in a variable, counted, looped over or passed to a function has no underline and no rewrite.
 
 ---
 

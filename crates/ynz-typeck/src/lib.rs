@@ -41,6 +41,7 @@
 pub mod array_promotion;
 pub mod ast_offset;
 pub mod binding_names;
+pub mod binding_scopes;
 pub mod builtins;
 pub mod check;
 pub mod cpu_admission;
@@ -81,6 +82,9 @@ pub mod scope;
 pub mod shapes;
 pub mod signatures;
 pub mod soa;
+pub mod static_key_map;
+pub mod static_key_map_rewrite;
+pub mod string_append;
 pub mod string_ownership;
 pub mod suspension_source;
 pub mod symbol_lookup;
@@ -113,13 +117,13 @@ pub use generics::{
 pub use inlay_hint_passes::{
     array_to_fixed_promotion_hints, auto_arc_hints, background_routing_hints,
     channel_capacity_hints, copy_point_hints, element_taken_out_hints,
-    let_to_const_promotion_hints, ownership_call_site_hints, parallel_group_hints,
-    variable_type_hints, wait_points_hints, AutoArcHint, BackgroundRoutingHint,
-    ChannelCapacityHint, CopyHint, ElementTakenOutHint, OwnershipHint, ParallelGroupHint,
-    PromotionHint, PromotionKind, TypeHint, WaitPointHint,
+    let_to_const_promotion_hints, map_to_shape_promotion_hints, ownership_call_site_hints,
+    parallel_group_hints, variable_type_hints, wait_points_hints, AutoArcHint,
+    BackgroundRoutingHint, ChannelCapacityHint, CopyHint, ElementTakenOutHint, OwnershipHint,
+    ParallelGroupHint, PromotionHint, PromotionKind, TypeHint, WaitPointHint,
 };
 pub use intrinsics::PrimitiveIntrinsicTable;
-pub use lint::{builtin_dispatch, lint_query};
+pub use lint::{builtin_dispatch, lint_query, project_lint_query, PROJECT_LINT_RULES};
 pub use lints::{effective_severity, lint_diagnostic, severity_for_registry_value};
 pub use may_block::suspends_set_for_test as may_block_suspends_set;
 pub use queries::{

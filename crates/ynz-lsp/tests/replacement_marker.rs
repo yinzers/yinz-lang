@@ -6,7 +6,7 @@
 
 mod harness;
 use harness::{HarnessClient, InProcessHarness};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 const URI: &str = "file:///replacement_marker.ynz";
 
@@ -28,47 +28,13 @@ fn position_of(src: &str, anchor: &str, needle: &str) -> (usize, usize) {
     (line, needle_at - line_start)
 }
 
-/// `refactor.rewrite` code actions offered for a cursor at (`line`, `character`).
-fn rewrite_actions_at(client: &HarnessClient, line: usize, character: usize) -> Vec<Value> {
-    let cursor = json!({ "line": line, "character": character });
-    let actions = client.request(
-        12,
-        "textDocument/codeAction",
-        json!({
-            "textDocument": { "uri": URI },
-            "range": { "start": cursor, "end": cursor },
-            "context": { "diagnostics": [] }
-        }),
-    );
-    actions
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|action| action["kind"] == "refactor.rewrite")
-        .collect()
-}
-
 /// Apply the single edit of `action` to `src` (single-byte characters only).
 fn apply_edit(src: &str, action: &Value) -> String {
     let edits = action["edit"]["changes"][URI]
         .as_array()
         .expect("edits for the document");
     assert_eq!(edits.len(), 1, "one rewrite per action: {edits:?}");
-    let offset_of = |position: &Value| -> usize {
-        let line = position["line"].as_u64().unwrap() as usize;
-        let character = position["character"].as_u64().unwrap() as usize;
-        let line_start: usize = src.split_inclusive('\n').take(line).map(str::len).sum();
-        line_start + character
-    };
-    let start = offset_of(&edits[0]["range"]["start"]);
-    let end = offset_of(&edits[0]["range"]["end"]);
-    format!(
-        "{}{}{}",
-        &src[..start],
-        edits[0]["newText"].as_str().unwrap(),
-        &src[end..]
-    )
+    harness::apply_action_edits(src, URI, action)
 }
 
 const PROMOTABLE_SRC: &str = concat!(
@@ -102,7 +68,7 @@ macro_rules! rewrite_action_case {
             let src: &str = $src;
             let client = open_document(src);
             let (line, column) = position_of(src, $anchor, $needle);
-            let rewrites = rewrite_actions_at(&client, line, column);
+            let rewrites = client.rewrite_actions_at(URI, line, column);
             let expected_source: Option<String> = $rewritten;
             match expected_source {
                 Some(expected_source) => {

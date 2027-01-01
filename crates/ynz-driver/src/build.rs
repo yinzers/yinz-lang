@@ -8,7 +8,7 @@ static RUNTIME_LIB_BYTES: &[u8] = include_bytes!(env!("YNZ_RT_LIB_PATH"));
 
 use ynz_codegen::codegen_query;
 use ynz_diagnostics::{render, DiagnosticBucket, SourceSpan};
-use ynz_parser::{parse_query, BuildModeFlags, CompilerDb, SourceFile};
+use ynz_parser::{parse_query, BuildModeFlags, CompilerDb, ProjectFiles, SourceFile};
 
 use crate::{
     json_diagnostic::{collect_diagnostics, emit_json},
@@ -165,6 +165,9 @@ pub fn build_json(source_path: &Path, mode: BuildModeFlags) -> i32 {
         source_file_handles.push(sf);
     }
 
+    if project_root.is_some() {
+        db.set_project_files(source_file_handles.clone());
+    }
     let bucket = collect_diagnostics(&db, &source_file_handles);
     emit_json(&bucket)
 }
@@ -236,6 +239,7 @@ fn build_project(root: &Path, output_dir: Option<&Path>, mode: BuildModeFlags) -
         db.register_source(sf);
         source_files.push((sf, entry));
     }
+    db.set_project_files(source_files.iter().map(|(sf, _)| *sf).collect());
 
     // Pass 1.5: reject projects with more than one `entrypoint` function declaration.
     //
@@ -351,6 +355,10 @@ fn build_project(root: &Path, output_dir: Option<&Path>, mode: BuildModeFlags) -
 
     if had_error {
         return build_failed_diags(diags, &all_source_texts, FailureKind::CompileError);
+    }
+
+    for lint in ynz_typeck::project_lint_query(&db, ProjectFiles::get(&db)).iter() {
+        diags.push(lint.clone());
     }
 
     // Determine binary output path.

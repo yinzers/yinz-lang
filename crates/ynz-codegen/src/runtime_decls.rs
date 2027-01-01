@@ -232,6 +232,7 @@ pub struct RuntimeDecls<'ctx> {
     pub ynz_string_count: FunctionValue<'ctx>,
     // ynz_string_byte_count(s: ptr) → i64  (strlen)
     pub ynz_string_byte_count: FunctionValue<'ctx>,
+    pub ynz_string_append: FunctionValue<'ctx>,
     // ynz_string_codepoint_at(s: ptr, n: i64) → ptr  (null = OOB)
     pub ynz_string_codepoint_at: FunctionValue<'ctx>,
     // ynz_string_byte_at(s: ptr, n: i64) → i64  (-1 = OOB)
@@ -864,6 +865,11 @@ impl<'ctx> RuntimeDecls<'ctx> {
                 module,
                 "ynz_string_byte_count",
                 i64.fn_type(&[ptr.into()], false),
+            ),
+            ynz_string_append: declare_fn(
+                module,
+                "ynz_string_append",
+                ptr.fn_type(&[ptr.into(), i64.into(), ptr.into()], false),
             ),
             ynz_string_codepoint_at: declare_fn(
                 module,
