@@ -154,6 +154,7 @@ fn keyword_snippet(label: &str) -> Option<String> {
         "let" => "let ${1:name} = $0",
         "const" => "const ${1:name} = $0",
         "if" => "if ($1) {\n\t$0\n}",
+        "when" => "when ($1) {\n\tis $2 => $0\n}",
         "for" => "for ($1 in $2) {\n\t$0\n}",
         "return" => "return $0",
         "import" => "import { $1 } from `$2`",

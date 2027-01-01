@@ -38,7 +38,7 @@ compare_case!(
     "2.5",
     "2.50",
     0,
-    "Bug caught: `2.5` and `2.50` compare unequal, so `==` and a multi-case `if` miss. (High)"
+    "Bug caught: `2.5` and `2.50` compare unequal, so `==` and a `when` miss. (High)"
 );
 
 compare_case!(

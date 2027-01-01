@@ -5305,7 +5305,8 @@ impl<'ctx, 'g> Cg<'ctx, 'g> {
         body: &ynz_ast::nodes::Block,
         site: &str,
     ) -> Result<(), String> {
-        let proved = ynz_typeck::narrow::facts_after_if(cond, body);
+        let proved =
+            ynz_typeck::narrow::facts_after_if(cond, body, &self.typed.union_flow.covering_matches);
         self.narrow_locals_to_known(cond, &proved, site)?;
         Ok(())
     }
@@ -13405,7 +13406,7 @@ fn root_ident(expr: &Expr) -> Option<&str> {
 /// - `Stmt::Let { value: Expr::Wait(...), ... }` — `let x = wait sleep(ms)`
 /// - `Stmt::If { cond, body, .. }` whose body contains a wait — recurses into the branch
 ///   so the nested wait suspends correctly (the branch and its continuation converge at a
-///   merge block; Yinz `if` has no else — multi-case uses `Stmt::Match`).
+///   merge block; Yinz `if` has no else — `when` uses `Stmt::Match`).
 ///
 /// For each wait encountered, the codegen:
 /// 1. Evaluates the sleep duration.
@@ -13948,7 +13949,7 @@ fn lower_sm_stmt_with_wait_body<'ctx, 'g>(
         // reloads params/crossing-locals and branches to post_wait_bb (inside that arm body).
         // The remaining arm-body statements run, then execution falls through to the merge block.
         //
-        // Note: `match` in Yinz is the multi-case form of `if` (see parser.rs). Arms without
+        // Note: `when` is `Stmt::Match` (see parser.rs). Arms without
         // a suspension lower normally; only arms containing a wait go through lower_sm_block.
         Stmt::Match {
             scrutinee,
@@ -14846,7 +14847,7 @@ fn lower_sm_for<'ctx, 'g>(
     lower_stmt_for(cg, var, iter, body, options, None)
 }
 
-/// Emit state-machine codegen for a multi-case `if` (`Stmt::Match`) with a `wait`
+/// Emit state-machine codegen for a `when` (`Stmt::Match`) with a `wait`
 /// in one or more arms.
 ///
 /// The scrutinee is evaluated once before arm dispatch. Each arm whose body contains

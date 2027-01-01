@@ -18,7 +18,7 @@ export function make(wantBig: Boolean) -> Thing {
   return tiny
 }
 export function describe(share thing: Thing) -> String {
-  if (thing) {
+  when (thing) {
     is Big => {
       return `big ${thing.first}`
     }
@@ -26,5 +26,4 @@ export function describe(share thing: Thing) -> String {
       return `tiny`
     }
   }
-  return `none`
 }

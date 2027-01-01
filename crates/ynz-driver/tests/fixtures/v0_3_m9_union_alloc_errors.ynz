@@ -13,7 +13,7 @@ shape Big {
 shape Thing = Tiny | Big
 
 function describe(share thing: Thing) -> Int {
-  if (thing) {
+  when (thing) {
     is Tiny => {
       return 0
     }
@@ -21,7 +21,6 @@ function describe(share thing: Thing) -> Int {
       return thing.count
     }
   }
-  return -1
 }
 
 function makeBig(count: Int) -> Thing errors {

@@ -572,6 +572,7 @@ impl<'src> Lexer<'src> {
             "true" => Token::True,
             "false" => Token::False,
             "if" => Token::If,
+            "when" => Token::When,
             "else" => Token::Else,
             "while" => Token::While,
             "for" => Token::For,
@@ -579,7 +580,15 @@ impl<'src> Lexer<'src> {
             "return" => Token::Return,
             // M3 banned keywords — redirect to Yinz equivalents
             "match" | "switch" => {
-                self.emit_banned_keyword(start, self.pos, text);
+                let entry = ynz_registry::banned_declaration_keyword_lookup(text)
+                    .expect("registry missing banned_declaration_keyword for match or switch");
+                self.emit_banned_declaration_keyword(
+                    start,
+                    self.pos,
+                    text,
+                    &entry.what_instead,
+                    &entry.why,
+                );
                 Token::Identifier(text.to_string())
             }
             // M4 keywords
@@ -1335,16 +1344,6 @@ impl<'src> Lexer<'src> {
             format!(
                 "Yinz writes this kind of check with the words `and`, `or` and `not`, so a condition reads like a sentence, and {misreading}."
             ),
-        ));
-    }
-
-    fn emit_banned_keyword(&mut self, start: usize, end: usize, keyword: &str) {
-        self.diags.push(Diagnostic::warning(
-            SourceSpan::new(self.file, start, end),
-            format!("`{keyword}` is not a keyword in Yinz."),
-            "Use multi-case `if` with `=>` arms: `if (value) { 1 => ...; 2 => ...; else => ... }`",
-            "Yinz uses one `if` keyword for simple branches, value matching, and type narrowing. \
-             One concept, one keyword.",
         ));
     }
 

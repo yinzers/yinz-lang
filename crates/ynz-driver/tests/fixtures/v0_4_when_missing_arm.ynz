@@ -1,0 +1,30 @@
+shape Circle {
+  radius: Int
+}
+
+shape Square {
+  side: Int
+}
+
+shape Triangle {
+  baseLength: Int
+}
+
+shape Figure = Circle | Square | Triangle
+
+function sideCount(share figure: Figure) -> Int {
+  when (figure) {
+    is Circle => {
+      return 0
+    }
+    is Square => {
+      return 4
+    }
+  }
+}
+
+function entrypoint() -> Nothing {
+  let square: Square = { side: 1 }
+  let figure: Figure = square
+  print(sideCount(figure))
+}

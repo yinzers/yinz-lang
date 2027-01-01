@@ -590,6 +590,35 @@ fn low_v0_4_boolean_words_gallery_loses_a_symbol_refusal_or_the_not_parentheses_
 }
 
 #[test]
+fn low_v0_4_when_gallery_loses_an_if_arms_refusal_or_a_when_shape_error() {
+    let (stderr, code) = compile_gallery(&gallery("v0_4_when_errors.ynz"));
+    assert_ne!(code, 0, "v0_4 when gallery must exit non-zero");
+
+    let error_count = count_errors(&stderr);
+    assert_eq!(
+        error_count, 4,
+        "v0_4 when gallery must produce exactly 4 errors, one per trigger; got \
+         {error_count}.\nstderr:\n{stderr}"
+    );
+
+    for (label, phrase) in [
+        ("`if` holding arms", "An `if` block cannot hold `=>` arms."),
+        ("what-instead", "Write `when` instead of `if`"),
+        ("`when` without parentheses", "Expected `(` after `when`."),
+        ("`when` with no arms", "This `when` has no arms."),
+        (
+            "options `when` missing every case",
+            "Non-exhaustive options `when`",
+        ),
+    ] {
+        assert!(
+            stderr.contains(phrase),
+            "v0_4 when gallery must include the {label} diagnostic (`{phrase}`); got:\n{stderr}"
+        );
+    }
+}
+
+#[test]
 fn low_v0_3_m10_gallery_loses_a_dynamic_contract_refusal() {
     let (stderr, code) = compile_gallery(&gallery("v0_3_m10_dynamic_errors.ynz"));
     assert_ne!(code, 0, "v0_3_m10 gallery must exit non-zero");

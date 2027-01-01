@@ -1,6 +1,6 @@
 function entrypoint() -> Nothing {
   let s = `hello`
-  if (s) {
+  when (s) {
     `hello` => {
       print(`got hello`)
     }

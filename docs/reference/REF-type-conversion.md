@@ -102,7 +102,7 @@ shape Square {
 shape Figure = Circle | Square
 
 function describe(share figure: Figure) -> Nothing {
-  if (figure) {
+  when (figure) {
     is Circle => print(figure.radius)    // after `is Circle` the compiler knows it is a Circle
     is Square => print(figure.side)
   }

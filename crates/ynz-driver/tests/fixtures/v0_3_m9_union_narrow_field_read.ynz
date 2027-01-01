@@ -19,7 +19,7 @@ shape Figure = Circle | Square
 function entrypoint() -> Nothing {
   let c: Circle = { radius: 5.0 }
   let fig: Figure = c
-  if (fig) {
+  when (fig) {
     is Circle => {
       print(fig.radius)
     }
@@ -29,7 +29,7 @@ function entrypoint() -> Nothing {
   }
   let s: Square = { side: 3.0 }
   let fig2: Figure = s
-  if (fig2) {
+  when (fig2) {
     is Circle => {
       print(fig2.radius)
     }

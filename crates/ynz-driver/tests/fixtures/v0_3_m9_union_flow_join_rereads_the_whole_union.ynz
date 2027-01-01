@@ -40,7 +40,7 @@ function afterMatch(index: Int) -> Nothing {
   let fig: Figure = mk(0)
   if (fig is Circle) {
     let other: Figure = mk(index)
-    if (other) {
+    when (other) {
       is Circle => {
         print(`same`)
       }

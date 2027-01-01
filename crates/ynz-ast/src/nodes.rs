@@ -229,14 +229,14 @@ pub enum Stmt {
     ///
     /// The Yinz spec has no standalone `else { }` block. Alternation is expressed
     /// via early return (pattern 1) or pre-assignment (pattern 2). For value-based
-    /// branching, use the `Stmt::Match` multi-case form with `else =>` catch-all.
+    /// branching, use the `Stmt::Match` `when` form with `else =>` catch-all.
     If {
         cond: Expr,
         body: Block,
         span: SourceSpan,
     },
 
-    /// A multi-case `if (scrutinee) { arms }` with optional `else =>` catch-all.
+    /// A `when` (scrutinee) { arms }` with optional `else =>` catch-all.
     ///
     /// Distinct from `Stmt::If` to prevent the malformed state where both a body
     /// and arms are populated simultaneously.
@@ -313,7 +313,7 @@ pub enum Stmt {
     },
 }
 
-/// A single multi-case arm: `pattern => { body }`.
+/// A single `when` arm: `pattern => { body }`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MatchArm {
     pub pattern: MatchPattern,
@@ -321,7 +321,7 @@ pub struct MatchArm {
     pub arrow_span: SourceSpan,
 }
 
-/// The pattern in a multi-case arm.
+/// The pattern in a `when` arm.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MatchPattern {
     pub kind: MatchPatternKind,
@@ -338,7 +338,7 @@ pub struct TypePath {
     pub span: SourceSpan,
 }
 
-/// The kind of a multi-case arm pattern.
+/// The kind of a `when` arm pattern.
 ///
 /// Variant count is pinned by `m3_match_pattern_kind_variant_count` in the test suite.
 /// Current count: 3.

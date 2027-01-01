@@ -329,7 +329,7 @@ function entrypoint() -> Nothing {
     a_for_range_loop_with_one_argument_is_clean: run(r#"function entrypoint() -> Nothing { for (i in range(5)) { print(i) } }"#) => clean;
     a_multi_case_on_an_int_is_clean: run(r#"function entrypoint() -> Nothing {
   let x: Int = 2
-  if (x) {
+  when (x) {
     1 => print(`one`)
     2 => print(`two`)
     else => print(`other`)
@@ -337,7 +337,7 @@ function entrypoint() -> Nothing {
 }"#) => clean;
     a_multi_case_on_a_string_is_clean: run(r#"function entrypoint() -> Nothing {
   let s = `hello`
-  if (s) {
+  when (s) {
     `hello` => print(`hi`)
     else => print(`bye`)
   }
@@ -347,7 +347,7 @@ function entrypoint() -> Nothing {
 function entrypoint() -> Nothing { print(add(add(1, 2), add(3, 4))) }"#) => clean;
     a_non_exhaustive_multi_case_in_a_nothing_function_is_clean: run(r#"function entrypoint() -> Nothing {
   let x: Int = 3
-  if (x) {
+  when (x) {
     1 => print(`one`)
     2 => print(`two`)
   }
@@ -366,14 +366,14 @@ function entrypoint() -> Nothing { print(foo()) }"#) => (errors 1);
 function entrypoint() -> Nothing { print(foo()) }"#) => (errors 1);
     a_value_return_in_a_nothing_function_is_one_error: run(r#"function entrypoint() -> Nothing { return 1 }"#) => (errors 1);
     a_non_exhaustive_multi_case_in_a_value_function_is_one_error: run(r#"function foo(x: Int) -> Int {
-  if (x) {
+  when (x) {
     1 => return 1
     2 => return 2
   }
 }
 function entrypoint() -> Nothing { print(foo(1)) }"#) => (errors 1);
     a_multi_case_with_else_where_every_arm_returns_is_clean: run(r#"function foo(x: Int) -> Int {
-  if (x) {
+  when (x) {
     1 => return 1
     else => return 0
   }
@@ -585,7 +585,7 @@ shape Circle { radius: Number }
 shape Square { side: Number }
 shape Shape = Circle | Square
 function describe(s: Shape) -> Nothing {
-  if (s) {
+  when (s) {
     is Circle => print(`circle`)
     is Square => print(`square`)
   }
@@ -601,7 +601,7 @@ shape Circle { radius: Number }
 shape Square { side: Number }
 shape Shape = Circle | Square
 function classify(s: Shape) -> Nothing {
-  if (s) {
+  when (s) {
     is Circle => print(`circle`)
     is Square => print(`square`)
   }
@@ -615,7 +615,7 @@ shape Triangle { width: Number
   height: Number }
 shape Shape = Circle | Square | Triangle
 function classify(s: Shape) -> Nothing {
-  if (s) {
+  when (s) {
     is Circle => print(`circle`)
     is Square => print(`square`)
   }
@@ -629,7 +629,7 @@ shape Triangle { width: Number
   height: Number }
 shape Shape = Circle | Square | Triangle
 function classify(s: Shape) -> Nothing {
-  if (s) {
+  when (s) {
     is Circle => print(`circle`)
     else => print(`other`)
   }
@@ -669,7 +669,7 @@ function entrypoint() -> Nothing { }
 options Status { active, inactive }
 function entrypoint() -> Nothing {
   let s: Status = Status.active
-  if (s) {
+  when (s) {
     active => print(`ok`)
     inactive => print(`off`)
   }
@@ -679,7 +679,7 @@ function entrypoint() -> Nothing {
 options Status { active, inactive, banned }
 function entrypoint() -> Nothing {
   let s: Status = Status.active
-  if (s) {
+  when (s) {
     active => print(`ok`)
     inactive => print(`off`)
   }
@@ -689,7 +689,7 @@ function entrypoint() -> Nothing {
 options Status { active, inactive, banned }
 function entrypoint() -> Nothing {
   let s: Status = Status.active
-  if (s) {
+  when (s) {
     active => print(`ok`)
     else => print(`other`)
   }

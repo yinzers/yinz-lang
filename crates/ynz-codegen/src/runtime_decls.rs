@@ -57,7 +57,7 @@ pub struct RuntimeDecls<'ctx> {
     pub ssub_overflow: FunctionValue<'ctx>,
     pub smul_overflow: FunctionValue<'ctx>,
 
-    // String equality for multi-case match on strings: (ptr a, ptr b) → i32 (1=equal, 0=not)
+    // String equality for `when` match on strings: (ptr a, ptr b) → i32 (1=equal, 0=not)
     pub string_eq: FunctionValue<'ctx>,
 
     // Heap allocator (M4): (size: usize) → *mut u8

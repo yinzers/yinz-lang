@@ -161,7 +161,7 @@ shape Square {
 }
 shape Figure = Circle | Square
 function describe(give figure: Figure) -> Int {
-  if (figure) {
+  when (figure) {
     is Circle => {
       return figure.label.count()
     }
@@ -182,7 +182,7 @@ function entrypoint() -> Nothing {
     let again: Circle = { label: `y-${index}` }
     let next: Figure = again
     kept = next
-    if (kept) {
+    when (kept) {
       is Circle => {
         total = total + kept.label.count()
       }

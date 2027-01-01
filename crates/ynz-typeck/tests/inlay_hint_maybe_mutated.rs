@@ -176,7 +176,7 @@ function entrypoint() -> Nothing {
         r#"
 function entrypoint() -> Nothing {
   let count = 0
-  if (count) {
+  when (count) {
     1 => {}
     else => {
       count = 99
@@ -191,7 +191,7 @@ function entrypoint() -> Nothing {
         r#"
 function entrypoint() -> Nothing {
   let count = 0
-  if (count) {
+  when (count) {
     1 => {}
     else => {
       let other = 5

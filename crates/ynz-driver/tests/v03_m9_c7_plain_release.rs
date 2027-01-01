@@ -69,7 +69,7 @@ function entrypoint() -> Nothing {
   let total: Int = 0
   while (i < 30) {
     let pick: Int = i % 3
-    if (pick) {
+    when (pick) {
       0 => {
         let zero: Array<Int> = []
         zero.add(i)
@@ -355,7 +355,7 @@ function entrypoint() -> Nothing {
   let total: Int = 0
   let current: Figure = mk(0)
   for (index in range(0, 10)) {
-    if (current) {
+    when (current) {
       is Circle => {
         total = total + current.label.count()
         current = mk(index + 1)

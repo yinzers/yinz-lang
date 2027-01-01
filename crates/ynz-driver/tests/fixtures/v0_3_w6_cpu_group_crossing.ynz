@@ -28,7 +28,7 @@ shape Outer {
 }
 
 function describe(share figure: Figure) -> String {
-  if (figure) {
+  when (figure) {
     is Circle => {
       return `circle ${figure.label}`
     }
@@ -36,7 +36,6 @@ function describe(share figure: Figure) -> String {
       return `square ${figure.side.toString()}`
     }
   }
-  return `none`
 }
 
 function entrypoint() -> Nothing {

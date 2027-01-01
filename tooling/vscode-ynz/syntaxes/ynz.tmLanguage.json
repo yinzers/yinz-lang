@@ -53,11 +53,11 @@
       ]
     },
     "deferred-features": {
-      "match": "\\b(background-handle-nonsuspending-callee|channel-auto-close-on-last-producer|function-overload-by-argument-type|unsupported-crossing-local-type|channel-op-expression-position|range-crossing-local-with-wait|shadow-crossing-local-support|channel-element-heap-upgrade|map-entry-fields-after-wait|auto-arc-codegen-emission|expression-iter-with-wait|background-handle-close|seq-cst-ordering-opt-in|stored-range-with-wait|self-referential-shape|background.cpuBound|maybe-move-out|scratch|foreign|when|test|f32|f64|i16|i32|i64|u16|u32|u64|gpu|i8|u8)\\b",
+      "match": "\\b(background-handle-nonsuspending-callee|channel-auto-close-on-last-producer|function-overload-by-argument-type|unsupported-crossing-local-type|channel-op-expression-position|range-crossing-local-with-wait|shadow-crossing-local-support|channel-element-heap-upgrade|map-entry-fields-after-wait|auto-arc-codegen-emission|expression-iter-with-wait|background-handle-close|seq-cst-ordering-opt-in|stored-range-with-wait|self-referential-shape|background.cpuBound|maybe-move-out|scratch|foreign|test|f32|f64|i16|i32|i64|u16|u32|u64|gpu|i8|u8)\\b",
       "name": "invalid.illegal"
     },
     "keywords": {
-      "match": "\\b(background|sensitive|function|follows|extends|dynamic|options|return|hidden|errors|import|export|const|while|shape|else|base|Self|self|wait|let|for|and|not|if|in|is|or)\\b",
+      "match": "\\b(background|sensitive|function|follows|extends|dynamic|options|return|hidden|errors|import|export|const|while|shape|else|base|Self|self|when|wait|let|for|and|not|if|in|is|or)\\b",
       "name": "keyword.control.ynz"
     },
     "literals": {

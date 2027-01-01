@@ -19,7 +19,7 @@ User spec: [`docs/reference/REF-options.md`](../../reference/REF-options.md)
 
 ## What `options` is
 
-`options Status { active, inactive, banned }` declares a type with a finite, named set of values. It replaces `enum` — the word "options" is plain English readable by a non-programmer (Golden Rule 5). The compiler knows every variant at compile time and enforces exhaustiveness in multi-case `if` blocks.
+`options Status { active, inactive, banned }` declares a type with a finite, named set of values. It replaces `enum` — the word "options" is plain English readable by a non-programmer (Golden Rule 5). The compiler knows every variant at compile time and enforces exhaustiveness in `when` blocks.
 
 See [`docs/reference/REF-options.md`](../../reference/REF-options.md) for the user-facing surface.
 
@@ -46,7 +46,7 @@ Every `options` type lowers to an `i8` tag (or smallest fitting type for the var
 
 `==` between two values of the same options type lowers to `icmp eq i8` — no vtable, no string comparison, no hash. Near-zero cost.
 
-Multi-case `if` over an options scrutinee lowers to LLVM `switch` on the tag byte — the same dense jump-table optimization used for `Int` multi-case (per [`docs/internal/implementation/IMP-control-flow.md`](IMP-control-flow.md)).
+`when` over an options scrutinee lowers to LLVM `switch` on the tag byte — the same dense jump-table optimization used for an `Int` `when` (per [`docs/internal/implementation/IMP-control-flow.md`](IMP-control-flow.md)).
 
 `.toString()` on an options value: the compiler emits a per-type LLVM global `[N x *const u8]` array of string literals indexed by tag. The `.toString()` method indexes by tag and calls `ynz_string_from_static(ptr, len)` to return a heap-owned Yinz string.
 
@@ -71,10 +71,10 @@ Registered at typeck startup via `OptionsTable`.
 
 ## Exhaustiveness Enforcement
 
-A multi-case `if` over an options scrutinee MUST cover every variant, or include an `else =>` catch-all. Missing variants are named individually in the diagnostic:
+A `when` over an options scrutinee MUST cover every variant, or include an `else =>` catch-all. Missing variants are named individually in the diagnostic:
 
 ```
-COMPILE ERROR: Non-exhaustive options multi-case — Status has 3 variants; only 2 are handled.
+COMPILE ERROR: Non-exhaustive options `when` — Status has 3 variants; only 2 are handled.
 
   Missing variant: banned
 
@@ -124,16 +124,16 @@ not a SortOrder variant.
 
 ## `is` Namespace Resolution for `options`
 
-The `OptionName` form in a multi-case arm (`active =>`) resolves against the scrutinee's declared options type — the types-only namespace. A same-name binding in the values namespace does NOT shadow the variant lookup:
+The `OptionName` form in a `when` arm (`active =>`) resolves against the scrutinee's declared options type — the types-only namespace. A same-name binding in the values namespace does NOT shadow the variant lookup:
 
 ```ynz
 let active = 5         // binding named 'active' — values namespace
-if (status) {
+when (status) {
   active => ...        // resolves Status.active — types namespace; the binding is irrelevant here
 }
 ```
 
-When the scrutinee is a union of two options types (`OptionsA | OptionsB`), the bare `OptionName` arm form is rejected; the user must use the qualified `is OptionsA.variantName =>` form, or refactor to nested multi-cases.
+When the scrutinee is a union of two options types (`OptionsA | OptionsB`), the bare `OptionName` arm form is rejected; the user must use the qualified `is OptionsA.variantName =>` form, or refactor to nested `when` blocks.
 
 ---
 
@@ -172,8 +172,8 @@ See [`docs/internal/implementation/IMP-unions.md`](IMP-unions.md) for the union 
 
 - [`docs/reference/REF-options.md`](../../reference/REF-options.md) — user-facing surface (how to write options types and use them)
 - [`docs/internal/implementation/IMP-unions.md`](IMP-unions.md) — union types (the structural-variant counterpart)
-- [`docs/internal/implementation/IMP-narrowing.md`](IMP-narrowing.md) — flow-sensitive narrowing (applied to union `is` checks; options multi-case uses exhaustiveness, not narrowing)
-- [`docs/internal/implementation/IMP-control-flow.md`](IMP-control-flow.md) — exhaustiveness enforcement for multi-case `if`; jump-table lowering
+- [`docs/internal/implementation/IMP-narrowing.md`](IMP-narrowing.md) — flow-sensitive narrowing (applied to union `is` checks; options `when` uses exhaustiveness, not narrowing)
+- [`docs/internal/implementation/IMP-control-flow.md`](IMP-control-flow.md) — exhaustiveness enforcement for `when`; jump-table lowering
 - [`docs/reference/REF-golden-rules.md`](../../reference/REF-golden-rules.md) Rule 5 — why "options" over "enum"
 - `crates/ynz-typeck/src/options_table.rs` — OptionsTable registry (M6 implementation)
 - `crates/ynz-codegen/src/options.rs` — options codegen helpers (M6 implementation)
