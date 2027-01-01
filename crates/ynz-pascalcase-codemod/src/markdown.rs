@@ -1,6 +1,6 @@
 //! Markdown input: rewrites fenced code blocks tagged `ynz` or `yinz` that parse.
 
-use crate::yinz_source::{apply_renames, line_of_offset, rewrite_yinz_source, ParseDiagnostics};
+use crate::yinz_source::{apply_renames, line_of_offset, ParseDiagnostics, SourceRewriter};
 
 #[derive(Debug, Default)]
 pub struct MarkdownRewrite {
@@ -25,7 +25,11 @@ struct OpenFence {
 }
 
 /// O(n) time and memory in the file length (plus the parse cost of each tagged block).
-pub fn rewrite_markdown(file_label: &str, source: &str) -> MarkdownRewrite {
+pub fn rewrite_markdown(
+    rewriter: &dyn SourceRewriter,
+    file_label: &str,
+    source: &str,
+) -> MarkdownRewrite {
     let mut result = MarkdownRewrite::default();
     let mut output = String::with_capacity(source.len());
     let mut copied_up_to = 0;
@@ -67,6 +71,7 @@ pub fn rewrite_markdown(file_label: &str, source: &str) -> MarkdownRewrite {
             {
                 if fence.is_yinz_block && !fence.is_error_example {
                     rewrite_block(
+                        rewriter,
                         file_label,
                         source,
                         fence,
@@ -89,6 +94,7 @@ pub fn rewrite_markdown(file_label: &str, source: &str) -> MarkdownRewrite {
 }
 
 fn rewrite_block(
+    rewriter: &dyn SourceRewriter,
     file_label: &str,
     source: &str,
     fence: &OpenFence,
@@ -98,7 +104,7 @@ fn rewrite_block(
     result: &mut MarkdownRewrite,
 ) {
     let block_text = &source[fence.content_start..content_end];
-    match rewrite_yinz_source(file_label, block_text, ParseDiagnostics::Reject) {
+    match rewriter.rewrite(file_label, block_text, ParseDiagnostics::Reject) {
         Err(unparseable) => result
             .blocks_unparseable
             .push((fence.fence_line, unparseable.reason)),

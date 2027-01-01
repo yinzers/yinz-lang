@@ -16,6 +16,7 @@ members = [
     "crates/ynz-fmt",
     "crates/ynz-watch",
     "crates/ynz-pascalcase-codemod",
+    "crates/ynz-union-codemod",
 ]
 
 [workspace.package]
