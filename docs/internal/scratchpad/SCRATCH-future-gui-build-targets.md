@@ -1,10 +1,10 @@
 ---
 name: "SCRATCH-future-gui-build-targets"
-description: "One frontend codebase; Yinz recompiles the native shell per target and emits the platform's real package format. WASM is folded in here because the web 'build' *is* the WASM target — it's not a separate concern, it's..."
+description: "One frontend codebase; Yinz recompiles the native shell per target and emits the platform's real package format. The web build is the WASM target: one more output of the same pipeline."
 tags:
   - "yinz-compiler"
 created_at: "2026-06-13"
-updated_at: "2026-07-01"
+updated_at: "2027-01-01"
 status: "active"
 author: "patrick"
 metadata:
@@ -16,7 +16,7 @@ metadata:
 > **Status**: Direction locked, packaging details open.
 > **Audience**: contributors.
 
-One frontend codebase; Yinz recompiles the native shell per target and emits the platform's real package format. WASM is folded in here because the web "build" *is* the WASM target — it's not a separate concern, it's one more output of the same pipeline.
+One frontend codebase; Yinz recompiles the native shell per target and emits the platform's real package format. The web build is the WASM target: one more output of the same pipeline.
 
 ---
 
@@ -43,15 +43,14 @@ For the web target there is no native shell — the browser *is* the host. The Y
 
 …with the **same call site in the frontend.** Write the bridge once; it works on every target.
 
-**Why WASM is folded in here, not its own top-level concern:** from the app author's perspective the web build is just another target of the same GUI pipeline. (WASM has uses beyond GUI — plugins, serverless — but those are out of scope for this folder; if they grow, they earn their own doc.)
 
-**The hard part of the WASM target — ownership across the JS boundary.** Yinz's no-GC ownership model has to interoperate with the browser's GC'd JS objects (DOM nodes, fetch responses, etc.). Rust solves this with `wasm-bindgen` + borrowed `JsValue` handles; Yinz needs its own answer — most likely a "borrowed JS handle" type that the ownership system understands and that the `errors` model uses for boundary failures. This is the one genuinely novel design problem in the web target and is flagged Open.
+**The hard part of the WASM target — ownership across the JS boundary.** Yinz's no-GC ownership model has to interoperate with the browser's GC'd JS objects (DOM nodes, fetch responses, etc.). Rust solves this with `wasm-bindgen` + borrowed `JsValue` handles; Yinz needs its own answer — most likely a JS-handle type that the ownership system understands and that the `errors` model uses for boundary failures. This is the one genuinely novel design problem in the web target and is flagged Open.
 
 ---
 
 ## Capability metadata is emitted at packaging time
 
-The capability declarations (`capabilities.md`) drive per-platform permission metadata, generated during packaging:
+The capability declarations ([`SCRATCH-future-gui-capabilities.md`](SCRATCH-future-gui-capabilities.md)) drive per-platform permission metadata, generated during packaging:
 - iOS → Info.plist usage strings
 - Android → manifest `<uses-permission>` + runtime-grant scaffolding
 - Web → the browser permission prompts are runtime, but the build records which capabilities the app may request
@@ -63,7 +62,7 @@ An undeclared capability is a *compile* error (before packaging ever runs), so t
 ## What's locked vs open
 
 - **Locked**: the set of targets; one-frontend-many-shells; webview-per-platform; WASM as the web shell; the bridge API being identical across targets.
-- **Open** (decided at implementation): packaging/signing toolchain choices, the exact ownership-across-JS-boundary type, and whether mobile ships in the first GUI milestone or as a follow-on (mobile adds real Swift/Kotlin interop + app-store packaging weight).
+- **Open** (decided at implementation): packaging/signing toolchain choices, the exact ownership-across-JS-boundary type, and whether mobile comes with the first GUI work or after it (mobile adds real Swift/Kotlin interop + app-store packaging weight).
 
 ---
 

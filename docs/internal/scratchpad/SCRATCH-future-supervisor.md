@@ -1,10 +1,10 @@
 ---
 name: "SCRATCH-future-supervisor"
-description: "Design notes for Yinz stdlib supervisor helpers (e.g. supervise.alwaysRestart) that auto-restart panicking background tasks, locked for the v0.2 implementation."
+description: "Design notes for Yinz stdlib supervisor helpers (e.g. supervise.alwaysRestart) that auto-restart panicking background tasks, locked and not built."
 tags:
   - "yinz-compiler"
 created_at: "2026-05-14"
-updated_at: "2026-07-01"
+updated_at: "2027-01-01"
 status: "active"
 author: "patrick"
 metadata:
@@ -13,9 +13,11 @@ metadata:
 
 # Supervisor — Stdlib Helpers + Default-Supervision Rule
 
-**Status**: Locked, v0.2 implementation (ships alongside `background` and the scheduler).
+**Status**: Locked, not built. Builds on `background` and the scheduler.
 
-User spec target: `spec/stdlib/supervisor.md` (to be created when stdlib lands).
+User spec target: a stdlib supervisor REF file (to be created when built).
+
+The code block below is a sketch of unbuilt syntax. It does not build today, so it is not tagged `ynz`.
 
 ---
 
@@ -29,12 +31,12 @@ Supervisor helpers turn the [supervisor pattern](SCRATCH-future-panic-safety.md#
 
 ## API surface
 
-```ynz
+```text
 // Most basic: spawn a task and restart it forever on panic.
 supervise.alwaysRestart(processOrders)
 
 // With observability hook for each panic.
-supervise.alwaysRestart(processOrders, onPanic: (e: Panic) => log.error(e))
+supervise.alwaysRestart(processOrders, onPanic: (panicInfo: Panic) => log.error(panicInfo))
 
 // Exponential backoff between restarts (prevents tight crash loops).
 supervise.alwaysRestart(
@@ -47,18 +49,18 @@ supervise.alwaysRestart(
   processOrders,
   maxRestarts: 10,
   maxRestartsWindow: 1.minute,
-  onGiveUp: (e) => alerting.page(`processOrders died permanently`, e),
+  onGiveUp: (panicInfo) => alerting.page(`processOrders died permanently`, panicInfo),
 )
 
 // One-shot: spawn the task, observe panics but do NOT restart.
-let handle = supervise.watch(processOrders, onPanic: (e) => log.error(e))
+let handle = supervise.watch(processOrders, onPanic: (panicInfo) => log.error(panicInfo))
 // handle.cancel() to stop supervising; handle.wait() to block until task exits
 
 // Pool of supervised tasks (for parallel workers).
 supervise.pool(
   processOrders,
   count: 8,
-  onPanic: (worker, e) => log.error(`worker ${worker.id} crashed`, e),
+  onPanic: (worker, panicInfo) => log.error(`worker ${worker.id} crashed`, panicInfo),
 )
 ```
 
@@ -86,7 +88,7 @@ For comparison: in Rust/Tokio, you spawn a task and if it panics, you find out v
 ### `supervise.alwaysRestart(task)`
 
 Spawns `task` as a `background` task. If the task panics, the supervisor:
-1. Receives the panic via `task.onPanic` (already documented in `panic-safety.md`)
+1. Receives the panic via `task.onPanic` (designed in [`SCRATCH-future-panic-safety.md`](SCRATCH-future-panic-safety.md))
 2. Logs the panic to the supervisor's `onPanic` callback if provided
 3. Re-spawns the task (with backoff if configured)
 4. Continues forever (or until `maxRestarts` exceeded)
@@ -117,14 +119,14 @@ Spawns a `background` task with a panic handler attached. Does NOT auto-restart 
 
 ## What this is NOT
 
-- **Not exception handling** — try/catch is rejected (see `panic-safety.md`). The supervisor pattern is about CONTAINMENT of bugs, not normal control flow.
+- **Not a try/catch replacement** — Yinz has no try/catch (see [`SCRATCH-future-panic-safety.md`](SCRATCH-future-panic-safety.md)). The supervisor pattern is about CONTAINMENT of bugs, not normal control flow.
 - **Not a replacement for `errors`** — known failure modes use the `errors` keyword and auto-propagate. The supervisor handles UNKNOWN panics, not known errors.
 - **Not process-level orchestration** — Docker/systemd/k8s handle process restart. Supervisors live INSIDE a process.
 - **Not a generic message-passing framework** — Erlang's supervision trees are more elaborate (Actors, mailboxes, OTP). Yinz's stdlib supervisors are the 80% pattern that covers the 95% of use cases.
 
 ---
 
-## v0.2 Implementation notes
+## Implementation notes
 
 - The supervisor builds on `background` task primitives (see [`docs/internal/implementation/IMP-no-function-coloring.md`](../implementation/IMP-no-function-coloring.md)).
 - Restart logic lives in the supervisor itself, not the runtime — implemented as a Yinz stdlib type, not a special-cased compiler feature.
@@ -132,7 +134,7 @@ Spawns a `background` task with a panic handler attached. Does NOT auto-restart 
 - The `onPanic` callback runs in the supervisor's task, not the panicked task — the panicked task is already dead.
 - Pool semantics: if all workers panic simultaneously, backoff applies per-worker, not globally. Otherwise a single bad input could drain all 8 workers' restart budgets simultaneously.
 
-The v0.2 milestone plan must address: cancellation (how does `supervise.alwaysRestart` stop?), task identity (how does `onPanic:` know which worker?), graceful shutdown. Answered for handle-less tasks: the program waits for every fire-and-forget task when `entrypoint` returns ([`IMP-concurrency.md`](../implementation/IMP-concurrency.md) "Program Exit and Fire-and-Forget Tasks"). Still open: how a supervisor, which loops forever, is stopped at exit, since the wait has no deadline and a handle is what stops a task.
+Still to settle: cancellation (how does `supervise.alwaysRestart` stop?), task identity (how does `onPanic:` know which worker?), graceful shutdown. Answered for handle-less tasks: the program waits for every fire-and-forget task when `entrypoint` returns ([`IMP-concurrency.md`](../implementation/IMP-concurrency.md) "Program Exit and Fire-and-Forget Tasks"). Still open: how a supervisor, which loops forever, is stopped at exit, since the wait has no deadline and a handle is what stops a task.
 
 ---
 
@@ -141,4 +143,4 @@ The v0.2 milestone plan must address: cancellation (how does `supervise.alwaysRe
 - [`docs/internal/implementation/IMP-no-function-coloring.md`](../implementation/IMP-no-function-coloring.md) (`background` keyword, scheduler)
 - [`docs/internal/scratchpad/SCRATCH-future-panic-safety.md`](SCRATCH-future-panic-safety.md) (task isolation, drop-on-unwind)
 - [`docs/internal/scratchpad/SCRATCH-future-http-framework.md`](SCRATCH-future-http-framework.md) (HTTP server is supervised by default — canonical example of the meta-rule)
-- `design/stdlib/` (where stdlib design lives; this doc is the supervisor contract)
+- [`docs/internal/scratchpad/SCRATCH-stdlib-overview.md`](SCRATCH-stdlib-overview.md) (where stdlib design lives; this doc is the supervisor contract)

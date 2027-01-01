@@ -4,7 +4,7 @@ description: "Open ideas for `--release` that are not built: `ynz build --clean`
 tags:
   - "yinz-compiler"
 created_at: "2026-05-19"
-updated_at: "2026-12-29"
+updated_at: "2027-01-01"
 status: "active"
 author: "patrick"
 metadata:
@@ -46,5 +46,4 @@ What `--clean` clears:
 
 ## Cross-references
 
-- [`docs/reference/REF-mvp-scope.md`](../../reference/REF-mvp-scope.md)
 - [`docs/internal/implementation/IMP-no-runtime-mode.md`](../implementation/IMP-no-runtime-mode.md): `--kernel` flag (can combine with `--release`)
