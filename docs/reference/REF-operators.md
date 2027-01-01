@@ -183,7 +183,7 @@ There is one assignment operator: `=`. Every change to a variable is written out
 
 Precedence is the order in which operators run when a line has more than one. The ones higher in this list run first, as in school math:
 
-```text
+```
 1.  ()                   // parentheses
 2.  ~                    // bitwise not (a minus sign in front of a value sits at this level too)
 3.  *  /  %              // multiply, divide, remainder
