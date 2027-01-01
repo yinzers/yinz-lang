@@ -111,9 +111,9 @@ function entrypoint() -> Nothing {
     { name: `Bob`, health: 80 }
   ]
 
-  for ({ name as playerName, health as hp } in players) {
+  for ({ name as playerName, health as currentHealth } in players) {
     print(playerName)
-    print(hp)
+    print(currentHealth)
   }
 }
 ```
@@ -166,13 +166,13 @@ See [Destructuring](REF-destructuring.md).
 ```ynz
 function entrypoint() -> Nothing {
   // Two-argument form: start (inclusive) to end (exclusive)
-  for (num in range(1, 4)) {
-    print(num)    // 1, 2, 3
+  for (number in range(1, 4)) {
+    print(number)    // 1, 2, 3
   }
 
   // One-argument form: 0 (inclusive) to end (exclusive)
-  for (num in range(3)) {
-    print(num)    // 0, 1, 2
+  for (number in range(3)) {
+    print(number)    // 0, 1, 2
   }
 }
 ```
@@ -188,7 +188,7 @@ Output:
 2
 ```
 
-`range()` is built in. Both arguments must be `Int`. It makes each number only when the loop asks for it, so it never builds an array.
+`range()` is built in. Every argument must be an `Int`. It makes each number only when the loop asks for it, so it never builds an array.
 
 ---
 

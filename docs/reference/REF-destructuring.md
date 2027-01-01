@@ -69,8 +69,8 @@ function entrypoint() -> Nothing {
     { name: `Bob`, health: 80 }
   ]
 
-  for ({ name, health as hp } in roster) {
-    print(hp.toString())    // same value as health, different variable name
+  for ({ name, health as currentHealth } in roster) {
+    print(currentHealth.toString())    // same value as health, different variable name
   }
 }
 ```

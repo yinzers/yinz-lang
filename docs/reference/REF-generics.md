@@ -45,9 +45,15 @@ function entrypoint() -> Nothing {
 }
 ```
 
+Output:
+
+```text
+Box declared
+```
+
 `Box<Int>` is a Box that holds an `Int`. `Box<String>` holds a `String`. One definition works with any type.
 
-Writing a value of your own generic shape, such as `let numberBox: Box<Int> = { value: 42 }`, does not compile yet: the compiler reports "A shape value `{ ... }` cannot produce a `Box<Int>` value." For now, declare generic shapes and use the generic parameters on functions.
+A generic shape gives you a type to use on functions. The compiler does not accept a shape value written for a generic shape, such as `let numberBox: Box<Int> = { value: 42 }`: it reports "A shape value `{ ... }` cannot produce a `Box<Int>` value."
 
 ---
 
@@ -64,6 +70,12 @@ function entrypoint() -> Nothing {
 }
 ```
 
+Output:
+
+```text
+Pair declared
+```
+
 ---
 
 ## Generic functions
@@ -76,11 +88,18 @@ function identity<T>(give value: T) -> T {
 }
 
 function entrypoint() -> Nothing {
-  let n = identity(5)            // T is Int
-  let s = identity(`hello`)      // T is String
-  print(n.toString())
-  print(s)
+  let number = identity(5)            // T is Int
+  let greeting = identity(`hello`)   // T is String
+  print(number.toString())
+  print(greeting)
 }
+```
+
+Output:
+
+```text
+5
+hello
 ```
 
 The compiler works out `T` from the argument you pass. You almost never write it yourself.
@@ -123,7 +142,7 @@ The error names the argument, the type `T` was made, and what made it:
 
 The function is compiled for `Big`, so it would read the `Tiny` as a `Big`: wrong values, or memory past the end of the `Tiny`. Pass a `Big` for `second`, or give `first` a `Tiny` too.
 
-The same comparison applies to every argument of every call form: `f(a, b)`, `a.f(b)` and generic calls. An argument must be the type its parameter declares.
+The same comparison applies to every argument of every call form: `check(first, second)`, `first.check(second)` and generic calls. An argument must be the type its parameter declares.
 
 ---
 
@@ -140,6 +159,13 @@ function entrypoint() -> Nothing {
   print(winner)
   print(count.toString())
 }
+```
+
+Output:
+
+```text
+score
+10
 ```
 
 ---
@@ -174,6 +200,12 @@ function entrypoint() -> Nothing {
 }
 ```
 
+Output:
+
+```text
+Ana
+```
+
 If you call the function with a shape that does not follow the contract:
 
 ```ynz error
@@ -206,7 +238,7 @@ Type `Rookie` does not follow contract `Scorable`.
 
 Add `follows Scorable` to the shape's declaration and write the functions the contract lists.
 
-Inside the function body, calling the contract's functions on a `T` value (such as `first.score()`) does not compile yet. The compiler reports "`T` does not have a method called `score`."
+Inside the function body, calling the contract's functions on a `T` value (such as `first.score()`) is a compile error. The compiler reports "`T` does not have a method called `score`."
 
 ---
 
@@ -223,6 +255,12 @@ function entrypoint() -> Nothing {
   let empty = createList<Int>()       // explicit — there's nothing to work it out from
   print(empty.count())
 }
+```
+
+Output:
+
+```text
+0
 ```
 
 Without it the program does not compile:
