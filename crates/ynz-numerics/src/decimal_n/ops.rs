@@ -2,7 +2,33 @@
 ///
 /// All operations round the result to `precision` significant digits using
 /// half-even (banker's) rounding. The result precision is max(a.precision, b.precision).
-use super::bignum::{max_precision, BigNum};
+use super::bignum::{max_precision, strip_leading_zeros, BigNum};
+use crate::special::{order_by_class, special_result, Class, ClassOrder, Operation, SpecialResult};
+
+fn class_of(value: &BigNum) -> Class {
+    if value.is_nan {
+        Class::NotANumber
+    } else if value.is_infinity {
+        Class::Infinity {
+            negative: value.sign,
+        }
+    } else if value.is_zero() {
+        Class::Zero {
+            negative: value.sign,
+        }
+    } else {
+        Class::Finite {
+            negative: value.sign,
+        }
+    }
+}
+
+fn special_bignum(result: SpecialResult, precision: u16) -> BigNum {
+    match result {
+        SpecialResult::NotANumber => BigNum::nan(precision),
+        SpecialResult::Infinity { negative } => BigNum::infinity(precision, negative),
+    }
+}
 
 /// Align two BigNum values to the same exponent for addition/subtraction.
 /// Returns (longer_digits, shorter_digits, common_exponent).
@@ -44,23 +70,8 @@ fn add_digits(a: &[u8], b: &[u8]) -> Vec<u8> {
 /// Subtract b from a where |a| >= |b|. Both must be right-aligned (same exponent).
 /// Left-pads the shorter array with leading zeros before subtracting.
 fn sub_digits(a: &[u8], b: &[u8]) -> Vec<u8> {
-    let len = a.len().max(b.len());
-    let a_pad = len - a.len(); // leading zeros needed for a
-    let b_pad = len - b.len(); // leading zeros needed for b
-    let mut result = vec![0u8; len];
-    let mut borrow = 0i8;
-    for i in (0..len).rev() {
-        let da = if i >= a_pad { a[i - a_pad] as i8 } else { 0 };
-        let db = if i >= b_pad { b[i - b_pad] as i8 } else { 0 };
-        let mut diff = da - db - borrow;
-        if diff < 0 {
-            diff += 10;
-            borrow = 1;
-        } else {
-            borrow = 0;
-        }
-        result[i] = diff as u8;
-    }
+    let mut result = Vec::new();
+    sub_long_into(a, b, &mut result);
     result
 }
 
@@ -89,47 +100,8 @@ fn ge_digits(a: &[u8], b: &[u8]) -> bool {
 pub fn add(a: &BigNum, b: &BigNum) -> BigNum {
     let prec = max_precision(a.precision, b.precision);
 
-    if a.is_nan || b.is_nan {
-        return BigNum {
-            precision: prec,
-            sign: false,
-            digits: vec![],
-            exponent: 0,
-            is_infinity: false,
-            is_nan: true,
-        };
-    }
-    if a.is_infinity || b.is_infinity {
-        if a.is_infinity && b.is_infinity {
-            if a.sign != b.sign {
-                // +inf + -inf = NaN
-                return BigNum {
-                    precision: prec,
-                    sign: false,
-                    digits: vec![],
-                    exponent: 0,
-                    is_infinity: false,
-                    is_nan: true,
-                };
-            }
-            return BigNum {
-                precision: prec,
-                sign: a.sign,
-                digits: vec![],
-                exponent: 0,
-                is_infinity: true,
-                is_nan: false,
-            };
-        }
-        let inf = if a.is_infinity { a } else { b };
-        return BigNum {
-            precision: prec,
-            sign: inf.sign,
-            digits: vec![],
-            exponent: 0,
-            is_infinity: true,
-            is_nan: false,
-        };
+    if let Some(special) = special_result(Operation::Add, class_of(a), class_of(b)) {
+        return special_bignum(special, prec);
     }
 
     let (a_digits, b_digits, common_exp) = align(a, b);
@@ -185,37 +157,8 @@ pub fn sub(a: &BigNum, b: &BigNum) -> BigNum {
 pub fn mul(a: &BigNum, b: &BigNum) -> BigNum {
     let prec = max_precision(a.precision, b.precision);
 
-    if a.is_nan || b.is_nan {
-        return BigNum {
-            precision: prec,
-            sign: false,
-            digits: vec![],
-            exponent: 0,
-            is_infinity: false,
-            is_nan: true,
-        };
-    }
-    if a.is_infinity || b.is_infinity {
-        let zero_a = !a.is_infinity && a.is_zero();
-        let zero_b = !b.is_infinity && b.is_zero();
-        if zero_a || zero_b {
-            return BigNum {
-                precision: prec,
-                sign: false,
-                digits: vec![],
-                exponent: 0,
-                is_infinity: false,
-                is_nan: true,
-            };
-        }
-        return BigNum {
-            precision: prec,
-            sign: a.sign ^ b.sign,
-            digits: vec![],
-            exponent: 0,
-            is_infinity: true,
-            is_nan: false,
-        };
+    if let Some(special) = special_result(Operation::Multiply, class_of(a), class_of(b)) {
+        return special_bignum(special, prec);
     }
 
     // Schoolbook decimal multiplication
@@ -283,55 +226,8 @@ pub fn mul(a: &BigNum, b: &BigNum) -> BigNum {
 pub fn div(a: &BigNum, b: &BigNum) -> BigNum {
     let prec = max_precision(a.precision, b.precision);
 
-    if a.is_nan || b.is_nan {
-        return BigNum {
-            precision: prec,
-            sign: false,
-            digits: vec![],
-            exponent: 0,
-            is_infinity: false,
-            is_nan: true,
-        };
-    }
-    if b.is_zero() {
-        if a.is_zero() {
-            return BigNum {
-                precision: prec,
-                sign: false,
-                digits: vec![],
-                exponent: 0,
-                is_infinity: false,
-                is_nan: true,
-            };
-        }
-        return BigNum {
-            precision: prec,
-            sign: a.sign ^ b.sign,
-            digits: vec![],
-            exponent: 0,
-            is_infinity: true,
-            is_nan: false,
-        };
-    }
-    if a.is_infinity {
-        if b.is_infinity {
-            return BigNum {
-                precision: prec,
-                sign: false,
-                digits: vec![],
-                exponent: 0,
-                is_infinity: false,
-                is_nan: true,
-            };
-        }
-        return BigNum {
-            precision: prec,
-            sign: a.sign ^ b.sign,
-            digits: vec![],
-            exponent: 0,
-            is_infinity: true,
-            is_nan: false,
-        };
+    if let Some(special) = special_result(Operation::Divide, class_of(a), class_of(b)) {
+        return special_bignum(special, prec);
     }
     if a.is_zero() {
         return BigNum::zero(prec);
@@ -368,14 +264,7 @@ pub fn div(a: &BigNum, b: &BigNum) -> BigNum {
         mul_single_into(divisor, q, &mut mul_scratch);
         sub_long_into(&remainder, &mul_scratch, &mut sub_scratch);
         std::mem::swap(&mut remainder, &mut sub_scratch);
-        // Remove leading zeros from remainder without shifting.
-        let start = remainder
-            .iter()
-            .position(|&d| d != 0)
-            .unwrap_or(remainder.len() - 1);
-        if start > 0 {
-            remainder.drain(0..start);
-        }
+        strip_leading_zeros(&mut remainder);
     }
 
     let result_exp = a.exponent - b.exponent - extra as i64;
@@ -403,16 +292,13 @@ pub fn div(a: &BigNum, b: &BigNum) -> BigNum {
 /// Long-division step: how many times does `divisor` fit into `dividend`?
 /// Both are digit arrays; dividend may be shorter than divisor (returns 0).
 fn long_div_step(dividend: &[u8], divisor: &[u8]) -> u8 {
-    // Remove leading zeros from dividend for comparison
     let mut d = dividend.to_vec();
-    while d.len() > 1 && d[0] == 0 {
-        d.remove(0);
-    }
+    strip_leading_zeros(&mut d);
 
     if d.len() < divisor.len() {
         return 0;
     }
-    if d.len() == divisor.len() && !ge_digits(&d, divisor) {
+    if d.len() == divisor.len() && !ge_digits_padded(&d, divisor) {
         return 0;
     }
 
@@ -433,20 +319,9 @@ fn long_div_step(dividend: &[u8], divisor: &[u8]) -> u8 {
 
 /// Multiply digit array by a single digit 0..9.
 fn mul_single(digits: &[u8], factor: u8) -> Vec<u8> {
-    let mut result = vec![0u8; digits.len() + 1];
-    let mut carry = 0u8;
-    for i in (0..digits.len()).rev() {
-        let product = digits[i] * factor + carry;
-        result[i + 1] = product % 10;
-        carry = product / 10;
-    }
-    result[0] = carry;
-    // Strip leading zeros via slice-from-offset — no O(n) shift per removed zero.
-    let start = result
-        .iter()
-        .position(|&d| d != 0)
-        .unwrap_or(result.len() - 1);
-    result[start..].to_vec()
+    let mut result = Vec::new();
+    mul_single_into(digits, factor, &mut result);
+    result
 }
 
 /// Scratch-buffer variant of sub_long: writes `a - b` into `out`, reusing its allocation.
@@ -482,11 +357,7 @@ fn mul_single_into(digits: &[u8], factor: u8, out: &mut Vec<u8>) {
         carry = product / 10;
     }
     out[0] = carry;
-    // Strip leading zeros in place — drain is O(n) but fires at most once on the first slot.
-    let start = out.iter().position(|&d| d != 0).unwrap_or(out.len() - 1);
-    if start > 0 {
-        out.drain(0..start);
-    }
+    strip_leading_zeros(out);
 }
 
 /// Compare digit arrays of potentially different lengths (compare magnitudes).
@@ -519,36 +390,29 @@ fn ge_digits_padded(a: &[u8], b: &[u8]) -> bool {
 /// Time O(digits), space O(1): compares the position of the most significant digit first, then
 /// the digits one by one (a missing digit counts as 0), so no operand is aligned or copied.
 pub fn compare(left: &BigNum, right: &BigNum) -> Option<std::cmp::Ordering> {
-    use std::cmp::Ordering;
-    if left.is_nan || right.is_nan {
-        return None;
-    }
-    let left_class = sign_class(left);
-    let right_class = sign_class(right);
-    if left_class != right_class {
-        return Some(left_class.cmp(&right_class));
-    }
-    match left_class {
-        // both -inf, both zero, or both +inf
-        -2 | 0 | 2 => Some(Ordering::Equal),
-        1 => Some(compare_magnitudes(left, right)),
-        // both negative: the larger magnitude is the smaller number
-        _ => Some(compare_magnitudes(right, left)),
+    match order_by_class(class_for_compare(left), class_for_compare(right)) {
+        ClassOrder::Unordered => None,
+        ClassOrder::Decided(ordering) => Some(ordering),
+        ClassOrder::ByMagnitude { negative: false } => Some(compare_magnitudes(left, right)),
+        ClassOrder::ByMagnitude { negative: true } => Some(compare_magnitudes(right, left)),
     }
 }
 
-/// -2 = -infinity, -1 = negative, 0 = zero (of either sign), 1 = positive, 2 = +infinity.
-fn sign_class(value: &BigNum) -> i8 {
-    if value.is_infinity {
-        return if value.sign { -2 } else { 2 };
-    }
-    if value.digits.iter().all(|&digit| digit == 0) {
-        return 0;
-    }
-    if value.sign {
-        -1
+fn class_for_compare(value: &BigNum) -> Class {
+    if value.is_nan {
+        Class::NotANumber
+    } else if value.is_infinity {
+        Class::Infinity {
+            negative: value.sign,
+        }
+    } else if value.digits.iter().all(|&digit| digit == 0) {
+        Class::Zero {
+            negative: value.sign,
+        }
     } else {
-        1
+        Class::Finite {
+            negative: value.sign,
+        }
     }
 }
 

@@ -10,6 +10,9 @@ pub mod decimal128;
 /// The decimal128 hardware path (N ≤ 34) is unaffected.
 pub mod decimal_n;
 
+mod literal;
+mod special;
+
 pub use decimal128::bits::{
     decode, encode_finite, encode_infinity, encode_qnan, D128Kind, D128Value, EXPONENT_BIAS,
     MAX_COEFFICIENT, MAX_EXPONENT, MIN_EXPONENT, NEG_INF, NEG_ZERO, POS_INF, POS_ZERO, QUIET_NAN,

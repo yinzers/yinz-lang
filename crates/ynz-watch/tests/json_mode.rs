@@ -36,9 +36,9 @@ fn collect_events(bytes: &[u8]) -> Vec<serde_json::Value> {
 }
 
 /// Make a minimal compilable WatchDb and write the file to disk (rebuild_one reads from disk).
-fn make_valid_db(path: &str) -> (ynz_watch::db::WatchDb, PathBuf) {
+fn make_valid_db(path: &std::path::Path) -> (ynz_watch::db::WatchDb, PathBuf) {
     let src = "function entrypoint() -> Nothing { print(`hello`) }\n";
-    let p = PathBuf::from(path);
+    let p = path.to_path_buf();
     // Write to disk so rebuild_one's fs::read_to_string succeeds.
     std::fs::write(&p, src).expect("could not write test fixture");
     let db = init_db(&[WatchSourceFile {
@@ -133,16 +133,17 @@ emitted_event_case!(
 
 /// Run one headless check-only rebuild of `source_on_disk` through `rebuild_one_with_emitter`
 /// and return every JSON event it emitted.
-fn rebuild_events(path: &str, source_on_disk: &str, out_dir_name: &str) -> Vec<serde_json::Value> {
+fn rebuild_events(file_name: &str, source_on_disk: &str) -> Vec<serde_json::Value> {
+    let project_directory = tempfile::tempdir().expect("create project directory");
     let shared = Arc::new(Mutex::new(Vec::<u8>::new()));
     let mut emitter_box = JsonEmitter::new_writer(CaptureBuf(Arc::clone(&shared)));
 
     // The db starts valid; rebuild_one_with_emitter reads the (possibly broken) text from disk.
-    let (mut db, path) = make_valid_db(path);
+    let (mut db, path) = make_valid_db(&project_directory.path().join(file_name));
     std::fs::write(&path, source_on_disk).expect("could not write test fixture");
 
-    let out_dir = std::env::temp_dir().join(out_dir_name);
-    let _ = std::fs::create_dir_all(&out_dir);
+    let out_dir = project_directory.path().join("out");
+    std::fs::create_dir_all(&out_dir).expect("create output directory");
 
     let mut current_child = None;
     let _ = rebuild_one_with_emitter(
@@ -157,7 +158,6 @@ fn rebuild_events(path: &str, source_on_disk: &str, out_dir_name: &str) -> Vec<s
         true, // no_clear: tests run headless
     );
 
-    let _ = std::fs::remove_dir_all(&out_dir);
     let bytes = shared.lock().unwrap().clone();
     collect_events(&bytes)
 }
@@ -166,9 +166,8 @@ fn rebuild_events(path: &str, source_on_disk: &str, out_dir_name: &str) -> Vec<s
 #[test]
 fn successful_rebuild_emits_build_start_then_build_end_ok() {
     let events = rebuild_events(
-        "/tmp/json_mode_ok_test.ynz",
+        "json_mode_ok_test.ynz",
         "function entrypoint() -> Nothing { print(`hello`) }\n",
-        "ynz-watch-json-test",
     );
 
     let types: Vec<&str> = events
@@ -198,9 +197,8 @@ fn successful_rebuild_emits_build_start_then_build_end_ok() {
 #[test]
 fn failing_rebuild_emits_structured_diagnostic_events() {
     let events = rebuild_events(
-        "/tmp/json_mode_diagnostic_test.ynz",
+        "json_mode_diagnostic_test.ynz",
         "function entrypoint() -> Nothing {\n    unknownIdent\n}\n",
-        "ynz-watch-json-diag-test",
     );
 
     let first = events
