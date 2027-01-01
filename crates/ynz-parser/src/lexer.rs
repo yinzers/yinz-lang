@@ -787,28 +787,7 @@ impl<'src> Lexer<'src> {
     /// comes first. This avoids the cascade of "word is undefined" errors that
     /// result from stopping at the first `\n` and re-lexing the rest as code.
     fn lex_double_quote_error(&mut self, start: usize) {
-        self.pos += 1; // skip opening `"`
-        let mut last_was_newline = false;
-        loop {
-            if self.pos >= self.src.len() {
-                break;
-            }
-            let b = self.src[self.pos];
-            if b == b'"' {
-                self.pos += 1; // skip closing `"`
-                break;
-            }
-            if b == b'\n' {
-                if last_was_newline {
-                    // Two consecutive newlines = blank line = block boundary; stop here.
-                    break;
-                }
-                last_was_newline = true;
-            } else {
-                last_was_newline = false;
-            }
-            self.pos += 1;
-        }
+        self.skip_wrong_quoted_string(b'"', WrongQuoteRecovery::StopAtBlankLine);
         self.diags.push(Diagnostic::error(
             SourceSpan::new(self.file, start, start + 1),
             "Double-quoted strings don't exist in Yinz.",
@@ -816,24 +795,11 @@ impl<'src> Lexer<'src> {
             "Yinz has one string form — backtick-quoted strings. They always support \
              interpolation and span multiple lines without extra syntax.",
         ));
-        // Emit an empty BacktickString so the parser sees a string token and can recover.
         self.push_token(Token::BacktickString(vec![]), start, self.pos);
     }
 
-    /// Single-quoted strings are not valid Yinz syntax. Mirrors lex_double_quote_error:
-    /// consumes the whole `'...'` content for recovery, emits one teaching diagnostic,
-    /// produces an empty BacktickString token so the parser sees a string and doesn't cascade.
     fn lex_single_quote_error(&mut self, start: usize) {
-        self.pos += 1; // skip opening `'`
-        while self.pos < self.src.len()
-            && self.src[self.pos] != b'\''
-            && self.src[self.pos] != b'\n'
-        {
-            self.pos += 1;
-        }
-        if self.pos < self.src.len() && self.src[self.pos] == b'\'' {
-            self.pos += 1; // skip closing `'`
-        }
+        self.skip_wrong_quoted_string(b'\'', WrongQuoteRecovery::StopAtLineEnd);
         self.diags.push(Diagnostic::error(
             SourceSpan::new(self.file, start, self.pos),
             "Single-quoted strings don't exist in Yinz.",
@@ -842,6 +808,27 @@ impl<'src> Lexer<'src> {
              They support interpolation and span multiple lines without extra syntax.",
         ));
         self.push_token(Token::BacktickString(vec![]), start, self.pos);
+    }
+
+    fn skip_wrong_quoted_string(&mut self, quote: u8, recovery: WrongQuoteRecovery) {
+        self.pos += 1;
+        let mut last_was_newline = false;
+        while self.pos < self.src.len() {
+            let byte = self.src[self.pos];
+            if byte == quote {
+                self.pos += 1;
+                break;
+            }
+            if byte == b'\n' {
+                if recovery == WrongQuoteRecovery::StopAtLineEnd || last_was_newline {
+                    break;
+                }
+                last_was_newline = true;
+            } else {
+                last_was_newline = false;
+            }
+            self.pos += 1;
+        }
     }
 
     /// Entry point from `lex_one` — current position is at the opening `` ` ``.
@@ -1435,4 +1422,10 @@ const BINARY_INT_SPEC: RadixIntSpec = RadixIntSpec {
 
 fn strip_underscores(raw: &str) -> String {
     raw.chars().filter(|&c| c != '_').collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WrongQuoteRecovery {
+    StopAtBlankLine,
+    StopAtLineEnd,
 }
