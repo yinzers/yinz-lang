@@ -21,15 +21,6 @@ usage: union-codemod [--dry-run] [--lenient] [--mode ynz|markdown|rust] <file-or
 
   Files with parse errors are listed and left untouched.";
 
-const DIRECTORIES_NEVER_ENTERED: &[&str] = &[
-    ".git",
-    ".claude",
-    "target",
-    "node_modules",
-    "marketing",
-    "ynz-pascalcase-codemod",
-];
-
 const FILES_NEVER_REWRITTEN: &[&str] = &[
     "crates/ynz-lsp/tests/union_pipe_quick_fix.rs",
     "crates/ynz-parser/tests/union_or_syntax.rs",
@@ -38,7 +29,6 @@ const FILES_NEVER_REWRITTEN: &[&str] = &[
 fn main() -> ExitCode {
     let tool = Tool {
         rewriter: &union_pipes::UnionPipes,
-        directories_never_entered: DIRECTORIES_NEVER_ENTERED,
         files_never_rewritten: FILES_NEVER_REWRITTEN,
     };
     run_command_line(USAGE, &tool, false)

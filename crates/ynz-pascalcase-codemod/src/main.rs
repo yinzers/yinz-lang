@@ -40,18 +40,6 @@ usage: pascalcase-codemod [--dry-run] [--leftovers] [--lenient] [--mode ynz|mark
   Files with parse errors are listed and left untouched. Comments and strings in .ynz files
   are never renamed.";
 
-/// `ynz-pascalcase-codemod` is skipped because its tests hold old spellings on purpose.
-const DIRECTORIES_NEVER_ENTERED: &[&str] = &[
-    ".git",
-    ".claude",
-    "target",
-    "node_modules",
-    "marketing",
-    "ynz-pascalcase-codemod",
-];
-
-/// Repo-relative files never rewritten, for the same reason as `ynz-pascalcase-codemod` above:
-/// their tests hold old spellings on purpose.
 const FILES_NEVER_REWRITTEN: &[&str] = &[
     "crates/ynz-typeck/tests/builtin_type_names.rs",
     "crates/ynz-lsp/tests/old_builtin_type_name_quick_fix.rs",
@@ -60,7 +48,6 @@ const FILES_NEVER_REWRITTEN: &[&str] = &[
 fn main() -> ExitCode {
     let tool = Tool {
         rewriter: &OldBuiltinNames,
-        directories_never_entered: DIRECTORIES_NEVER_ENTERED,
         files_never_rewritten: FILES_NEVER_REWRITTEN,
     };
     run_command_line(USAGE, &tool, true)

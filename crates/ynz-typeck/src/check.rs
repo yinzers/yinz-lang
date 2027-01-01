@@ -13006,16 +13006,7 @@ impl<'b> Checker<'b> {
     ) {
         match scrutinee_ty {
             Type::Union { variants } => {
-                let valid: Vec<String> = variants
-                    .iter()
-                    .filter_map(|v| {
-                        if let Type::Shape { name } = v {
-                            Some(name.clone())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
+                let valid = shape_variant_names(variants);
                 // Record the variant name as referenced so an import used exclusively
                 // via `is TypeName` arm pattern is not flagged as unused.
                 if !type_path.name.is_empty() {
@@ -13086,16 +13077,7 @@ impl<'b> Checker<'b> {
         self.referenced_names.insert(type_path.name.clone());
         match scrutinee_ty {
             Type::Union { variants } => {
-                let variant_names: Vec<String> = variants
-                    .iter()
-                    .filter_map(|v| {
-                        if let Type::Shape { name } = v {
-                            Some(name.clone())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
+                let variant_names = shape_variant_names(variants);
                 if !variant_names.contains(&type_path.name) {
                     self.diags.push(Diagnostic::error(
                         type_path.span.clone(),
@@ -13544,6 +13526,16 @@ pub(crate) fn suspending_union_diagnostics_in_function(
 /// `number` for every precision), so a refusal that is about two precisions can tell them apart.
 ///
 /// Time: O(v) for v variants  Space: O(size of the type name)
+fn shape_variant_names(variants: &[Type]) -> Vec<String> {
+    variants
+        .iter()
+        .filter_map(|variant| match variant {
+            Type::Shape { name } => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn number_precision_name(ty: &Type) -> String {
     match ty {
         Type::Number { precision } if *precision != 34 => format!("Number<{precision}>"),

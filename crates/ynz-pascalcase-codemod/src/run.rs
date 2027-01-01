@@ -5,9 +5,17 @@ use std::sync::Mutex;
 use crate::yinz_source::{self, SourceRewriter};
 use crate::{markdown, rust_strings};
 
+const DIRECTORIES_NEVER_ENTERED: &[&str] = &[
+    ".git",
+    ".claude",
+    "target",
+    "node_modules",
+    "marketing",
+    "ynz-pascalcase-codemod",
+];
+
 pub struct Tool<'a> {
     pub rewriter: &'a dyn SourceRewriter,
-    pub directories_never_entered: &'a [&'a str],
     pub files_never_rewritten: &'a [&'a str],
 }
 
@@ -76,10 +84,7 @@ pub fn collect_files(
         let path = entry.path();
         let name = entry.file_name();
         if path.is_dir() {
-            if !tool
-                .directories_never_entered
-                .contains(&name.to_string_lossy().as_ref())
-            {
+            if !DIRECTORIES_NEVER_ENTERED.contains(&name.to_string_lossy().as_ref()) {
                 collect_files(tool, &path, wanted_mode, files);
             }
         } else if mode_of_extension(&path) == Some(wanted_mode) {
