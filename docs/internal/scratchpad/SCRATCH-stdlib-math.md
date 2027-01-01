@@ -49,9 +49,6 @@ math.sqrt(16)                       // 4
 math.cbrt(27)                       // 3
 math.min(3, 7, 2)                   // 2
 math.max(3, 7, 2)                   // 7
-math.sum([1, 2, 3, 4])              // 10
-math.average([1, 2, 3, 4])          // 2.5
-math.median([1, 2, 3, 4, 5])        // 3
 math.mod(10, 3)                     // 1
 math.gcd(12, 8)                     // 4
 math.lcm(4, 6)                      // 12
@@ -74,9 +71,9 @@ math.atan2(y, x)
 math.sinh(value)
 math.cosh(value)
 math.tanh(value)
-math.toRadians(degrees)             // 180 → π
-math.toDegrees(radians)             // π → 180
 ```
+
+Angles are in radians. Convert degrees with `convert.degrees(90).toRadians()` (see Unit Conversion).
 
 ---
 
@@ -112,8 +109,6 @@ math.negativeInfinity
 ## Statistics
 
 ```
-stats.mean(data)
-stats.median(data)
 stats.mode(data)
 stats.variance(data)
 stats.standardDeviation(data)
@@ -125,31 +120,33 @@ stats.normalize(data)               // normalize to 0-1 range
 stats.histogram(data, bins: 10)
 ```
 
+Sum, average and median are the `.sum()`, `.average()` and `.median()` collection methods (see `SCRATCH-stdlib-data.md`); `stats` does not repeat them.
+
 ---
 
 ## Linear Algebra
 
 ```
-matrix.from([[1, 2], [3, 4]])
-matrix.transpose()
-matrix.inverse()
-matrix.determinant()
-matrix.multiply(other)
-matrix.add(other)
-matrix.scale(factor)
-matrix.eigenvalues()
-matrix.eigenvectors()
-matrix.rank()
-matrix.trace()
+let grid = matrix.from([[1, 2], [3, 4]])
+grid.transpose()
+grid.inverse()
+grid.determinant()
+grid.multiply(other)
+grid.add(other)
+grid.scale(factor)
+grid.eigenvalues()
+grid.eigenvectors()
+grid.rank()
+grid.trace()
 matrix.identity(size)
 
-vector.from([1, 2, 3])
-vector.dot(other)
-vector.cross(other)
-vector.magnitude()
-vector.normalize()
-vector.angle(other)
-vector.project(onto)
+let arrow = vector.from([1, 2, 3])
+arrow.dot(other)
+arrow.cross(other)
+arrow.magnitude()
+arrow.normalize()
+arrow.angle(other)
+arrow.project(onto)
 ```
 
 ---
@@ -177,7 +174,6 @@ random.pick(array)
 random.shuffle(array)
 random.seed(value)
 random.gaussian(mean, stdDev)
-random.uuid()
 ```
 
 ---
@@ -225,6 +221,9 @@ let pressureAtmospheres = pressure.toAtmospheres()
 
 let angle = convert.radians(math.pi)
 let angleDegrees = angle.toDegrees()
+
+let rightAngle = convert.degrees(90)
+let rightAngleRadians = rightAngle.toRadians()
 ```
 
 ---

@@ -17,7 +17,7 @@ metadata:
 
 Standard library additions that support concurrency patterns:
 
-- `wait all(task1, task2, ...)` — wait for multiple background tasks at once
+- `wait all(task1, task2, ...)` — wait for multiple background tasks at once (a proposal: `IMP-concurrency.md` does not specify it yet)
 - Batch processing utilities for parallel loop patterns (design TBD)
 
 See [`docs/internal/implementation/IMP-concurrency.md`](../implementation/IMP-concurrency.md) for complete design decisions, rationale, and open questions.
