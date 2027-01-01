@@ -33,6 +33,23 @@ pub(super) fn fingerprint_of(
     }
 }
 
+pub(super) fn fingerprint_of_statements(
+    context: &LintContext<'_>,
+    statements: &[LintNode<'_>],
+) -> String {
+    let mut builder = Builder {
+        context,
+        text: String::new(),
+        local_numbers: HashMap::new(),
+        next_local_number: 0,
+        statement_count: 0,
+    };
+    for statement in statements {
+        builder.statement(statement);
+    }
+    builder.text
+}
+
 struct Builder<'context, 'source> {
     context: &'context LintContext<'source>,
     text: String,

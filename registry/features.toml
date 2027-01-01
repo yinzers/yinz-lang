@@ -2025,12 +2025,6 @@ why_template = "v0.3-M2 can only preserve function parameters across a `wait` po
 # v0.3-M2 wait-semantics teaching diagnostic templates
 
 [[diagnostic_template]]
-kind_name = "WaitOnNonMayBlockWarning"
-what_template = "This `wait` is redundant: `{callee_name}` does not suspend, so it has already finished when the next line runs."
-what_instead_template = "Remove the `wait` keyword and call `{call}` directly."
-why_template = "`wait` pauses this function until the call it is written on has finished, which only matters when that call can suspend (it calls `sleep`, or a function whose body contains `wait`). `{callee_name}` cannot suspend, so there is nothing to pause for. Leaving `wait` out also lets the compiler run this call alongside nearby calls that do not depend on it, when that is safe."
-
-[[diagnostic_template]]
 kind_name = "WaitOnNonCallExpression"
 what_template = "`wait` must be followed by a function call."
 what_instead_template = "Write `wait someFn()` to wait for `someFn` to complete."
@@ -2069,6 +2063,16 @@ kind_name = "OrInWhenArm"
 what_template = "An `is` line in a `when` takes one type, so `or` can't join {names} here."
 what_instead_template = "Write one line per case: {lines}."
 why_template = "Each line of a `when` says what to do for one case, and the compiler counts the lines to be sure no case is missing. Joining cases on one line is not supported."
+
+# v0.4 (card #4357): the teaching parse error for `=` inside an `if` or `while` condition, where an
+# assignment is a statement and cannot be a condition. `assignment-in-condition` is therefore an error
+# from the parser, not a `[[lint_rule]]`. The parser fills `keyword` (`if` or `while`), `target` (the
+# name written before `=`, or "the value") and `store_where`.
+[[diagnostic_template]]
+kind_name = "AssignmentInCondition"
+what_template = "This `{keyword}` condition uses `=`, which stores a value instead of asking a question."
+what_instead_template = "To compare, write `==`: change `{target} = ...` into `{target} == ...`. To change {target}, put the assignment `{target} = ...` on its own line {store_where}."
+why_template = "A condition is a yes/no question, and `=` does not answer one: it puts a new value into {target}. Writing `=` where `==` was meant is one of the easiest slips to make, so Yinz stops here and asks which one you meant instead of guessing."
 
 # UnawaitedSleepAsync — RETIRED by v0.3-M2 Phase 6 (transitive inference model).
 # Under the inference model, `sleep` without explicit `wait` is correct: the transitive
@@ -3554,6 +3558,89 @@ what_instead_template = "Write `Number<{suggested}>`, or any whole number from 1
 why_template = "A `Number<N>` value takes memory in proportion to N, and every calculation on it gets slower as N grows. Stopping N at 4096 keeps each value to about 1.7 KB and each calculation fast, and 4096 digits is far more than everyday math, money or physics needs."
 since = "v0.4"
 design_doc = "docs/internal/implementation/IMP-numeric-types.md"
+
+# v0.4 flow lints (card #4357). Tier 2 warnings for code that compiles but is probably not what
+# the author meant; `mutable-when-const-suffices` is Tier 3 because the compiler already treats
+# the `let` as a `const` (Auto-Promotion: a promotion's lint is a Tier 3 suggestion).
+[[lint_rule]]
+name = "shadowed-variables"
+severity = "warning"
+description = "A `let`, `const` or loop variable that declares a name already in use in an outer block or as a parameter, so the new one hides the old one until its block ends."
+what_template = "`{name}` is declared here, but {outer_kind} named `{name}` is already in use around this line, so the new `{name}` hides it until this block ends."
+what_instead_template = "Give this one a different name, for example `{suggestion}`, and use that name for the rest of this block.{reassign_hint}"
+why_template = "While both exist, `{name}` means one value before this block and a different value inside it. A reader, or you a month from now, can easily use the wrong one, and the compiler cannot tell which one you meant. Two different names keep every use pointing at the value you chose."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "mutable-when-const-suffices"
+severity = "suggestion"
+description = "A `let` whose value nothing ever reassigns, changes or lends out to be changed, which the compiler already treats as a `const`. Suggests writing `const` yourself."
+what_template = "`{name}` is written with `let`, but nothing in this function ever gives it a new value, changes it or lends it out to be changed, so the compiler already treats it as a `const`."
+what_instead_template = "Write `const` instead of `let`: `{rewritten_line}`. If you do need to change it later, keep `let`."
+why_template = "`const` tells a reader at a glance that the value stays the same for the whole function, so they never have to scan the lines below for a change. The compiler already makes the same choice, so the program runs the same in both cases."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "empty-error-handling"
+severity = "warning"
+description = "An `if (value.failed())` check whose block is empty, so a failure is noticed and then ignored."
+what_template = "`{checked}.failed()` checks for a failure, but the block under it is empty, so the failure is silently ignored."
+what_instead_template = "Put a line in the block that reacts to the failure, for example `print({checked}.message)`, or mark this function `errors` and return the failure to the caller. If all you need is a fallback value, delete the check and write `{checked}.or(<fallback>)`."
+why_template = "When nothing reacts to a failure, the program carries on as if the call had worked. The mistake then shows up later, far from its cause, with no message saying what went wrong."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "identical-branches"
+severity = "warning"
+description = "Every way through an `if` ends in the same lines: all cases of a `when` (with `else =>`) hold identical code, or an `if` that returns a value is followed by the same `return`."
+what_template = "{branches} exactly the same thing, so which way `{condition}` goes changes nothing."
+what_instead_template = "{fix}"
+why_template = "Whichever way the condition turns out, the same lines run. A reader has to work out what the condition was meant to decide, and a later edit to only one copy quietly makes the paths differ without anyone choosing that."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "constant-condition"
+severity = "warning"
+description = "An `if` or `while` whose condition is `true`, `false` or a `const` set to one of them, so one way through is decided before the program runs. `while (true)` is not reported, because an endless loop is written that way on purpose."
+what_template = "The condition `{condition}` is always {value}{reason}, so {consequence}."
+what_instead_template = "{fix}"
+why_template = "The answer is fixed before the program runs, so only one of the two ways can ever happen. Readers still have to read the other way and wonder when it could run."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "unnecessary-wait"
+severity = "warning"
+description = "A `wait` on a call that cannot suspend, so the call has already finished when the next line runs. The `wait` is redundant and fine to keep for clarity."
+what_template = "This `wait` is redundant: `{callee}` does not suspend, so it has already finished when the next line runs."
+what_instead_template = "Remove the `wait` keyword and call `{call}` directly."
+why_template = "`wait` pauses this function until the call it is written on has finished, which only matters when that call can suspend (it calls `sleep`, or a function whose body contains `wait`). `{callee}` cannot suspend, so there is nothing to pause for. Leaving `wait` out also lets the compiler run this call alongside nearby calls that do not depend on it, when that is safe."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "unreachable-after-return"
+severity = "warning"
+description = "Statements in the same block after a `return`, which never run."
+what_template = "This code will never run, because the `return` before it ends the function."
+what_instead_template = "{fix}"
+why_template = "{proof} Nothing after it in the same block can ever run, but everyone who reads this function still has to read those lines and keep them up to date."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
+
+[[lint_rule]]
+name = "dead-code"
+severity = "warning"
+description = "Statements the compiler can prove never run, because the statement before them never lets the block carry on: a `when` that covers every case and returns in each, or a `while (true)` loop."
+what_template = "This code will never run, because the code before it never lets this block carry on."
+what_instead_template = "{fix}"
+why_template = "{proof} So the lines after it can never run, but everyone who reads this function still has to read them and keep them up to date."
+since = "v0.4"
+design_doc = "docs/internal/implementation/IMP-linting.md"
 
 [[diagnostic_template]]
 kind_name = "WalkedCollectionRemovedFromInLoop"

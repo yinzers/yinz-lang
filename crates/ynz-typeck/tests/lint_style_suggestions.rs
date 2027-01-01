@@ -1,6 +1,9 @@
-use ynz_diagnostics::{Diagnostic, DiagnosticKind};
+mod built_lint_support;
+
+use built_lint_support::{assert_builds, lints_of_built_program};
+use ynz_diagnostics::Diagnostic;
 use ynz_parser::{CompilerDb, SourceFile};
-use ynz_typeck::{check_query, lint_query};
+use ynz_typeck::check_query;
 
 fn with_entrypoint(source: &str) -> String {
     if source.contains("function entrypoint") {
@@ -10,36 +13,7 @@ fn with_entrypoint(source: &str) -> String {
 }
 
 fn lints_named(rule_name: &str, source: &str) -> Vec<Diagnostic> {
-    let source = with_entrypoint(source);
-    let source = source.as_str();
-    let mut db = CompilerDb::default();
-    let source_file = SourceFile::new(&db, "style.ynz".to_string(), source.to_string());
-    db.register_source(source_file);
-    let check = check_query(&db, source_file);
-    assert!(
-        !check.diagnostics.has_errors(),
-        "the program must build for lints to run; program:\n{source}\ndiagnostics: {:#?}",
-        check.diagnostics
-    );
-    lint_query(&db, source_file)
-        .iter()
-        .filter(|lint| {
-            matches!(&lint.kind, Some(DiagnosticKind::LintRule { rule }) if *rule == rule_name)
-        })
-        .cloned()
-        .collect()
-}
-
-fn assert_builds(source: &str) {
-    let mut db = CompilerDb::default();
-    let source_file = SourceFile::new(&db, "builds.ynz".to_string(), source.to_string());
-    db.register_source(source_file);
-    let check = check_query(&db, source_file);
-    assert!(
-        !check.diagnostics.has_errors(),
-        "the program must build; program:\n{source}\ndiagnostics: {:#?}",
-        check.diagnostics
-    );
+    lints_of_built_program(rule_name, &with_entrypoint(source))
 }
 
 fn first_backticked_code(text: &str) -> &str {

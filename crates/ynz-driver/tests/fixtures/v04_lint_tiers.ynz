@@ -9,7 +9,7 @@ function early() -> Int {
 }
 
 function entrypoint() -> Nothing {
-  let total: Int = describe(`Ana`, 1, 2, 3, 4)
+  const total: Int = describe(`Ana`, 1, 2, 3, 4)
   print(total)
   print(early())
 }

@@ -1767,6 +1767,58 @@ impl<'a> Parser<'a> {
         Some(params)
     }
 
+    fn written_target(&self, first_token: usize, last_token_exclusive: usize) -> String {
+        let mut written = String::new();
+        for spanned in &self.tokens[first_token..last_token_exclusive] {
+            match &spanned.value {
+                Token::Identifier(name) => written.push_str(name),
+                Token::IntLit(value) => written.push_str(&value.to_string()),
+                Token::StringLit(_) | Token::BacktickString(_) | Token::NumberLit(_) => {
+                    written.push_str("...")
+                }
+                other => written.push_str(token_display(other)),
+            }
+        }
+        written
+    }
+
+    fn parse_condition(&mut self, keyword: &str) -> Expr {
+        let first_token = self.pos;
+        let condition = self.parse_expr(0);
+        if *self.peek() != Token::Eq {
+            return condition;
+        }
+        let target = self.written_target(first_token, self.pos);
+        let equals_sign = self.current_span();
+        self.advance();
+        let assigned_value = self.parse_expr(0);
+        let store_where = if keyword == "while" {
+            "before the loop, or inside it"
+        } else {
+            "before the `if`"
+        };
+        let vars = std::collections::HashMap::from([
+            ("keyword", keyword),
+            ("target", target.as_str()),
+            ("store_where", store_where),
+        ]);
+        let (what, what_instead, why) =
+            ynz_registry::diagnostic_template_parts("AssignmentInCondition", &vars)
+                .expect("registry missing diagnostic_template 'AssignmentInCondition'");
+        self.diags.push(Diagnostic::error(
+            equals_sign.clone(),
+            what,
+            what_instead,
+            why,
+        ));
+        let whole_assignment = SourceSpan::new(
+            self.file,
+            condition.span().start,
+            assigned_value.span().end.max(equals_sign.end),
+        );
+        Expr::Error(whole_assignment)
+    }
+
     /// Parse `if (cond) { body }` (simple).
     ///
     /// Disambiguation: after consuming `if (cond) {`, peek at the first token:
@@ -1786,7 +1838,7 @@ impl<'a> Parser<'a> {
             ));
         }
 
-        let cond = self.parse_expr(0);
+        let cond = self.parse_condition("if");
 
         if self.expect(&Token::RParen).is_none() {
             self.diags.push(Diagnostic::error(
@@ -2163,7 +2215,7 @@ impl<'a> Parser<'a> {
             ));
         }
 
-        let cond = self.parse_expr(0);
+        let cond = self.parse_condition("while");
 
         if self.expect(&Token::RParen).is_none() {
             self.diags.push(Diagnostic::error(
