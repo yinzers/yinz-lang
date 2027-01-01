@@ -509,8 +509,8 @@ reason = "Rust-specific type name — Yinz uses `Maybe<T>`"
 
 [[banned_jargon]]
 name = "Either"
-replacement = "`A | B` — a union type"
-reason = "Haskell jargon for tagged unions — Yinz uses `|` for union types"
+replacement = "`A or B` — a union type"
+reason = "Haskell jargon for tagged unions — Yinz writes union types with `or`"
 
 [[banned_jargon]]
 name = "exception"
@@ -1688,7 +1688,7 @@ why_template = "A task handle can send into its channel (`h.send(value)`) but ca
 # v0.3-M9 C1b (security): a union value reaching a slot that expects one of its variants. The
 # union is a 16-byte tagged envelope; the slot reads it as the bare variant, so the callee reads
 # the envelope's tag/data words as the variant's fields (a segfault whose read address the
-# value controls). `{value}` is the value as source text, `{union}` its type (`Tiny | Big`),
+# value controls). `{value}` is the value as source text, `{union}` its type (`Tiny or Big`),
 # `{variant}` the variant the slot expects, `{needs}` the slot ("`showBig` expects a `Big` here",
 # "this function must return a `Big`", "`b` is declared as `Big`").
 # Decided v0.3-M9 C1b: `git log --grep=UnionWhereVariantExpected`.
@@ -2053,6 +2053,22 @@ kind_name = "StatementNestingTooDeep"
 what_template = "Nesting too deep (max 256 levels of nested blocks)."
 what_instead_template = "Break this code into smaller functions — Yinz prefers small, focused functions over deeply nested `if`/`while`/`for` bodies anyway."
 why_template = "The compiler tracks one level of nesting at a time, and 256 levels is far more than real code needs — further nesting would crash the compiler. The limit stops both typos (like a code generator repeating an unclosed brace) and adversarial inputs."
+
+# Rendered by the parser (`crates/ynz-parser/src/union_syntax.rs`) where a `|` joins types.
+# `{union}` is the whole union rewritten with `or`.
+[[diagnostic_template]]
+kind_name = "UnionWrittenWithPipe"
+what_template = "`|` is not how Yinz writes \"one of these types\"."
+what_instead_template = "Write `{union}`."
+why_template = "In TypeScript and Python, `|` between types means \"one or the other\". Yinz writes that with the word `or`, so a type reads like a sentence: `{union}` is a value that is one of those types. A `|` between two numbers is still the bit operation."
+
+# Rendered by the parser where `or` joins two types on one `is` line of a `when`. `{names}` is the
+# listed types in prose ("`Circle` and `Square`"); `{lines}` the one-line-per-case rewrite.
+[[diagnostic_template]]
+kind_name = "OrInWhenArm"
+what_template = "An `is` line in a `when` takes one type, so `or` can't join {names} here."
+what_instead_template = "Write one line per case: {lines}."
+why_template = "Each line of a `when` says what to do for one case, and the compiler counts the lines to be sure no case is missing. Joining cases on one line is not supported."
 
 # UnawaitedSleepAsync — RETIRED by v0.3-M2 Phase 6 (transitive inference model).
 # Under the inference model, `sleep` without explicit `wait` is correct: the transitive

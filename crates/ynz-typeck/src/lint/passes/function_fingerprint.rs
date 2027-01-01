@@ -247,7 +247,9 @@ impl Builder<'_, '_> {
             LintNode::Is(check) => {
                 self.word("is");
                 self.expression(check.expression);
-                self.word(check.type_name);
+                for type_name in &check.type_names {
+                    self.word(type_name);
+                }
             }
             LintNode::InterpolatedString(string) => {
                 self.word("interpolated");

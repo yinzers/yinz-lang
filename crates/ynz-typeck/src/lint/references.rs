@@ -345,8 +345,10 @@ impl Collector {
             Expr::MethodCall { method, .. } => {
                 self.index.value_names.insert(method.clone());
             }
-            Expr::Is { ty, .. } => {
-                self.index.type_names.insert(ty.name.clone());
+            Expr::Is { types, .. } => {
+                for listed in types {
+                    self.index.type_names.insert(listed.name.clone());
+                }
             }
             Expr::Call(call) => {
                 for ty in call.type_args.iter().flatten() {

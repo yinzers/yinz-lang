@@ -19,6 +19,9 @@ pub struct TypePositions {
     /// Every identifier consumed as a type name: annotations, return types, shape fields,
     /// generic arguments, union members and `is` targets.
     pub type_names: Vec<SourceSpan>,
+    /// Every `|` the parser read where `or` joins types: between the variants of a union type
+    /// and inside an `is` list. The union codemod rewrites exactly these.
+    pub union_pipes: Vec<SourceSpan>,
     /// The callee of every call whose callee is a bare identifier (`channel<Int>(8)`,
     /// `range(0, 3)`). The callee may be a built-in type in call position or a function; the
     /// caller decides by name.

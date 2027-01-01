@@ -246,11 +246,7 @@ pub fn type_name(t: &Type) -> String {
             format!("background handle<{} errors>", type_name(result))
         }
         Type::Options { name } => name.clone(),
-        Type::Union { variants } => variants
-            .iter()
-            .map(type_name)
-            .collect::<Vec<_>>()
-            .join(" | "),
+        Type::Union { variants } => ynz_ast::join_union_variants(variants.iter().map(type_name)),
         Type::ErrorsCapable { inner } => format!("{} errors", type_name(inner)),
         Type::Sensitive { inner } => format!("sensitive {}", type_name(inner)),
     }

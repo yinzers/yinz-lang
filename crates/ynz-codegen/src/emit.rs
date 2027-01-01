@@ -25849,8 +25849,33 @@ fn lower_expr_node<'ctx>(
         Expr::Error(_) => Err("codegen: error node".to_string()),
 
         Expr::Is {
-            expr: inner, ty, ..
+            expr: inner,
+            types,
+            span,
+        } if types.len() > 1 => {
+            let one_check_per_name = types
+                .iter()
+                .map(|listed| Expr::Is {
+                    expr: inner.clone(),
+                    types: vec![listed.clone()],
+                    span: span.clone(),
+                })
+                .reduce(|so_far, next| Expr::BinOp {
+                    op: BinOpKind::Or,
+                    lhs: Box::new(so_far),
+                    rhs: Box::new(next),
+                    span: span.clone(),
+                })
+                .ok_or("codegen: `is` with no type names")?;
+            lower_expr(cg, &one_check_per_name)
+        }
+
+        Expr::Is {
+            expr: inner, types, ..
         } => {
+            let [ty] = &types[..] else {
+                return Err("codegen: `is` with no type names".to_string());
+            };
             let checked_ty = cg.resolve_type(&cg.expr_type(inner));
             let Type::Union { variants } = checked_ty else {
                 if !ynz_typeck::narrow::check_is_always_true(&checked_ty, &ty.name) {

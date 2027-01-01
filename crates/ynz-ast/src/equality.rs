@@ -291,9 +291,9 @@ fn normalize_expr(expr: Expr) -> Expr {
                 .collect(),
             span: zero_span(),
         },
-        Expr::Is { expr, ty, .. } => Expr::Is {
+        Expr::Is { expr, types, .. } => Expr::Is {
             expr: Box::new(normalize_expr(*expr)),
-            ty: normalize_type_path(ty),
+            types: types.into_iter().map(normalize_type_path).collect(),
             span: zero_span(),
         },
         Expr::InterpolatedString(parts, _) => Expr::InterpolatedString(

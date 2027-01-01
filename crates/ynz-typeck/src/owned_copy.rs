@@ -258,7 +258,7 @@ pub fn owned_copy_plan(ty: &Type) -> OwnedCopy {
             String::new(),
             "Check which one it is first, then copy that: `if (order is Delivery) { const \
              backup = order.copy() }`.",
-            "A value written with `|` could be either choice at this point in the program, and \
+            "A value with a union type could be either choice at this point in the program, and \
              each choice is a different size and a different set of fields. There is no single \
              set of bytes that copying could mean here.",
         )),

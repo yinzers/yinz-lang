@@ -51,6 +51,8 @@ const TEMPLATES_WITHOUT_A_VARIANT: &[&str] = &[
     "MapKeyNotStorableWideNumber",
     "MapKeyNotStorableSensitive",
     "WalkedCollectionRemovedFromInLoopMap",
+    "UnionWrittenWithPipe",
+    "OrInWhenArm",
 ];
 
 /// PRE-EXISTING variant-backed templates whose emit sites still hand-write their text
@@ -798,7 +800,7 @@ fn union_where_variant_expected_is_rendered_from_the_registry() {
         DiagnosticKind::UnionWhereVariantExpected,
         "shape Tiny { flag: Boolean }\n\
          shape Big { label: String }\n\
-         shape Thing = Tiny | Big\n\
+         shape Thing = Tiny or Big\n\
          function showBig(share b: Big) -> String { return b.label }\n\
          function entrypoint() -> Nothing {\n\
            let big: Big = { label: `hello` }\n\
@@ -871,7 +873,7 @@ fn union_where_variant_expected_base_suggestion_compiles() {
     assert_compiles(
         "shape Tiny { flag: Boolean }\n\
          shape Big { label: String }\n\
-         shape Thing = Tiny | Big\n\
+         shape Thing = Tiny or Big\n\
          function showBig(share b: Big) -> String { return b.label }\n\
          function entrypoint() -> Nothing {\n\
            let big: Big = { label: `hello` }\n\
@@ -892,8 +894,8 @@ fn union_where_variant_expected_for_a_field_read_asks_for_a_name_first() {
         "UnionWhereVariantExpectedNameIt",
         "shape Tiny { flag: Boolean }\n\
          shape Big { label: String }\n\
-         shape Thing = Tiny | Big\n\
-         shape Holder { inner: Tiny | Big }\n\
+         shape Thing = Tiny or Big\n\
+         shape Holder { inner: Tiny or Big }\n\
          function showBig(share b: Big) -> String { return b.label }\n\
          function entrypoint() -> Nothing {\n\
            let big: Big = { label: `hello` }\n\
@@ -917,8 +919,8 @@ fn union_where_variant_expected_for_a_field_read_suggestion_compiles() {
     assert_compiles(
         "shape Tiny { flag: Boolean }\n\
          shape Big { label: String }\n\
-         shape Thing = Tiny | Big\n\
-         shape Holder { inner: Tiny | Big }\n\
+         shape Thing = Tiny or Big\n\
+         shape Holder { inner: Tiny or Big }\n\
          function showBig(share b: Big) -> String { return b.label }\n\
          function entrypoint() -> Nothing {\n\
            let big: Big = { label: `hello` }\n\
@@ -937,7 +939,7 @@ const MAP_UNION_SOURCE: &str =
     "function takesTable(share table: Map<String, String>) -> String { return `ok` }\n\
      function entrypoint() -> Nothing {\n\
        let table: Map<String, String> = { `a`: `b` }\n\
-       let maybeTable: Map<String, String> | Nothing = table\n\
+       let maybeTable: Map<String, String> or Nothing = table\n\
        print(takesTable(maybeTable))\n\
      }";
 
@@ -951,7 +953,7 @@ fn union_where_variant_expected_for_a_union_with_no_shape_variant_suggests_no_is
         MAP_UNION_SOURCE,
         &[
             ("value", "maybeTable"),
-            ("union", "Map<String, String> | Nothing"),
+            ("union", "Map<String, String> or Nothing"),
             ("variant", "Map<String, String>"),
             ("needs", "`takesTable` expects a `Map<String, String>` here"),
             ("others", "`Nothing`"),
@@ -974,10 +976,10 @@ fn a_raw_pointer_union_suggestion_names_no_is_arm_and_no_tag_box() {
 fn a_raw_pointer_union_suggestion_compiles() {
     // The suggested code: let the receiving slot take the union.
     assert_compiles(
-        "function describeTable(share table: Map<String, String> | Nothing) -> String { return `ok` }\n\
+        "function describeTable(share table: Map<String, String> or Nothing) -> String { return `ok` }\n\
          function entrypoint() -> Nothing {\n\
            let table: Map<String, String> = { `a`: `b` }\n\
-           let maybeTable: Map<String, String> | Nothing = table\n\
+           let maybeTable: Map<String, String> or Nothing = table\n\
            print(describeTable(maybeTable))\n\
          }",
     );
@@ -985,7 +987,7 @@ fn a_raw_pointer_union_suggestion_compiles() {
 
 const INT_UNION_SOURCE: &str = "function takesInt(share number: Int) -> Int { return number }\n\
      function entrypoint() -> Nothing {\n\
-       let v: Int | String = 5\n\
+       let v: Int or String = 5\n\
        print(takesInt(v).toString())\n\
      }";
 
@@ -1039,9 +1041,9 @@ fn the_caret_label_of_a_non_shape_variant_names_no_is_check() {
 #[test]
 fn a_non_shape_variant_suggestion_compiles() {
     assert_compiles(
-        "function takesEither(share either: Int | String) -> String { return `ok` }\n\
+        "function takesEither(share either: Int or String) -> String { return `ok` }\n\
          function entrypoint() -> Nothing {\n\
-           let v: Int | String = 5\n\
+           let v: Int or String = 5\n\
            print(takesEither(v))\n\
          }",
     );
@@ -1057,7 +1059,7 @@ fn a_non_shape_variant_suggestion_compiles() {
 fn a_variant_the_union_box_cannot_hold_is_refused_with_its_registry_text() {
     // WHY: `Circle | Number` passed typeck and died in codegen as "a compiler bug".
     let preamble = "shape Circle { radius: Int }\n\
-                    function describe(share value: Circle | Number) -> String { return `ok` }\n";
+                    function describe(share value: Circle or Number) -> String { return `ok` }\n";
     assert_rendered(
         DiagnosticKind::UnionVariantNotStorable,
         &format!(
@@ -1081,7 +1083,7 @@ fn a_variant_the_union_box_cannot_hold_suggestion_compiles() {
     assert_compiles(
         "shape Circle { radius: Int }\n\
          shape Boxed { value: Number }\n\
-         function describe(share value: Circle | Boxed) -> String { return `ok` }\n\
+         function describe(share value: Circle or Boxed) -> String { return `ok` }\n\
          function entrypoint() -> Nothing {\n\
            let small: Number = 5.0\n\
            let boxed: Boxed = { value: small }\n\
@@ -1099,7 +1101,7 @@ fn a_shorter_number_in_a_wider_number_variant_is_refused_with_its_registry_text(
         "UnionVariantNotStorableNumberPrecision",
         DiagnosticKind::UnionVariantNotStorable,
         "shape Circle { radius: Int }\n\
-         function describe(share value: Circle | Number<40>) -> String { return `ok` }\n\
+         function describe(share value: Circle or Number<40>) -> String { return `ok` }\n\
          function entrypoint() -> Nothing {\n\
            let small: Number<10> = 5.0\n\
            print(describe(small))\n\
@@ -1118,7 +1120,7 @@ fn a_shorter_number_in_a_wider_number_variant_is_refused_with_its_registry_text(
 fn a_shorter_number_in_a_wider_number_variant_suggestion_compiles() {
     assert_compiles(
         "shape Circle { radius: Int }\n\
-         function describe(share value: Circle | Number<40>) -> String { return `ok` }\n\
+         function describe(share value: Circle or Number<40>) -> String { return `ok` }\n\
          function entrypoint() -> Nothing {\n\
            let amount: Number<40> = 5.0\n\
            print(describe(amount))\n\
@@ -1129,7 +1131,7 @@ fn a_shorter_number_in_a_wider_number_variant_suggestion_compiles() {
 fn suspending_union_let_program(bind: &str) -> String {
     format!(
         "shape Circle {{ name: String }}\n\
-             shape Mixed = Circle | Int\n\
+             shape Mixed = Circle or Int\n\
              function count() -> Int {{ wait sleep(1)\n return 4 }}\n\
              function entrypoint() -> Nothing {{\n\
                {bind}\n\
@@ -1157,14 +1159,14 @@ fn a_suspending_result_into_a_union_let_is_refused_with_its_registry_text() {
 #[test]
 fn a_suspending_result_into_a_union_let_suggestion_compiles() {
     assert_compiles(&suspending_union_let_program(
-        "let got = wait count()\n let m: Circle | Int = got",
+        "let got = wait count()\n let m: Circle or Int = got",
     ));
 }
 
 fn suspending_union_return_program(returned: &str) -> String {
     format!(
         "shape Circle {{ name: String }}\n\
-             shape Mixed = Circle | Int\n\
+             shape Mixed = Circle or Int\n\
              function count() -> Int {{ wait sleep(1)\n return 4 }}\n\
              function pick() -> Mixed {{ wait sleep(1)\n {returned} }}\n\
              function entrypoint() -> Nothing {{\n\
@@ -1463,11 +1465,11 @@ fn background_union_program(callee: &str, argument: &str) -> String {
     format!(
         "shape Circle {{ radius: Float }}\n\
              shape Tag {{ name: String }}\n\
-             shape Holder {{ choice: Circle | Tag }}\n\
+             shape Holder {{ choice: Circle or Tag }}\n\
              {callee}\n\
              function entrypoint() -> Nothing {{\n\
                let tag: Tag = {{ name: `boxed` }}\n\
-               let choice: Circle | Tag = tag\n\
+               let choice: Circle or Tag = tag\n\
                let other: Tag = {{ name: `kept` }}\n\
                let holder: Holder = {{ choice: other }}\n\
                background eat({argument})\n\
@@ -1496,7 +1498,7 @@ fn background_union_to_generic_parameter_is_rendered_from_the_registry() {
 #[test]
 fn background_union_suggestion_declaring_the_union_type_compiles() {
     assert_compiles(&background_union_program(
-        "function eat(held: Circle | Tag) -> Nothing { print(`ate`) }",
+        "function eat(held: Circle or Tag) -> Nothing { print(`ate`) }",
         "choice",
     ));
 }
@@ -1837,7 +1839,7 @@ fn generic_union_bound_program(return_type: &str) -> String {
              function carry<T>(give item: T) -> {return_type} {{ return item }}\n\
              function entrypoint() -> Nothing {{\n\
                let big: Big = {{ label: `hello` }}\n\
-               let choice: Big | Tiny = big\n\
+               let choice: Big or Tiny = big\n\
                let got = carry(choice)\n\
                print(`done`)\n\
              }}"
@@ -1859,7 +1861,7 @@ fn generic_union_bound_out_of_order_is_rendered_for_a_nothing_first_return() {
             ("declared", "Nothing | T"),
             ("instance", "Nothing | Big | Tiny"),
             ("before", "Nothing"),
-            ("reordered", "T | Nothing"),
+            ("reordered", "T or Nothing"),
             ("first", "Big"),
         ],
     );
@@ -1887,7 +1889,7 @@ fn generic_union_bound_out_of_order_is_rendered_for_a_variant_first_return() {
 // bug: the WHAT-INSTEAD of GenericUnionBoundOutOfOrder names code that does not compile, so typeck teaches a fix it refuses | tier: Low
 #[test]
 fn generic_union_bound_out_of_order_suggestion_with_nothing_second_compiles() {
-    assert_compiles(&generic_union_bound_program("T | Nothing"));
+    assert_compiles(&generic_union_bound_program("T or Nothing"));
 }
 
 // bug: the WHAT-INSTEAD of GenericUnionBoundOutOfOrder names code that does not compile, so typeck teaches a fix it refuses | tier: Low

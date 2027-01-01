@@ -85,6 +85,13 @@ pub fn code_action_response(
                 old_name,
                 state.encoding,
             ),
+            DiagnosticKind::UnionWrittenWithPipe => Some(build_union_pipe_action(
+                uri,
+                text,
+                &table,
+                diag,
+                state.encoding,
+            )),
             DiagnosticKind::NotDefined => {
                 let name = text
                     .get(diag.span.start..diag.span.end.min(text.len()))
@@ -191,6 +198,22 @@ fn build_old_builtin_type_name_action(
         diag_range,
         new_name.to_string(),
     ))
+}
+
+fn build_union_pipe_action(
+    uri: &Url,
+    text: &str,
+    table: &LineTable,
+    diag: &ynz_diagnostics::Diagnostic,
+    encoding: crate::capabilities::PositionEncoding,
+) -> CodeAction {
+    let diag_range = table.span_to_range(text, diag.span.start, diag.span.end, encoding);
+    quick_fix(
+        "Write `or` instead of `|`".to_string(),
+        uri,
+        diag_range,
+        "or".to_string(),
+    )
 }
 
 /// Build a quick-fix for a `BannedJargon` diagnostic.

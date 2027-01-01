@@ -165,6 +165,10 @@ pub enum DiagnosticKind {
     OldBuiltinTypeName {
         old_name: String,
     },
+    /// `|` written between types where Yinz writes `or`; the LSP quick-fix swaps it for `or`.
+    UnionWrittenWithPipe,
+    /// `or` joining two types on one `is` line of a `when`.
+    OrInWhenArm,
     /// An imported name is never referenced in the file.
     UnusedImport {
         name: String,
@@ -232,6 +236,8 @@ impl DiagnosticKind {
             DiagnosticKind::BannedKeyword { .. } => "BannedKeyword",
             DiagnosticKind::BannedJargon { .. } => "BannedJargon",
             DiagnosticKind::OldBuiltinTypeName { .. } => "OldBuiltinTypeName",
+            DiagnosticKind::UnionWrittenWithPipe => "UnionWrittenWithPipe",
+            DiagnosticKind::OrInWhenArm => "OrInWhenArm",
             DiagnosticKind::UnusedImport { .. } => "unused-imports",
             DiagnosticKind::LintRule { rule } => rule,
         }
@@ -348,6 +354,8 @@ impl DiagnosticKind {
                     None => format!("`{old_name}` is not a type name"),
                 }
             }
+            DiagnosticKind::UnionWrittenWithPipe => "write `or`".to_string(),
+            DiagnosticKind::OrInWhenArm => "one `is` line per case".to_string(),
             DiagnosticKind::UnusedImport { name } => format!("`{name}` never used"),
             DiagnosticKind::LintRule { rule } => format!("lint: {rule}"),
         }

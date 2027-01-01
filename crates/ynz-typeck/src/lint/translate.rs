@@ -333,9 +333,9 @@ pub(super) fn from_expr(expr: &Expr) -> LintNode<'_> {
                 .collect(),
             span,
         }),
-        Expr::Is { expr, ty, span } => LintNode::Is(IsNode {
+        Expr::Is { expr, types, span } => LintNode::Is(IsNode {
             expression: ExprRef(expr),
-            type_name: &ty.name,
+            type_names: types.iter().map(|listed| listed.name.as_str()).collect(),
             span,
         }),
         Expr::InterpolatedString(parts, span) => {

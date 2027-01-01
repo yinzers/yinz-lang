@@ -24,6 +24,9 @@ impl LintPass for PreferNoRedundantIs {
         let LintNode::Is(check) = node else {
             return;
         };
+        let [checked_variant] = check.type_names[..] else {
+            return;
+        };
         let checked_span = check.expression.span();
         let Some(checked_type) = context
             .analyses()
@@ -32,13 +35,13 @@ impl LintPass for PreferNoRedundantIs {
         else {
             return;
         };
-        if !check_is_always_true(checked_type, check.type_name) {
+        if !check_is_always_true(checked_type, checked_variant) {
             return;
         }
         let Some(checked) = context.source_text(checked_span) else {
             return;
         };
-        let vars = HashMap::from([("checked", checked), ("variant", check.type_name)]);
+        let vars = HashMap::from([("checked", checked), ("variant", checked_variant)]);
         context.report(PREFER_NO_REDUNDANT_IS, check.span, &vars);
     }
 }

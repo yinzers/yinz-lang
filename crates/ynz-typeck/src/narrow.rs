@@ -292,11 +292,19 @@ impl Known {
 
 pub fn facts_of_condition(cond: &Expr) -> ConditionFacts {
     match cond {
-        Expr::Is { expr, ty, .. } => match expr.as_ref() {
-            Expr::Ident(binding, _) if !ty.name.is_empty() => ConditionFacts {
-                when_true: Known::about(binding, VariantFact::is_variant(&ty.name)),
-                when_false: Known::about(binding, VariantFact::is_not_variant(&ty.name)),
-            },
+        Expr::Is { expr, types, .. } => match expr.as_ref() {
+            Expr::Ident(binding, _) => types
+                .iter()
+                .filter(|listed| !listed.name.is_empty())
+                .map(|listed| ConditionFacts {
+                    when_true: Known::about(binding, VariantFact::is_variant(&listed.name)),
+                    when_false: Known::about(binding, VariantFact::is_not_variant(&listed.name)),
+                })
+                .reduce(|so_far, next| ConditionFacts {
+                    when_true: so_far.when_true.either(&next.when_true),
+                    when_false: so_far.when_false.both(&next.when_false),
+                })
+                .unwrap_or_default(),
             _ => ConditionFacts::default(),
         },
         Expr::UnaryOp {
@@ -376,10 +384,10 @@ mod tests {
     fn is_check(binding: &str, variant: &str) -> Expr {
         Expr::Is {
             expr: Box::new(Expr::Ident(binding.to_string(), span())),
-            ty: TypePath {
+            types: vec![TypePath {
                 name: variant.to_string(),
                 span: span(),
-            },
+            }],
             span: span(),
         }
     }
@@ -403,10 +411,10 @@ mod tests {
 
     fn evaluate(cond: &Expr, held: &[&str; 2]) -> bool {
         match cond {
-            Expr::Is { expr, ty, .. } => match expr.as_ref() {
+            Expr::Is { expr, types, .. } => match expr.as_ref() {
                 Expr::Ident(binding, _) => {
                     let index = BINDINGS.iter().position(|name| name == binding).unwrap();
-                    held[index] == ty.name
+                    types.iter().any(|listed| held[index] == listed.name)
                 }
                 other => panic!("test conditions only test identifiers, got {other:?}"),
             },

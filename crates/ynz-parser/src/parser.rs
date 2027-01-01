@@ -30,6 +30,9 @@ use ynz_diagnostics::{Diagnostic, DiagnosticBucket, SourceSpan};
 use crate::out_of_precision_literal::out_of_precision_literal_error;
 use crate::token::{Spanned, Token};
 use crate::type_positions::{ConstantReadReceiver, TypePositions};
+use crate::union_syntax::{
+    names_a_listed_type, or_in_when_arm_error, pipe_union_error, type_tokens_as_yinz_source,
+};
 
 pub struct Parser<'a> {
     file: &'a str,
@@ -81,6 +84,12 @@ impl<'a> Parser<'a> {
     /// The recorded type positions, or `None` when recording was never turned on.
     pub fn take_type_positions(&mut self) -> Option<TypePositions> {
         self.type_positions.take()
+    }
+
+    fn record_union_pipe(&mut self, span: &SourceSpan) {
+        if let Some(positions) = &mut self.type_positions {
+            positions.union_pipes.push(span.clone());
+        }
     }
 
     fn record_type_name(&mut self, span: &SourceSpan) {
@@ -926,18 +935,27 @@ impl<'a> Parser<'a> {
     /// generic-nesting cap.
     fn parse_type_at_depth(&mut self, depth: u8) -> Type {
         let start = self.current_span().start;
+        let first_token = self.pos;
         let first = self.parse_type_with_depth(depth);
 
-        // `|` in type position = union type (not bitwise-OR which is expr-position only).
-        // Collect remaining variants until no more `|`.
-        if !matches!(self.peek(), Token::Pipe) {
+        if !matches!(self.peek(), Token::Or | Token::Pipe) {
             return first;
         }
         let mut variants = vec![first];
-        while matches!(self.peek(), Token::Pipe) {
-            self.advance(); // consume `|`
+        let mut first_pipe: Option<SourceSpan> = None;
+        while matches!(self.peek(), Token::Or | Token::Pipe) {
+            if matches!(self.peek(), Token::Pipe) {
+                let pipe_span = self.current_span();
+                self.record_union_pipe(&pipe_span);
+                first_pipe.get_or_insert(pipe_span);
+            }
+            self.advance();
             let next = self.parse_type_with_depth(depth);
             variants.push(next);
+        }
+        if let Some(pipe_span) = first_pipe {
+            let union_with_or = type_tokens_as_yinz_source(&self.tokens[first_token..self.pos]);
+            self.diags.push(pipe_union_error(pipe_span, &union_with_or));
         }
         let end = self.current_span().start;
         Type::Union {
@@ -2009,6 +2027,7 @@ impl<'a> Parser<'a> {
                 ));
                 String::new()
             };
+            self.skip_or_joined_arm_names(&type_name);
             let arrow_span = self.current_span();
             let _ = self.expect(&Token::FatArrow);
             let body = self.parse_arm_body();
@@ -2074,6 +2093,29 @@ impl<'a> Parser<'a> {
             body,
             arrow_span,
         }
+    }
+
+    fn skip_or_joined_arm_names(&mut self, first_name: &str) {
+        if !matches!(self.peek(), Token::Or)
+            || !names_a_listed_type(self.peek_ahead(1), self.peek_ahead(2))
+        {
+            return;
+        }
+        let first_or_span = self.current_span();
+        let mut listed_names = vec![first_name.to_string()];
+        while matches!(self.peek(), Token::Or)
+            && names_a_listed_type(self.peek_ahead(1), self.peek_ahead(2))
+        {
+            self.advance(); // consume `or`
+            if let Token::Identifier(name) = self.peek().clone() {
+                let name_span = self.current_span();
+                self.record_type_name(&name_span);
+                listed_names.push(name);
+                self.advance();
+            }
+        }
+        self.diags
+            .push(or_in_when_arm_error(first_or_span, &listed_names));
     }
 
     /// Parse the body of a `when` arm: either `{ stmts }` or a single statement.
@@ -2754,9 +2796,20 @@ impl<'a> Parser<'a> {
     }
 
     fn peek_is_arm_pattern(&self) -> bool {
-        matches!(self.peek(), Token::Is)
-            && matches!(self.peek_ahead(1), Token::Identifier(_))
-            && *self.peek_ahead(2) == Token::FatArrow
+        if !matches!(self.peek(), Token::Is) || !matches!(self.peek_ahead(1), Token::Identifier(_))
+        {
+            return false;
+        }
+        let mut after_names = 2;
+        while *self.peek_ahead(after_names) == Token::Or
+            && names_a_listed_type(
+                self.peek_ahead(after_names + 1),
+                self.peek_ahead(after_names + 2),
+            )
+        {
+            after_names += 2;
+        }
+        *self.peek_ahead(after_names) == Token::FatArrow
     }
 
     fn parse_is_check(&mut self, lhs: Expr) -> Expr {
@@ -2776,18 +2829,52 @@ impl<'a> Parser<'a> {
             ));
             String::new()
         };
-        let is_end = if ty_name.is_empty() {
+        let mut is_end = if ty_name.is_empty() {
             ty_span.start
         } else {
             ty_span.end
         };
+        let mut types = vec![TypePath {
+            name: ty_name,
+            span: ty_span,
+        }];
+        if !types[0].name.is_empty() {
+            self.continue_is_type_list(&mut types, &mut is_end);
+        }
         Expr::Is {
             expr: Box::new(lhs),
-            ty: TypePath {
-                name: ty_name,
-                span: ty_span,
-            },
+            types,
             span: SourceSpan::new(self.file, is_start, is_end),
+        }
+    }
+
+    fn continue_is_type_list(&mut self, types: &mut Vec<TypePath>, is_end: &mut usize) {
+        let mut first_pipe: Option<SourceSpan> = None;
+        while matches!(self.peek(), Token::Or | Token::Pipe)
+            && names_a_listed_type(self.peek_ahead(1), self.peek_ahead(2))
+        {
+            if matches!(self.peek(), Token::Pipe) {
+                let pipe_span = self.current_span();
+                self.record_union_pipe(&pipe_span);
+                first_pipe.get_or_insert(pipe_span);
+            }
+            self.advance();
+            let name_span = self.current_span();
+            let Token::Identifier(name) = self.peek().clone() else {
+                break;
+            };
+            self.record_type_name(&name_span);
+            self.advance();
+            *is_end = name_span.end;
+            types.push(TypePath {
+                name,
+                span: name_span,
+            });
+        }
+        if let Some(pipe_span) = first_pipe {
+            let union_with_or =
+                ynz_ast::join_union_variants(types.iter().map(|listed| listed.name.as_str()));
+            self.diags.push(pipe_union_error(pipe_span, &union_with_or));
         }
     }
 
@@ -4532,7 +4619,7 @@ fn token_as_keyword_name(tok: &Token) -> Option<&'static str> {
     }
 }
 
-fn token_display(tok: &Token) -> &str {
+pub(crate) fn token_display(tok: &Token) -> &str {
     match tok {
         Token::Function => "function",
         Token::Identifier(_) => "identifier",

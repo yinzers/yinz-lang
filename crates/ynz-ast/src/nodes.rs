@@ -540,7 +540,9 @@ pub enum Expr {
     },
 
     // test-ratchet: M6 adds Is for `expr is TypeName` type-narrowing condition form.
-    /// Type-narrowing predicate: `x is Circle`.
+    /// Type-narrowing predicate: `x is Circle`, or `x is Circle or Square` for "either".
+    ///
+    /// `types` is never empty; each entry is one listed name in source order.
     ///
     /// Used in if-condition position: `if (x is Circle) { ... }`.
     /// Inside the then-block, `x` is narrowed to `Circle`. Typeck validates
@@ -549,7 +551,7 @@ pub enum Expr {
     /// bindings do NOT shadow the type lookup.
     Is {
         expr: Box<Expr>,
-        ty: TypePath,
+        types: Vec<TypePath>,
         span: SourceSpan,
     },
 

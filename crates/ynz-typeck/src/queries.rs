@@ -1074,7 +1074,7 @@ function fib(n: Int) -> Int {
     // Case bug: a host whose result a caller stores straight into a union slot is promoted, and the pausing call is then refused (a compile error that `--no-auto-parallel` does not give).
     promotion_case!(
         a_host_bound_straight_into_a_union_let_declines,
-        source: [FIB, "shape Circle {\n    name: String\n}\nshape Mixed = Circle | Int\nfunction host() -> Int {\n    let a = fib(20)\n    let b = fib(21)\n    return a + b\n}\nfunction entrypoint() -> Nothing {\n    wait sleep(1)\n    let m: Mixed = host()\n    print(1)\n}\n"].concat(),
+        source: [FIB, "shape Circle {\n    name: String\n}\nshape Mixed = Circle or Int\nfunction host() -> Int {\n    let a = fib(20)\n    let b = fib(21)\n    return a + b\n}\nfunction entrypoint() -> Nothing {\n    wait sleep(1)\n    let m: Mixed = host()\n    print(1)\n}\n"].concat(),
         promoted: [],
         declined: ["host"]
     );
