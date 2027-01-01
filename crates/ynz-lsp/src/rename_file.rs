@@ -22,7 +22,7 @@ use salsa::Setter as _;
 use ynz_ast::nodes::Item;
 use ynz_parser::SourceFileRegistry as _;
 
-use crate::state::{import_path_for_file, uri_to_path, ServerState};
+use crate::state::{import_path_for_file, path_to_uri_or_unknown, uri_to_path, ServerState};
 
 /// Handle `workspace/didRenameFiles`.
 ///
@@ -77,12 +77,13 @@ pub fn did_rename_files(state: &mut ServerState, params: &RenameFilesParams) {
             }
 
             let owned;
-            let original: &str = if let Some(t) = state.open_documents.get(&uri_for_path(path)) {
-                t.as_str()
-            } else {
-                owned = sf.text(&state.db).to_string();
-                &owned
-            };
+            let original: &str =
+                if let Some(t) = state.open_documents.get(&path_to_uri_or_unknown(path)) {
+                    t.as_str()
+                } else {
+                    owned = sf.text(&state.db).to_string();
+                    &owned
+                };
 
             let patched = patch_import_path(original, &parse.module, &old_import, &new_import);
             if patched == original {
@@ -94,7 +95,7 @@ pub fn did_rename_files(state: &mut ServerState, params: &RenameFilesParams) {
                 // Update salsa so queries see the fresh content immediately.
                 sf.set_text(&mut state.db).to(patched.clone());
                 // Update open document buffer if the file is open.
-                if let Some(buf) = state.open_documents.get_mut(&uri_for_path(path)) {
+                if let Some(buf) = state.open_documents.get_mut(&path_to_uri_or_unknown(path)) {
                     *buf = patched;
                 }
             }
@@ -157,11 +158,4 @@ fn patch_import_path(
         out.replace_range(start..end, new_import);
     }
     out
-}
-
-fn uri_for_path(path: &str) -> Url {
-    Url::from_file_path(path).unwrap_or_else(|_| {
-        Url::parse(&format!("file://{path}"))
-            .unwrap_or_else(|_| Url::parse("file:///unknown").expect("static fallback"))
-    })
 }
