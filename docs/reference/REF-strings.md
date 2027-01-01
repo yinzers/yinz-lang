@@ -48,22 +48,22 @@ shape Player {
 function entrypoint() -> Nothing {
   let name = `Patrick`
   let health = 90
-  let pos: Position = { x: 3, y: 4 }
+  let position: Position = { x: 3, y: 4 }
   let player: Player = { health: 80, score: 21 }
   let activeCount = 7
 
-  let msg = `Hello ${name}, you have ${health} HP`
-  let debug = `Player at (${pos.x}, ${pos.y}) with ${player.health} health`
+  let greeting = `Hello ${name}, you have ${health} HP`
+  let location = `Player at (${position.x}, ${position.y}) with ${player.health} health`
   let label = `Score: ${player.score * 2}`
   let status = `${activeCount} players active`
-  print(msg)
-  print(debug)
+  print(greeting)
+  print(location)
   print(label)
   print(status)
 }
 ```
 
-Any expression works inside `${}`. Each `${...}` works out its expression once, turns the result into text, and puts it in the string. If you write the same `${x}` twice, `x` is worked out twice.
+Any expression works inside `${}`. Each `${...}` works out its expression once, turns the result into text, and puts it in the string. If you write the same `${health}` twice, `health` is worked out twice.
 
 ---
 
@@ -243,15 +243,15 @@ To loop over what a person sees as one character (including emoji), use the grap
 
 ## Three ways to index — code point, byte, grapheme
 
-By default, `.get(n)` counts by **code point**. Two more functions count differently:
+By default, `.get(position)` counts by **code point**. Two more functions count differently:
 
 | Function | Counts by | Returns | Use when |
 |----------|-----------|---------|----------|
-| `.get(n)` | Code point | `String` (1 code point) | Most text work |
-| `.byteAt(n)` | Byte (the raw numbers a file stores, 0–255) | `Int` | Reading file formats and network data |
-| `.graphemeAt(n)` | Grapheme (one character as a person sees it) | `String` (1 grapheme) | Showing text, moving a cursor, emoji |
+| `.get(position)` | Code point | `String` (1 code point) | Most text work |
+| `.byteAt(position)` | Byte (the raw numbers a file stores, 0–255) | `Int` | Reading file formats and network data |
+| `.graphemeAt(position)` | Grapheme (one character as a person sees it) | `String` (1 grapheme) | Showing text, moving a cursor, emoji |
 
-All three give the value itself and stop your task when the position is past the end. The message counts in the unit of the function you called: `.get(n)` in code points (as `.count()` does), `.byteAt(n)` in bytes (as `.byteCount()` does) and `.graphemeAt(n)` in graphemes (as `.graphemeCount()` does).
+All three give the value itself and stop your task when the position is past the end. The message counts in the unit of the function you called: `.get(position)` in code points (as `.count()` does), `.byteAt(position)` in bytes (as `.byteCount()` does) and `.graphemeAt(position)` in graphemes (as `.graphemeCount()` does).
 
 A *grapheme* is what a person sees as one character. Sometimes it is built from several code points, such as a letter plus an accent mark, or an emoji family made of several people joined together.
 
@@ -297,7 +297,7 @@ print(wholeFamily)
 
 ---
 
-## String methods
+## String functions
 
 ### Searching
 
@@ -351,20 +351,46 @@ You never need to think about this for ordinary comparisons.
 
 **Single quotes (`'...'`) are not string delimiters in Yinz:**
 
+```ynz error
+function entrypoint() -> Nothing {
+  print('hello world')
+}
 ```
-print('hello world')
-// COMPILE ERROR: Single-quoted strings don't exist in Yinz.
-// Use backtick strings instead: `` `hello world` ``
-// Yinz has one string form — backtick strings. They support interpolation and span multiple lines without extra syntax.
+
+The compiler stops with:
+
+```text
+Error: Single-quoted strings don't exist in Yinz.
+   ╭─[ main.ynz:2:9 ]
+   │
+ 2 │   print('hello world')
+   │         ──────┬──────
+   │               ╰──────── Use backtick strings instead: `` `hello world` ``
+   │
+   │ Note: Yinz has one string form — backtick strings. They support interpolation and span multiple lines without extra syntax.
+───╯
 ```
 
 **Double quotes (`"..."`) are also not valid:**
 
+```ynz error
+function entrypoint() -> Nothing {
+  print("hello world")
+}
 ```
-print("hello world")
-// COMPILE ERROR: Double-quoted strings don't exist in Yinz.
-// Use backtick strings instead: `` `hello` `` or `` `Hello ${name}` ``
-// Yinz has one string form — backtick-quoted strings. They always support interpolation and span multiple lines without extra syntax.
+
+The compiler stops with:
+
+```text
+Error: Double-quoted strings don't exist in Yinz.
+   ╭─[ main.ynz:2:9 ]
+   │
+ 2 │   print("hello world")
+   │         ┬
+   │         ╰── Use backtick strings instead: `` `hello` `` or `` `Hello ${name}` ``
+   │
+   │ Note: Yinz has one string form — backtick-quoted strings. They always support interpolation and span multiple lines without extra syntax.
+───╯
 ```
 
 Yinz has exactly one string form. You never have to choose between quote styles.

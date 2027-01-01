@@ -108,7 +108,7 @@ Error: Missing field `score` in `Player` construction.
 ────╯
 ```
 
-Writing the name before the braces, as in `let p = Player { ... }`, is NOT allowed. The type you write on the variable tells the compiler which shape the `{ ... }` value must match.
+Writing the name before the braces, as in `let player = Player { ... }`, is NOT allowed. The type you write on the variable tells the compiler which shape the `{ ... }` value must match.
 
 ---
 
@@ -429,12 +429,12 @@ shape DivResult {
   remainder: Int
 }
 
-function divmod(a: Int, b: Int) -> DivResult {
-  return { quotient: a / b, remainder: a % b }    // matches DivResult — valid
+function divideWithRemainder(dividend: Int, divisor: Int) -> DivResult {
+  return { quotient: dividend / divisor, remainder: dividend % divisor }    // matches DivResult — valid
 }
 
 function entrypoint() -> Nothing {
-  let result = divmod(17, 5)
+  let result = divideWithRemainder(17, 5)
   print(result.quotient)
   print(result.remainder)
 }
@@ -593,13 +593,13 @@ shape Bar {
 
 function entrypoint() -> Nothing {
   // Variable
-  let p: { x: Int, y: Int } = { x: 3, y: 4 }
+  let point: { x: Int, y: Int } = { x: 3, y: 4 }
 
   // Inside a generic type
   let steps: Fixed<{ minutes: Int }> = [{ minutes: 5 }, { minutes: 15 }]
 
   let bar: Bar = { symbol: `ABC`, spread: { bid: 5, ask: 6 } }
-  print(p.x)
+  print(point.x)
   print(steps.count())
   print(bar.spread.ask)
 }
@@ -619,8 +619,8 @@ Field access works the same as for named shapes:
 
 ```ynz
 function entrypoint() -> Nothing {
-  let p: { x: Int, y: Int } = { x: 3, y: 4 }
-  let total = p.x + p.y
+  let point: { x: Int, y: Int } = { x: 3, y: 4 }
+  let total = point.x + point.y
   print(total)    // prints 7
 }
 ```
@@ -637,9 +637,9 @@ Two inline shapes with the same fields are the same type, wherever they appear a
 
 ```ynz
 function entrypoint() -> Nothing {
-  let first: { a: Int, b: Int } = { a: 1, b: 2 }
-  let second: { b: Int, a: Int } = first    // OK — same fields, same type
-  print(second.a)
+  let first: { width: Int, height: Int } = { width: 1, height: 2 }
+  let second: { height: Int, width: Int } = first    // OK — same fields, same type
+  print(second.width)
 }
 ```
 
@@ -661,4 +661,4 @@ Use an inline shape when it is truly one-off — written and used in the same sm
 
 - **No `hidden` fields.** Hidden fields are file-private and require a named `shape` declaration.
 - **No `extends` or `follows`.** Inline shapes hold plain data only, so they can't share fields with a parent or follow a contract.
-- Named shapes and inline shapes with identical fields are **different types** and do not convert to each other. If you annotate a variable `let x: Foo`, you cannot assign an `{ a: Int }` value to it even if `Foo` has exactly field `a: Int`.
+- Named shapes and inline shapes with identical fields are **different types** and do not convert to each other. If you annotate a variable `let size: Dimensions`, you cannot assign a `{ width: Int }` value to it even if `Dimensions` has exactly the field `width: Int`.

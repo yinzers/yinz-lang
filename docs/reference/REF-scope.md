@@ -21,19 +21,16 @@ Variables are block-scoped. A file holds declarations only (functions, shapes, i
 
 A variable lives only inside the block where it's declared. Once the block ends, the variable is gone:
 
-```
+```ynz error
 function process(condition: Boolean) -> Nothing {
-  let x = 10                         // lives for the whole function
+  let score = 10                     // lives for the whole function
 
   if (condition) {
-    let y = 20                       // lives only inside this if block
-    print(x + y)                     // fine — x is accessible from the outer scope
+    let bonus = 20                   // lives only inside this if block
+    print(score + bonus)             // fine — score is accessible from the outer scope
   }
 
-  print(y)
-  // COMPILE ERROR: `y` is not defined.
-  // not defined
-  // Check the spelling, or declare it: `let y = ...` — `y` has no declaration in scope. Declare it with `let y = ...` before using it, or check whether it's defined in a file you haven't imported yet.
+  print(bonus)
 }
 
 function entrypoint() -> Nothing {
@@ -41,19 +38,30 @@ function entrypoint() -> Nothing {
 }
 ```
 
+The compiler stops with:
+
+```text
+Error: `bonus` is not defined.
+   ╭─[ main.ynz:9:9 ]
+   │
+ 9 │   print(bonus)
+   │         ──┬──
+   │           ╰──── not defined
+   │
+   │ Note: Check the spelling, or declare it: `let bonus = ...` — `bonus` has no declaration in scope. Declare it with `let bonus = ...` before using it, or check whether it's defined in a file you haven't imported yet.
+───╯
+```
+
 A loop body is a block too. A variable declared inside it is new on each pass and is gone after the loop:
 
-```
+```ynz error
 function process(items: Array<Int>) -> Nothing {
   for (item in items) {
-    let nextItem = item + 1              // new variable each iteration
+    let nextItem = item + 1          // new variable each iteration
     print(nextItem)
   }
 
   print(nextItem)
-  // COMPILE ERROR: `nextItem` is not defined.
-  // not defined
-  // Check the spelling, or declare it: `let nextItem = ...` — `nextItem` has no declaration in scope. Declare it with `let nextItem = ...` before using it, or check whether it's defined in a file you haven't imported yet.
 }
 
 function entrypoint() -> Nothing {
@@ -62,7 +70,21 @@ function entrypoint() -> Nothing {
 }
 ```
 
-No variable hoisting. No surprises. See a `let`, know exactly where that variable lives.
+The compiler stops with:
+
+```text
+Error: `nextItem` is not defined.
+   ╭─[ main.ynz:7:9 ]
+   │
+ 7 │   print(nextItem)
+   │         ────┬───
+   │             ╰───── not defined
+   │
+   │ Note: Check the spelling, or declare it: `let nextItem = ...` — `nextItem` has no declaration in scope. Declare it with `let nextItem = ...` before using it, or check whether it's defined in a file you haven't imported yet.
+───╯
+```
+
+No surprises. See a `let`, know exactly where that variable lives, and you cannot use it before the line that declares it.
 
 ---
 
@@ -70,20 +92,33 @@ No variable hoisting. No surprises. See a `let`, know exactly where that variabl
 
 A `let` or `const` outside a function is a compile error:
 
-```
+```ynz error
 const maxRetries = 3
 
 function entrypoint() -> Nothing {
   print(maxRetries)
 }
-// COMPILE ERROR: Unexpected `const` at the top level.
-// Top-level code must be inside a `function`, `shape`, `import`, or `export` declaration.
-// Yinz programs are made of functions and shapes. Only declarations are allowed at the top level.
 ```
+
+The compiler stops at the first problem with:
+
+```text
+Error: Unexpected `const` at the top level.
+   ╭─[ main.ynz:1:1 ]
+   │
+ 1 │ const maxRetries = 3
+   │ ──┬──
+   │   ╰──── Top-level code must be inside a `function`, `shape`, `import`, or `export` declaration.
+   │
+   │ Note: Yinz programs are made of functions and shapes. Only declarations are allowed at the top level.
+───╯
+```
+
+More errors follow it, because `maxRetries` is never declared.
 
 To share a fixed value across a whole file, write a function that returns it:
 
-```
+```ynz
 function maxHealth() -> Int {
   return 100
 }
@@ -119,7 +154,7 @@ function entrypoint() -> Nothing {
 
 Export the function, then import it. A project with two files, `constants.ynz` and `entrypoint.ynz`:
 
-```
+```ynz
 // constants.ynz
 export function maxHealth() -> Int {
   return 100
@@ -130,7 +165,7 @@ export function apiUrl() -> String {
 }
 ```
 
-```
+```ynz excerpt
 // entrypoint.ynz
 import { maxHealth, apiUrl } from `constants`
 

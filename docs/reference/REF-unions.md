@@ -14,7 +14,7 @@ metadata:
 
 # Union Types
 
-A union type is a value that can be one of several different types. Each type in the union is called a *variant*.
+A union type is a value that can be one of several different types. Each shape listed after `or` is one of the shapes the union can hold.
 
 ---
 
@@ -49,13 +49,13 @@ Output:
 stored a figure
 ```
 
-`or` separates the variants. It reads as "Circle or Square or Triangle."
+`or` separates the shapes. It reads as "Circle or Square or Triangle."
 
 Put a shape value into a union with a `let` that names the union (`let figure: Figure = circle` above).
 
 ---
 
-## Checking which variant you have — `is` tells the compiler which kind
+## Checking which shape you have — `is` tells the compiler which kind
 
 ```ynz
 shape Circle {
@@ -103,7 +103,7 @@ Output:
 
 After `is Circle`, the compiler knows `figure` is a `Circle`. Use `.radius` directly — no conversion and no `.value`.
 
-A function that returns a value needs a `return` after the `if`, even when every variant has its own arm. The compiler does not count the arms as a return on every path.
+A `when` with an arm for every shape, each ending in `return`, counts as a return on every path. A chain of `if (figure is ...)` checks does not: the compiler still reports "some paths fall off the end without returning", so end the function with a `return` after the checks.
 
 ### Checking one type with `is` in the condition
 
@@ -192,7 +192,7 @@ Output:
 
 The right side of `or` knows the opposite: in `not (figure is Square) or figure.side > 2.0`, the `figure.side` part runs only when `figure` is a `Square`.
 
-After you store a value in `figure`, the compiler knows what `figure` holds from that line on. Store a plain `Square` and `figure` is a `Square` there, so `figure.side` works and `figure.radius` is an error that marks the assignment. Store a `Circle or Square` value and `figure` is a `Circle or Square` again, so you check it before reading a field. This also holds inside a loop: if any pass of the loop stores a new value, `figure` is a `Circle or Square` at the top of the loop and after it, and you check it again there. After an `if` or `match` in which one path stored a new value, `figure` is a `Circle or Square` too. If `figure` shouldn't change, declare it with `const`, so it can't be replaced.
+After you store a value in `figure`, the compiler knows what `figure` holds from that line on. Store a plain `Square` and `figure` is a `Square` there, so `figure.side` works and `figure.radius` is an error that marks the assignment. Store a `Circle or Square` value and `figure` is a `Circle or Square` again, so you check it before reading a field. This also holds inside a loop: if any pass of the loop stores a new value, `figure` is a `Circle or Square` at the top of the loop and after it, and you check it again there. After an `if` or `when` in which one path stored a new value, `figure` is a `Circle or Square` too. If `figure` shouldn't change, declare it with `const`, so it can't be replaced.
 
 To ask "is it either of these?", list the types after one `is`:
 
@@ -233,7 +233,7 @@ After `or`, a capitalised name that is not followed by a `.` continues the list.
 
 A `when` takes one type per `is` line. `is Circle or Square =>` is a compile error that asks for one `is` line per case.
 
-`is` narrows only when the check alone decides the type. `figure is Circle or other is Circle` does not, because either side could be the one that is true, so `figure.radius` is still refused inside it.
+`is` tells the compiler the type only when the check alone decides it. `figure is Circle or other is Circle` does not, because either side could be the one that is true, so `figure.radius` is still refused inside it.
 
 ---
 
@@ -278,7 +278,7 @@ Output:
 Admin: Ana
 ```
 
-`Admin` does NOT match `is User` in a union, even though `Admin extends User`. Each variant is always separate, so you can predict which line runs.
+`Admin` does NOT match `is User` in a union, even though `Admin extends User`. Each shape in the union is always separate, so you can predict which line runs.
 
 ---
 
@@ -331,7 +331,7 @@ read-only
 
 ---
 
-## A union is not one of its variants
+## A union is not one of its shapes
 
 A `Circle` can go where a `Figure` is expected. A `Figure` cannot go where a `Circle` is expected: it might hold a `Square`, so the compiler refuses it until an `is` arm has checked.
 
@@ -382,16 +382,16 @@ Error: `figure` is a `Circle or Square or Triangle` — it might hold any one of
 
 Inside `is Circle =>`, `figure` is a `Circle`, so `describeCircle(figure)` compiles there. This applies everywhere a value must have one exact type: arguments, `return`, annotated `let`, and shape fields.
 
-The suggestion changes with what can be checked. An `is` arm checks a name and names a shape variant, so:
+The suggestion changes with what can be checked. An `is` arm checks a name and names a shape, so:
 
 - A value that is not a name (`holder.inner`, `pick()`): the error asks you to bind it first, `let checked = holder.inner`, then check `checked`.
-- A variant that is not a shape (`Int`, `String`), or a union with no shape variant (`Map<String, String> or Nothing`): no `is` arm can name the variant, so the error suggests making the receiving function accept the union, or keeping the value as the variant from where it is created.
+- A type in the union that is not a shape (`Int`, `String`), or a union with no shape in it (`Map<String, String> or Nothing`): no `is` arm can name that type, so the error suggests making the receiving function accept the union, or keeping the value as that type from where it is created.
 
 ---
 
-## Every variant must be handled
+## Every shape must be handled
 
-When you use `when` on a union, you must cover every variant, or add an `else =>` line for the rest:
+When you use `when` on a union, you must cover every shape, or add an `else =>` line for the rest:
 
 ```ynz error
 shape Circle {
@@ -442,7 +442,7 @@ Error: Non-exhaustive union `when` — 1 variant is not handled: Triangle.
 ────╯
 ```
 
-A variant that is not a shape (`Int`, `String`, …) counts too: `is` arms name shape variants only, so for `Circle or Int` the missing `Int` is handled with `else =>`. `Nothing` is the one exemption: in `T or Nothing` a match with only the arms for `T` is complete, because no arm can name `Nothing` and skipping the absent case drops no data.
+A type in the union that is not a shape (`Int`, `String`, …) counts too: `is` arms name shapes only, so for `Circle or Int` the missing `Int` is handled with `else =>`. `Nothing` is the one exemption: in `T or Nothing` a `when` with only the arms for `T` is complete, because no arm can name `Nothing` and skipping the absent case drops no data.
 
 ---
 
@@ -477,4 +477,4 @@ Output:
 ok
 ```
 
-Use the word `or` between variants. Writing `Circle | Square` is a compile error that shows the same union written with `or`, and the editor offers a quick-fix. A `|` between two numbers is still the bit operation.
+Use the word `or` between shapes. Writing `Circle | Square` is a compile error that shows the same union written with `or`, and the editor offers a quick-fix. A `|` between two numbers is still the bit operation.

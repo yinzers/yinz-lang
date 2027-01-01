@@ -38,7 +38,7 @@ and    or    not
 
 ## Boolean operators
 
-```
+```ynz
 let active = true
 let verified = true
 let isAdmin = false
@@ -68,7 +68,7 @@ if (active and (isAdmin or isModerator) and not banned) {
 
 `and` and `or` stop early. `and` checks its right side only when the left side is true. `or` checks its right side only when the left side is false. A right side that needs the left side to be true is safe: `figure is Circle and figure.radius > 4.0`.
 
-`not` covers everything to its right up to the next `and` or `or`, so `not a == b` means `not (a == b)`. To use the result of `not` as one side of a comparison, put it in parentheses: `x == (not y)`.
+`not` covers everything to its right up to the next `and` or `or`, so `not active == verified` means `not (active == verified)`. To use the result of `not` as one side of a comparison, put it in parentheses: `active == (not verified)`.
 
 The symbols `&&`, `||` and `!` are not Yinz. Writing one is a compile error that tells you which word to use. `!=` still means "is not equal to".
 
@@ -80,7 +80,7 @@ A single `|` is the bit operation on numbers. Union types use the word `or`: `sh
 
 Bitwise operators work on the individual bits (the 0s and 1s) of a whole number. They are for permissions, flags, color channels and binary data formats:
 
-```
+```ynz
 let readFlag = 1
 let writeFlag = 2
 let value = 200
@@ -92,6 +92,12 @@ let toggled = value ^ mask           // bitwise xor — flip the bits set in mas
 let inverted = ~value                // bitwise not — flip every bit
 let doubled = value << 1             // shift left — move bits left, which doubles the number
 let halved = value >> 1              // shift right — move bits right, which halves the number
+print(combined)
+print(masked)
+print(toggled)
+print(inverted)
+print(doubled)
+print(halved)
 ```
 
 **Boolean and bitwise operators are separate:**
@@ -99,7 +105,7 @@ let halved = value >> 1              // shift right — move bits right, which h
 | Purpose | Operator | Example |
 |---------|----------|---------|
 | Boolean and | `and` | `if (active and verified)` |
-| Boolean or | `or` | `if (admin or mod)` |
+| Boolean or | `or` | `if (isAdmin or isModerator)` |
 | Boolean not | `not` | `if (not banned)` |
 | Bitwise and | `&` | `value & 0xFF` |
 | Bitwise or | `\|` | `readFlag \| writeFlag` |
@@ -109,7 +115,7 @@ let halved = value >> 1              // shift right — move bits right, which h
 | Shift right | `>>` | `value >> 1` |
 
 **Permissions example:**
-```
+```ynz
 const readPermission: Int = 1
 const writePermission: Int = 2
 const executePermission: Int = 4
@@ -118,6 +124,7 @@ let permissions = readPermission | writePermission     // 3 — has read and wri
 let canRead = (permissions & readPermission) != 0      // true — read is one of the permissions
 permissions = permissions | executePermission          // add execute
 permissions = permissions & ~writePermission           // remove write
+print(canRead)                                         // true
 print(permissions)                                     // 5
 ```
 
@@ -129,7 +136,7 @@ Put parentheses around `permissions & readPermission`. Without them, `!=` runs f
 
 `+=`, `-=`, `++` and `--` do not exist. Write the whole assignment out:
 
-```
+```ynz
 let score: Int = 1
 score = score + 5    // not `score += 5`
 score = score - 1    // not `score -= 1`
@@ -138,12 +145,26 @@ print(score)
 
 Writing `score += 5` is a compile error:
 
+```ynz error
+function entrypoint() -> Nothing {
+  let score: Int = 1
+  score += 5
+  print(score)
+}
 ```
-let score: Int = 1
-score += 5
-// COMPILE ERROR: `+=` is not supported in Yinz.
-// Use `x = x + n` instead.
-// Compound assignment and increment operators are not part of the Yinz language. Step-by-step assignment on its own line makes the intent explicit.
+
+The compiler stops with:
+
+```text
+Error: `+=` is not supported in Yinz.
+   ╭─[ main.ynz:3:9 ]
+   │
+ 3 │   score += 5
+   │         ─┬
+   │          ╰── Use `x = x + n` instead.
+   │
+   │ Note: Compound assignment and increment operators are not part of the Yinz language. Step-by-step assignment on its own line makes the intent explicit.
+───╯
 ```
 
 The other three give the same kind of message with their own first line and fix:
@@ -162,7 +183,7 @@ There is one assignment operator: `=`. Every change to a variable is written out
 
 Precedence is the order in which operators run when a line has more than one. The ones higher in this list run first, as in school math:
 
-```
+```text
 1.  ()                   // parentheses
 2.  ~                    // bitwise not (a minus sign in front of a value sits at this level too)
 3.  *  /  %              // multiply, divide, remainder
@@ -180,7 +201,7 @@ Precedence is the order in which operators run when a line has more than one. Th
 
 When in doubt, add parentheses. `and` runs before `or`, so `isAdmin or isMember and hasTicket` means `isAdmin or (isMember and hasTicket)`:
 
-```
+```ynz
 let isAdmin = false
 let isMember = true
 let hasTicket = true
@@ -190,13 +211,27 @@ print(canEnter)    // true
 
 Bitwise `&` runs after `!=`, so a missing pair of parentheses is a compile error:
 
+```ynz error
+function entrypoint() -> Nothing {
+  let permissions: Int = 3
+  let readPermission: Int = 1
+  let canRead = permissions & readPermission != 0
+  print(canRead)
+}
 ```
-let permissions: Int = 3
-let readPermission: Int = 1
-let canRead = permissions & readPermission != 0
-// COMPILE ERROR: `&` cannot be used with `Int` and `Boolean`.
-// Check that both sides have the same type.
-// Yinz does not convert between types automatically. Both sides of an expression must have the same type.
+
+The compiler stops with:
+
+```text
+Error: `&` cannot be used with `Int` and `Boolean`.
+   ╭─[ main.ynz:4:17 ]
+   │
+ 4 │   let canRead = permissions & readPermission != 0
+   │                 ────────────────┬────────────────
+   │                                 ╰────────────────── Check that both sides have the same type.
+   │
+   │ Note: Yinz does not convert between types automatically. Both sides of an expression must have the same type.
+───╯
 ```
 
 ---
@@ -272,11 +307,26 @@ function entrypoint() -> Nothing {
 
 `==` checks the types as well as the values. Comparing two different types is a compile error:
 
+```ynz error
+function entrypoint() -> Nothing {
+  let input: String = `5`
+  let count: Int = 5
+  if (input == count) {
+    print(1)
+  }
+}
 ```
-let input: String = `5`
-let count: Int = 5
-if (input == count) { print(1) }
-// COMPILE ERROR: `==` cannot be used with `String` and `Int`.
-// Check that both sides have the same type.
-// Yinz does not convert between types automatically. Both sides of an expression must have the same type.
+
+The compiler stops with:
+
+```text
+Error: `==` cannot be used with `String` and `Int`.
+   ╭─[ main.ynz:4:7 ]
+   │
+ 4 │   if (input == count) {
+   │       ───────┬──────
+   │              ╰──────── Check that both sides have the same type.
+   │
+   │ Note: Yinz does not convert between types automatically. Both sides of an expression must have the same type.
+───╯
 ```
