@@ -3,7 +3,7 @@
 // Correct behavior: does not compile; each of the three is refused by typeck, never by codegen.
 shape Vault { entries: Map<sensitive String, Int> }
 shape Ledger { pages: Array<Map<sensitive String, Int>> }
-shape Holder = Map<sensitive String, Int> | Int
+shape Holder = Map<sensitive String, Int> or Int
 function entrypoint() -> Nothing {
   print(1)
 }

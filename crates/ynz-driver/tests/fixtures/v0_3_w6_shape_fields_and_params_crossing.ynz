@@ -11,7 +11,7 @@ shape Circle {
 shape Square {
   side: Int
 }
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
 shape Address {
   street: String
@@ -22,7 +22,7 @@ shape Person {
   home: Address
 }
 shape Wrapper {
-  figure: Circle | Square
+  figure: Circle or Square
   maybeName: Maybe<String>
   nums: Fixed<Int, 2>
   person: Person

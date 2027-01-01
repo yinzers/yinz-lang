@@ -16,13 +16,13 @@ shape Tiny {
   flag: Boolean
 }
 
-function withTiny<T>(share first: T, give tiny: Tiny) -> T | Tiny {
+function withTiny<T>(share first: T, give tiny: Tiny) -> T or Tiny {
   return tiny
 }
 
 function entrypoint() -> Nothing {
   let big: Big = { label: `x`.toUpperCase(), items: [1] }
-  let either: Big | Other = big
+  let either: Big or Other = big
   let tiny: Tiny = { flag: true }
   let chosen = withTiny(either, tiny)
   when (chosen) {

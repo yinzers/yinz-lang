@@ -13,8 +13,8 @@ shape Big {
 shape Other {
   n: Int
 }
-shape Thing = Tiny | Big
-shape Wrap = Big | Other
+shape Thing = Tiny or Big
+shape Wrap = Big or Other
 
 function describe(share t: Thing) -> String {
   when (t) {

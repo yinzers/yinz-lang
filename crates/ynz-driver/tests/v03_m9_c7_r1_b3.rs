@@ -211,7 +211,7 @@ shape Big {
   label: String
   count: Int
 }
-shape Thing = Tiny | Big
+shape Thing = Tiny or Big
 
 function makeBig(count: Int) -> Big errors {
   let big: Big = { label: `made`, count: count }
@@ -308,7 +308,7 @@ const UNION_ARGUMENTS: &str = "
 shape Circle {
   radius: Float
 }
-shape Mixed = Circle | String
+shape Mixed = Circle or String
 
 function kindShare(share value: Mixed) -> Int {
   when (value) {

@@ -310,11 +310,11 @@ shape Tag {
   name: String
 }
 shape Box {
-  choice: Circle | Tag
+  choice: Circle or Tag
   id: Int
 }
 
-function eat(held: Circle | Tag) -> Nothing {
+function eat(held: Circle or Tag) -> Nothing {
   wait sleep(1)
   print(777)
 }
@@ -358,7 +358,7 @@ shape Tag {
   name: String
 }
 
-function eat(held: Circle | Tag) -> Nothing {
+function eat(held: Circle or Tag) -> Nothing {
   print(777)
 }
 

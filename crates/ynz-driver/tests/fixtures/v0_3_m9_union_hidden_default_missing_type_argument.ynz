@@ -12,11 +12,11 @@ shape Big {
 
 shape Holder {
   name: String
-  hidden extra: Big | Map<Int> = 4096
+  hidden extra: Big or Map<Int> = 4096
 }
 
 function peek(share self: Holder) -> String {
-  let slot: Big | Map<Int> = self.extra
+  let slot: Big or Map<Int> = self.extra
   when (slot) {
     is Big => {
       return `big ${slot.label}`

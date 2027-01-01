@@ -12,8 +12,8 @@ shape Big {
 shape Tiny {
   flag: Boolean
 }
-shape Thing = Tiny | Big
-shape Mixed = String | Int
+shape Thing = Tiny or Big
+shape Mixed = String or Int
 
 function aShape(n: Int) -> Big errors {
   let big: Big = { label: `s${n}`, count: n }

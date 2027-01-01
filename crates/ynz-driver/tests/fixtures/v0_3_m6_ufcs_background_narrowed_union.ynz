@@ -21,7 +21,7 @@ shape Square {
   side: Int
 }
 
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
 function haul(give self: Circle) -> Nothing {
   wait sleep(20)

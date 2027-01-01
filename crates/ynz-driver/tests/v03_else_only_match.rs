@@ -8,7 +8,7 @@ const PRELUDE: &str = "
 shape Circle {
   name: String
 }
-shape Mixed = Circle | Int
+shape Mixed = Circle or Int
 options Color {
   red
   green
@@ -70,7 +70,7 @@ fn medium_else_only_match_leaves_the_else_block_without_a_terminator() {
     check_named_cases(vec![
         else_only_case(
             "else-only on an Int | String union",
-            "let u: Int | String = 5",
+            "let u: Int or String = 5",
             "u",
         ),
         else_only_case("else-only on a shape | Int union", "let u: Mixed = 5", "u"),
@@ -86,7 +86,7 @@ fn medium_else_only_match_with_a_wait_in_the_else_leaves_the_state_machine_else_
     let program = format!(
         "{PRELUDE}
 function slow_show() -> String {{
-  let u: Int | String = 5
+  let u: Int or String = 5
   when (u) {{
     else => {{
       wait sleep(1)

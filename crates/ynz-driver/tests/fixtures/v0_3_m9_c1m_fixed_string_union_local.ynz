@@ -4,6 +4,6 @@
 
 function entrypoint() -> Nothing {
   let seed: Fixed<String> = [`amy`.toUpperCase(), `bob`.toUpperCase()]
-  let src: Fixed<String> | Nothing = seed
+  let src: Fixed<String> or Nothing = seed
   print(`kept`)
 }

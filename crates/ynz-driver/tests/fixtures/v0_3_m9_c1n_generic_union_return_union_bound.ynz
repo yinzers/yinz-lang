@@ -12,12 +12,12 @@ shape Big {
 shape Tiny {
   count: Int
 }
-function wrap<T>(give item: T) -> T | Nothing {
+function wrap<T>(give item: T) -> T or Nothing {
   return item
 }
 function entrypoint() -> Nothing {
   let big: Big = { label: `hello`.toUpperCase(), items: [1] }
-  let choice: Big | Tiny = big
+  let choice: Big or Tiny = big
   let got = wrap(choice)
   when (got) {
     is Big => {

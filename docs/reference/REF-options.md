@@ -130,7 +130,7 @@ shape Square {
   side: Float
 }
 
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
 function entrypoint() -> Nothing {
   let circle: Circle = { radius: 2.0 }

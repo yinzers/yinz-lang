@@ -706,16 +706,16 @@ function eat<T>(held: T) -> Nothing {
 
 function entrypoint() -> Nothing {
   let tag: Tag = { label: `a` }
-  let choice: Circle | Tag = tag
+  let choice: Circle or Tag = tag
   background eat(choice)
 }
 ```
 
 ```
-Cannot give the union `Circle | Tag` to `eat`'s generic parameter `held` in a `background` call.
+Cannot give the union `Circle or Tag` to `eat`'s generic parameter `held` in a `background` call.
 ```
 
-Declare `held` as `Circle | Tag` in `eat`'s signature instead of a type parameter, or put the union in a field of a shape and pass the shape.
+Declare `held` as `Circle or Tag` in `eat`'s signature instead of a type parameter, or put the union in a field of a shape and pass the shape.
 
 **When the parameter is `give`, the compiler picks give-away or copy for you:**
 

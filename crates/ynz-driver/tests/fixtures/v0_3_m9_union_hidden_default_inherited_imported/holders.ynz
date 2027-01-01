@@ -11,7 +11,7 @@ export shape Big {
 export shape Parent {
   name: String
   hidden count: Int = 5
-  hidden extra: Big | Int = 4096
+  hidden extra: Big or Int = 4096
 }
 
 export shape Child extends Parent {
@@ -29,7 +29,7 @@ export function peekMore(share self: Child) -> Int {
 }
 
 export function peekExtra(share self: Child) -> String {
-  let slot: Big | Int = self.extra
+  let slot: Big or Int = self.extra
   when (slot) {
     is Big => {
       return `big ${slot.label}`

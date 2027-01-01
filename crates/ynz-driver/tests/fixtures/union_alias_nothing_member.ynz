@@ -4,9 +4,9 @@
 // resolver, `ShapeTable::resolve_ast_type`.
 shape Circle { radius: Float }
 
-shape MaybeCircle = Circle | Nothing
+shape MaybeCircle = Circle or Nothing
 
-function make() -> Circle | Nothing {
+function make() -> Circle or Nothing {
   let c: Circle = { radius: 1.0 }
   return c
 }

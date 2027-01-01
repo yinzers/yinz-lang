@@ -6,18 +6,18 @@
 // internal error.
 // Expected output: the tasks' `task` twice and `done`.
 
-function takeMaybe(count: Int | Nothing) -> Nothing {
+function takeMaybe(count: Int or Nothing) -> Nothing {
   print(`task`)
 }
 
-function takeNumber(amount: Int | Float) -> Nothing {
+function takeNumber(amount: Int or Float) -> Nothing {
   print(`task`)
 }
 
 function launch() -> Nothing {
-  let count: Int | Nothing = 2
+  let count: Int or Nothing = 2
   background takeMaybe(count)
-  let amount: Int | Float = 3
+  let amount: Int or Float = 3
   background takeNumber(amount)
 }
 

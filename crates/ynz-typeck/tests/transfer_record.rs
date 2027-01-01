@@ -194,7 +194,7 @@ const FIGURE: &str = "shape Circle {
 shape Square {
   side: Int
 }
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 function eatCircle(give circle: Circle) -> Nothing {
   print(circle.label.count().toString())
 }

@@ -6,7 +6,7 @@ shape Square {
   side: Number
 }
 
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
 function radiusOf(share fig: Figure, share flag: Boolean) -> Number {
   if (flag) {

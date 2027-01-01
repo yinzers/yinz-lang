@@ -19,7 +19,7 @@ shape Big {
   label: String
   count: Int
 }
-shape Thing = Tiny | Big
+shape Thing = Tiny or Big
 
 function describe(share thing: Thing) -> String {
   when (thing) {
@@ -69,7 +69,7 @@ shape Big {
   label: String
   count: Int
 }
-shape Thing = Tiny | Big
+shape Thing = Tiny or Big
 
 function direct(share things: Map<Int, Thing>, index: Int) -> Maybe<Thing> {
   return things.get(index)

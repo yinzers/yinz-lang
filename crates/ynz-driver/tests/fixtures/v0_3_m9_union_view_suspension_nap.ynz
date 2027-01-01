@@ -7,14 +7,14 @@ shape End {
 }
 shape Node {
   value: Int
-  next: Node | End
+  next: Node or End
 }
 shape Holder {
-  chain: Node | End
+  chain: Node or End
   id: Int
 }
 
-function sum(share head: Node | End) -> Int {
+function sum(share head: Node or End) -> Int {
   when (head) {
     is Node => {
       let rest = head.next
@@ -28,11 +28,11 @@ function sum(share head: Node | End) -> Int {
 
 function makeHolder(count: Int) -> Holder {
   let stop: End = { flag: true }
-  let list: Node | End = stop
+  let list: Node or End = stop
   let index = 0
   while (index < count) {
     let node: Node = { value: index, next: list }
-    let wrapped: Node | End = node
+    let wrapped: Node or End = node
     list = wrapped
     index = index + 1
   }

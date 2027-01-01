@@ -8,7 +8,7 @@ shape Outer {
   bag: Bag
   pair: Fixed<Int, 2>
 }
-shape Choice = Bag | Outer
+shape Choice = Bag or Outer
 
 function entrypoint() -> Nothing {
   let inner: Bag = { names: [`i`.toUpperCase(), `j`.toUpperCase()] }

@@ -34,7 +34,7 @@ shape Big {
 shape Tiny {
   flag: Boolean
 }
-shape Thing = Big | Tiny
+shape Thing = Big or Tiny
 ";
 
 /// How the patched program reads the row out of cell 0.

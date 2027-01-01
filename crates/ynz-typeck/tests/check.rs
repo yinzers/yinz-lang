@@ -583,7 +583,7 @@ function entrypoint() -> Nothing {
     a_union_annotation_accepts_a_variant_and_is_clean: run(r#"
 shape Circle { radius: Number }
 shape Square { side: Number }
-shape Shape = Circle | Square
+shape Shape = Circle or Square
 function describe(s: Shape) -> Nothing {
   when (s) {
     is Circle => print(`circle`)
@@ -599,7 +599,7 @@ function entrypoint() -> Nothing {
     an_exhaustive_union_multi_case_is_clean: run(r#"
 shape Circle { radius: Number }
 shape Square { side: Number }
-shape Shape = Circle | Square
+shape Shape = Circle or Square
 function classify(s: Shape) -> Nothing {
   when (s) {
     is Circle => print(`circle`)
@@ -613,7 +613,7 @@ shape Circle { radius: Number }
 shape Square { side: Number }
 shape Triangle { width: Number
   height: Number }
-shape Shape = Circle | Square | Triangle
+shape Shape = Circle or Square or Triangle
 function classify(s: Shape) -> Nothing {
   when (s) {
     is Circle => print(`circle`)
@@ -627,7 +627,7 @@ shape Circle { radius: Number }
 shape Square { side: Number }
 shape Triangle { width: Number
   height: Number }
-shape Shape = Circle | Square | Triangle
+shape Shape = Circle or Square or Triangle
 function classify(s: Shape) -> Nothing {
   when (s) {
     is Circle => print(`circle`)
@@ -1357,7 +1357,7 @@ function inMap(held: Map<String, dynamic Speaker>) -> Nothing {
   print(`x`)
 }
 
-function inUnion(held: dynamic Speaker | Int) -> Nothing {
+function inUnion(held: dynamic Speaker or Int) -> Nothing {
   print(`x`)
 }
 

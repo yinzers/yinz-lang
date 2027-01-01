@@ -11,7 +11,7 @@ shape Triangle {
   height: Int
 }
 
-shape Figure = Circle | Square | Triangle
+shape Figure = Circle or Square or Triangle
 
 options Mood {
   happy

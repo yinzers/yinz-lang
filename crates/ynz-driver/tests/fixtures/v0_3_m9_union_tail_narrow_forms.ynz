@@ -10,9 +10,9 @@ shape Triangle {
   width: Number
 }
 
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
-shape Solid = Circle | Square | Triangle
+shape Solid = Circle or Square or Triangle
 
 function radiusOf(share fig: Figure) -> Number {
   if (not (fig is Circle)) {

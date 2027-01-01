@@ -12,7 +12,7 @@ shape Big {
   label: String
   count: Int
 }
-shape Thing = Tiny | Big
+shape Thing = Tiny or Big
 
 function pick<T>(share first: T, share b: Big) -> Int {
   return b.count

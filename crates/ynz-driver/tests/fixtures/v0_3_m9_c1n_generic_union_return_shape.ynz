@@ -11,11 +11,11 @@ shape Big {
   items: Array<Int>
 }
 
-function wrap<T>(give item: T, share other: T) -> T | Nothing {
+function wrap<T>(give item: T, share other: T) -> T or Nothing {
   return item
 }
 
-function wrapOther<T>(give item: T, share other: T) -> T | Nothing {
+function wrapOther<T>(give item: T, share other: T) -> T or Nothing {
   return other
 }
 

@@ -10,7 +10,7 @@ shape Big {
   label: String
   count: Int
 }
-shape Thing = Tiny | Big
+shape Thing = Tiny or Big
 
 function asBig(share t: Thing) -> Big {
   return t

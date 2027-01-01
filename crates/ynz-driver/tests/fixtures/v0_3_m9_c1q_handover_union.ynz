@@ -8,7 +8,7 @@ shape Big {
 shape Tiny {
   flag: Boolean
 }
-shape Thing = Big | Tiny
+shape Thing = Big or Tiny
 
 function entrypoint() -> Nothing {
   let matrix: Array<Thing> = []

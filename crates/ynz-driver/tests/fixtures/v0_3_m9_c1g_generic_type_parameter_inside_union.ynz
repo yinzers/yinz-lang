@@ -17,7 +17,7 @@ shape Big {
   count: Int
 }
 
-function describe(share thing: Big | Nothing) -> String {
+function describe(share thing: Big or Nothing) -> String {
   when (thing) {
     is Big => {
       return thing.label
@@ -26,11 +26,11 @@ function describe(share thing: Big | Nothing) -> String {
   return `absent`
 }
 
-function pick<T>(share first: T | Nothing, share second: T) -> T | Nothing {
+function pick<T>(share first: T or Nothing, share second: T) -> T or Nothing {
   return first
 }
 
-function pickOrTiny<T>(share first: T | Tiny, share second: T) -> T | Tiny {
+function pickOrTiny<T>(share first: T or Tiny, share second: T) -> T or Tiny {
   return first
 }
 

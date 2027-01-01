@@ -137,7 +137,7 @@ fn high_2541_failed_task_leaks_value_moved_into_field_of_half_built_shape_litera
     check_every_case(cases);
 }
 
-const MAYBE_AND_EITHER_HELPERS: &str = "shape Either = Tag | Ring
+const MAYBE_AND_EITHER_HELPERS: &str = "shape Either = Tag or Ring
 function maybeLabel(labels: Map<Int, String>, divisor: Int) -> Maybe<String> {
   return labels.get(5 / divisor - 5)
 }
@@ -178,8 +178,8 @@ fn literal_program(form: &str, suspends: bool, seed: i64) -> String {
             "let labels: Map<Int, String> = {0: `m`.toUpperCase()}\n  let label: Maybe<String> = labels.get(0)\n  let shown = show(label, 5 / seed)\n  print(shown.toString())",
         ),
         "call_given_union" => (
-            "function show(give either: Tag | Ring, count: Int) -> Int {\n  return count\n}\n",
-            "let tag: Tag = { name: `ab`.toUpperCase() }\n  let either: Tag | Ring = tag.copy()\n  let shown = show(either, 5 / seed)\n  print(shown.toString())",
+            "function show(give either: Tag or Ring, count: Int) -> Int {\n  return count\n}\n",
+            "let tag: Tag = { name: `ab`.toUpperCase() }\n  let either: Tag or Ring = tag.copy()\n  let shown = show(either, 5 / seed)\n  print(shown.toString())",
         ),
         "map_named_keys" => (
             "",

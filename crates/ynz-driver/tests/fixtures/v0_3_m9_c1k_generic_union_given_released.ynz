@@ -12,8 +12,8 @@ shape Big {
   items: Array<Int>
 }
 
-function eat<T>(give item: T | Nothing, give other: T) -> Nothing {
-  let held: T | Nothing = item
+function eat<T>(give item: T or Nothing, give other: T) -> Nothing {
+  let held: T or Nothing = item
   print(`ate`)
 }
 

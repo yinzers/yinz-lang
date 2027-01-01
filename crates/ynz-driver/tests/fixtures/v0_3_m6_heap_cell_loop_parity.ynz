@@ -26,7 +26,7 @@ shape Square {
   side: Float
 }
 
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
 function pick(m: Maybe<Int>) -> Int {
   wait sleep(2)

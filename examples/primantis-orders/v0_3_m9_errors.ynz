@@ -14,7 +14,7 @@ shape Plain {
 shape Special {
   label: String
 }
-shape Order = Plain | Special
+shape Order = Plain or Special
 
 shape Ticket {
   held: Special
@@ -24,7 +24,7 @@ shape Book {
   tickets: Array<Array<Int>>
 }
 
-shape Round = Plain | Int
+shape Round = Plain or Int
 
 shape Tip {
   amount: Int

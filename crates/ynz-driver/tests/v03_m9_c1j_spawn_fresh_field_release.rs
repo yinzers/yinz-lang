@@ -77,5 +77,5 @@ spawn_piece_refusal_high_case! {
     // case: the same through a `fixed<array<string>, 2>` field: the task read the dead frame (ASan stack-use-after-return)
     a_fixed_of_arrays_field_of_a_named_value_is_refused_for_a_task, "v0_3_m9_c1j_spawn_named_fixed_refused.ynz", &["`Fixed<Array<String>>`", "cannot be handed to a background task"];
     // case: a field of a union with no envelope has no slot to copy into, so the task would share the array
-    a_field_of_a_union_without_an_envelope_of_a_fresh_call_result_is_refused_for_a_task, "v0_3_m9_c1j_spawn_plain_union_field_refused.ynz", &["`Array<Int> | Nothing`", "cannot be handed to a background task"];
+    a_field_of_a_union_without_an_envelope_of_a_fresh_call_result_is_refused_for_a_task, "v0_3_m9_c1j_spawn_plain_union_field_refused.ynz", &["`Array<Int> or Nothing`", "cannot be handed to a background task"];
 }

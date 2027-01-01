@@ -23,7 +23,7 @@ shape Circle {
 shape Square {
   side: Number
 }
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
 function describe(share c: Circle) -> String {
   return c.label

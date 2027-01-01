@@ -99,7 +99,7 @@ shape Square {
   side: Number
 }
 
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
 function describe(share figure: Figure) -> Nothing {
   when (figure) {

@@ -5,11 +5,11 @@
 // Before: the result was an alias of `table`, and both frees ran (a segmentation fault).
 // Expected output: `ok`, `end`.
 
-function fallback(share first: Map<String, String> | Nothing, share second: Map<String, String> | Nothing) -> Map<String, String> | Nothing {
+function fallback(share first: Map<String, String> or Nothing, share second: Map<String, String> or Nothing) -> Map<String, String> or Nothing {
   return second
 }
 
-function describeTable(share table: Map<String, String> | Nothing) -> String {
+function describeTable(share table: Map<String, String> or Nothing) -> String {
   return `ok`
 }
 

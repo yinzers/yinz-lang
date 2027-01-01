@@ -6,7 +6,7 @@
 
 shape Holder {
   label: String
-  pick: Int | Float
+  pick: Int or Float
 }
 
 function entrypoint() -> Nothing {

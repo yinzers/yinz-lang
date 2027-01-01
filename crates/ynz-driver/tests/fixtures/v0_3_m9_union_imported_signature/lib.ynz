@@ -8,7 +8,7 @@ shape Big {
 shape Tiny {
   flag: Boolean
 }
-shape Thing = Tiny | Big
+shape Thing = Tiny or Big
 export function make(wantBig: Boolean) -> Thing {
   let big: Big = { first: 4, second: 2, label: `lib` }
   let tiny: Tiny = { flag: true }

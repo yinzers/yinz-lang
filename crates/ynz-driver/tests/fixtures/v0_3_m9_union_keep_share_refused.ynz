@@ -11,7 +11,7 @@ shape Big {
   label: String
   count: Int
 }
-shape Thing = Tiny | Big
+shape Thing = Tiny or Big
 
 function keep(lend list: Array<Thing>, share thing: Thing) -> Nothing {
   list.add(thing)

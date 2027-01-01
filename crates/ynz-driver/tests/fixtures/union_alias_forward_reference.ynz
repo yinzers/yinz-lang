@@ -6,8 +6,8 @@
 shape Circle { radius: Float }
 shape Square { side: Float }
 
-shape Outer = Inner | Square
-shape Inner = Circle | Square
+shape Outer = Inner or Square
+shape Inner = Circle or Square
 
 function describe(value: Outer) -> Nothing {
   print(`described`)

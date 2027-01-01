@@ -10,6 +10,6 @@ function host() -> Int {
   return a + b
 }
 function entrypoint() -> Nothing {
-  let u: Int | String = host()
+  let u: Int or String = host()
   print(`ok`)
 }

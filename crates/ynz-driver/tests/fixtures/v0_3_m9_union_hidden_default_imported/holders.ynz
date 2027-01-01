@@ -10,7 +10,7 @@ export shape Big {
 export shape Holder {
   name: String
   hidden count: Int = 5
-  hidden extra: Big | Int = 4096
+  hidden extra: Big or Int = 4096
 }
 
 // Hidden fields are read only by functions taking the shape as `self`, so the readers live here.
@@ -19,7 +19,7 @@ export function peekCount(share self: Holder) -> Int {
 }
 
 export function peekExtra(share self: Holder) -> String {
-  let slot: Big | Int = self.extra
+  let slot: Big or Int = self.extra
   when (slot) {
     is Big => {
       return `big ${slot.label}`

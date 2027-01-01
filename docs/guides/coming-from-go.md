@@ -460,7 +460,7 @@ shape Triangle {
   height: Int
 }
 
-shape Shape = Circle | Square | Triangle
+shape Shape = Circle or Square or Triangle
 
 function describe(share outline: Shape) -> Nothing {
   when (outline) {
@@ -500,7 +500,7 @@ shape Triangle {
   height: Int
 }
 
-shape Shape = Circle | Square | Triangle
+shape Shape = Circle or Square or Triangle
 
 function describe(share outline: Shape) -> Nothing {
   when (outline) {

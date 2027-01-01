@@ -3,7 +3,7 @@
 // Expected output: `kept`, then the caller's count `3`.
 
 function keep<T>(share first: T) -> Nothing {
-  let held: T | Nothing = first.copy()
+  let held: T or Nothing = first.copy()
   print(`kept`)
 }
 

@@ -67,7 +67,7 @@ shape Big {
   label: String
   count: Int
 }
-shape Thing = Tiny | Big
+shape Thing = Tiny or Big
 
 function describe(share thing: Thing) -> String {
   when (thing) {

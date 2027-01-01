@@ -132,7 +132,7 @@ function entrypoint() -> Nothing {
     an_is_narrowing_counts_as_a_use: "shapes", r#"
 export shape Circle { radius: Int }
 export shape Square { side: Int }
-export shape Polygon = Circle | Square
+export shape Polygon = Circle or Square
 "#, r#"
 import { Circle } from `shapes`
 import { Polygon } from `shapes`
@@ -218,7 +218,7 @@ export shape StripeDistrictEvent { name: String }
 "#, r#"
 import { SouthSideEvent } from `pgh_events`
 import { StripeDistrictEvent } from `pgh_events`
-shape PghEvent = SouthSideEvent | StripeDistrictEvent
+shape PghEvent = SouthSideEvent or StripeDistrictEvent
 function entrypoint() -> Nothing { }
 "#, not_flagged: ["SouthSideEvent", "StripeDistrictEvent"], flagged: [];
 
@@ -228,7 +228,7 @@ export options Grade { high: `High`, low: `Low` }
 "#, r#"
 import { Scored } from `results`
 import { Grade } from `results`
-shape Assessment = Scored | Grade
+shape Assessment = Scored or Grade
 function entrypoint() -> Nothing { }
 "#, not_flagged: ["Scored", "Grade"], flagged: [];
 

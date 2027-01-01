@@ -8,7 +8,7 @@ shape Square {
   label: String
 }
 
-shape Figure = Circle | Square
+shape Figure = Circle or Square
 
 function mk(index: Int) -> Figure {
   if (index % 2 == 0) {

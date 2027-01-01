@@ -13,13 +13,13 @@ shape Big {
 
 shape Holder {
   index: Int
-  slot: Tiny | Big
-  hidden extra: Big | Int = 4096
+  slot: Tiny or Big
+  hidden extra: Big or Int = 4096
 }
 
 function weigh(share self: Holder) -> Int {
-  let slot: Tiny | Big = self.slot
-  let extra: Big | Int = self.extra
+  let slot: Tiny or Big = self.slot
+  let extra: Big or Int = self.extra
   let total = 0
   when (slot) {
     is Tiny => {

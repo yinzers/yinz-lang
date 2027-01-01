@@ -35,7 +35,7 @@ enum Argument {
 }
 
 const DECLARATIONS: &str = "shape Circle {\n  radius: Float\n}\nshape Tag {\n  name: String\n}\n\
-                            shape Box {\n  choice: Circle | Tag\n  id: Int\n}\n";
+                            shape Box {\n  choice: Circle or Tag\n  id: Int\n}\n";
 
 fn union_spawn_program(callee: Callee, argument: Argument, tasks: usize) -> String {
     let wait_for_the_spawner = match callee {
@@ -52,11 +52,11 @@ fn union_spawn_program(callee: Callee, argument: Argument, tasks: usize) -> Stri
         Argument::FieldRead => format!(
             "  let tag: Tag = {{ name: `boxed` }}\n  let box: Box = {{ choice: tag, id: 1 }}\n  \
              for (round in range(0, {tasks})) {{\n    background eat(box.choice)\n  }}\n  \
-             let circle: Circle = {{ radius: 2.0 }}\n  let next: Circle | Tag = circle\n  \
+             let circle: Circle = {{ radius: 2.0 }}\n  let next: Circle or Tag = circle\n  \
              box.choice = next\n  print(box.id)\n"
         ),
         Argument::ConsumedBinding => format!(
-            "  let tag: Tag = {{ name: `boxed` }}\n  let choice: Circle | Tag = tag\n  \
+            "  let tag: Tag = {{ name: `boxed` }}\n  let choice: Circle or Tag = tag\n  \
              background eat(choice)\n  print({tasks})\n"
         ),
         Argument::ShapeIntoUnion => format!(
@@ -64,7 +64,7 @@ fn union_spawn_program(callee: Callee, argument: Argument, tasks: usize) -> Stri
         ),
     };
     format!(
-        "{DECLARATIONS}\nfunction eat(held: Circle | Tag) -> Nothing {{\n{wait_for_the_spawner}  \
+        "{DECLARATIONS}\nfunction eat(held: Circle or Tag) -> Nothing {{\n{wait_for_the_spawner}  \
          when (held) {{\n    is Tag => {{\n      print(`task sees ${{held.name}}`)\n    }}\n    \
          is Circle => {{\n      print(`task sees circle`)\n    }}\n  }}\n}}\n\n\
          function clobber(seed: Int) -> Int {{\n  let plusOne = seed + 1\n  \
@@ -113,7 +113,7 @@ fn counted_union_loop_run(suspending_callee: bool, tasks: usize) -> (u64, u64, u
         ""
     };
     let source = format!(
-        "{DECLARATIONS}\nfunction eat(held: Circle | Tag) -> Nothing {{\n{callee_wait}  \
+        "{DECLARATIONS}\nfunction eat(held: Circle or Tag) -> Nothing {{\n{callee_wait}  \
          print(777)\n}}\n\nfunction launch() -> Nothing {{\n  \
          let tag: Tag = {{ name: `boxed` }}\n  let box: Box = {{ choice: tag, id: 1 }}\n  \
          for (round in range(0, {tasks})) {{\n    background eat(box.choice)\n  }}\n  \
@@ -149,7 +149,7 @@ fn chain_loop_program(suspending_callee: bool, tasks: usize) -> String {
         ""
     };
     format!(
-        "shape End {{\n  flag: Boolean\n}}\nshape Node {{\n  value: Int\n  next: Node | End\n}}\n\n\
+        "shape End {{\n  flag: Boolean\n}}\nshape Node {{\n  value: Int\n  next: Node or End\n}}\n\n\
          function build(length: Int) -> Node {{\n  let stop: End = {{ flag: true }}\n  \
          let head: Node = {{ value: 0, next: stop }}\n  let round = 1\n  \
          while (round < length) {{\n    let node: Node = {{ value: round, next: head }}\n    \

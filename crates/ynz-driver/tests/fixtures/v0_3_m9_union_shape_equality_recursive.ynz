@@ -7,7 +7,7 @@
 
 shape Node {
   value: Int
-  next: Node | Int
+  next: Node or Int
 }
 
 function leaf(count: Int) -> Node {

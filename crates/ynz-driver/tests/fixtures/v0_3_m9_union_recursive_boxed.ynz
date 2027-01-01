@@ -10,7 +10,7 @@ shape End {
 }
 shape Node {
   value: Int
-  next: Node | End
+  next: Node or End
 }
 
 function sum(share head: Node) -> Int {

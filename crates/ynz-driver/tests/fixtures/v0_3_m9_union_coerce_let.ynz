@@ -10,7 +10,7 @@
 shape Circle {
   radius: Float
 }
-shape Mixed = Circle | Int
+shape Mixed = Circle or Int
 
 function show(share fig: Mixed) -> String {
   when (fig) {

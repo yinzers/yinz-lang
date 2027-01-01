@@ -1,7 +1,7 @@
 shape Circle {
   name: String
 }
-shape Mixed = Circle | Int
+shape Mixed = Circle or Int
 
 function show(share m: Mixed) -> String {
   when (m) {

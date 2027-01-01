@@ -12,7 +12,7 @@ shape End {
 }
 shape Node {
   value: Int
-  next: Node | End
+  next: Node or End
 }
 
 function build(seed: Int) -> Node {

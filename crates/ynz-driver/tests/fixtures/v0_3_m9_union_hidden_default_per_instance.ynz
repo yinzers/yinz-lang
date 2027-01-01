@@ -9,15 +9,15 @@ shape Big {
 
 shape Base {
   id: Int
-  hidden slot: Big | Int = 4096
+  hidden slot: Big or Int = 4096
 }
 
 shape Derived extends Base {
   name: String
-  hidden own: Big | Int = 7
+  hidden own: Big or Int = 7
 }
 
-function describe(share value: Big | Int) -> String {
+function describe(share value: Big or Int) -> String {
   when (value) {
     is Big => {
       return `big ${value.label}`
@@ -29,16 +29,16 @@ function describe(share value: Big | Int) -> String {
 }
 
 function showSlot(share self: Derived) -> String {
-  let slot: Big | Int = self.slot
+  let slot: Big or Int = self.slot
   return describe(slot)
 }
 
 function showOwn(share self: Derived) -> String {
-  let own: Big | Int = self.own
+  let own: Big or Int = self.own
   return describe(own)
 }
 
-function replaceSlot(lend self: Derived, give replacement: Big | Int) -> Nothing {
+function replaceSlot(lend self: Derived, give replacement: Big or Int) -> Nothing {
   self.slot = replacement
 }
 
@@ -47,7 +47,7 @@ function entrypoint() -> Nothing {
   let first: Derived = { id: 1, name: `first` }
   let second: Derived = { id: 1, name: `second` }
   let big: Big = { label: `replacement`, count: 3 }
-  let replacement: Big | Int = big
+  let replacement: Big or Int = big
   first.replaceSlot(replacement)
   print(first.showSlot())
   print(second.showSlot())
