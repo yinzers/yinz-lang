@@ -117,10 +117,11 @@ pub fn diagnostic_template_parts(
     vars: &std::collections::HashMap<&str, &str>,
 ) -> Option<(String, String, String)> {
     let entry = diagnostic_template_lookup(kind_name)?;
-    Some((
-        render_template(entry.what_template, vars),
-        render_template(entry.what_instead_template, vars),
-        render_template(entry.why_template, vars),
+    Some(render_parts(
+        entry.what_template,
+        entry.what_instead_template,
+        entry.why_template,
+        vars,
     ))
 }
 
@@ -149,10 +150,11 @@ pub fn lint_rule_diagnostic_parts(
     vars: &std::collections::HashMap<&str, &str>,
 ) -> Option<(String, String, String)> {
     let entry = lint_rule_lookup(rule_name)?;
-    Some((
-        render_template(entry.what_template, vars),
-        render_template(entry.what_instead_template, vars),
-        render_template(entry.why_template, vars),
+    Some(render_parts(
+        entry.what_template,
+        entry.what_instead_template,
+        entry.why_template,
+        vars,
     ))
 }
 
@@ -166,14 +168,17 @@ pub fn lint_rule_diagnostic_parts(
 /// Returns `None` when the rule is not in the registry.
 pub fn lsp_lint_rule_hover_for(rule_name: &str) -> Option<String> {
     let entry = lint_rule_lookup(rule_name)?;
-    Some(format!(
-        "**{name}** ({severity}) — {description}\n\n**WHAT**: {what}\n\n**WHAT INSTEAD**: {what_instead}\n\n**WHY**: {why}",
+    let header = format!(
+        "**{name}** ({severity}) — {description}",
         name = entry.name,
         severity = entry.severity,
         description = entry.description,
-        what = entry.what_template,
-        what_instead = entry.what_instead_template,
-        why = entry.why_template,
+    );
+    Some(hover_markdown(
+        Some(&header),
+        entry.what_template,
+        entry.what_instead_template,
+        entry.why_template,
     ))
 }
 
@@ -234,9 +239,7 @@ pub fn lsp_inlay_hint_hover_for(domain: &str) -> Option<String> {
         .to_string(),
     };
 
-    Some(format!(
-        "**WHAT**: {what}\n\n**WHAT INSTEAD**: {what_instead}\n\n**WHY**: {why}",
-    ))
+    Some(hover_markdown(None, &what, &what_instead, &why))
 }
 
 // CARVE-OUT: simple-replacement table for code-action label generation.
@@ -263,7 +266,7 @@ const SIMPLE_KEYWORD_REPLACEMENTS: &[(&str, &str)] = &[
 /// (e.g., `async` → multi-step transformation, not a one-word swap).
 pub fn lsp_code_action_label_for(diagnostic_kind: &str, token: &str) -> Option<String> {
     let replacement = lsp_code_action_replacement_for(diagnostic_kind, token)?;
-    Some(format!("Replace `{token}` with `{replacement}`"))
+    Some(replace_label(token, replacement, None))
 }
 
 /// Return the replacement token for the given diagnostic kind and offending token.
@@ -289,11 +292,35 @@ pub fn lsp_code_action_replacement_for(diagnostic_kind: &str, token: &str) -> Op
 /// Returns `None` when no `[[banned_jargon]]` entry exists for the term.
 pub fn lsp_code_action_label_for_jargon(term: &str) -> Option<String> {
     let entry = banned_jargon_lookup(term)?;
-    Some(format!(
-        "Replace `{term}` with `{replacement}` — {reason}",
-        replacement = entry.replacement,
-        reason = entry.reason,
-    ))
+    Some(replace_label(term, entry.replacement, Some(entry.reason)))
+}
+
+fn render_parts(
+    what: &str,
+    what_instead: &str,
+    why: &str,
+    vars: &std::collections::HashMap<&str, &str>,
+) -> (String, String, String) {
+    (
+        render_template(what, vars),
+        render_template(what_instead, vars),
+        render_template(why, vars),
+    )
+}
+
+fn hover_markdown(header: Option<&str>, what: &str, what_instead: &str, why: &str) -> String {
+    let body = format!("**WHAT**: {what}\n\n**WHAT INSTEAD**: {what_instead}\n\n**WHY**: {why}");
+    match header {
+        Some(header) => format!("{header}\n\n{body}"),
+        None => body,
+    }
+}
+
+fn replace_label(token: &str, replacement: &str, reason: Option<&str>) -> String {
+    match reason {
+        Some(reason) => format!("Replace `{token}` with `{replacement}` — {reason}"),
+        None => format!("Replace `{token}` with `{replacement}`"),
+    }
 }
 
 /// Render a diagnostic template string by substituting `{key}` placeholders.
