@@ -50,7 +50,7 @@ impl ConstantConditionCheck {
         let value = if constant.always { "true" } else { "false" };
         let reason = reason_text(constant);
         let consequence = match (keyword, constant.always) {
-            ("if", true) => "the lines inside always run, so the check decides nothing",
+            ("if", true) => "the lines inside always run and the check decides nothing",
             ("if", false) => "the lines inside never run",
             _ => "the loop never runs",
         };

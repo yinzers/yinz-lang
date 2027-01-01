@@ -102,6 +102,10 @@ impl<'a> ExprRef<'a> {
     pub fn span(self) -> &'a SourceSpan {
         self.0.span()
     }
+
+    pub fn contains_call(self) -> bool {
+        super::references::contains_call(self.0)
+    }
 }
 
 #[derive(Clone, Copy)]

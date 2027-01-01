@@ -946,6 +946,11 @@ ast_cases! {
 }
 
 recovery_cases! {
+    assignment_to_a_field_in_a_condition_names_the_written_target: "function entrypoint() -> Nothing { if (p.score = 5) { print(1) } }" => 1,
+        says what_instead "change `p.score = ...` into `p.score == ...`",
+        then |output| { assert!(output.diagnostics[0].why.contains("puts a new value into p.score")); };
+    assignment_to_an_indexed_item_in_a_condition_names_the_written_target: "function entrypoint() -> Nothing { while (scores[0] = 5) { print(1) } }" => 1,
+        says what_instead "change `scores[0] = ...` into `scores[0] == ...`";
     assignment_in_if_condition_is_one_teaching_error: "function entrypoint() -> Nothing { let score = 1 if (score = 5) { print(score) } }" => 1,
         says what_instead "change `score = ...` into `score == ...`",
         then |output| { assert_eq!(output.module.items.len(), 1); };

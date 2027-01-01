@@ -168,7 +168,7 @@ fn mentions_in_type<'a>(ty: &'a Type, mentions: &mut TypeMentions<'a>) {
     }
 }
 
-fn contains_call(expr: &Expr) -> bool {
+pub(super) fn contains_call(expr: &Expr) -> bool {
     matches!(
         expr,
         Expr::Call(_) | Expr::MethodCall { .. } | Expr::Wait(..) | Expr::Background(..)

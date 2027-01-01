@@ -269,10 +269,23 @@ function differentReturn(flag: Boolean) -> Int {
   return 8
 }
 
+function check(flag: Boolean) -> Boolean {
+  print(`checked`)
+  return flag
+}
+
+function sameReturnAfterCall(flag: Boolean) -> Int {
+  if (check(flag)) {
+    return 7
+  }
+  return 7
+}
+
 function entrypoint() -> Nothing {
   sameEverywhere(200)
   differentCases(200)
   print(`${sameReturn(true)} ${differentReturn(true)}`)
+  print(`${sameReturnAfterCall(true)}`)
 }
 "#;
 
@@ -281,9 +294,31 @@ fn medium_identical_branches_fire_when_every_way_does_the_same_thing() {
     let lints = lints_named("identical-branches", IDENTICAL_BRANCHES_PROGRAM);
     assert_teaches("identical-branches", &lints, Severity::Warning);
     let flagged = flagged_text("identical-branches", IDENTICAL_BRANCHES_PROGRAM);
-    assert_eq!(flagged.len(), 2, "{flagged:#?}");
+    assert_eq!(flagged.len(), 3, "{flagged:#?}");
     assert!(flagged[0].starts_with("when (code)"), "{}", flagged[0]);
     assert!(flagged[1].starts_with("if (flag)"), "{}", flagged[1]);
+    assert!(flagged[2].starts_with("if (check(flag))"), "{}", flagged[2]);
+    assert!(
+        lints[0].what.starts_with(
+            "Every case of this `when`, including `else =>`, does exactly the same thing"
+        ),
+        "{}",
+        lints[0].what
+    );
+    assert!(
+        lints[1].what.starts_with(
+            "The lines inside this `if` and the `return` right after it do exactly the same thing"
+        ),
+        "{}",
+        lints[1].what
+    );
+    assert!(
+        lints[2].what_instead.starts_with(
+            "Keep the call and delete the `if`: write `check(flag)` on a line of its own"
+        ),
+        "the call must survive the fix: {}",
+        lints[2].what_instead
+    );
     assert!(
         lints[0].what_instead.contains("`print(`handled`)`"),
         "{}",
@@ -403,9 +438,14 @@ fn medium_taught_fixes_build_and_stay_quiet() {
     assert_builds(&written_once);
     assert_eq!(
         lints_named("identical-branches", &written_once).len(),
-        1,
+        2,
         "only the `when` is left"
     );
+    let call_kept = IDENTICAL_BRANCHES_PROGRAM.replace(
+        "  if (check(flag)) {\n    return 7\n  }\n  return 7\n",
+        "  check(flag)\n  return 7\n",
+    );
+    assert_builds(&call_kept);
 
     let renamed = SHADOWING_PROGRAM.replace(
         "let total = 2\n    print(`${total}`)",
@@ -454,7 +494,7 @@ fn medium_unreachable_after_return_fires_once_per_block() {
     assert!(
         lints[0]
             .what_instead
-            .contains("`print(`after return`)` and the 1 statements after it"),
+            .contains("`print(`after return`)` and the statement after it"),
         "{}",
         lints[0].what_instead
     );

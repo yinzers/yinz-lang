@@ -22,6 +22,7 @@ pub(super) fn report_dead_runs(
         };
         let and_following = match run.statement_count {
             1 => String::new(),
+            2 => " and the statement after it".to_string(),
             count => format!(" and the {} statements after it", count - 1),
         };
         let fix = fix_text(run.cause, first_written_line, &and_following);

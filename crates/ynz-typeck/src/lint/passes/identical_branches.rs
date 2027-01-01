@@ -73,10 +73,16 @@ fn check_multi_case_branches(context: &LintContext, branching: &MatchNode) {
     ) else {
         return;
     };
-    let branches = "Every case of this `when`, including `else =>`,";
-    let fix = format!(
-        "Delete the whole `when` and keep one copy of the lines every case runs: `{kept_lines}`."
-    );
+    let branches = "Every case of this `when`, including `else =>`, does";
+    let fix = if branching.scrutinee.contains_call() {
+        format!(
+            "Keep the call and delete the `when`: write `{condition}` on a line of its own, then one copy of the lines every case runs: `{kept_lines}`."
+        )
+    } else {
+        format!(
+            "Delete the whole `when` and keep one copy of the lines every case runs: `{kept_lines}`."
+        )
+    };
     let vars = HashMap::from([
         ("branches", branches),
         ("condition", condition),
@@ -111,10 +117,16 @@ fn check_return_repeated_after_if(
     ) else {
         return;
     };
-    let branches = "The lines inside this `if` and the `return` right after it";
-    let fix = format!(
-        "Delete `{header}` and its closing brace, and keep the one `{kept_lines}` after it."
-    );
+    let branches = "The lines inside this `if` and the `return` right after it do";
+    let fix = if branch.condition.contains_call() {
+        format!(
+            "Keep the call and delete the `if`: write `{condition}` on a line of its own in place of `{header}` and its closing brace, and keep the one `{kept_lines}` after it."
+        )
+    } else {
+        format!(
+            "Delete `{header}` and its closing brace, and keep the one `{kept_lines}` after it."
+        )
+    };
     let vars = HashMap::from([
         ("branches", branches),
         ("condition", condition),
