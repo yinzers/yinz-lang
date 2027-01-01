@@ -38,7 +38,6 @@ const TEMPLATES_WITHOUT_A_VARIANT: &[&str] = &[
     "BackgroundLargeStructCopy",
     "WaitInsideLoop",
     "LocalCrossesWait",
-    "WaitOnNonMayBlockWarning",
     "WaitOnNonCallExpression",
     "UnawaitedSleepAsync",
     "WaitRequiredOnStateMachineCall",

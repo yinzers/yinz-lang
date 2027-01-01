@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use ynz_ast::nodes::{
     Block, Expr, FunctionDecl, GenericParam, Item, MatchPatternKind, Module, Stmt, Type,
+    UnaryOpKind,
 };
 
 use crate::string_ownership::children;
@@ -14,11 +15,35 @@ pub struct ReferenceIndex {
     names_in_exported_signatures: HashSet<String>,
     unused_variables: HashMap<usize, bool>,
     unused_parameters: HashSet<usize>,
+    redeclared_names: HashMap<usize, OuterDeclaration>,
+    constant_conditions: HashMap<usize, ConstantCondition>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OuterDeclaration {
+    Parameter,
+    Variable,
+    LoopVariable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedConstant {
+    pub name: String,
+    pub value: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConstantCondition {
+    pub always: bool,
+    pub named_constant: Option<NamedConstant>,
 }
 
 impl ReferenceIndex {
     pub fn build(module: &Module) -> Self {
-        let mut collector = Collector::default();
+        let mut collector = Collector {
+            module_bool_constants: bool_constants_of(module),
+            ..Collector::default()
+        };
         for item in &module.items {
             collector.item(item);
         }
@@ -48,6 +73,17 @@ impl ReferenceIndex {
     pub fn is_parameter_unused(&self, name_start: usize) -> bool {
         self.unused_parameters.contains(&name_start)
     }
+
+    pub fn outer_declaration_of_redeclared_name(
+        &self,
+        name_start: usize,
+    ) -> Option<OuterDeclaration> {
+        self.redeclared_names.get(&name_start).copied()
+    }
+
+    pub fn constant_condition(&self, condition_start: usize) -> Option<&ConstantCondition> {
+        self.constant_conditions.get(&condition_start)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,6 +97,7 @@ struct Declaration {
     name: String,
     name_start: usize,
     kind: DeclarationKind,
+    known_bool: Option<bool>,
     used: bool,
 }
 
@@ -68,6 +105,21 @@ struct Declaration {
 struct Collector {
     index: ReferenceIndex,
     scopes: Vec<Vec<Declaration>>,
+    module_bool_constants: HashMap<String, bool>,
+}
+
+fn bool_constants_of(module: &Module) -> HashMap<String, bool> {
+    module
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::ConstDecl(constant) => match constant.value {
+                Expr::BoolLit(value, _) => Some((constant.name.clone(), value)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
 }
 
 #[derive(Default)]
@@ -203,6 +255,7 @@ impl Collector {
                 name: parameter.name.clone(),
                 name_start: parameter.name_span.start,
                 kind: DeclarationKind::Parameter,
+                known_bool: None,
                 used: false,
             });
         }
@@ -231,13 +284,103 @@ impl Collector {
     }
 
     fn declare(&mut self, name: &str, name_start: usize, kind: DeclarationKind) {
+        self.push_declaration(name, name_start, kind, None);
+    }
+
+    fn declare_checked_for_redeclaration(
+        &mut self,
+        name: &str,
+        name_start: usize,
+        kind: DeclarationKind,
+        known_bool: Option<bool>,
+    ) {
+        if let Some(outer) = self.outer_declaration_of(name) {
+            self.index.redeclared_names.insert(name_start, outer);
+        }
+        self.push_declaration(name, name_start, kind, known_bool);
+    }
+
+    fn push_declaration(
+        &mut self,
+        name: &str,
+        name_start: usize,
+        kind: DeclarationKind,
+        known_bool: Option<bool>,
+    ) {
         if let Some(scope) = self.scopes.last_mut() {
             scope.push(Declaration {
                 name: name.to_string(),
                 name_start,
                 kind,
+                known_bool,
                 used: false,
             });
+        }
+    }
+
+    fn outer_declaration_of(&self, name: &str) -> Option<OuterDeclaration> {
+        let (_, enclosing_scopes) = self.scopes.split_last()?;
+        let declaration = enclosing_scopes
+            .iter()
+            .rev()
+            .flat_map(|scope| scope.iter().rev())
+            .find(|declaration| declaration.name == name)?;
+        Some(match declaration.kind {
+            DeclarationKind::Parameter => OuterDeclaration::Parameter,
+            DeclarationKind::Variable { .. } => OuterDeclaration::Variable,
+            DeclarationKind::NeverReported => OuterDeclaration::LoopVariable,
+        })
+    }
+
+    fn known_bool_of_name(&self, name: &str) -> Option<bool> {
+        let innermost_match = self
+            .scopes
+            .iter()
+            .rev()
+            .flat_map(|scope| scope.iter().rev())
+            .find(|declaration| declaration.name == name);
+        match innermost_match {
+            Some(declaration) => declaration.known_bool,
+            None => self.module_bool_constants.get(name).copied(),
+        }
+    }
+
+    fn constant_condition_of(&self, condition: &Expr) -> Option<ConstantCondition> {
+        match condition {
+            Expr::BoolLit(value, _) => Some(ConstantCondition {
+                always: *value,
+                named_constant: None,
+            }),
+            Expr::Ident(name, _) => {
+                let value = self.known_bool_of_name(name)?;
+                Some(ConstantCondition {
+                    always: value,
+                    named_constant: Some(NamedConstant {
+                        name: name.clone(),
+                        value,
+                    }),
+                })
+            }
+            Expr::UnaryOp {
+                op: UnaryOpKind::Not,
+                operand,
+                ..
+            } => {
+                let inner = self.constant_condition_of(operand)?;
+                Some(ConstantCondition {
+                    always: !inner.always,
+                    named_constant: inner.named_constant,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn record_condition(&mut self, condition: &Expr) {
+        if let Some(constant) = self.constant_condition_of(condition) {
+            self.index
+                .constant_conditions
+                .insert(condition.span().start, constant);
         }
     }
 
@@ -268,6 +411,7 @@ impl Collector {
     fn stmt(&mut self, stmt: &Stmt) {
         match stmt {
             Stmt::Let {
+                is_const,
                 name,
                 name_span,
                 ty,
@@ -279,10 +423,15 @@ impl Collector {
                 }
                 self.expr(value);
                 let initializer_calls = contains_call(value);
-                self.declare(
+                let known_bool = match (is_const, value) {
+                    (true, Expr::BoolLit(literal, _)) => Some(*literal),
+                    _ => None,
+                };
+                self.declare_checked_for_redeclaration(
                     name,
                     name_span.start,
                     DeclarationKind::Variable { initializer_calls },
+                    known_bool,
                 );
             }
             Stmt::For {
@@ -296,7 +445,12 @@ impl Collector {
             } => {
                 self.expr(iter);
                 self.scopes.push(Vec::new());
-                self.declare(var, var_span.start, DeclarationKind::NeverReported);
+                self.declare_checked_for_redeclaration(
+                    var,
+                    var_span.start,
+                    DeclarationKind::NeverReported,
+                    None,
+                );
                 for binding in destructure_pattern.iter().flatten() {
                     let local = binding.alias.as_ref().unwrap_or(&binding.field);
                     self.declare(local, var_span.start, DeclarationKind::NeverReported);
@@ -316,10 +470,16 @@ impl Collector {
                 }
                 self.child_nodes(stmt);
             }
+            Stmt::If { cond, .. } => {
+                self.record_condition(cond);
+                self.child_nodes(stmt);
+            }
+            Stmt::While { cond, .. } => {
+                self.record_condition(cond);
+                self.child_nodes(stmt);
+            }
             Stmt::Expr(_)
             | Stmt::Assign { .. }
-            | Stmt::If { .. }
-            | Stmt::While { .. }
             | Stmt::Return { .. }
             | Stmt::FieldAssign { .. }
             | Stmt::IndexAssign { .. } => self.child_nodes(stmt),

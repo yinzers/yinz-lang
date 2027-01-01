@@ -10,12 +10,15 @@ use ynz_diagnostics::{Diagnostic, DiagnosticKind, SourceSpan};
 
 use super::references::ReferenceIndex;
 use crate::{
-    effective_ownership::EffectiveOwnershipReport, int_ranges::IntRangeFacts, soa::LayoutDecisions,
+    effective_ownership::EffectiveOwnershipReport, inlay_hint_passes::PromotionHint,
+    int_ranges::IntRangeFacts, soa::LayoutDecisions,
 };
 
 pub struct LintAnalyses<'a> {
     pub effective_ownership: &'a EffectiveOwnershipReport,
     pub suspends_set: &'a HashSet<String>,
+    pub non_suspending_functions: &'a HashSet<String>,
+    pub let_to_const_hints: &'a [PromotionHint],
     pub functions_pausing_with_auto_parallel: &'a HashSet<String>,
     pub layout: &'a LayoutDecisions,
     pub int_ranges: &'a IntRangeFacts,

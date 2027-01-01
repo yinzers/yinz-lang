@@ -451,6 +451,108 @@ The function `helper` is exported, but no other file in this project uses it.
 
 Remove `export` if only this file uses it, delete `helper` if nothing uses it, or import it in the file that needs it. Importing the whole file under one name, re-exporting the name, or naming it in the signature of an export that is used all count as using it. The rule runs when you build a project (a folder with a `yinz.toml`) whose files include the `entrypoint` function. A library has no `entrypoint`, so its exports are never reported, and neither is a single file built on its own.
 
+**A name declared twice:**
+
+```ynz
+function entrypoint() -> Nothing {
+  let total = 1
+  if (total > 0) {
+    let total = 2
+    print(total)
+  }
+  print(total)
+}
+```
+
+```
+`total` is declared here, but a variable named `total` is already in use around this line, so the new `total` hides it until this block ends.
+```
+
+Give the inner one another name, such as `total2`, or drop `let` to change the value that already exists. The rule covers a parameter, a variable or a loop variable that an inner block declares again. Two loops in a row that use the same loop variable are fine, because the first one is gone by the time the second starts.
+
+**A failure that nothing reacts to:**
+
+```ynz
+function safeDivide(total: Int, games: Int) -> Int errors {
+  return total / games
+}
+
+function report(total: Int, games: Int) -> Nothing {
+  let average = safeDivide(total, games)
+  if (average.failed()) {
+  }
+  print(`done`)
+}
+
+function entrypoint() -> Nothing {
+  report(10, 2)
+}
+```
+
+```
+`average.failed()` checks for a failure, but the block under it is empty, so the failure is silently ignored.
+```
+
+Put a line in the block that reacts, such as `print(average.message)`, or mark the function `errors` so the failure goes up to the caller.
+
+**Every way does the same thing:**
+
+```ynz
+function score(bonus: Boolean) -> Int {
+  if (bonus) {
+    return 7
+  }
+  return 7
+}
+
+function entrypoint() -> Nothing {
+  print(score(true))
+}
+```
+
+```
+The lines inside this `if` and the `return` right after it do exactly the same thing, so the condition `bonus` changes nothing.
+```
+
+Delete the `if` and keep the one `return`. The same rule fires on a multi-case `if` whose cases, `else =>` included, all hold the same lines.
+
+**A condition that never changes:**
+
+```ynz
+function entrypoint() -> Nothing {
+  const debug = false
+  if (debug) {
+    print(`debug on`)
+  }
+  print(`done`)
+}
+```
+
+```
+The condition `debug` is always false (`debug` is a `const` that is always false), so the lines inside never run.
+```
+
+Delete the block, or make the condition depend on a value that can change, such as a parameter. `while (true)` is never reported, because an endless loop is written that way on purpose.
+
+**A `wait` that waits for nothing:**
+
+```ynz
+function double(value: Int) -> Int {
+  return value * 2
+}
+
+function entrypoint() -> Nothing {
+  let doubled = wait double(4)
+  print(doubled)
+}
+```
+
+```
+This `wait` is redundant: `double` does not suspend, so it has already finished when the next line runs.
+```
+
+Remove `wait`. It does no harm, so keeping it for clarity is your choice.
+
 **A banned keyword:**
 
 ```ynz
@@ -470,7 +572,7 @@ The compiler warns each time the word appears, then reads it as an ordinary name
 
 ## Suggestions — informational, the build still succeeds
 
-Suggestions are informational. The IDE shows all of them as hints. `ynz build` prints the ones that come from a lint rule as `SUGGESTION:` lines, and the build still succeeds. `ynz build --release` leaves them out. The hint about a `let` that could be `const` shows in the IDE only.
+Suggestions are informational. The IDE shows all of them as hints. `ynz build` prints the ones that come from a lint rule as `SUGGESTION:` lines, and the build still succeeds. `ynz build --release` leaves them out.
 
 **An array that never grows, and a variable that never changes.** When a function only reads, counts, writes the items of or loops over an `Array<T>` of `Int`, `Float` or `Boolean` that it creates from a list like `[1, 2, 3]`, and never grows it or passes it on, the compiler stores it as `Fixed<T>`. When nothing reassigns a `let`, the compiler treats it as `const`. The IDE underlines the `Array` or the `let` you wrote with a dotted line. Hover for the explanation. The lightbulb action rewrites the word for you. See [REF-ide-hints.md](REF-ide-hints.md). For the `Array`, the rule `prefer-fixed-when-immutable` also prints a suggestion that says the same thing and shows what to write:
 
@@ -486,6 +588,21 @@ Write `Fixed` instead of `Array` in the annotation: `scores: Fixed<Int>`. If you
 ```
 
 The rule fires only where the compiler already stores the list as `Fixed<T>`, so it never asks you to give up a list that grows.
+
+The `let` case has its own rule, `mutable-when-const-suffices`, which prints a suggestion that shows the line to write:
+
+```ynz
+function entrypoint() -> Nothing {
+  let maxHealth = 100
+  print(maxHealth)
+}
+```
+
+```
+`maxHealth` is written with `let`, but nothing in this function ever gives it a new value, changes it or lends it out to be changed, so the compiler already treats it as a `const`.
+```
+
+Write `const maxHealth = 100`. If you do need to change the value later, keep `let`.
 
 **A large value copied into a background task.** The rule `large-background-copy` fires when a `background` call copies a value larger than 64 bytes, because you wrote `.copy()` or because you read the value again after the call:
 
