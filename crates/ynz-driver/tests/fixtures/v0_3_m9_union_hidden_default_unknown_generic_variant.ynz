@@ -17,7 +17,7 @@ shape Holder {
 
 function peek(share self: Holder) -> String {
   let slot: Big | Nope<Int> = self.extra
-  if (slot) {
+  when (slot) {
     is Big => {
       return `big ${slot.label}`
     }
@@ -25,7 +25,6 @@ function peek(share self: Holder) -> String {
       return `other`
     }
   }
-  return `none`
 }
 
 function entrypoint() -> Nothing {

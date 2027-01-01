@@ -28,7 +28,7 @@ function entrypoint() -> Nothing {
   }
   print(kept.count())
   for (thing in kept) {
-    if (thing) {
+    when (thing) {
       is Big => {
         print(thing.name)
       }

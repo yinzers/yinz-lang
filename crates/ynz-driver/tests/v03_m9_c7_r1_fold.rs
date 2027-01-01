@@ -22,7 +22,7 @@ shape Big {
 shape Thing = Tiny | Big
 
 function describe(share thing: Thing) -> String {
-  if (thing) {
+  when (thing) {
     is Tiny => {
       return `tiny`
     }

@@ -16,7 +16,7 @@ shape Box {
 }
 
 function kind(share value: Mixed) -> Int {
-  if (value) {
+  when (value) {
     is Circle => {
       return 1
     }

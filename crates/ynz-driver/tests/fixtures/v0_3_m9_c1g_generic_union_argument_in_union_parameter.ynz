@@ -28,7 +28,7 @@ function entrypoint() -> Nothing {
   let w: Big | Tiny | Nothing = big.copy()
   let x: Big | Tiny = tiny.copy()
   let out = firstOf(u, v)
-  if (out) {
+  when (out) {
     is Big => {
       print(out.label)
     }
@@ -37,7 +37,7 @@ function entrypoint() -> Nothing {
     }
   }
   let out2 = orElse(w, x)
-  if (out2) {
+  when (out2) {
     is Big => {
       print(out2.label)
     }

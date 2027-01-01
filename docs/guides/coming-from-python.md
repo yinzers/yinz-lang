@@ -51,12 +51,12 @@ The table and the traps below follow this list, in this order:
 | Functions | `def heal(player, amount):`<br>`return None` | `function heal(lend self: Player, amount: Int) -> Nothing { }` |
 | Missing values | `None`, `Optional[str]`<br>`if nickname is None:` | `Maybe<String>`, `none`<br>`if (nickname.exists()) { }` |
 | Failures | `raise ValueError("no file")`<br>`try:` … `except:` | `function load() -> String errors { }`<br>`content.failed()`, `content.or(...)` |
-| Choosing between kinds of values | `Shape = Circle \| Square`<br>`isinstance(shape, Circle)` | `shape Shape = Circle \| Square`<br>`if (shape) { is Circle => ... }` |
+| Choosing between kinds of values | `Shape = Circle \| Square`<br>`isinstance(shape, Circle)` | `shape Shape = Circle \| Square`<br>`when (shape) { is Circle => ... }` |
 | Named value sets | `class Status(Enum):`<br>`ACTIVE = 1` | `options Status { active, banned }` |
 | Collections and reading by position | `list[str]`, `dict[str, int]`<br>`scores[3]` raises `IndexError` | `Array<String>`, `Fixed<String>`, `Map<String, Int>`<br>`scores[3]` stops the task with an error<br>`hit_leaders[key]` is a `Maybe<Int>` |
 | Numbers | `0.1 + 0.2` is `0.30000000000000004`<br>`7 / 2` is `3.5`, `7 // 2` is `3` | `0.1 + 0.2` is `0.3`<br>`7 / 2` is `3`; `//` starts a comment |
 | Operators | `and`, `or`, `not`<br>`score += 5` | `and`, `or`, `not`<br>`score = score + 5` |
-| Branching | `if:` / `elif:` / `else:`<br>`match code:` | early `return`<br>`if (code) { 200 => ... else => ... }` |
+| Branching | `if:` / `elif:` / `else:`<br>`match code:` | early `return`<br>`when (code) { 200 => ... else => ... }` |
 | Chaining | `[player.name for player in players if player.health > 0]` | a `for` loop, one named step per line |
 | Files and imports | `from services.users import fetch_user`<br>`from .users import fetch_user`<br>`if __name__ == "__main__":` | `` import { fetchUser } from `services/users` ``<br>`export function`<br>`function entrypoint()` |
 | Slow work | `async def`, `await`, `asyncio.gather(...)` | plain `function`; `wait` and `background` only when you need them |
@@ -384,7 +384,7 @@ shape Triangle {
 shape Shape = Circle | Square | Triangle
 
 function describe(outline: Shape) -> Nothing {
-  if (outline) {
+  when (outline) {
     is Circle => {
       print(`circle`)
     }
@@ -417,12 +417,12 @@ shape Triangle {
 shape Shape = Circle | Square | Triangle
 
 function describe(share outline: Shape) -> Nothing {
-  if (outline) {
+  when (outline) {
     is Circle => { print(`circle`) }
     is Square => { print(`square`) }
   }
 }
-// COMPILE ERROR: Non-exhaustive union multi-case — 1 variant is not handled: Triangle.
+// COMPILE ERROR: Non-exhaustive union `when` — 1 variant is not handled: Triangle.
 // Add the missing arms (e.g. `is Triangle =>`) or add an `else =>` default arm.
 ```
 
@@ -454,7 +454,7 @@ options Status {
 
 function entrypoint() -> Nothing {
   let status: Status = Status.active
-  if (status) {
+  when (status) {
     active => {
       print(`online`)
     }
@@ -639,11 +639,11 @@ if (health > 50) {
 print(message)
 ```
 
-To compare one value against several cases, use a multi-case `if`. `else =>` is the catch-all. This replaces Python's `match`:
+To compare one value against several cases, use `when`. `else =>` is the catch-all. This replaces Python's `match`:
 
 ```ynz
 function describeStatus(statusCode: Int) -> Nothing {
-  if (statusCode) {
+  when (statusCode) {
     200 => {
       print(`ok`)
     }
@@ -662,7 +662,7 @@ Writing `match` gives errors, and among them you also get this warning:
 ```ynz error
 match (statusCode) {
 // COMPILE WARNING: `match` is not a keyword in Yinz.
-// Use multi-case `if` with `=>` arms: `if (value) { 1 => ...; 2 => ...; else => ... }`
+// To check one type, write `if (x is Shape)`. To pick one of several cases, write `when (x) { is Shape => ... }`.
 ```
 
 ### Chaining: a comprehension becomes named steps

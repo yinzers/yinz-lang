@@ -17,7 +17,7 @@ shape Big {
 shape Thing = Tiny | Big
 
 function name(share t: Thing) -> String {
-  if (t) {
+  when (t) {
     is Tiny => {
       return `tiny`
     }
@@ -25,7 +25,6 @@ function name(share t: Thing) -> String {
       return `big`
     }
   }
-  return `none`
 }
 
 function pair(share a: Tiny, share b: Thing) -> Nothing {
@@ -38,7 +37,7 @@ function genericName<T>(share t: Thing, share extra: T) -> String {
 }
 
 function pass(share t: Thing) -> Thing {
-  if (t) {
+  when (t) {
     is Tiny => {
       return t
     }
@@ -46,7 +45,6 @@ function pass(share t: Thing) -> Thing {
       return t
     }
   }
-  return t
 }
 
 function nameLater(share t: Thing) -> Nothing {
@@ -55,7 +53,7 @@ function nameLater(share t: Thing) -> Nothing {
 }
 
 function suspendingHost(share thing: Thing) -> Nothing {
-  if (thing) {
+  when (thing) {
     is Tiny => {
       wait nameLater(thing)
       print(thing.flag)
@@ -69,7 +67,7 @@ function suspendingHost(share thing: Thing) -> Nothing {
 function entrypoint() -> Nothing {
   let tiny: Tiny = { flag: true }
   let thing: Thing = tiny
-  if (thing) {
+  when (thing) {
     is Tiny => {
       print(name(thing))
       thing.pair(thing)

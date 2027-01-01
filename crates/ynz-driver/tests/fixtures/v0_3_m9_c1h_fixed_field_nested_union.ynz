@@ -18,7 +18,7 @@ function entrypoint() -> Nothing {
   let backup = outer.copy()
   print(backup.bag.names[0])
   let choice: Choice = backup
-  if (choice) {
+  when (choice) {
     is Bag => {
       print(choice.names[0])
     }

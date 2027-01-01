@@ -269,7 +269,7 @@
 267 crates/ynz-typeck/src/queries.rs
 306 crates/ynz-typeck/src/release_plan.rs
 118 crates/ynz-typeck/src/resolve_import.rs
-29 crates/ynz-typeck/src/return_paths.rs
+17 crates/ynz-typeck/src/return_paths.rs
 178 crates/ynz-typeck/src/scope.rs
 189 crates/ynz-typeck/src/shapes.rs
 119 crates/ynz-typeck/src/signatures.rs

@@ -20,7 +20,7 @@ shape Bag {
 
 function f(choice: Circle | Names) -> Nothing {
   wait sleep(100)
-  if (choice) {
+  when (choice) {
     is Circle => {
       print(`circle`)
     }

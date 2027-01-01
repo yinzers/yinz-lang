@@ -24,7 +24,7 @@ function build() -> Node {
 }
 
 function length(share chain: Node | End) -> Int {
-  if (chain) {
+  when (chain) {
     is Node => {
       return 1 + length(chain.next)
     }
@@ -32,7 +32,6 @@ function length(share chain: Node | End) -> Int {
       return 0
     }
   }
-  return 0
 }
 
 function entrypoint() -> Nothing {

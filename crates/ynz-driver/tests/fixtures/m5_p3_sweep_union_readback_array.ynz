@@ -24,7 +24,7 @@ function overwriteStack() -> Int {
 }
 
 function describe(figure: Figure) -> Nothing {
-  if (figure) {
+  when (figure) {
     is Circle => print(`circle ${figure.radius} ${figure.label}`)
     is Square => print(`square ${figure.side}`)
   }

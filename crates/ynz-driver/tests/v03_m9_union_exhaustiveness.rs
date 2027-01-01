@@ -23,7 +23,7 @@ union_exhaustiveness_high_case! {
     a_match_missing_a_non_shape_variant_is_rejected => {
         support::assert_refused_with(
             "v0_3_m9_union_nonexhaustive_non_shape.ynz",
-            &["Non-exhaustive union multi-case — 1 variant is not handled: Int."],
+            &["Non-exhaustive union `when` — 1 variant is not handled: Int."],
         );
     }
     // case: guards against over-rejecting: `else =>` for a non-shape variant, an arm per shape variant, and `T | nothing` with only the present arm (nothing cannot be named by an arm, and skipping the absent case drops no data) must all keep compiling

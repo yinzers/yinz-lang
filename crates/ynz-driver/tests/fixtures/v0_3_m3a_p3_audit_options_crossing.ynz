@@ -6,7 +6,7 @@ options Status { active, inactive }
 function entrypoint() -> Nothing {
   let s: Status = Status.active
   wait sleep(5)
-  if (s) {
+  when (s) {
     active => { print(`active`) }
     inactive => { print(`inactive`) }
   }

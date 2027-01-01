@@ -862,7 +862,7 @@ plan_cases! {
         );
     }, "Bug: the crossing set is widened to every owner (an extra frame slot and flush per owner, above hand-written cost): an owner no suspension separates from its release must not cross.";
     an_owner_crosses_a_wait_to_reach_a_return_release: format!(
-        "{}function guarded(choice: Int) -> Nothing {{\n  let rows = [1, 2, 3]\n  if (choice) {{\n    1 => {{ eat(rows) }}\n    else => {{\n      wait sleep(1)\n      return\n    }}\n  }}\n}}\n",
+        "{}function guarded(choice: Int) -> Nothing {{\n  let rows = [1, 2, 3]\n  when (choice) {{\n    1 => {{ eat(rows) }}\n    else => {{\n      wait sleep(1)\n      return\n    }}\n  }}\n}}\n",
         support::EAT
     ), |output| {
         assert_eq!(
@@ -1163,31 +1163,31 @@ plan_cases! {
             Fate::Release(ARRAY)
         );
     }, "Bug: the fate of a give depends on WHERE it sits, and a construct that hides the give from the join turns an early or a double free into a leak or the reverse: a nested if whose outer branch always returns: the give never reaches the body end.";
-    a_give_in_one_match_arm_is_released_if_live_at_the_join: probe_giving_rows("  if (choice) {\n    1 => { eat(rows) }\n    2 => { print(`two`) }\n    else => { print(`other`) }\n  }\n"), |output| {
+    a_give_in_one_match_arm_is_released_if_live_at_the_join: probe_giving_rows("  when (choice) {\n    1 => { eat(rows) }\n    2 => { print(`two`) }\n    else => { print(`other`) }\n  }\n"), |output| {
         assert_eq!(
             fate_of(&list_at(&output, "probe", At::BodyEnd), "rows"),
             Fate::ReleaseIfLive(ARRAY)
         );
     }, "Bug: the fate of a give depends on WHERE it sits, and a construct that hides the give from the join turns an early or a double free into a leak or the reverse: a give in a match arm: some arms give, the others keep it.";
-    a_give_on_every_arm_of_a_match_is_omitted_as_moved: probe_giving_rows("  if (choice) {\n    1 => { eat(rows) }\n    else => { eat(rows) }\n  }\n"), |output| {
+    a_give_on_every_arm_of_a_match_is_omitted_as_moved: probe_giving_rows("  when (choice) {\n    1 => { eat(rows) }\n    else => { eat(rows) }\n  }\n"), |output| {
         assert_eq!(
             fate_of(&list_at(&output, "probe", At::BodyEnd), "rows"),
             Fate::Omitted(OmitReason::Moved)
         );
     }, "Bug: the fate of a give depends on WHERE it sits, and a construct that hides the give from the join turns an early or a double free into a leak or the reverse: the join of two arms decides \"given on every path\" with `any` for `all`: a give on both arms is released if live (a needless run-time test).";
-    a_match_arm_that_returns_sees_the_array_still_owned_at_its_return: probe_giving_rows("  if (choice) {\n    1 => { eat(rows) }\n    else => { return }\n  }\n"), |output| {
+    a_match_arm_that_returns_sees_the_array_still_owned_at_its_return: probe_giving_rows("  when (choice) {\n    1 => { eat(rows) }\n    else => { return }\n  }\n"), |output| {
         assert_eq!(
             fate_of(&list_at(&output, "probe", At::Return(0)), "rows"),
             Fate::Release(ARRAY)
         );
     }, "Bug: the fate of a give depends on WHERE it sits, and a construct that hides the give from the join turns an early or a double free into a leak or the reverse: a match arm that returns sees the array still owned at its `return` (the returning arm still owns the array).";
-    a_match_arm_that_returns_never_reaches_the_join: probe_giving_rows("  if (choice) {\n    1 => { eat(rows) }\n    else => { return }\n  }\n"), |output| {
+    a_match_arm_that_returns_never_reaches_the_join: probe_giving_rows("  when (choice) {\n    1 => { eat(rows) }\n    else => { return }\n  }\n"), |output| {
         assert_eq!(
             fate_of(&list_at(&output, "probe", At::BodyEnd), "rows"),
             Fate::Omitted(OmitReason::Moved)
         );
     }, "Bug: the fate of a give depends on WHERE it sits, and a construct that hides the give from the join turns an early or a double free into a leak or the reverse: an arm that returns counted as a path makes the join look \"some paths\" when the only path that reaches it gave.";
-    an_inner_match_that_gives_on_every_arm_inside_an_if_without_else_is_released_if_live: probe_giving_rows("  if (outer) {\n    if (choice) {\n      1 => { eat(rows) }\n      else => { eat(rows) }\n    }\n  }\n"), |output| {
+    an_inner_match_that_gives_on_every_arm_inside_an_if_without_else_is_released_if_live: probe_giving_rows("  if (outer) {\n    when (choice) {\n      1 => { eat(rows) }\n      else => { eat(rows) }\n    }\n  }\n"), |output| {
         assert_eq!(
             fate_of(&list_at(&output, "probe", At::BodyEnd), "rows"),
             Fate::ReleaseIfLive(ARRAY)

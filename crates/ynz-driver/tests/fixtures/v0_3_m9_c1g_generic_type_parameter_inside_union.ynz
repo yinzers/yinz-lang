@@ -18,7 +18,7 @@ shape Big {
 }
 
 function describe(share thing: Big | Nothing) -> String {
-  if (thing) {
+  when (thing) {
     is Big => {
       return thing.label
     }
@@ -38,7 +38,7 @@ function entrypoint() -> Nothing {
   let big: Big = { label: `hello`, count: 3 }
   print(describe(pick(big, big)))
   let out = pickOrTiny(big, big)
-  if (out) {
+  when (out) {
     is Big => {
       print(out.label)
     }

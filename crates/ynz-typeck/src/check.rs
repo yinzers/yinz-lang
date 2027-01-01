@@ -196,7 +196,7 @@ fn mentioned_names(expr: &Expr) -> Vec<String> {
 /// compiles today is ever suggested: an `is` arm parses a bare shape-variant name and checks a
 /// named binding (`check_is_arm_pattern`; non-shape variants are #418).
 enum UnionRecovery {
-    /// `if (value) { is Variant => … }` — the value is a name and the variant a listed shape of
+    /// `when (value) { is Variant => … }` — the value is a name and the variant a listed shape of
     /// a union that has a shape variant.
     IsArmOnTheValue,
     /// The same, after `let checked = value` — the value is an expression, not a name.
@@ -2865,7 +2865,7 @@ impl<'b> Checker<'b> {
         };
         if ret_ty != Type::Nothing && ret_ty != Type::Error && ret_ty_for_analysis != Type::Nothing
         {
-            let analysis = analyze_return_paths(&f.body);
+            let analysis = analyze_return_paths(&f.body, &self.union_flow.covering_matches);
             if !analysis.all_paths_return {
                 self.diags.push(Diagnostic::error(
                     f.span.clone(),
@@ -2874,7 +2874,7 @@ impl<'b> Checker<'b> {
                         f.name,
                         type_name(&ret_ty_for_analysis)
                     ),
-                    "Add `return value` at the end of the function, or add an `else =>` default arm to any multi-case `if` that needs to return.",
+                    "Add `return value` at the end of the function, or add an `else =>` default arm to any `when` that needs to return.",
                     "Every path through the function must produce a value. A path that falls off the end produces no value, which is a bug.",
                 ));
             }
@@ -3817,15 +3817,21 @@ impl<'b> Checker<'b> {
                     // Detect early-return narrowing: `if (!m.exists()) { <recognized-exit> }`.
                     // After this if, `m` is proven to exist for the rest of the block.
                     let negated_exists = self.extract_negated_exists_binding(cond);
-                    let body_always_exits = analyze_return_paths(body).all_paths_return;
+                    let widened = self.check_stmt_if(cond, body);
+                    let body_always_exits =
+                        analyze_return_paths(body, &self.union_flow.covering_matches)
+                            .all_paths_return;
                     if !negated_exists.is_empty() && body_always_exits {
                         for name in &negated_exists {
                             early_return_narrowed.push(name.clone());
                         }
                     }
-                    let widened = self.check_stmt_if(cond, body);
                     self.record_union_flow_after(stmt.span(), widened);
-                    let proved_after = crate::narrow::facts_after_if(cond, body);
+                    let proved_after = crate::narrow::facts_after_if(
+                        cond,
+                        body,
+                        &self.union_flow.covering_matches,
+                    );
                     for (name, variant) in self.union_variants_proved_by(&proved_after) {
                         self.scope
                             .set_held(&name, crate::narrow::Held::after_check(&variant));
@@ -3835,9 +3841,9 @@ impl<'b> Checker<'b> {
                     scrutinee,
                     arms,
                     else_arm,
-                    ..
+                    span,
                 } => {
-                    let widened = self.check_stmt_match(scrutinee, arms, else_arm.as_ref());
+                    let widened = self.check_stmt_match(scrutinee, arms, else_arm.as_ref(), span);
                     self.record_union_flow_after(stmt.span(), widened);
                 }
                 Stmt::While { cond, body, span } => {
@@ -3886,7 +3892,8 @@ impl<'b> Checker<'b> {
         // A block that always returns never reaches a loop's back-edge, so a give made in it is
         // not carried into the next pass. O(n) per block that made a give, only then.
         if self.loop_gives.len() > gives_at_start
-            && crate::return_paths::analyze_stmts(stmts).all_paths_return
+            && crate::return_paths::analyze_stmts(stmts, &self.union_flow.covering_matches)
+                .all_paths_return
         {
             self.loop_gives.truncate(gives_at_start);
         }
@@ -5132,6 +5139,7 @@ impl<'b> Checker<'b> {
         scrutinee: &Expr,
         arms: &[MatchArm],
         else_arm: Option<&Block>,
+        match_span: &SourceSpan,
     ) -> Vec<DeclKey> {
         let scrutinee_ty = self.infer_expr(scrutinee, None);
         self.scope.begin_branches(BranchKind::Match);
@@ -5182,7 +5190,7 @@ impl<'b> Checker<'b> {
                     self.check_branch_body_narrowed(&arm.body, &narrowed);
                     continue; // skip the standard scope push/pop below
                 }
-                // OptionName: M6 options multi-case arm.
+                // OptionName: M6 options `when` arm.
                 MatchPatternKind::OptionName(variant_name) => {
                     self.check_option_name_arm(&scrutinee_ty, variant_name, &arm.pattern.span);
                 }
@@ -5190,7 +5198,7 @@ impl<'b> Checker<'b> {
             self.check_branch_body(&arm.body);
         }
 
-        // Exhaustiveness check for options multi-case.
+        // Exhaustiveness check for options `when`.
         if let Type::Options { name: opts_name } = &scrutinee_ty {
             if let Some(entry) = self.options_table.get(opts_name) {
                 let covered: std::collections::HashSet<&str> = arms
@@ -5214,7 +5222,7 @@ impl<'b> Checker<'b> {
                         self.diags.push(Diagnostic::error(
                             scrutinee.span().clone(),
                             format!(
-                                "Non-exhaustive options multi-case — `{}` has {} variants; {} are not handled: {}.",
+                                "Non-exhaustive options `when` — `{}` has {} variants; {} are not handled: {}.",
                                 opts_name,
                                 entry.variants.len(),
                                 missing.len(),
@@ -5276,7 +5284,7 @@ impl<'b> Checker<'b> {
                     self.diags.push(Diagnostic::error(
                         scrutinee.span().clone(),
                         format!(
-                            "Non-exhaustive union multi-case — {} variant{} not handled: {}.",
+                            "Non-exhaustive union `when` — {} variant{} not handled: {}.",
                             missing.len(),
                             if missing.len() == 1 { " is" } else { "s are" },
                             missing_names.join(", ")
@@ -5292,7 +5300,13 @@ impl<'b> Checker<'b> {
             self.check_branch_body(else_body);
         }
         // A path enters no arm unless the arms cover every value (`match_covers_every_value`).
-        let exhaustive = else_arm.is_some() || self.match_covers_every_value(&scrutinee_ty, arms);
+        let covers_every_value = self.match_covers_every_value(&scrutinee_ty, arms);
+        if else_arm.is_none() && covers_every_value {
+            self.union_flow
+                .covering_matches
+                .insert((match_span.start, match_span.end));
+        }
+        let exhaustive = else_arm.is_some() || covers_every_value;
         self.scope.end_branches(!exhaustive)
     }
 
@@ -5346,7 +5360,9 @@ impl<'b> Checker<'b> {
     /// join. O(size of `body`) for the return-path analysis.
     fn end_branch_arm(&mut self, body: &Block) {
         self.record_exit(EdgeKind::BlockEnd, &body.span, body.span.end, Vec::new());
-        let returns = crate::return_paths::analyze_stmts(&body.stmts).all_paths_return;
+        let returns =
+            crate::return_paths::analyze_stmts(&body.stmts, &self.union_flow.covering_matches)
+                .all_paths_return;
         self.scope.end_arm(returns);
     }
 
@@ -9218,7 +9234,7 @@ impl<'b> Checker<'b> {
     /// `check_generic_fn_call`, built-in collection method args via the
     /// `builtin_method_argument_slots` position table) AND the construction /
     /// statement slots (shape fields, array/fixed/map literal elements, index
-    /// and bracket assigns, map bracket keys, `return`, multi-case-if arm
+    /// and bracket assigns, map bracket keys, `return`, `when` arm
     /// patterns) — so all render byte-identical core diagnostics per
     /// non-oop.md's identical-diagnostics-between-call-forms convention
     /// (authoritative-derivation: one gate, never per-slot twins). The store
@@ -13033,7 +13049,7 @@ impl<'b> Checker<'b> {
 
     // ── M6: union + narrowing typeck ──────────────────────────────────────────
 
-    /// Validate an `Is(TypePath)` arm pattern in a multi-case block.
+    /// Validate an `Is(TypePath)` arm pattern in a `when` block.
     /// Emits a diagnostic if the named type is not a variant of the scrutinee's union.
     fn check_is_arm_pattern(
         &mut self,
@@ -13165,7 +13181,7 @@ impl<'b> Checker<'b> {
         }
     }
 
-    /// Typecheck an `OptionName` arm in a multi-case `if`.
+    /// Typecheck an `OptionName` arm in a `when`.
     ///
     /// Validates: scrutinee is an options type; variant name is valid for that type.
     fn check_option_name_arm(
@@ -13183,7 +13199,7 @@ impl<'b> Checker<'b> {
                             span.clone(),
                             format!("`{opts_name}` has no variant `{variant_name}`."),
                             format!("Valid variants are: {}", valid.join(", ")),
-                            "Each arm in a multi-case `if` over an options type must name one of the declared variants.",
+                            "Each arm in a `when` over an options type must name one of the declared variants.",
                         ));
                     }
                 }
@@ -18299,7 +18315,7 @@ enum NumberSlotRole<'a> {
     Collection { container: &'a str, noun: &'a str },
     /// `return 5` from a `-> number` function.
     Return,
-    /// A multi-case-if arm value pattern against a `number` scrutinee.
+    /// A `when` arm value pattern against a `number` scrutinee.
     MatchArm,
     /// A `let`/`const` binding store site with a `number` annotation
     /// (`let x: number = 5`). `name` = the binding name. v0.3-M6 store-site

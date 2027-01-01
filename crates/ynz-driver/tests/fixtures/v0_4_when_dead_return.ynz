@@ -1,0 +1,20 @@
+options Mood {
+  happy
+  sad
+}
+
+function moodScore(mood: Mood) -> Int {
+  when (mood) {
+    happy => {
+      return 10
+    }
+    sad => {
+      return 0
+    }
+  }
+  return 5
+}
+
+function entrypoint() -> Nothing {
+  print(moodScore(Mood.sad))
+}

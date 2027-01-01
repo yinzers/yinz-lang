@@ -1,0 +1,94 @@
+shape Circle {
+  radius: Int
+}
+
+shape Square {
+  side: Int
+}
+
+shape Triangle {
+  baseLength: Int
+  height: Int
+}
+
+shape Figure = Circle | Square | Triangle
+
+options Mood {
+  happy
+  sad
+  calm
+}
+
+function areaTimesTwo(share figure: Figure) -> Int {
+  when (figure) {
+    is Circle => {
+      return figure.radius * figure.radius * 6
+    }
+    is Square => {
+      return figure.side * figure.side * 2
+    }
+    is Triangle => {
+      return figure.baseLength * figure.height
+    }
+  }
+}
+
+function moodScore(mood: Mood) -> Int {
+  when (mood) {
+    happy => {
+      return 10
+    }
+    sad => {
+      return 0
+    }
+    calm => {
+      return 5
+    }
+  }
+}
+
+function describeCode(code: Int) -> String {
+  when (code) {
+    200 => {
+      return `ok`
+    }
+    404 => {
+      return `not found`
+    }
+    else => {
+      return `other`
+    }
+  }
+}
+
+function sumScores(moods: Array<Mood>) -> Int {
+  let total = 0
+  for (mood in moods) {
+    when (mood) {
+      happy => total = total + 10
+      sad => total = total + 1
+      calm => total = total + 5
+    }
+  }
+  return total
+}
+
+function entrypoint() -> Nothing {
+  let circle: Circle = { radius: 2 }
+  let square: Square = { side: 3 }
+  let triangle: Triangle = { baseLength: 4, height: 5 }
+  const circleFigure: Figure = circle
+  const squareFigure: Figure = square
+  const triangleFigure: Figure = triangle
+  print(areaTimesTwo(circleFigure))
+  print(areaTimesTwo(squareFigure))
+  print(areaTimesTwo(triangleFigure))
+  print(moodScore(Mood.happy))
+  print(moodScore(Mood.sad))
+  print(moodScore(Mood.calm))
+  print(describeCode(200))
+  print(describeCode(404))
+  print(describeCode(418))
+  const moods: Array<Mood> = [Mood.happy, Mood.sad, Mood.calm, Mood.happy]
+  print(sumScores(moods))
+}

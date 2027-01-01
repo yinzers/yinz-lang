@@ -33,7 +33,7 @@ function combine() -> Int {
   let pick = 1
   let loCount = 0
   let hiCount = 0
-  if (pick) {
+  when (pick) {
     1 => {
       let lo = build(3)
       let hi = build2(5)

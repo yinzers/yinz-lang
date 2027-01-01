@@ -17,7 +17,7 @@ shape Thing = Tiny | Big
 shape Wrap = Big | Other
 
 function describe(share t: Thing) -> String {
-  if (t) {
+  when (t) {
     is Big => {
       return `big ${t.label}`
     }
@@ -25,11 +25,10 @@ function describe(share t: Thing) -> String {
       return `tiny`
     }
   }
-  return `none`
 }
 
 function viaWrap(share w: Wrap) -> String {
-  if (w) {
+  when (w) {
     is Big => {
       return `wbig`
     }
@@ -37,16 +36,15 @@ function viaWrap(share w: Wrap) -> String {
       return `wother`
     }
   }
-  return `none`
 }
 
 function outer(share t: Thing, share flag: Boolean) -> String {
-  if (t) {
+  when (t) {
     is Big => {
       if (flag) {
         let other: Other = { n: 3 }
         let t: Wrap = other
-        if (t) {
+        when (t) {
           is Other => {
             print(`inner other`)
             print(viaWrap(t))
@@ -63,7 +61,6 @@ function outer(share t: Thing, share flag: Boolean) -> String {
       return `tiny`
     }
   }
-  return `none`
 }
 
 function entrypoint() -> Nothing {

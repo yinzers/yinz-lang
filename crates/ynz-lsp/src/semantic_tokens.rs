@@ -239,6 +239,7 @@ fn classify_token(tok: &Token, sig: &ynz_typeck::queries::SignatureOutput) -> Op
         | Token::Const
         | Token::Return
         | Token::If
+        | Token::When
         | Token::Else
         | Token::While
         | Token::For

@@ -20,7 +20,7 @@ fn else_only_program(binding: &str, scrutinee: &str) -> String {
         "{PRELUDE}
 function show() -> String {{
   {binding}
-  if ({scrutinee}) {{
+  when ({scrutinee}) {{
     else => {{
       return `else ran`
     }}
@@ -29,7 +29,7 @@ function show() -> String {{
 
 function fall_through() -> Nothing {{
   {binding}
-  if ({scrutinee}) {{
+  when ({scrutinee}) {{
     else => {{
       print(`inner`)
     }}
@@ -87,7 +87,7 @@ fn medium_else_only_match_with_a_wait_in_the_else_leaves_the_state_machine_else_
         "{PRELUDE}
 function slow_show() -> String {{
   let u: Int | String = 5
-  if (u) {{
+  when (u) {{
     else => {{
       wait sleep(1)
       return `else ran`

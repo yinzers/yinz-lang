@@ -30,7 +30,7 @@ function combine() -> Boolean {
   let pick = 1
   let lo = false
   let hi = false
-  if (pick) {
+  when (pick) {
     1 => {
       lo = over(3)
       hi = over(6)

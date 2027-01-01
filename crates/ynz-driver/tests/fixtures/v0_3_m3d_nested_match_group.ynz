@@ -26,7 +26,7 @@ function score(seed: Int) -> Int {
 function combine() -> Int {
   let pick = 1
   let result = 0
-  if (pick) {
+  when (pick) {
     1 => {
       let lo = score(3)
       let hi = score(4)

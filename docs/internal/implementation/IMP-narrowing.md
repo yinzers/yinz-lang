@@ -145,7 +145,7 @@ Inner if-blocks' exits do NOT propagate narrowing facts out of their containing 
 
 ```ynz
 let Circle = 5         // binding in values namespace
-if (shape) {
+when (shape) {
   is Circle => ...     // looks up Circle type — finds the Circle shape, not the binding
 }
 ```
@@ -259,7 +259,7 @@ impl Known {
 ### Cost
 
 - **Compile time:** O(size of the condition) per `if`, run inside the existing per-module typeck pass: no new pass, nothing runs for a function whose `if` conditions hold no `is`, and an unchanged module is not re-checked (the typeck query is already incremental). `facts_of_condition` allocates at most one small entry per binding named in the condition. The right-operand narrowing runs it on the left operand of every `and` and `or`, so a chain of n operands costs O(n²) node visits in the worst case (the left operand of the outermost `and` holds the other n-1); a realistic condition has a handful of operands. The loop pre-scan is O(size of the loop body) per loop and, at a nested loop, repeats once per enclosing loop (O(d * body) for depth d). Each assignment and each join costs O(names changed), so the whole flow stays inside the one typeck pass.
-- **Run time:** a tag load and compare (the same two instructions an `is` arm emits) plus, inside the narrowed region, the payload-pointer load an arm emits. The generated code for `if (x is V) { body }` equals the arm form `if (x) { is V => { body } else => {} }`.
+- **Run time:** a tag load and compare (the same two instructions an `is` arm emits) plus, inside the narrowed region, the payload-pointer load an arm emits. The generated code for `if (x is V) { body }` equals the arm form `when (x) { is V => { body } else => {} }`.
 - **`--kernel`:** needs no runtime; the tag compare and the payload load are plain loads, as for the arm.
 - **Registry:** no new keyword (`is` exists), no feature-registry entry.
 
@@ -282,7 +282,7 @@ impl Known {
 - [`docs/reference/REF-unions.md`](../../reference/REF-unions.md) — user-facing `is` narrowing surface
 - [`docs/internal/implementation/IMP-maybe.md`](IMP-maybe.md) — M5's narrow-subset rules table (M6 extends it)
 - [`docs/internal/implementation/IMP-unions.md`](IMP-unions.md) — union type layout and exact-type-match rule
-- [`docs/internal/implementation/IMP-options.md`](IMP-options.md) — options type multi-case (exhaustiveness, not narrowing)
+- [`docs/internal/implementation/IMP-options.md`](IMP-options.md) — options `when` (exhaustiveness, not narrowing)
 - [`docs/internal/implementation/IMP-control-flow.md`](IMP-control-flow.md) — early-return path analysis (M3's `return_paths.rs` is the substrate M6 extends)
 - [`.claude/rules/inference.md`](../../../.claude/rules/inference.md) — muted-hint protocol for the v0.2 LSP surfaces
 - `crates/ynz-typeck/src/narrow.rs` — the shared flow analysis (built; `.exists()`/`.failed()` narrowing lives in `check.rs` today)

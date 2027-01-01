@@ -63,7 +63,7 @@ array_to_fixed_cases! {
             r#"
 function entrypoint() -> Nothing {
   let nums: Array<Int> = [1, 2, 3]
-  if (nums.count()) {
+  when (nums.count()) {
     1 => {}
     else => {
       nums.add(4)
@@ -78,7 +78,7 @@ function entrypoint() -> Nothing {
             r#"
 function entrypoint() -> Nothing {
   let nums: Array<Int> = [1, 2, 3]
-  if (nums.count()) {
+  when (nums.count()) {
     1 => {}
     else => {
       let x = 5

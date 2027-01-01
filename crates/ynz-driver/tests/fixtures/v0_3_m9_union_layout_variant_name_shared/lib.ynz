@@ -22,7 +22,7 @@ export function fillHolder(lend holder: Holder) -> Nothing {
 }
 export function show(share holder: Holder) -> String {
   let slot = holder.slot
-  if (slot) {
+  when (slot) {
     is Big => {
       return `big ${slot.label} ${slot.fifth}`
     }
@@ -30,5 +30,4 @@ export function show(share holder: Holder) -> String {
       return `tiny`
     }
   }
-  return `none`
 }

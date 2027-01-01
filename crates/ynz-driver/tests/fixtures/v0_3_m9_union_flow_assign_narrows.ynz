@@ -42,7 +42,7 @@ function inIfBody() -> Nothing {
 
 function inArm() -> Nothing {
   let fig: Figure = mk(2)
-  if (fig) {
+  when (fig) {
     is Circle => {
       let swapped: Square = { side: 6.0, label: `arm swapped` }
       fig = swapped

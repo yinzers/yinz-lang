@@ -81,7 +81,7 @@ shape Circle {
 shape Mixed = Circle | Int
 
 function show(share m: Mixed) -> String {
-  if (m) {
+  when (m) {
     is Circle => {
       return `circle ${m.name}`
     }

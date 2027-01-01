@@ -51,12 +51,12 @@ The table and the traps below follow this list, in this order:
 | Functions | `function heal(player: Player): void { }` | `function heal(lend player: Player) -> Nothing { }` |
 | Missing values | `string \| null`, `undefined` | `Maybe<String>`, `none` |
 | Failures | `throw new Error('no file')`<br>`try { } catch (err) { }` | `function load() -> String errors { }`<br>`content.failed()`, `content.or(...)` |
-| Choosing between kinds of values | `type Shape = Circle \| Square`<br>`if (shape instanceof Circle)` | `shape Shape = Circle \| Square`<br>`if (shape) { is Circle => ... }` |
+| Choosing between kinds of values | `type Shape = Circle \| Square`<br>`if (shape instanceof Circle)` | `shape Shape = Circle \| Square`<br>`when (shape) { is Circle => ... }` |
 | Named value sets | `enum Status { Active, Banned }` | `options Status { active, banned }` |
 | Collections and reading by position | `string[]`, `Array<string>`<br>`Record<string, number>`<br>`scores[3]` is a number | `Array<String>`, `Fixed<String>`<br>`Map<String, Number>`<br>`scores[3]` stops the task with an error<br>`hitLeaders[key]` is a `Maybe<Number>` |
 | Numbers | `0.1 + 0.2` is `0.30000000000000004` | `0.1 + 0.2` is `0.3` |
 | Operators | `===`, `score += 5`, `count++` | `==`, `score = score + 5`, `count = count + 1` |
-| Branching | `if () { } else { }`<br>`switch (code) { case 200: }` | early `return`<br>`if (code) { 200 => ... else => ... }` |
+| Branching | `if () { } else { }`<br>`switch (code) { case 200: }` | early `return`<br>`when (code) { 200 => ... else => ... }` |
 | Chaining | `players.filter(isAlive).map(toName)` | a `for` loop, one named step per line |
 | Files and imports | `import { x } from './utils/helpers'`<br>`export default` | `` import { x } from `utils/helpers` ``<br>`export function` |
 | Slow work | `async function`, `await` | plain `function`; `wait` and `background` only when you need them |
@@ -240,7 +240,7 @@ shape Triangle {
 shape Shape = Circle | Square | Triangle
 
 function describe(share outline: Shape) -> Nothing {
-  if (outline) {
+  when (outline) {
     is Circle => print(`circle`)
     is Square => print(`square`)
     is Triangle => print(`triangle`)
@@ -266,12 +266,12 @@ shape Triangle {
 shape Shape = Circle | Square | Triangle
 
 function describe(share outline: Shape) -> Nothing {
-  if (outline) {
+  when (outline) {
     is Circle => print(`circle`)
     is Square => print(`square`)
   }
 }
-// COMPILE ERROR: Non-exhaustive union multi-case — 1 variant is not handled: Triangle.
+// COMPILE ERROR: Non-exhaustive union `when` — 1 variant is not handled: Triangle.
 // Add the missing arms (e.g. `is Triangle =>`) or add an `else =>` default arm.
 ```
 
@@ -309,7 +309,7 @@ options Status {
 
 function entrypoint() -> Nothing {
   let status: Status = Status.active
-  if (status) {
+  when (status) {
     active => {
       print(`online`)
     }
@@ -452,11 +452,11 @@ function entrypoint() -> Nothing {
 }
 ```
 
-To match a value against several cases, use a multi-case `if`. `else =>` is the catch-all:
+To match a value against several cases, use `when`. `else =>` is the catch-all:
 
 ```ynz
 let statusCode = 200
-if (statusCode) {
+when (statusCode) {
   200 => print(`ok`)
   404 => print(`not found`)
   else => print(`unexpected: ${statusCode}`)
@@ -468,7 +468,7 @@ Writing `switch (statusCode) {` gives errors, and among them this warning:
 ```ynz error
 switch (statusCode) {
 // COMPILE WARNING: `switch` is not a keyword in Yinz.
-// Use multi-case `if` with `=>` arms: `if (value) { 1 => ...; 2 => ...; else => ... }`
+// To check one type, write `if (x is Shape)`. To pick one of several cases, write `when (x) { is Shape => ... }`.
 ```
 
 ### Chaining: a chain becomes named steps
