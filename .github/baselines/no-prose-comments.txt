@@ -154,7 +154,7 @@
 36 crates/ynz-lsp/src/replacement_marker.rs
 85 crates/ynz-lsp/src/semantic_tokens.rs
 52 crates/ynz-lsp/src/server.rs
-45 crates/ynz-lsp/src/state.rs
+43 crates/ynz-lsp/src/state.rs
 14 crates/ynz-lsp/tests/code_action.rs
 22 crates/ynz-lsp/tests/completion.rs
 8 crates/ynz-lsp/tests/diagnostic_structured_fields.rs
@@ -192,7 +192,7 @@
 28 crates/ynz-numerics/tests/differential.rs
 25 crates/ynz-numerics/tests/properties.rs
 36 crates/ynz-parser/src/db.rs
-181 crates/ynz-parser/src/lexer.rs
+163 crates/ynz-parser/src/lexer.rs
 25 crates/ynz-parser/src/lib.rs
 527 crates/ynz-parser/src/parser.rs
 25 crates/ynz-parser/src/queries.rs
@@ -262,7 +262,7 @@
 74 crates/ynz-typeck/src/intrinsics.rs
 39 crates/ynz-typeck/src/lib.rs
 24 crates/ynz-typeck/src/loop_row_handover.rs
-371 crates/ynz-typeck/src/may_block.rs
+370 crates/ynz-typeck/src/may_block.rs
 242 crates/ynz-typeck/src/non_owned_reads.rs
 36 crates/ynz-typeck/src/options_table.rs
 221 crates/ynz-typeck/src/owned_copy.rs
