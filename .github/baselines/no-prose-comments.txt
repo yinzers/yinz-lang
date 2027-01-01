@@ -232,10 +232,10 @@
 26 crates/ynz-runtime/tests/container_string_release.rs
 171 crates/ynz-runtime/tests/m2_runtime.rs
 17 crates/ynz-runtime/tests/m2_spike.rs
-33 crates/ynz-runtime/tests/m6_shutdown_mutex_scope.rs
+30 crates/ynz-runtime/tests/m6_shutdown_mutex_scope.rs
 32 crates/ynz-runtime/tests/map_str_hash_probe.rs
 31 crates/ynz-runtime/tests/no_blocking_in_conduit_path.rs
-84 crates/ynz-runtime/tests/spike.rs
+82 crates/ynz-runtime/tests/spike.rs
 130 crates/ynz-runtime/tests/spike_frame_abi_no_bare_offsets.rs
 26 crates/ynz-runtime/tests/string_clone.rs
 27 crates/ynz-runtime/tests/string_counter.rs
