@@ -19,10 +19,10 @@ User spec: [`docs/reference/REF-tooling.md`](../../reference/REF-tooling.md) ("R
 
 ## What `--release` is for
 
-Production safety and binary size, not speed. A release program has the same speed as a normal one: the normal build already runs the full optimizer (`default<O2>` plus backend O2), and a stronger tier did not pay off in a measured sweep (tested: search the git history for "release opt level sweep"; the tables are on card #4362).
+Production safety and binary size, not speed. A release program has the same speed as a normal one: the normal build already runs the full optimizer (`default<O2>` plus backend O2), and a stronger tier did not pay off (tested: search the git history for "release opt level sweep").
 
-- **Why no `-O3`:** across the nine sweep workloads, mid-end `default<O3>` and backend Aggressive moved runtime by no more than noise, and compile time did not change.
-- **Why no LTO:** the runtime archive is built with rustc's LLVM 22 and the program with LLVM 18, so their bitcode cannot be linked; fat LTO inside the runtime alone gave no runtime gain.
+- **No `-O3`:** `default<O3>` and backend Aggressive gave no runtime or compile-time change.
+- **No LTO:** the runtime archive is built with rustc's LLVM 22 and the program with LLVM 18, so their bitcode cannot be linked.
 
 ---
 
@@ -63,12 +63,4 @@ Each pair shares one body that takes the env-derived values as parameters. The r
 
 ## Link
 
-`--release` adds `-Wl,--gc-sections -Wl,-s` to the link. The debug sections and symbol table come from the prebuilt runtime archive, since Yinz emits no debug information of its own. Measured on one small program: 6.47 MB, 4.76 MB with `--gc-sections`, 1.78 MB stripped, 0.53 MB with both.
-
-Whether `--gc-sections` should also be in the normal build is decided separately (it changes the normal binary).
-
----
-
-## Not built
-
-`ynz build --clean`, cross-compiling with `--release --target`, reproducible builds and the musl default are in [`SCRATCH-future-release-mode.md`](../scratchpad/SCRATCH-future-release-mode.md) and [`IMP-compiler.md`](IMP-compiler.md).
+`--release` adds `-Wl,--gc-sections -Wl,-s` to the link. The debug sections and symbol table come from the prebuilt runtime archive, since Yinz emits no debug information of its own.
