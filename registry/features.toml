@@ -3553,3 +3553,14 @@ kind_name = "WalkedCollectionRemovedFromInLoopMap"
 what_template = "The `for` loop over `{walked}` calls `{call}`, which removes an entry from `{removedFrom}`. That changes the map the loop is still walking."
 what_instead_template = "Walk a copy and remove from the original: `let {copyName} = {walked}.copy()`, then `for ({loopVariable} in {copyName})`. The body can then call `{call}` freely."
 why_template = "A `for` loop over a map takes its entries one at a time, in the order they were added to the map. Removing an entry leaves the map one entry shorter and moves every entry added after it one step earlier in that order, so the loop would skip the entry added right after each one you remove. A copy is a map of its own, so the loop visits every entry of it while the body removes from the original."
+
+# The runtime's exit error when every background task still running is waiting on a channel that
+# nothing left in the program can use (`IMP-concurrency.md`, "Stuck Tasks at Exit"). The runtime
+# crate prints it from `crates/ynz-runtime/src/stuck_task_error.rs`, which holds these three strings
+# as constants; a test in that file fails when they drift from this entry. It has no `DiagnosticKind`
+# variant because the runtime, not the compiler, prints it.
+[[diagnostic_template]]
+kind_name = "StuckBackgroundTasksAtExit"
+what_template = "The program stopped because {count} background {taskWord} can never continue. `entrypoint` has finished, and every background task still running is waiting on a channel that nothing left in the program can use."
+what_instead_template = "Make something send the value a waiting task needs, or call `.close()` on its channel before `entrypoint` returns so `.receive()` gives `none` and the task ends. A task waiting to send needs someone to receive from its full channel, or more room in the channel. If a task should not outlive `entrypoint`, keep its handle (`let handle = background {exampleTask}()`): `entrypoint` lets go of its handles when it returns, which stops their tasks."
+why_template = "The program waits for every background task without a handle to finish, and none of these tasks can finish, so the program would wait forever."

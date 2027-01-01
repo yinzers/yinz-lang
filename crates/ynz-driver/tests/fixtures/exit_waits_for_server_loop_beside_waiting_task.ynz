@@ -1,0 +1,21 @@
+function collect(inbox: Channel<Int>) -> Nothing {
+  let got = inbox.receive()
+  print(`collect: got ${got.or(0).toString()}`)
+}
+
+function serve(inbox: Channel<Int>) -> Nothing {
+  let rounds = 0
+  while (rounds < 5) {
+    wait sleep(80)
+    print(`serve: round ${rounds.toString()}`)
+    rounds = rounds + 1
+  }
+  inbox.send(rounds)
+}
+
+function entrypoint() -> Nothing {
+  let inbox: Channel<Int> = Channel<Int>(4)
+  background collect(inbox)
+  background serve(inbox)
+  print(`entrypoint: returning`)
+}

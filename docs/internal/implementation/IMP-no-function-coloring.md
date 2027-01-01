@@ -286,7 +286,7 @@ Both rows are built.
 
 ## Open questions
 
-- Deadlock detection: should the runtime detect deadlocks at runtime? At compile time?
+- Deadlock detection: should the runtime detect deadlocks at runtime? At compile time? (The one case designed so far is the exit wait: `IMP-concurrency.md` "Stuck Tasks at Exit". Detection while the program is still running, and at compile time, stay open.)
 - Queue primitives beyond `Channel<T>`: typed concurrent queues for task communication; the design lives in stdlib.
 
 ---
