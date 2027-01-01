@@ -39,7 +39,7 @@ Named exports only. Always `export function fetchUser()`, never `export default 
 
 Wildcard imports hide where symbols come from. A namespace import keeps every use readable as `X.name`.
 
-**Note for JavaScript developers**: `import X from ...` in Yinz is NOT a default import — it imports the entire module as a namespace object.
+**Note for JavaScript developers**: `import X from ...` in Yinz is NOT a default import — it imports the entire module under one name, so every use reads `X.name`.
 
 ---
 
@@ -111,13 +111,13 @@ import { fetchUser, processOrder } from `services`
 
 Importing from `services` makes the compiler look for `services/index.ynz`. Re-exporting is optional.
 
-**Status: partly built.** The compiler reads and checks the re-export syntax. Calling a re-exported function from another file does not work yet, so import from the file that declares the function until it does.
+**Status: partly built.** The compiler reads and checks the re-export syntax. Calling a re-exported function from another file does not work: import from the file that declares the function.
 
 ---
 
 ## Duplicate Import Names — Compile Error, Force Aliasing
 
-When two imports bring the same name (or namespace) into the same file, the compiler refuses to pick one. The diagnostic text below is from `crates/ynz-typeck/src/resolve_import.rs`; I did not run it through `ynz build` in this lane (pending verification).
+When two imports bring the same name (or namespace) into the same file, the compiler refuses to pick one. The diagnostic text below is in `crates/ynz-typeck/src/resolve_import.rs`.
 
 ```ynz
 import { Player } from `models/game`
@@ -131,7 +131,7 @@ Same rule applies to namespace imports (`import request from ...` collisions) an
 
 The compiler never picks silently, so reordering imports cannot change which `Player` a file means.
 
-**Resolution implication for stdlib vs local**: there's no special precedence rule. If a project happens to define a local `math` module, the compiler errors at the import site and forces the user to alias. No silent shadowing of stdlib.
+**Resolution implication for stdlib vs local**: there's no special precedence rule. If a project happens to define a local `math` module, the compiler errors at the import site and forces the user to alias. A local module never hides a standard library module silently.
 
 ---
 
@@ -140,3 +140,9 @@ The compiler never picks silently, so reordering imports cannot change which `Pl
 Each source file compiles to its own object, so two files can each define a function with the same name (`speak` in `dog.ynz` and in `cat.ynz`) and a file can define a function that shares its name with one it imports under an alias.
 
 Every function a file defines gets the linker symbol `<name>@<module>`, where `<module>` is the file's path relative to the project root (the folder holding `yinz.toml`), written with `/`, such as `speak@animals/dog.ynz`; a file with no project root is named by its file name alone. The symbol never holds the absolute path, so it is the same on every machine and in every checkout. The rename is applied once, after the file's module is built, by `crates/ynz-codegen/src/function_symbols.rs`. An importing file declares an imported function (and its state-machine resume function) under the same symbol: typeck records the declaring module in the function's signature (`FunctionSig::declaring_module`, from `module_symbol_name` in `crates/ynz-typeck/src/resolve_import.rs`). Two exceptions keep their names: `main`, which the C start-up looks up, and a symbol that already carries a file, such as a shape's defaults initializer.
+
+---
+
+## Kernel mode
+
+Modules are resolved at compile time and leave nothing to run at start-up, so imports and exports work under `ynz build --kernel` with no runtime.

@@ -19,7 +19,7 @@ User spec: [`docs/reference/REF-operators.md`](../../reference/REF-operators.md)
 
 ## Operator Overloading via `follows` Contracts (designed, not built)
 
-**Status:** `+`, `==` and the other operators on a user shape are not built. No `Addable`, `Equatable` or similar contract exists in the compiler or the registry (grep over `crates/` and `registry/`), so a program using `a + b` on two shapes does not compile. Until it ships, write the function and call it by name (`add(a, b)`).
+**Status:** `+`, `==` and the other operators on a user shape are not built. No `Addable`, `Equatable` or similar contract exists in the compiler or the registry (grep over `crates/` and `registry/`), so a program using `a + b` on two shapes does not compile: write the function and call it by name (`add(a, b)`).
 
 Operators are syntactic sugar for standalone functions on standard library contracts. No magic method names, no special dispatch rules — the same `follows` system used everywhere else.
 
@@ -29,19 +29,19 @@ Operators are syntactic sugar for standalone functions on standard library contr
 
 ```ynz
 shape Addable {
-  add(share self, share other: Self) -> Self
+  add(self, other: Self) -> Self
 }
 
 shape Equatable {
-  equals(share self, share other: Self) -> Boolean
+  equals(self, other: Self) -> Boolean
 }
 
 shape Comparable follows Equatable {
-  compareTo(share self, share other: Self) -> Int
+  compareTo(self, other: Self) -> Int
 }
 
 shape Printable {
-  toString(share self) -> String
+  toString(self) -> String
 }
 ```
 
@@ -53,15 +53,15 @@ shape Vector2D follows Addable, Equatable, Printable {
   y: Number
 }
 
-function add(share self: Vector2D, share other: Vector2D) -> Vector2D {
+function add(self: Vector2D, other: Vector2D) -> Vector2D {
   return { x: self.x + other.x, y: self.y + other.y }
 }
 
-function equals(share self: Vector2D, share other: Vector2D) -> Boolean {
+function equals(self: Vector2D, other: Vector2D) -> Boolean {
   return self.x == other.x and self.y == other.y
 }
 
-function toString(share self: Vector2D) -> String {
+function toString(self: Vector2D) -> String {
   return `(${self.x}, ${self.y})`
 }
 
@@ -95,7 +95,7 @@ The compiler finds the function by its name and the type of its first parameter,
 
 **Why capital S**: Follows the naming convention — capital letter = type. `self` (lowercase) = the instance. `Self` (uppercase) = the type of the instance. Consistent, no new rule needed.
 
-**How it resolves**: When `Vector2D follows Addable`, the compiler substitutes `Vector2D` for `Self` in all method signatures. `function add(share self, share other: Self) -> Self` becomes `function add(share self, share other: Vector2D) -> Vector2D`.
+**How it resolves**: When `Vector2D follows Addable`, the compiler substitutes `Vector2D` for `Self` in all function signatures. `function add(self, other: Self) -> Self` becomes `function add(self, other: Vector2D) -> Vector2D`.
 
 ---
 
@@ -123,7 +123,7 @@ The boolean operators are the words `and`, `or` and `not`. `&&`, `||` and `!` ar
 
 `and`, `or` and `not` are reserved keywords (`[[keyword]]` entries in `registry/features.toml`, tokens `And`, `Or`, `Not`). They can no longer name a variable, parameter, field or function. Why: a reserved word cannot be misread as a name.
 
-**After a `.` they are member names.** `.or(default)` ships on `Maybe<T>` and on `errors` values, so the parser accepts `and`, `or` and `not` as the name after `.`. Why: renaming `.or()` would break shipped code, and the position after `.` is never an operator. A free-function form (`or(maybe, 0)`) of a dot call does not exist today and cannot exist while `or` is a keyword.
+**After a `.` they are member names.** `.or(default)` is a function on `Maybe<T>` and on `errors` values, so the parser accepts `and`, `or` and `not` as the name after `.`. Why: the position after `.` is never an operator, so the word cannot be misread. A free-function form (`or(maybe, 0)`) of a dot call does not exist today and cannot exist while `or` is a keyword.
 
 ### Precedence and short-circuiting
 
@@ -144,9 +144,9 @@ The boolean operators are the words `and`, `or` and `not`. `&&`, `||` and `!` ar
 - `!a == b` meant `(!a) == b`; `not a == b` is `not (a == b)`. The old symbol is refused, so no program changes meaning silently.
 - `and`, `or` and `not` take `Boolean` only, as `&&`, `||` and `!` do today. A `Maybe<Boolean>` is not a `Boolean`: write `flag.or(false)`.
 
-### Narrowing
+### Flow proofs
 
-Narrowing reads the AST, not tokens, so it is unchanged: `not fig is Circle` builds the same `Not(Is)` node as `not (fig is Circle)`; `fig is Circle and fig.radius > 4.0` narrows the right side, `not (fig is Square) or fig.side > 2.0` narrows the opposite, and `if (not (fig is Circle)) { return }` narrows what follows. `and` / `or` are what the narrowing rules call `&&` / `||`.
+The flow proofs of [`IMP-narrowing.md`](IMP-narrowing.md) read the AST, not tokens, so they are unchanged: `not fig is Circle` builds the same `Not(Is)` node as `not (fig is Circle)`; `fig is Circle and fig.radius > 4.0` proves the right side, `not (fig is Square) or fig.side > 2.0` proves the opposite, and `if (not (fig is Circle)) { return }` proves what follows. `and` / `or` are what those rules call `&&` / `||`.
 
 ### Teaching errors for the old symbols
 
@@ -167,7 +167,7 @@ The wording is per-site text in the lexer, like the `+=` handlers, and each hand
 - **Parser:** `infix_bp` and `consume_bin_op` map the new tokens to the existing `BinOpKind::And` / `Or`; the prefix arm maps `Not` to `UnaryOpKind::Not` and parses its operand above the `and` level (`IS_CHECK_BP` and the comparison levels bind inside it), refusing `not` when it is met inside a tighter operator; `parse_dot_postfix` accepts the three words after `.`.
 - **Formatter:** `binop_str` and the unary arm print the words, with a space after `not`; `not` counts as the `and` level + 1 when the formatter decides on parentheses, so `(not a) == b` keeps its parentheses and `not (a and b)` keeps its own.
 - **LSP:** semantic tokens classify the three tokens as operators; the quick-fix.
-- **Unchanged:** the AST, typeck narrowing, lints that match on `BinOpKind` / `UnaryOpKind`, and codegen.
+- **Unchanged:** the AST, the type checker's flow proofs, lints that match on `BinOpKind` / `UnaryOpKind`, and codegen.
 
 **Kernel mode:** parser only, no runtime. **Compile cost:** one keyword-table lookup per identifier in the lexer; no analysis. **Performance:** the AST and generated code are identical to the symbol spelling, checked by comparing the IR of each program at `-O2` and `YNZ_NO_OPTIMIZE=1` against the build before the change; the Rust baseline is the existing short-circuit lowering, which this change does not touch.
 
@@ -187,4 +187,4 @@ Bitwise operators use single symbols (`&`, `|`, `^`, `~`, `<<`, `>>`) while bool
 
 `==` is always type-safe. Comparing incompatible types is a compile error.
 
-**Why**: `===` exists in JavaScript to compensate for `==` doing implicit type coercion (`"5" == 5` is `true`). Yinz has no implicit coercion. The type system prevents comparing a `String` to a `Number` at compile time. `===` solves a problem that doesn't exist in a statically-typed language.
+**Why**: `===` exists in JavaScript to compensate for `==` converting types on its own (`"5" == 5` is `true`). Yinz never converts a value to another type on its own. The type system prevents comparing a `String` to a `Number` at compile time. `===` solves a problem that doesn't exist in a statically-typed language.

@@ -44,22 +44,22 @@ Yinz has **no function coloring**. There is no type-level distinction between as
 1. `wait` desugars to a state-machine suspension (stackless coroutines: low memory, fast spawn, cheap context switch).
 2. The runtime scheduler (in `libynz_rt.a`) drives suspended state machines forward as I/O completes.
 3. `background` spawns a new task onto the scheduler. A task costs state-machine memory and no per-task OS stack.
-4. Cross-thread shared state crosses a `background` boundary via auto-inferred reference-counted sharing. Two or more `background` spawns of one block that pass the same whole binding share ONE counted block when nothing changes the binding between them and every spawned function is proven read-only (`effective_ownership`); a loop that spawns a read-only binding declared outside it shares one block for all its trips. The group may span a suspension point; a function that declares `errors` forms no group. The type must be `arc_shareable`: a shape, array or map whose members are `Int`, `Float`, `Boolean`, `String`, a small `Number`, or such containers nested (`crates/ynz-typeck/src/types.rs:450-497`). Admission is `admit_arc_group_for` and `admit_arc_loop_hoists` (`crates/ynz-typeck/src/check.rs:3270-3357`, `check.rs:3359-3388`, `check.rs:3390-3480`); emission is `mint_arc_block` (`crates/ynz-codegen/src/emit.rs:25941-26024`) with `begin_arc_loop_hoists`/`end_arc_loop_hoists` (`emit.rs:26115-26160`); the runtime substrate is `ynz_arc_new`, `ynz_arc_clone`, `ynz_arc_free` (`crates/ynz-runtime/src/arc.rs:117-166`): one clone per task, each task's reference released at retire, the last release runs the drop glue that frees what the block owns. A single spawn, a member whose type is `Maybe`, a union, a channel, a `Number` above precision 34 or a `Number` array element or map value, and a spawn in a function that declares `errors` take the per-task copy path (the compiler infers `.copy`) — correct and race-free; that residual is what the registry entry `auto-arc-codegen-emission` names. The IDE shows the `auto_arc` muted hint at every member spawn (normal muted style; the cautionary red tint stays under `auto-arc-cautionary-tint` — the caution is in the hover's words). The sharing topology, the beneficial-emission condition, the read-only proof, and the override analysis are specified in [`docs/internal/implementation/IMP-ownership.md`](IMP-ownership.md) "Auto-Arc — Sharing Topology Across `background` Boundaries"; the transfer rule for values that LEAVE a frame is the same document's "Transfer — Who Else Holds This Value".
+4. Cross-thread shared state crosses a `background` boundary via auto-inferred reference-counted sharing. Two or more `background` spawns of one block that pass the same whole binding share ONE counted block when nothing changes the binding between them and every spawned function is proven read-only (`effective_ownership`); a loop that spawns a read-only binding declared outside it shares one block for all its trips. The group may span a suspension point; a function that declares `errors` forms no group. The type must be `arc_shareable`: a shape, array or map whose members are `Int`, `Float`, `Boolean`, `String`, a small `Number`, or such containers nested (`crates/ynz-typeck/src/types.rs:450-497`). Admission is `admit_arc_group_for` and `admit_arc_loop_hoists` (`crates/ynz-typeck/src/check.rs:3270-3357`, `check.rs:3359-3388`, `check.rs:3390-3480`); emission is `mint_arc_block` (`crates/ynz-codegen/src/emit.rs:25941-26024`) with `begin_arc_loop_hoists`/`end_arc_loop_hoists` (`emit.rs:26115-26160`); the runtime substrate is `ynz_arc_new`, `ynz_arc_clone`, `ynz_arc_free` (`crates/ynz-runtime/src/arc.rs:117-166`): one clone per task, each task's reference released at retire, the last release runs the drop glue that frees what the block owns. A single spawn, a member whose type is `Maybe`, a union, a channel, a `Number` above precision 34 or a `Number` array element or map value, and a spawn in a function that declares `errors` form no group. The compiler never copies for them: a value the spawner reads again after the spawn is refused with a teaching error that advises `.copy()` at the spawn, and a value the spawner does not read again is handed to the task. The IDE shows the `auto_arc` muted hint at every member spawn (normal muted style; the cautionary red tint stays under `auto-arc-cautionary-tint` — the caution is in the hover's words). The sharing topology, the beneficial-emission condition, the read-only proof, and the override analysis are specified in [`docs/internal/implementation/IMP-ownership.md`](IMP-ownership.md) "Auto-Arc — Sharing Topology Across `background` Boundaries"; the transfer rule for values that LEAVE a frame is the same document's "Transfer — Who Else Holds This Value".
 
-   Topology: one shared copy, N task references, the caller keeps its original (`IMP-ownership.md` "The topology, decided"). The registry entry `auto-arc-codegen-emission` (`[[deferred_language_feature]]`) names only the residual above, and `auto-arc-cautionary-tint` (`[[deferred_tooling_feature]]`) defers the hint's red tint. Anchor: `git log --grep=m8-p5`.
+   Topology: one shared block that holds the spawner's value, N task references (`IMP-ownership.md` "Auto-Arc"). The registry entry `auto-arc-codegen-emission` (`[[deferred_language_feature]]`) names the residual above, and `auto-arc-cautionary-tint` (`[[deferred_tooling_feature]]`) defers the hint's red tint. Anchor: `git log --grep=m8-p5`.
 
 ---
 
 ## FFI annotation requirement
 
-**Design for when `foreign` ships (v2+ — see [`IMP-ffi.md`](IMP-ffi.md) and its `[[deferred_language_feature]]` registry entry). No `foreign` keyword exists in the compiler today**, so nothing below runs yet — it is the locked plan for the may-block analysis to extend cleanly onto FFI boundaries once they exist.
+**Design for `foreign` (see [`IMP-ffi.md`](IMP-ffi.md) and its `[[deferred_language_feature]]` registry entry). No `foreign` keyword exists in the compiler**, so nothing below runs. It is the design for how the may-block analysis reaches FFI boundaries.
 
 The compiler can analyze pure Yinz code. It CANNOT analyze C code linked via FFI — we can't know whether `printf` blocks without knowing what's behind it. So FFI boundaries must declare `may-block` explicitly:
 
 ```ynz
 foreign function printf(format: String) -> Int may-block
-foreign function read(fd: Int, buf: pointer, n: Int) -> Int may-block
-foreign function memcpy(dst: pointer, src: pointer, n: Int) -> pointer    // not annotated → doesn't block
+foreign function read(fd: Int, buf: Pointer, n: Int) -> Int may-block
+foreign function memcpy(dst: Pointer, src: Pointer, n: Int) -> Pointer    // not annotated → doesn't block
 ```
 
 This is one line per C function declared. Far less burden than Rust's `async fn` propagation. The compiler treats `may-block` foreign functions as if they were Yinz functions calling I/O intrinsics — call graph propagation works the same way.
@@ -68,7 +68,7 @@ This is one line per C function declared. Far less burden than Rust's `async fn`
 
 ## Compiled-Yinz package metadata
 
-The compiled-package format is not built. When it ships, it embeds `may-block` metadata per exported function, and the format reserves space for it. A downstream project reads that metadata and adds the package's functions to its call graph, so `wait` insertion works across package boundaries. Format: [`docs/internal/scratchpad/SCRATCH-future-packages.md`](../scratchpad/SCRATCH-future-packages.md).
+The compiled-package format is not built. Its design: the format embeds `may-block` metadata per exported function. A downstream project reads that metadata and adds the package's functions to its call graph, so `wait` insertion works across package boundaries. Format: [`docs/internal/scratchpad/SCRATCH-future-packages.md`](../scratchpad/SCRATCH-future-packages.md).
 
 ---
 
@@ -84,7 +84,7 @@ How it works:
 - **What it fixes:** exact slot offsets for every crossing local, the full sub-frame tree through re-exports, the `errors` staging slot next to a child sub-frame, the two-slot `Number` crossing local, and transitive composition with the caller's frame.
 - **Still refused:** edges the compiler cannot analyze (a call through a `dynamic Contract` vtable, a foreign call into a suspending function) keep failing through the existing may-block unresolvable-edge path.
 
-When the compiled-package format ships, it must serialize these layouts into the package artifact; nothing in the in-process query blocks that.
+The compiled-package format serializes these layouts into the package artifact; nothing in the in-process query blocks that.
 
 ---
 
@@ -146,7 +146,7 @@ Sending to a full channel **suspends the sender**: its `background` task pauses 
 
 ### Backpressure is for writes, not reads
 
-The rule applies to writes into a queue (`.send()`). Reading a `share`-borrowed value queues nothing, so no backpressure question arises; ownership coordinates it at compile time.
+The rule applies to writes into a queue (`.send()`). Reading a value through a bare parameter queues nothing, so no backpressure question arises; ownership coordinates it at compile time.
 
 ### Cross-references
 
@@ -175,13 +175,13 @@ Code that assumes sequential consistency can be silently wrong under the acquire
 
 ## False Sharing Auto-Padding
 
-When the compiler detects that a `shape` type crosses a thread boundary at a `background` spawn site, it emits the shape with 64-byte cache-line alignment and inserts padding between independently accessed fields. Detection keys on the legal crossing set (`give`/`copy` arguments, `Channel<T>` conduit element types, and callee return types at `background` spawn sites), because `.share`/`.lend` across `background` is a hard compile error (see [`IMP-concurrency.md`](IMP-concurrency.md) "Ownership with Background Tasks — Why `.share` Fails").
+When the compiler detects that a `shape` type crosses a thread boundary at a `background` spawn site, it emits the shape with 64-byte cache-line alignment and inserts padding between independently accessed fields. Detection keys on the legal crossing set (`take` arguments, `.copy()` arguments, `Channel<T>` conduit element types, and callee return types at `background` spawn sites), because `background` with a function that only borrows its arguments is a hard compile error (see [`IMP-concurrency.md`](IMP-concurrency.md) "Ownership with Background Tasks").
 
 **Why**: two variables in one 64-byte cache line make a write to either invalidate the line for every core even when no data is shared.
 
 **Surface**: codegen only, with no user syntax. No typeable explicit form exists (there is no `@cacheLineSeparate` annotation), so there is no muted hint (per [`.claude/rules/auto-promotion.md`](../../../.claude/rules/auto-promotion.md), hints need a typeable explicit form). A Tier 3 lint `cross-thread-fields-not-padded` fires when a shape with cross-thread-accessed fields cannot be auto-padded. The unpaddable class is cross-module-visible-layout shapes (exported, imported and `__anon__*` structural shapes), because each module compiles to its own object file and padding one module's view would fork the type's layout. FFI shapes are out of scope (`foreign` is a deferred language feature).
 
-**Built**: the padding transform and the decline lint; both gate off under `--no-auto-parallel` and read the same authoritative analysis predicate. Every crossing the compiler produces today is an exclusive-ownership handoff (`give`/`copy`/channel payload), which cannot false-share, so the transform's throughput benefit arrives with auto-Arc spawn groups ("Runtime" item 4 above), which create genuinely shared instances.
+**Built**: the padding transform and the decline lint; both gate off under `--no-auto-parallel` and read the same authoritative analysis predicate. Every crossing the compiler produces today is an exclusive-ownership handoff (`take`, `.copy()` or a channel payload), which cannot false-share, so the transform's throughput benefit arrives with auto-Arc spawn groups ("Runtime" item 4 above), which create genuinely shared instances.
 
 ---
 
@@ -192,8 +192,8 @@ Yinz uses **compile-time-assisted safe-point preemption**: the compiler turns lo
 ### The three-part architecture
 
 1. **State-machine-function loop back edges: codegen poll-yield.** Inside an *admitted* state-machine (may-suspend) function, every qualifying loop back edge is a genuine suspension point: codegen ticks the worker's budget inline and branches on expiry (`br (budget <= 0), preempt_expired, header`; the mechanism is [`IMP-concurrency.md`](IMP-concurrency.md) "Loop Preemption Budget") — the yield stores the resume point through the existing suspension machinery (`store_resume_point` + the per-statement crossing-local flush discipline) and returns Pending; the continuation state reloads and re-enters at the loop header. On expiry `ynz_rt_preempt_wake` wakes the task from OFF the worker thread before the Pending returns (a remote wake via the blocking pool), so a yield is a fair requeue (Tokio's LIFO fast path would otherwise let the yielding task starve its siblings).
-   - **Qualifying loops**: `while`, and `for` over a literal `range(...)`, an `Array<T>`, or a `Map<K, V>` (`loop_stmt_back_edge_yields`, `crates/ynz-typeck/src/check.rs:14510-14529`). **Named exclusions** (these loop forms tick the budget with no yield): `for` over `Fixed<T>` (its elements are stack-backed in the resume function, which dies on Pending, so a yield mid-iteration would leave the header re-reading a dangling slot), and `for` over a string / shape-iterable / stored-range variable (the state-machine walker's non-frame-backed fallback forms).
-   - **Per-function admission (safe default: a declined function runs without back-edge yields)**: a function is admitted only when treating its loop back edges as suspension points trips none of the suspension guards (`suspension_guards_fire_for_fn` over the widened crossing set, `crates/ynz-typeck/src/check.rs:16775-16897`: a `dynamic` or stored-range local crossing, an `errors` result of a `Fixed` of unknown length crossing, a suspending call inside a larger expression, a map entry field read after a suspension, a shadowed parameter or crossing local; and a function that returns a shape, which a function with an explicit `wait` may do but which this probe always declines), no non-qualifying `for` form wraps a qualifying loop, and no two `for` loops share a loop-variable name across different element types (the name-keyed frame-slot machinery would collide). Declined functions are part of residual (3) below. The admission verdict is computed once in typeck (`back_edge_yield_admitted`, from `back_edge_yield_admission`, `crates/ynz-typeck/src/check.rs:14709-14741`) and threaded to every consumer — routing, suspension-point counting, and crossing-local collection all read the ONE producer.
+   - **Qualifying loops**: `while`, and `for` over a literal `range(...)`, an `Array<T>`, or a `Map<K, V>` (`loop_stmt_back_edge_yields`, `crates/ynz-typeck/src/check.rs:14510-14529`). **Named exclusions** (these loop forms tick the budget with no yield): `for` over `FixedArray<T>` (its elements are stack-backed in the resume function, which dies on Pending, so a yield mid-iteration would leave the header re-reading a dangling slot), and `for` over a string / shape-iterable / stored-range variable (the state-machine walker's non-frame-backed fallback forms).
+   - **Per-function admission (safe default: a declined function runs without back-edge yields)**: a function is admitted only when treating its loop back edges as suspension points trips none of the suspension guards (`suspension_guards_fire_for_fn` over the widened crossing set, `crates/ynz-typeck/src/check.rs:16775-16897`: a `dynamic` or stored-range local crossing, an `errors` result of a `FixedArray` of unknown length crossing, a suspending call inside a larger expression, a map entry field read after a suspension, a shadowed parameter or crossing local; and a function that returns a shape, which a function with an explicit `wait` may do but which this probe always declines), no non-qualifying `for` form wraps a qualifying loop, and no two `for` loops share a loop-variable name across different element types (the name-keyed frame-slot machinery would collide). Declined functions are part of residual (3) below. The admission verdict is computed once in typeck (`back_edge_yield_admitted`, from `back_edge_yield_admission`, `crates/ynz-typeck/src/check.rs:14709-14741`) and threaded to every consumer — routing, suspension-point counting, and crossing-local collection all read the ONE producer.
 2. **Non-state-machine CPU-bound work: blocking-pool routing.** A plain synchronous function has no frame, cannot return Pending, and has nothing to resume — no yield mechanism exists or can exist for it under the no-coloring design. Its loop back edges only spend the worker's shared budget (a decrement, no call), which the next yielding back edge on that worker collects. Its protection is CPU-admission routing (below): tasks whose call graph contains zero may-block calls run on the blocking pool, off the I/O workers.
 3. **The named residual — CPU-heavy code no mechanism covers.** (a) CPU-heavy code inside a non-SM function that a may-suspend task calls: it runs on an I/O worker with no yield until it returns — admission routing is a heuristic over the *task's* call graph, not a per-function guarantee. (b) Loop-free CPU-bound recursion inside a state-machine function (no back edge to yield at) — the shape call-site checks would have covered. (c) Loops in *declined* SM functions and the excluded loop forms above. These are recorded residuals, not silent gaps.
 
@@ -205,7 +205,7 @@ The compiler already sees call graphs and loop back edges for ownership analysis
 
 ### Time quantum and CPU-bound task routing
 
-The ~10ms quantum is a wall-clock target implemented as a deterministic tick count: a per-worker count of `2^20` back-edge ticks between granted yields (the thread-local `ynz_preempt_budget`, decremented inline by compiled code; `PREEMPT_YIELD_INTERVAL` in `crates/ynz-codegen/src/runtime_decls.rs`), which lands in the ~2-15ms band for tight hot loops. **Why count, not clock**: a wall-clock budget makes whether a loop yields depend on run-to-run timing, so program output varies between runs, and byte-exact output goldens and cross-mode byte-identity depend on determinism. Loops with heavy per-iteration bodies yield less often than a strict 10ms clock would. The constant is the whole configuration; a per-runtime setting is future work.
+The ~10ms quantum is a wall-clock target implemented as a deterministic tick count: a per-worker count of `2^20` back-edge ticks between granted yields (the thread-local `ynz_preempt_budget`, decremented inline by compiled code; `PREEMPT_YIELD_INTERVAL` in `crates/ynz-codegen/src/runtime_decls.rs`), which lands in the ~2-15ms band for tight hot loops. **Why count, not clock**: a wall-clock budget makes whether a loop yields depend on run-to-run timing, so program output varies between runs, and byte-exact output goldens and cross-mode byte-identity depend on determinism. Loops with heavy per-iteration bodies yield less often than a strict 10ms clock would. The constant is the whole configuration.
 
 **CPU-bound task routing is auto-inferred** (per [`.claude/rules/auto-promotion.md`](../../../.claude/rules/auto-promotion.md)). Tasks whose call graph contains zero may-block calls are purely CPU-bound, so the compiler routes them to a separate blocking thread pool, off the I/O event-loop threads where they would starve I/O completions.
 
@@ -216,7 +216,7 @@ background processOrder(order)        // muted: // routed to I/O pool — calls 
 background calculateRisk(positions)   // muted: // routed to CPU pool — no may-block calls in call graph
 ```
 
-**Explicit override: designed, not built.** The design is `background.cpuBound process(data)` (final naming undecided) to force routing when auto-inference is wrong, for example a function that calls no I/O but does heavy parsing or encryption. No such syntax exists, so the routing decision cannot be overridden today. Decided: the form is deferred until a real workload shows the inference getting routing wrong. Registry entry [`background.cpuBound`](../../../registry/features.toml) (`[[deferred_language_feature]]`).
+**No explicit override exists**: the routing decision cannot be overridden. Registry entry [`background.cpuBound`](../../../registry/features.toml) (`[[deferred_language_feature]]`) holds the reserved form.
 
 ---
 
@@ -227,9 +227,9 @@ The decisions in this file (bounded channels, acquire-release atomics, compile-t
 Specifically:
 - **Channel send/receive**: regular method calls. The fact that `.send()` MIGHT suspend on a full channel is detected by the existing may-block analysis, not by a type-level marker on the channel methods.
 - **Atomic ordering**: hardware-level memory barriers; doesn't change function signatures at all.
-- **CPU-bound task routing**: a spawn-site annotation (`background.cpuBound foo(x)`), NOT a function-signature change. `foo` itself is a plain function; if it calls `bar`, `bar` doesn't need any tag.
+- **CPU-bound task routing**: decided from the call graph at each spawn site. `foo` itself is a plain function; if it calls `bar`, `bar` needs no tag.
 
-Future concurrency primitives must preserve this invariant: any feature that marks a function so that its callers must be marked is function coloring and is rejected.
+A concurrency feature must preserve this invariant: any feature that marks a function so that its callers must be marked is function coloring and is rejected.
 
 ---
 
@@ -237,28 +237,26 @@ Future concurrency primitives must preserve this invariant: any feature that mar
 
 Yinz uses a **work-stealing scheduler**: each OS thread runs a local task queue, and idle threads steal from busy threads' queues. I/O tasks live on the scheduler threads; CPU-bound tasks (auto-inferred from the call graph) route to a separate blocking thread pool and don't compete with I/O completions.
 
-Decided: a single-threaded scheduler and a configurable scheduler are rejected (Yinz ships one runtime).
+Yinz ships one runtime and one scheduler.
 
 ---
 
 ## Task Cancellation
 
-**The end-state model: cancel-via-drop at the next `wait` point.** When a task handle is dropped (or `.cancel()` is called on it), the runtime injects a cancellation signal at the task's next suspension point. The task receives it as a cancellation error, which propagates via `errors` through the call stack. Every value in scope is dropped in order — cleanup runs via existing drop semantics.
+**Cancel by dropping the handle, at the next suspension point.** When a task handle is dropped, the runtime stops the task at its next suspension point. Every value the task owns is released in order, by the same scope-exit release every function uses.
 
-This falls out of what's already locked:
+This follows from what is already designed:
 - The compiler already knows every suspension point (`wait` = may-block analysis)
 - A task that ends on a runtime error already releases what it held, by the same release plan every scope exit follows ([`IMP-concurrency.md`](IMP-concurrency.md) "Runtime Errors Inside Tasks", [`IMP-ownership.md`](IMP-ownership.md) "A failed task releases its values")
-- `errors` already propagates failures up the call stack
+- `errors` already carries failures up the call stack
 
 **Edge case — CPU-bound tasks (blocking thread pool)**: CPU-bound tasks have no `wait` points, so cancellation cannot be injected mid-computation. A CPU group member whose join handle is dropped is detached: it runs to completion and its result is released once, by whichever of the child and the handle finishes second (`DetachableCpuResult`, `crates/ynz-runtime/src/runtime.rs:1751-1796`; `ynz_rt_join_handle_free`, `runtime.rs:2200-2206`). A group in which a member borrows a heap argument does not detach: the dropped handle first waits for the child to finish (`CpuJoinHandle::drop`, `runtime.rs:1844-1862`; [`IMP-concurrency.md`](IMP-concurrency.md) "Cancellation Detach Constraint").
 
-**User-facing model (end-state)**: "Dropping a task handle cancels it. Cleanup always runs."
+A handle local that leaves its scope stops its task. The runtime half is `ynz_handle_free` (`crates/ynz-runtime/src/handle.rs:544-573`): it aborts the child at its next suspension point via Tokio abort, and the frame, arg-copies, shared-channel refs, Arc-group refs and R8 buffer are each freed exactly once (safe-drop: no use-after-free, no leak, alloc=free-gated). The language half is the scope-exit release pass: a handle binding is one arm of the one release helper (`Cg::release_fn`, `crates/ynz-codegen/src/emit.rs:30389-30400`; its body `Cg::emit_release_body`, `emit.rs:30550-30660`, calls `ynz_handle_free` at `emit.rs:30649`), which the one release emitter (`Cg::emit_release_edge`, `emit.rs:32161-32167`) calls at the same edges as for every other local — see [`IMP-ownership.md`](IMP-ownership.md) "Scope-exit release in a resume function"..
 
-**Built**: a handle local that leaves its scope stops its task. The runtime half is `ynz_handle_free` (`crates/ynz-runtime/src/handle.rs:544-573`): it aborts the child at its next suspension point via Tokio abort, and the frame, arg-copies, shared-channel refs, Arc-group refs and R8 buffer are each freed exactly once (safe-drop: no use-after-free, no leak, alloc=free-gated). The language half is the scope-exit release pass: a handle binding is one arm of the one release helper (`Cg::release_fn`, `crates/ynz-codegen/src/emit.rs:30389-30400`; its body `Cg::emit_release_body`, `emit.rs:30550-30660`, calls `ynz_handle_free` at `emit.rs:30649`), which the one release emitter (`Cg::emit_release_edge`, `emit.rs:32161-32167`) calls at the same edges as for every other local — see [`IMP-ownership.md`](IMP-ownership.md) "Scope-exit release in a resume function". Two pieces of the end-state model are NOT implemented: the cancellation surfacing inside the child as a typed `errors` value, and an explicit `.cancel()` API.
+A task whose handle goes out of scope — at block end, loop-iteration end, or the return of the function that bound it, whether that function is a plain function, a suspending one, or itself a `background` task — is stopped there: it is aborted at its NEXT suspension point, so a child that is mid-`wait sleep` at that moment does not resume and its remaining output never prints. There is no detach or join rule. A task that must finish keeps its handle live until then (`h.receive()`). A fire-and-forget `background f()` has no handle to leave a scope, so it keeps running until it finishes: when `entrypoint` returns, `ynz_rt_shutdown` waits for every handle-less task before the program exits ([`IMP-concurrency.md`](IMP-concurrency.md) "Program Exit and Fire-and-Forget Tasks"). A task with a handle stays tied to its handle, and `entrypoint` releases its handles at its return, which stops those tasks. Pinned by `handle_leaving_its_block_stops_the_child_optimized` and `handle_leaving_its_block_stops_the_child_unoptimized` in `crates/ynz-driver/tests/v03_m8_handle_scope_pin.rs`. What the stopped task's own locals release is "The spawn ladder" in [`IMP-ownership.md`](IMP-ownership.md).
 
-**Current semantics**: a task whose handle goes out of scope — at block end, loop-iteration end, or the return of the function that bound it, whether that function is a plain function, a suspending one, or itself a `background` task — is stopped there: it is aborted at its NEXT suspension point, so a child that is mid-`wait sleep` at that moment does not resume and its remaining output never prints. There is no detach or join rule. A task that must finish keeps its handle live until then (`h.receive()`). A fire-and-forget `background f()` has no handle to leave a scope, so it keeps running until it finishes: when `entrypoint` returns, `ynz_rt_shutdown` waits for every handle-less task before the program exits ([`IMP-concurrency.md`](IMP-concurrency.md) "Program Exit and Fire-and-Forget Tasks"). A task with a handle stays tied to its handle, and `entrypoint` releases its handles at its return, which stops those tasks. Pinned by `handle_leaving_its_block_stops_the_child_optimized` and `handle_leaving_its_block_stops_the_child_unoptimized` in `crates/ynz-driver/tests/v03_m8_handle_scope_pin.rs`. What the stopped task's own locals release is "The spawn ladder" in [`IMP-ownership.md`](IMP-ownership.md).
-
-**What the stop releases (the transfer rule at exit).** Stopping a task releases what the task owns at the statement it is parked at, by the same rule every scope exit follows ([`IMP-ownership.md`](IMP-ownership.md) "The transfer rule at an exit edge"): its own locals and the values given to it, once each. A value the task already gave away, sent or stored before it parked is not released again; its new owner holds it. A completion the handle never received is released by the handle, so nothing leaks and nothing is freed twice ([`IMP-ownership.md`](IMP-ownership.md) "A task dropped while Pending"). The list a parked task releases is typeck's `ReleasePlan::statement_edge` (`crates/ynz-typeck/src/release_plan.rs:1321-1323`); codegen's drop entry is `register_drop_state` (`crates/ynz-codegen/src/emit.rs:11288-11352`).
+**What the stop releases (the transfer rule at exit).** Stopping a task releases what the task owns at the statement it is parked at, by the same rule every scope exit follows ([`IMP-ownership.md`](IMP-ownership.md) "The transfer rule at an exit edge"): its own locals and the values handed to it with `take`, once each. A value the task already gave away, sent or stored before it parked is not released again; its new owner holds it. A completion the handle never received is released by the handle, so nothing leaks and nothing is freed twice ([`IMP-ownership.md`](IMP-ownership.md) "A task dropped while Pending"). The list a parked task releases is typeck's `ReleasePlan::statement_edge` (`crates/ynz-typeck/src/release_plan.rs:1321-1323`); codegen's drop entry is `register_drop_state` (`crates/ynz-codegen/src/emit.rs:11288-11352`).
 
 ---
 
@@ -281,13 +279,6 @@ There are two sleep intrinsics, distinguished by what they do to the OS thread:
 | **Normal mode** | `sleepBlocking(ms)` (holds a thread idle when a scheduler is available) | **Tier 3 lint** `prefer-yielding-sleep` (suggestion, dismissable — NOT an error) → use `sleep(ms)`. Built (a `[[lint_rule]]`, off in kernel mode). It is a suggestion, not an error, because rare legitimate uses exist and explicit intent is respected ([`.claude/rules/auto-promotion.md`](../../../.claude/rules/auto-promotion.md)). |
 
 Both rows are built.
-
----
-
-## Open questions
-
-- Deadlock detection: should the runtime detect deadlocks at runtime? At compile time? (The one case designed so far is the exit wait: `IMP-concurrency.md` "Stuck Tasks at Exit". Detection while the program is still running, and at compile time, stay open.)
-- Queue primitives beyond `Channel<T>`: typed concurrent queues for task communication; the design lives in stdlib.
 
 ---
 

@@ -254,3 +254,20 @@ These flags are NOT in the v0.1 driver. Do not document them in `--help` until t
 **Trigger**: a user creates a multi-file project where an imported options type is used in a shape field annotation. The workaround produces "not a known type" diagnostic for the imported options type.
 
 **Removal**: when the proper fix ships, `ShapeTable.options_names` and its pre-scan in `collect_shapes` are deleted — they're superseded by the global type registry.
+
+## Deadlock Detection and Queue Primitives
+
+Moved from `IMP-no-function-coloring.md`.
+
+- Should the runtime detect deadlocks at run time? At compile time? The one case designed so far is the exit wait (`IMP-concurrency.md` "Stuck Tasks at Exit"). Detection while the program is still running, and at compile time, are open.
+- Which queue primitives beyond `Channel<T>` exist: typed concurrent queues for task communication. The design lives in the standard library.
+
+## `--kernel` Mode Details
+
+Moved from `IMP-no-runtime-mode.md`.
+
+- Whether `--bare` or `--no-runtime` become aliases of `--kernel`, the flag name `ynz build` takes today.
+- Runtime-injection API shape: function pointers, contracts, or global static initialization.
+- Cross-compilation targets: which target triples `--kernel` supports (ARM Cortex-M, RISC-V, custom MMIO platforms).
+- Binary size: the no-runtime binary size baseline.
+- Test infrastructure: how CI tests `--kernel` (QEMU, real hardware).
