@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 use ynz_diagnostics::builtin_type_names::{
     old_builtin_type_names, pascal_case_name_for_old_builtin_type,
 };
-use ynz_diagnostics::{Diagnostic, DiagnosticBucket, DiagnosticKind};
-use ynz_parser::{find_type_positions, lexer, Spanned, Token};
+use ynz_diagnostics::{Diagnostic, DiagnosticKind};
+use ynz_parser::{find_type_positions, lexer, Spanned, Token, TypePositionsOutput};
 
 /// Old lowercase built-in types that are also written as a constructor call
 /// (`channel<Int>(8)`, `channel()`). Every other callee (`range(0, 3)`, `pick<Int>(x)`) is a
@@ -97,14 +97,15 @@ pub struct Unparseable {
     pub reason: String,
 }
 
-pub fn note_unexpected_parse_problems(
+pub fn find_type_positions_noting_parse_problems(
+    file_label: &str,
     source: &str,
-    diagnostics: &DiagnosticBucket,
     is_expected_input: impl Fn(&Diagnostic) -> bool,
     on_diagnostics: ParseDiagnostics,
-    result: &mut YinzRewrite,
-) -> Result<(), Unparseable> {
-    for diagnostic in diagnostics.iter() {
+) -> Result<(TypePositionsOutput, YinzRewrite), Unparseable> {
+    let found = find_type_positions(file_label, source);
+    let mut result = YinzRewrite::default();
+    for diagnostic in found.diagnostics.iter() {
         if is_expected_input(diagnostic) {
             continue;
         }
@@ -117,7 +118,7 @@ pub fn note_unexpected_parse_problems(
             }
         }
     }
-    Ok(())
+    Ok((found, result))
 }
 
 /// O(n) time and memory in the source length: lex, parse, then one pass over the recorded spans.
@@ -126,12 +127,9 @@ pub fn rewrite_yinz_source(
     source: &str,
     on_diagnostics: ParseDiagnostics,
 ) -> Result<YinzRewrite, Unparseable> {
-    let found = find_type_positions(file_label, source);
-
-    let mut result = YinzRewrite::default();
-    note_unexpected_parse_problems(
+    let (found, mut result) = find_type_positions_noting_parse_problems(
+        file_label,
         source,
-        &found.diagnostics,
         |diagnostic| {
             matches!(
                 diagnostic.kind,
@@ -139,7 +137,6 @@ pub fn rewrite_yinz_source(
             ) || diagnostic.what.starts_with(TOLERATED_DIAGNOSTIC_PREFIX)
         },
         on_diagnostics,
-        &mut result,
     )?;
 
     let mut seen_starts = BTreeSet::new();
