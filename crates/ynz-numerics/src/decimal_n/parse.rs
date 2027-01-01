@@ -1,3 +1,5 @@
+use crate::literal::{special_word, split_sign, SpecialWord};
+
 use super::bignum::{strip_leading_zeros, BigNum};
 
 /// Parse a decimal string into a BigNum at the given precision.
@@ -10,31 +12,22 @@ pub fn parse_str(s: &str, precision: u16) -> Option<BigNum> {
         return None;
     }
 
-    // Handle special values
-    let lower = s.to_lowercase();
-    if lower == "inf" || lower == "infinity" || lower == "+inf" {
-        return Some(BigNum::infinity(precision, false));
-    }
-    if lower == "-inf" || lower == "-infinity" {
-        return Some(BigNum::infinity(precision, true));
-    }
-    if lower == "nan" {
-        return Some(BigNum::nan(precision));
+    let (sign, unsigned_text) = split_sign(s);
+    let has_explicit_sign = unsigned_text.len() != s.len();
+    match special_word(unsigned_text) {
+        Some(SpecialWord::Infinity)
+            if sign || !has_explicit_sign || unsigned_text.eq_ignore_ascii_case("inf") =>
+        {
+            return Some(BigNum::infinity(precision, sign));
+        }
+        Some(SpecialWord::NotANumber) if !has_explicit_sign => {
+            return Some(BigNum::nan(precision));
+        }
+        _ => {}
     }
 
-    let bytes = s.as_bytes();
+    let bytes = unsigned_text.as_bytes();
     let mut pos = 0;
-
-    // Sign
-    let sign = if pos < bytes.len() && bytes[pos] == b'-' {
-        pos += 1;
-        true
-    } else if pos < bytes.len() && bytes[pos] == b'+' {
-        pos += 1;
-        false
-    } else {
-        false
-    };
 
     // Collect integer and fractional digits
     let mut digits: Vec<u8> = Vec::new();

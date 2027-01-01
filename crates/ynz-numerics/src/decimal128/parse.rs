@@ -8,6 +8,7 @@ use super::bits::{
     encode_finite, encode_infinity, encode_qnan, round_half_even, MAX_COEFFICIENT, MAX_EXPONENT,
     MIN_EXPONENT,
 };
+use crate::literal::{special_word, split_sign, SpecialWord};
 
 pub fn parse(s: &str) -> Option<u128> {
     let s = s.trim();
@@ -15,22 +16,12 @@ pub fn parse(s: &str) -> Option<u128> {
         return None;
     }
 
-    // Sign
-    let (s, negative) = if let Some(rest) = s.strip_prefix('-') {
-        (rest, true)
-    } else if let Some(rest) = s.strip_prefix('+') {
-        (rest, false)
-    } else {
-        (s, false)
-    };
+    let (negative, s) = split_sign(s);
 
-    // Special values
-    let lower = s.to_ascii_lowercase();
-    if lower == "infinity" || lower == "inf" {
-        return Some(encode_infinity(negative));
-    }
-    if lower == "nan" {
-        return Some(encode_qnan(negative));
+    match special_word(s) {
+        Some(SpecialWord::Infinity) => return Some(encode_infinity(negative)),
+        Some(SpecialWord::NotANumber) => return Some(encode_qnan(negative)),
+        None => {}
     }
 
     // Parse the numeric body: integer_part [. fractional_part] [e exponent]
